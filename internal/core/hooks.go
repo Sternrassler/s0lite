@@ -38,18 +38,21 @@ type AfterFunc func(call *Call) error
 type WrapFunc func(call *Call, next func() error) error
 
 type hookEntry[T any] struct {
-	order int
-	seq   uint64
-	fn    T
+	order  int
+	seq    uint64
+	plugin string
+	fn     T
 }
 
 // HookRegistry verwaltet Before-, After- und Wrap-Hooks je Hook-Namen.
 type HookRegistry struct {
-	mu     sync.RWMutex
-	seq    uint64
-	before map[string][]hookEntry[BeforeFunc]
-	after  map[string][]hookEntry[AfterFunc]
-	wrap   map[string][]hookEntry[WrapFunc]
+	mu              sync.RWMutex
+	seq             uint64
+	before          map[string][]hookEntry[BeforeFunc]
+	after           map[string][]hookEntry[AfterFunc]
+	wrap            map[string][]hookEntry[WrapFunc]
+	activePlugin    string
+	disabledPlugins map[string]bool
 }
 
 // NewHookRegistry erzeugt eine isolierte Hook-Registry.
@@ -64,15 +67,77 @@ func NewHookRegistry() *HookRegistry {
 // Hooks ist die globale Standard-Hook-Registry.
 var Hooks = NewHookRegistry()
 
+func (r *HookRegistry) setActivePlugin(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.activePlugin = name
+}
+
+func (r *HookRegistry) setDisabledPlugins(disabled map[string]bool) {
+	cp := make(map[string]bool, len(disabled))
+	for k, v := range disabled {
+		if v {
+			cp[k] = true
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.disabledPlugins = cp
+}
+
+func purgeHookMap[T any](m map[string][]hookEntry[T], plugin string) {
+	for hookName, list := range m {
+		filtered := list[:0]
+		for _, entry := range list {
+			if entry.plugin != plugin {
+				filtered = append(filtered, entry)
+			}
+		}
+		if len(filtered) == 0 {
+			delete(m, hookName)
+		} else {
+			m[hookName] = filtered
+		}
+	}
+}
+
+func (r *HookRegistry) purgePlugin(name string) {
+	if name == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	purgeHookMap(r.before, name)
+	purgeHookMap(r.after, name)
+	purgeHookMap(r.wrap, name)
+}
+
+func (r *HookRegistry) resolveActivePlugin() string {
+	r.mu.RLock()
+	name := r.activePlugin
+	r.mu.RUnlock()
+	if name != "" {
+		return name
+	}
+	if reg, pName := currentActivePluginScope(); pName != "" {
+		if reg != nil {
+			reg.bindHookRegistry(r)
+		}
+		return pName
+	}
+	return ""
+}
+
 // Before registriert einen Before-Hook für name mit Sortiergewicht order.
 func (r *HookRegistry) Before(name string, order int, fn BeforeFunc) {
 	if fn == nil {
 		return
 	}
+	pluginName := r.resolveActivePlugin()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.seq++
-	r.before[name] = append(r.before[name], hookEntry[BeforeFunc]{order: order, seq: r.seq, fn: fn})
+	r.before[name] = append(r.before[name], hookEntry[BeforeFunc]{order: order, seq: r.seq, plugin: pluginName, fn: fn})
 }
 
 // After registriert einen After-Hook für name mit Sortiergewicht order.
@@ -80,10 +145,11 @@ func (r *HookRegistry) After(name string, order int, fn AfterFunc) {
 	if fn == nil {
 		return
 	}
+	pluginName := r.resolveActivePlugin()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.seq++
-	r.after[name] = append(r.after[name], hookEntry[AfterFunc]{order: order, seq: r.seq, fn: fn})
+	r.after[name] = append(r.after[name], hookEntry[AfterFunc]{order: order, seq: r.seq, plugin: pluginName, fn: fn})
 }
 
 // Wrap registriert einen Wrap-Hook für name mit Sortiergewicht order (kleinste order außen).
@@ -91,10 +157,11 @@ func (r *HookRegistry) Wrap(name string, order int, fn WrapFunc) {
 	if fn == nil {
 		return
 	}
+	pluginName := r.resolveActivePlugin()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.seq++
-	r.wrap[name] = append(r.wrap[name], hookEntry[WrapFunc]{order: order, seq: r.seq, fn: fn})
+	r.wrap[name] = append(r.wrap[name], hookEntry[WrapFunc]{order: order, seq: r.seq, plugin: pluginName, fn: fn})
 }
 
 // Clear entfernt alle Hooks eines Namens.
@@ -115,12 +182,20 @@ func (r *HookRegistry) Reset() {
 	r.wrap = make(map[string][]hookEntry[WrapFunc])
 }
 
-func sortEntries[T any](src []hookEntry[T]) []hookEntry[T] {
+func filterAndSortEntries[T any](src []hookEntry[T], disabled map[string]bool) []hookEntry[T] {
 	if len(src) == 0 {
 		return nil
 	}
-	cp := make([]hookEntry[T], len(src))
-	copy(cp, src)
+	cp := make([]hookEntry[T], 0, len(src))
+	for _, e := range src {
+		if e.plugin != "" && disabled[e.plugin] {
+			continue
+		}
+		cp = append(cp, e)
+	}
+	if len(cp) == 0 {
+		return nil
+	}
 	slices.SortFunc(cp, func(a, b hookEntry[T]) int {
 		if c := cmp.Compare(a.order, b.order); c != 0 {
 			return c
@@ -148,9 +223,9 @@ func (r *HookRegistry) InvokeContext(ctx context.Context, name string, fn func(c
 	}
 
 	r.mu.RLock()
-	befores := sortEntries(r.before[name])
-	afters := sortEntries(r.after[name])
-	wraps := sortEntries(r.wrap[name])
+	befores := filterAndSortEntries(r.before[name], r.disabledPlugins)
+	afters := filterAndSortEntries(r.after[name], r.disabledPlugins)
+	wraps := filterAndSortEntries(r.wrap[name], r.disabledPlugins)
 	r.mu.RUnlock()
 
 	call := &Call{

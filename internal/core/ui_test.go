@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -392,5 +393,57 @@ func TestUIReadNonComparableReadersAfterCancel(t *testing.T) {
 				t.Fatalf("Schreiben in zweite Pipe fehlgeschlagen: %v", err)
 			}
 		})
+	}
+}
+
+type countingReader struct {
+	r     io.Reader
+	calls atomic.Int32
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	c.calls.Add(1)
+	return c.r.Read(p)
+}
+
+func TestUIReadSliceReaderReboxedDoesNotSpawnSecondWorker(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+
+	cr := &countingReader{r: pr}
+	sr := sliceReader{cr}
+	ui := NewUI(interfaceWrapReader{r: sr}, io.Discard, io.Discard, func() bool { return false })
+
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel1()
+	if _, err := ui.Read(ctx1); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("erstes Read nach Timeout = %v, erwartet context.DeadlineExceeded", err)
+	}
+
+	// Separat erzeugter Slice-Header/Wrapper auf demselben Slice darf keinen zweiten Worker starten.
+	ui.Stdin = interfaceWrapReader{r: sr}
+
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(pw, "eine\n")
+		writeDone <- err
+	}()
+	if err := <-writeDone; err != nil {
+		t.Fatalf("Schreiben in Pipe fehlgeschlagen: %v", err)
+	}
+
+	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second)
+	defer cancel2()
+	got, err := ui.Read(ctx2)
+	if err != nil {
+		t.Fatalf("zweites Read Fehler: %v", err)
+	}
+	if got != "eine" {
+		t.Fatalf("zweites Read = %q, erwartet \"eine\"", got)
+	}
+	// Es darf nur der eine gestartete Worker byteweise gelesen haben ("eine\n" = 5 Bytes -> <= 6 Reads inkl. initialem Block).
+	if n := cr.calls.Load(); n > 6 {
+		t.Fatalf("unerwartet viele Read-Aufrufe (%d), Hinweis auf doppelten Worker", n)
 	}
 }

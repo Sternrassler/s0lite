@@ -23,23 +23,94 @@ type Command struct {
 	Extras      map[string]any
 }
 
+type commandEntry struct {
+	cmd    *Command
+	plugin string
+}
+
 // CommandRegistry verwaltet registrierte Befehle und Aliase.
 type CommandRegistry struct {
-	mu       sync.RWMutex
-	commands map[string]*Command
-	aliases  map[string]string
+	mu              sync.RWMutex
+	commands        map[string]*commandEntry
+	aliases         map[string]string
+	activePlugin    string
+	disabledPlugins map[string]bool
 }
 
 // NewCommandRegistry erstellt eine isolierte Command-Registry.
 func NewCommandRegistry() *CommandRegistry {
 	return &CommandRegistry{
-		commands: make(map[string]*Command),
+		commands: make(map[string]*commandEntry),
 		aliases:  make(map[string]string),
 	}
 }
 
 // Commands ist die globale Standard-Command-Registry.
 var Commands = NewCommandRegistry()
+
+func (r *CommandRegistry) setActivePlugin(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.activePlugin = name
+}
+
+func (r *CommandRegistry) setDisabledPlugins(disabled map[string]bool) {
+	cp := make(map[string]bool, len(disabled))
+	for k, v := range disabled {
+		if v {
+			cp[k] = true
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.disabledPlugins = cp
+}
+
+func (r *CommandRegistry) purgePlugin(name string) {
+	if name == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for key, entry := range r.commands {
+		if entry.plugin != name {
+			continue
+		}
+		for _, alias := range entry.cmd.Aliases {
+			a := strings.ToLower(strings.TrimSpace(alias))
+			if r.aliases[a] == key {
+				delete(r.aliases, a)
+			}
+		}
+		delete(r.commands, key)
+	}
+}
+
+func (r *CommandRegistry) resolveActivePlugin() string {
+	r.mu.RLock()
+	name := r.activePlugin
+	r.mu.RUnlock()
+	if name != "" {
+		return name
+	}
+	if reg, pName := currentActivePluginScope(); pName != "" {
+		if reg != nil {
+			reg.bindCommandRegistry(r)
+		}
+		return pName
+	}
+	return ""
+}
+
+func (r *CommandRegistry) isEntryEnabledLocked(entry *commandEntry) bool {
+	if entry == nil || entry.cmd == nil {
+		return false
+	}
+	if entry.plugin != "" && r.disabledPlugins[entry.plugin] {
+		return false
+	}
+	return true
+}
 
 // Register fügt einen Befehl inklusive seiner Aliase in die Registry ein.
 func (r *CommandRegistry) Register(cmd Command) {
@@ -66,16 +137,18 @@ func (r *CommandRegistry) Register(cmd Command) {
 		}
 	}
 
+	pluginName := r.resolveActivePlugin()
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	if old, exists := r.commands[key]; exists {
-		for _, alias := range old.Aliases {
+		for _, alias := range old.cmd.Aliases {
 			delete(r.aliases, strings.ToLower(strings.TrimSpace(alias)))
 		}
 	}
 
-	r.commands[key] = &cp
+	r.commands[key] = &commandEntry{cmd: &cp, plugin: pluginName}
 	for _, alias := range cp.Aliases {
 		a := strings.ToLower(strings.TrimSpace(alias))
 		if a != "" && a != key {
@@ -90,8 +163,11 @@ func (r *CommandRegistry) ListCommands() []*Command {
 	defer r.mu.RUnlock()
 
 	out := make([]*Command, 0, len(r.commands))
-	for _, cmd := range r.commands {
-		cp := *cmd
+	for _, entry := range r.commands {
+		if !r.isEntryEnabledLocked(entry) {
+			continue
+		}
+		cp := *entry.cmd
 		out = append(out, &cp)
 	}
 	slices.SortFunc(out, func(a, b *Command) int {
@@ -132,13 +208,16 @@ func (r *CommandRegistry) Find(input string) (*Command, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	if cmd, ok := r.commands[name]; ok {
-		cp := *cmd
+	if entry, ok := r.commands[name]; ok {
+		if !r.isEntryEnabledLocked(entry) {
+			return nil, false
+		}
+		cp := *entry.cmd
 		return &cp, true
 	}
 	if primary, ok := r.aliases[name]; ok {
-		if cmd, exists := r.commands[primary]; exists {
-			cp := *cmd
+		if entry, exists := r.commands[primary]; exists && r.isEntryEnabledLocked(entry) {
+			cp := *entry.cmd
 			return &cp, true
 		}
 	}

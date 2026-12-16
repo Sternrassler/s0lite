@@ -29,22 +29,107 @@ type Plugin struct {
 
 // PluginRegistry verwaltet gebündelte, gefundene und geladene Plugins.
 type PluginRegistry struct {
-	mu          sync.RWMutex
-	bundled     map[string]Plugin
-	loaded      []Plugin
-	initialized map[string]struct{}
+	mu           sync.RWMutex
+	initMu       sync.Mutex
+	bundled      map[string]Plugin
+	loaded       []Plugin
+	initialized  map[string]struct{}
+	initializing map[string]chan struct{}
+	disabled     map[string]bool
+	hookRegs     map[*HookRegistry]struct{}
+	cmdRegs      map[*CommandRegistry]struct{}
 }
 
 // NewPluginRegistry erstellt eine isolierte Plugin-Registry.
 func NewPluginRegistry() *PluginRegistry {
 	return &PluginRegistry{
-		bundled:     make(map[string]Plugin),
-		initialized: make(map[string]struct{}),
+		bundled:      make(map[string]Plugin),
+		initialized:  make(map[string]struct{}),
+		initializing: make(map[string]chan struct{}),
+		disabled:     make(map[string]bool),
+		hookRegs:     make(map[*HookRegistry]struct{}),
+		cmdRegs:      make(map[*CommandRegistry]struct{}),
 	}
 }
 
 // Plugins ist die globale Standard-Plugin-Registry.
 var Plugins = NewPluginRegistry()
+
+func init() {
+	Plugins.bindHookRegistry(Hooks)
+	Plugins.bindCommandRegistry(Commands)
+}
+
+var (
+	activePluginScopeMu sync.Mutex
+	activePluginScope   *pluginInitScope
+)
+
+type pluginInitScope struct {
+	reg  *PluginRegistry
+	name string
+}
+
+func currentActivePluginScope() (*PluginRegistry, string) {
+	activePluginScopeMu.Lock()
+	defer activePluginScopeMu.Unlock()
+	if activePluginScope == nil {
+		return nil, ""
+	}
+	return activePluginScope.reg, activePluginScope.name
+}
+
+func (r *PluginRegistry) bindHookRegistry(h *HookRegistry) {
+	if r == nil || h == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.hookRegs == nil {
+		r.hookRegs = make(map[*HookRegistry]struct{})
+	}
+	_, already := r.hookRegs[h]
+	if !already {
+		r.hookRegs[h] = struct{}{}
+	}
+	var disabledCopy map[string]bool
+	if !already && len(r.disabled) > 0 {
+		disabledCopy = make(map[string]bool, len(r.disabled))
+		for k, v := range r.disabled {
+			disabledCopy[k] = v
+		}
+	}
+	r.mu.Unlock()
+
+	if disabledCopy != nil {
+		h.setDisabledPlugins(disabledCopy)
+	}
+}
+
+func (r *PluginRegistry) bindCommandRegistry(c *CommandRegistry) {
+	if r == nil || c == nil {
+		return
+	}
+	r.mu.Lock()
+	if r.cmdRegs == nil {
+		r.cmdRegs = make(map[*CommandRegistry]struct{})
+	}
+	_, already := r.cmdRegs[c]
+	if !already {
+		r.cmdRegs[c] = struct{}{}
+	}
+	var disabledCopy map[string]bool
+	if !already && len(r.disabled) > 0 {
+		disabledCopy = make(map[string]bool, len(r.disabled))
+		for k, v := range r.disabled {
+			disabledCopy[k] = v
+		}
+	}
+	r.mu.Unlock()
+
+	if disabledCopy != nil {
+		c.setDisabledPlugins(disabledCopy)
+	}
+}
 
 // RegisterBundled registriert ein im Binary gebündeltes Plugin.
 func (r *PluginRegistry) RegisterBundled(p Plugin) {
@@ -55,13 +140,28 @@ func (r *PluginRegistry) RegisterBundled(p Plugin) {
 	p.Name = name
 	p.Bundled = true
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.bundled == nil {
 		r.bundled = make(map[string]Plugin)
 	}
 	r.bundled[name] = p
 	if r.initialized != nil {
 		delete(r.initialized, name)
+	}
+	hookRegs := make([]*HookRegistry, 0, len(r.hookRegs))
+	for h := range r.hookRegs {
+		hookRegs = append(hookRegs, h)
+	}
+	cmdRegs := make([]*CommandRegistry, 0, len(r.cmdRegs))
+	for c := range r.cmdRegs {
+		cmdRegs = append(cmdRegs, c)
+	}
+	r.mu.Unlock()
+
+	for _, h := range hookRegs {
+		h.purgePlugin(name)
+	}
+	for _, c := range cmdRegs {
+		c.purgePlugin(name)
 	}
 }
 
@@ -153,32 +253,170 @@ func (r *PluginRegistry) Enabled(p Plugin, cfg *Config) bool {
 	return !p.Meta.Disabled
 }
 
+func (r *PluginRegistry) updateDisabledState(found []Plugin, enabledSet map[string]bool) {
+	r.mu.Lock()
+	disabled := make(map[string]bool)
+	for _, p := range found {
+		if !enabledSet[p.Name] {
+			disabled[p.Name] = true
+		}
+	}
+	for name := range r.initialized {
+		if !enabledSet[name] {
+			disabled[name] = true
+		}
+	}
+	r.disabled = disabled
+	hookRegs := make([]*HookRegistry, 0, len(r.hookRegs))
+	for h := range r.hookRegs {
+		hookRegs = append(hookRegs, h)
+	}
+	cmdRegs := make([]*CommandRegistry, 0, len(r.cmdRegs))
+	for c := range r.cmdRegs {
+		cmdRegs = append(cmdRegs, c)
+	}
+	r.mu.Unlock()
+
+	for _, h := range hookRegs {
+		h.setDisabledPlugins(disabled)
+	}
+	for _, c := range cmdRegs {
+		c.setDisabledPlugins(disabled)
+	}
+}
+
+func (r *PluginRegistry) runPluginInit(p Plugin) {
+	r.initMu.Lock()
+	defer r.initMu.Unlock()
+
+	r.mu.RLock()
+	hookRegs := make([]*HookRegistry, 0, len(r.hookRegs))
+	for h := range r.hookRegs {
+		hookRegs = append(hookRegs, h)
+	}
+	cmdRegs := make([]*CommandRegistry, 0, len(r.cmdRegs))
+	for c := range r.cmdRegs {
+		cmdRegs = append(cmdRegs, c)
+	}
+	r.mu.RUnlock()
+
+	for _, h := range hookRegs {
+		h.setActivePlugin(p.Name)
+	}
+	for _, c := range cmdRegs {
+		c.setActivePlugin(p.Name)
+	}
+
+	setFallback := false
+	if len(hookRegs) == 0 && len(cmdRegs) == 0 {
+		activePluginScopeMu.Lock()
+		if activePluginScope == nil {
+			activePluginScope = &pluginInitScope{reg: r, name: p.Name}
+			setFallback = true
+		}
+		activePluginScopeMu.Unlock()
+	}
+
+	defer func() {
+		if setFallback {
+			activePluginScopeMu.Lock()
+			if activePluginScope != nil && activePluginScope.reg == r && activePluginScope.name == p.Name {
+				activePluginScope = nil
+			}
+			activePluginScopeMu.Unlock()
+		}
+		r.mu.RLock()
+		curHooks := make([]*HookRegistry, 0, len(r.hookRegs))
+		for h := range r.hookRegs {
+			curHooks = append(curHooks, h)
+		}
+		curCmds := make([]*CommandRegistry, 0, len(r.cmdRegs))
+		for c := range r.cmdRegs {
+			curCmds = append(curCmds, c)
+		}
+		r.mu.RUnlock()
+		for _, h := range curHooks {
+			h.setActivePlugin("")
+		}
+		for _, c := range curCmds {
+			c.setActivePlugin("")
+		}
+	}()
+
+	p.Init()
+}
+
+func (r *PluginRegistry) ensurePluginInit(p Plugin) {
+	if p.Init == nil {
+		return
+	}
+	for {
+		r.mu.Lock()
+		if r.initialized == nil {
+			r.initialized = make(map[string]struct{})
+		}
+		if r.initializing == nil {
+			r.initializing = make(map[string]chan struct{})
+		}
+		if _, done := r.initialized[p.Name]; done {
+			r.mu.Unlock()
+			return
+		}
+		if ch, inFlight := r.initializing[p.Name]; inFlight {
+			r.mu.Unlock()
+			<-ch
+			continue
+		}
+		ch := make(chan struct{})
+		r.initializing[p.Name] = ch
+		r.mu.Unlock()
+
+		var panicked any
+		func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					panicked = rec
+				}
+			}()
+			r.runPluginInit(p)
+		}()
+
+		r.mu.Lock()
+		delete(r.initializing, p.Name)
+		if panicked == nil {
+			r.initialized[p.Name] = struct{}{}
+		}
+		close(ch)
+		r.mu.Unlock()
+
+		if panicked != nil {
+			panic(panicked)
+		}
+		return
+	}
+}
+
 // Load aktiviert alle zulässigen Plugins für cwd und cfg und führt ihre Init-Funktion aus.
 // Bereits initialisierte Plugins werden bei wiederholtem Aufruf nicht erneut initialisiert.
 func (r *PluginRegistry) Load(cwd string, cfg *Config) []Plugin {
 	found := r.Found(cwd)
+	enabledSet := make(map[string]bool, len(found))
+	for _, p := range found {
+		if r.Enabled(p, cfg) {
+			enabledSet[p.Name] = true
+		}
+	}
+
+	r.updateDisabledState(found, enabledSet)
+
 	var loaded []Plugin
 	var dirs []string
 
 	for _, p := range found {
-		if !r.Enabled(p, cfg) {
+		if !enabledSet[p.Name] {
 			continue
 		}
-		if p.Init != nil {
-			shouldInit := false
-			r.mu.Lock()
-			if r.initialized == nil {
-				r.initialized = make(map[string]struct{})
-			}
-			if _, already := r.initialized[p.Name]; !already {
-				r.initialized[p.Name] = struct{}{}
-				shouldInit = true
-			}
-			r.mu.Unlock()
-			if shouldInit {
-				p.Init()
-			}
-		}
+		r.ensurePluginInit(p)
 		loaded = append(loaded, p)
 		if p.Path != "" {
 			dirs = append(dirs, p.Path)

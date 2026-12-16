@@ -8,12 +8,11 @@ import (
 	"math"
 	"os"
 	"reflect"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
-	"unsafe"
 )
 
 // Colors definiert die 15 Catppuccin-Mocha-SGR-Farbcodes.
@@ -78,34 +77,141 @@ type pendingRead struct {
 	ch     chan readResult
 }
 
-func sameReader(a, b io.Reader) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
+type deadlineReader interface {
+	io.Reader
+	SetReadDeadline(time.Time) error
+}
+
+var nextTrackedReaderID atomic.Uint64
+
+type trackedReader struct {
+	id uint64
+	r  io.Reader
+}
+
+func (t *trackedReader) Read(p []byte) (int, error) {
+	return t.r.Read(p)
+}
+
+type trackedDeadlineReader struct {
+	trackedReader
+	dr deadlineReader
+}
+
+func (t *trackedDeadlineReader) SetReadDeadline(dl time.Time) error {
+	return t.dr.SetReadDeadline(dl)
+}
+
+func wrapTrackedReader(r io.Reader) io.Reader {
+	id := nextTrackedReaderID.Add(1)
+	if dr, ok := r.(deadlineReader); ok {
+		return &trackedDeadlineReader{
+			trackedReader: trackedReader{id: id, r: r},
+			dr:            dr,
+		}
 	}
-	va := reflect.ValueOf(a)
-	vb := reflect.ValueOf(b)
+	return &trackedReader{id: id, r: r}
+}
+
+func unwrapReader(r io.Reader) io.Reader {
+	switch v := r.(type) {
+	case *trackedReader:
+		return v.r
+	case *trackedDeadlineReader:
+		return v.r
+	default:
+		return r
+	}
+}
+
+func hasFuncValue(v reflect.Value) bool {
+	if !v.IsValid() {
+		return false
+	}
+	switch v.Kind() {
+	case reflect.Func:
+		return !v.IsNil()
+	case reflect.Interface:
+		if v.IsNil() {
+			return false
+		}
+		return hasFuncValue(v.Elem())
+	case reflect.Array:
+		for i := 0; i < v.Len(); i++ {
+			if hasFuncValue(v.Index(i)) {
+				return true
+			}
+		}
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if hasFuncValue(v.Field(i)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sameReflectValue(va, vb reflect.Value) bool {
+	if !va.IsValid() || !vb.IsValid() {
+		return va.IsValid() == vb.IsValid()
+	}
 	if va.Type() != vb.Type() {
 		return false
 	}
-	if va.Comparable() && vb.Comparable() {
-		return a == b
+	if va.Comparable() && vb.Comparable() && va.CanInterface() && vb.CanInterface() {
+		return va.Interface() == vb.Interface()
 	}
 	switch va.Kind() {
+	case reflect.Bool:
+		return va.Bool() == vb.Bool()
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return va.Int() == vb.Int()
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		return va.Uint() == vb.Uint()
+	case reflect.Float32, reflect.Float64:
+		return va.Float() == vb.Float()
+	case reflect.Complex64, reflect.Complex128:
+		return va.Complex() == vb.Complex()
+	case reflect.String:
+		return va.String() == vb.String()
+	case reflect.Pointer, reflect.UnsafePointer, reflect.Chan:
+		return va.Pointer() == vb.Pointer()
 	case reflect.Slice:
 		return va.IsNil() == vb.IsNil() && va.Len() == vb.Len() && va.Cap() == vb.Cap() && va.Pointer() == vb.Pointer()
 	case reflect.Map:
 		return va.IsNil() == vb.IsNil() && va.Pointer() == vb.Pointer()
+	case reflect.Func:
+		return va.IsNil() && vb.IsNil()
+	case reflect.Interface:
+		if va.IsNil() || vb.IsNil() {
+			return va.IsNil() == vb.IsNil()
+		}
+		return sameReflectValue(va.Elem(), vb.Elem())
+	case reflect.Array:
+		for i := 0; i < va.Len(); i++ {
+			if !sameReflectValue(va.Index(i), vb.Index(i)) {
+				return false
+			}
+		}
+		return true
+	case reflect.Struct:
+		for i := 0; i < va.NumField(); i++ {
+			if !sameReflectValue(va.Field(i), vb.Field(i)) {
+				return false
+			}
+		}
+		return true
 	default:
-		return sameNonComparableIface(a, b)
+		return false
 	}
 }
 
-func sameNonComparableIface(a, b io.Reader) bool {
-	aw := *(*[2]uintptr)(unsafe.Pointer(&a))
-	bw := *(*[2]uintptr)(unsafe.Pointer(&b))
-	runtime.KeepAlive(a)
-	runtime.KeepAlive(b)
-	return aw == bw
+func sameReader(a, b io.Reader) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return sameReflectValue(reflect.ValueOf(a), reflect.ValueOf(b))
 }
 
 // WriteOptions steuert Farben, Fettschrift und Mark/Cut-Sequenzen bei UI.Write.
@@ -134,6 +240,8 @@ var DefaultUI = NewUI(os.Stdin, os.Stdout, os.Stderr, nil)
 func NewUI(stdin io.Reader, stdout, stderr io.Writer, isTTY func() bool) *UI {
 	if stdin == nil {
 		stdin = os.Stdin
+	} else if hasFuncValue(reflect.ValueOf(stdin)) {
+		stdin = wrapTrackedReader(stdin)
 	}
 	if stdout == nil {
 		stdout = os.Stdout
@@ -230,6 +338,13 @@ func (u *UI) Clear() {
 	_, _ = io.WriteString(u.Stdout, "\x1b[2J\x1b[H")
 }
 
+func (u *UI) ensureStdinIdentityLocked() io.Reader {
+	if u.Stdin != nil && hasFuncValue(reflect.ValueOf(u.Stdin)) {
+		u.Stdin = wrapTrackedReader(u.Stdin)
+	}
+	return u.Stdin
+}
+
 // Read liest exakt eine Zeile von Stdin ohne Vorauspuffern nachfolgender Zeilen bei Pipes.
 func (u *UI) Read(ctx context.Context) (string, error) {
 	if ctx == nil {
@@ -239,13 +354,8 @@ func (u *UI) Read(ctx context.Context) (string, error) {
 		return "", err
 	}
 
-	type deadlineReader interface {
-		io.Reader
-		SetReadDeadline(time.Time) error
-	}
-
 	u.readMu.Lock()
-	stdin := u.Stdin
+	stdin := u.ensureStdinIdentityLocked()
 	hasPending := u.pending != nil && sameReader(u.pending.reader, stdin)
 	u.readMu.Unlock()
 
@@ -264,12 +374,12 @@ func (u *UI) Read(ctx context.Context) (string, error) {
 		}
 
 		u.readMu.Lock()
-		stdin = u.Stdin
+		stdin = u.ensureStdinIdentityLocked()
 		p := u.pending
 		if p == nil || !sameReader(p.reader, stdin) {
 			ch := make(chan readResult, 1)
-			r := stdin
-			p = &pendingRead{reader: r, ch: ch}
+			r := unwrapReader(stdin)
+			p = &pendingRead{reader: stdin, ch: ch}
 			u.pending = p
 			go func() {
 				line, err := readLineByteByByte(r)
@@ -345,6 +455,9 @@ func readLineWithDeadline(ctx context.Context, r interface {
 }
 
 func readLineByteByByte(r io.Reader) (string, error) {
+	if r == nil {
+		return "", io.EOF
+	}
 	var buf []byte
 	var one [1]byte
 

@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestKernelAll11DispatchHooks(t *testing.T) {
@@ -516,5 +518,213 @@ func TestKernelConfigureReloadsPluginsAndTrustWithoutDuplicateInit(t *testing.T)
 	}
 	if got, err := k.Config.Prompt("disk-b-prompt"); err == nil {
 		t.Fatalf("unvertrautes Plugin disk-b darf keinen Prompt mehr liefern, erhielt %q", got)
+	}
+}
+
+func TestKernelDisableBundledPluginDisablesHooksAndCommands(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("HOME", filepath.Join(t.TempDir(), "user"))
+	t.Setenv("S0LITE_HOME", home)
+
+	hooks := NewHookRegistry()
+	cmds := NewCommandRegistry()
+	plugins := NewPluginRegistry()
+	var stdout, stderr bytes.Buffer
+	ui := NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
+
+	var msgHookCalls atomic.Int32
+	var cmdCalls atomic.Int32
+
+	plugins.RegisterBundled(Plugin{
+		Name: "acme/ext",
+		Init: func() {
+			hooks.Before("kernel.message", 1, func(_ *Call) error {
+				msgHookCalls.Add(1)
+				return nil
+			})
+			cmds.Register(Command{
+				Name:        "plug-cmd",
+				Description: "Plugin-Befehl",
+				Aliases:     []string{"pc"},
+				Run: func(_ context.Context, _ string) (int, error) {
+					cmdCalls.Add(1)
+					return 0, nil
+				},
+			})
+		},
+	})
+
+	k := NewKernel(nil, hooks, cmds, plugins, ui)
+	if err := k.Configure(nil); err != nil {
+		t.Fatalf("erstes Configure fehlgeschlagen: %v", err)
+	}
+
+	if err := k.Message(context.Background(), "aktiv"); err != nil {
+		t.Fatalf("Message fehlgeschlagen: %v", err)
+	}
+	if msgHookCalls.Load() != 1 {
+		t.Fatalf("msgHookCalls = %d, erwartet 1", msgHookCalls.Load())
+	}
+	if err := k.Handle(context.Background(), "/plug-cmd"); err != nil {
+		t.Fatalf("Handle(/plug-cmd) fehlgeschlagen: %v", err)
+	}
+	if cmdCalls.Load() != 1 {
+		t.Fatalf("cmdCalls = %d, erwartet 1", cmdCalls.Load())
+	}
+
+	// Plugin persistent deaktivieren und Kernel neu konfigurieren
+	if err := k.Config.Save(map[string]any{
+		"plugins": map[string]any{
+			"acme/ext": false,
+		},
+	}, true); err != nil {
+		t.Fatalf("Save(plugins.acme/ext=false) fehlgeschlagen: %v", err)
+	}
+	if err := k.Configure(nil); err != nil {
+		t.Fatalf("zweites Configure fehlgeschlagen: %v", err)
+	}
+	if len(plugins.Loaded()) != 0 {
+		t.Fatalf("Loaded = %v, erwartet leer nach Deaktivierung", plugins.Loaded())
+	}
+
+	if err := k.Message(context.Background(), "deaktiviert"); err != nil {
+		t.Fatalf("Message nach Deaktivierung fehlgeschlagen: %v", err)
+	}
+	if msgHookCalls.Load() != 1 {
+		t.Fatalf("deaktivierter kernel.message-Hook wurde weiterhin ausgeführt: %d", msgHookCalls.Load())
+	}
+
+	if err := k.Handle(context.Background(), "/plug-cmd"); !errors.Is(err, ErrCommandNotFound) {
+		t.Fatalf("Handle(/plug-cmd) nach Deaktivierung = %v, erwartet ErrCommandNotFound", err)
+	}
+	if _, err := k.Commands.Run(context.Background(), "pc"); !errors.Is(err, ErrCommandNotFound) {
+		t.Fatalf("Commands.Run(pc) nach Deaktivierung = %v, erwartet ErrCommandNotFound", err)
+	}
+	if cmdCalls.Load() != 1 {
+		t.Fatalf("deaktivierter Command wurde weiterhin ausgeführt: %d", cmdCalls.Load())
+	}
+	for _, c := range k.Commands.ListCommands() {
+		if c.Name == "plug-cmd" {
+			t.Fatal("deaktivierter Command plug-cmd darf nicht in ListCommands erscheinen")
+		}
+	}
+}
+
+func TestKernelConcurrentRunWaitsForBlockingPluginInit(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("HOME", filepath.Join(t.TempDir(), "user"))
+	t.Setenv("S0LITE_HOME", home)
+
+	hooks := NewHookRegistry()
+	cmds := NewCommandRegistry()
+	plugins := NewPluginRegistry()
+	var stdout, stderr bytes.Buffer
+	ui := NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
+
+	initStarted := make(chan struct{})
+	releaseInit := make(chan struct{})
+	var initCount atomic.Int32
+	var runHookCount atomic.Int32
+	var configureHookCount atomic.Int32
+	var delayedCmdCount atomic.Int32
+
+	plugins.RegisterBundled(Plugin{
+		Name: "acme/blocking-init",
+		Init: func() {
+			initCount.Add(1)
+			close(initStarted)
+			<-releaseInit
+
+			if cfg, err := DefaultConfig(); err == nil {
+				_ = cfg.Save(map[string]any{"blocking_init": map[string]any{"ready": true}}, false)
+			}
+			hooks.Before("kernel.run", 1, func(_ *Call) error {
+				runHookCount.Add(1)
+				return nil
+			})
+			hooks.After("kernel.configure", 1, func(_ *Call) error {
+				configureHookCount.Add(1)
+				return nil
+			})
+			cmds.Register(Command{
+				Name:        "delayed-cmd",
+				Description: "Erst nach Init verfügbar",
+				Run: func(_ context.Context, _ string) (int, error) {
+					cfg, err := DefaultConfig()
+					if err != nil {
+						return 1, err
+					}
+					if ready, ok := cfg.Get("blocking_init", "ready"); !ok || ready != true {
+						return 1, errors.New("blocking_init.ready fehlt")
+					}
+					delayedCmdCount.Add(1)
+					return 0, nil
+				},
+			})
+		},
+	})
+
+	k := NewKernel(nil, hooks, cmds, plugins, ui)
+
+	type runResult struct {
+		code int
+		err  error
+	}
+	res1Ch := make(chan runResult, 1)
+	res2Ch := make(chan runResult, 1)
+
+	go func() {
+		code, err := k.Run(context.Background(), []string{"--version"})
+		res1Ch <- runResult{code: code, err: err}
+	}()
+
+	select {
+	case <-initStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Plugin.Init wurde nicht rechtzeitig gestartet")
+	}
+
+	go func() {
+		code, err := k.Run(context.Background(), []string{"delayed-cmd"})
+		res2Ch <- runResult{code: code, err: err}
+	}()
+
+	select {
+	case r2 := <-res2Ch:
+		t.Fatalf("zweiter Run kehrte vor Abschluss von Plugin.Init zurück: (%d, %v)", r2.code, r2.err)
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	close(releaseInit)
+
+	var r1, r2 runResult
+	select {
+	case r1 = <-res1Ch:
+	case <-time.After(2 * time.Second):
+		t.Fatal("erster Run wurde nicht rechtzeitig beendet")
+	}
+	select {
+	case r2 = <-res2Ch:
+	case <-time.After(2 * time.Second):
+		t.Fatal("zweiter Run wurde nicht rechtzeitig beendet")
+	}
+
+	if r1.err != nil || r1.code != 0 {
+		t.Fatalf("erster Run = (%d, %v), erwartet (0, nil)", r1.code, r1.err)
+	}
+	if r2.err != nil || r2.code != 0 {
+		t.Fatalf("zweiter Run = (%d, %v), erwartet (0, nil)", r2.code, r2.err)
+	}
+	if initCount.Load() != 1 {
+		t.Fatalf("Plugin.Init Aufrufe = %d, erwartet 1", initCount.Load())
+	}
+	if delayedCmdCount.Load() != 1 {
+		t.Fatalf("delayed-cmd Aufrufe = %d, erwartet 1", delayedCmdCount.Load())
+	}
+	if runHookCount.Load() != 2 {
+		t.Fatalf("kernel.run Hook-Aufrufe = %d, erwartet 2", runHookCount.Load())
+	}
+	if configureHookCount.Load() != 2 {
+		t.Fatalf("kernel.configure Hook-Aufrufe = %d, erwartet 2", configureHookCount.Load())
 	}
 }
