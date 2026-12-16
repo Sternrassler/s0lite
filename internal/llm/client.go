@@ -27,7 +27,7 @@ import (
 )
 
 // ErrUnavailable kennzeichnet vorübergehende Verfügbarkeitsfehler
-// (Netzwerkfehler, Timeout, HTTP 408/429/5xx, Abbruch vor dem ersten Token).
+// (Netzwerkfehler, Timeout, HTTP 408/429/5xx außer 501, Abbruch vor dem ersten Token).
 var ErrUnavailable = errors.New("LLM-Dienst vorübergehend nicht verfügbar")
 
 // ErrStreamLost kennzeichnet einen Verbindungsabbruch nach bereits empfangenen Stream-Chunks.
@@ -105,6 +105,13 @@ func (e *HTTPError) Error() string {
 
 // Unwrap ordnet 408, 429 und 5xx-Statuscodes (außer 501 Not Implemented) als
 // ErrUnavailable ein; 400, 401, 404, 501 und sonstige 4xx bleiben sofortige Fehler.
+//
+// Bewusste Spezifikationsabweichung gegenüber dem wörtlichen „HTTP 408/429/5xx → Unavailable“:
+// HTTP 501 (Not Implemented) ist gemäß HTTP-Semantik ein dauerhafter Fehler (fehlende
+// Server-Fähigkeit, z. B. nicht unterstützte Tools/Endpunkte), der durch Retries nicht
+// behoben wird. 501 schlägt daher unabhängig vom Fehlertext sofort fehl, damit insbesondere
+// der tooltext-Fallback ohne Endlos-Retry greifen kann und auch andere 501-Antworten nicht
+// unnötig wiederholt werden.
 func (e *HTTPError) Unwrap() error {
 	if e == nil {
 		return nil
@@ -684,6 +691,40 @@ type sseErrorPayload struct {
 	Status  int    `json:"status"`
 }
 
+func containsAny(s string, needles ...string) bool {
+	for _, n := range needles {
+		if strings.Contains(s, n) {
+			return true
+		}
+	}
+	return false
+}
+
+func classifySSEMeta(s string) int {
+	meta := strings.ToLower(strings.TrimSpace(s))
+	if meta == "" {
+		return 0
+	}
+	switch {
+	case containsAny(meta, "rate_limit", "too_many_requests"):
+		return http.StatusTooManyRequests
+	case containsAny(meta, "timeout", "timed_out"):
+		return http.StatusRequestTimeout
+	case containsAny(meta, "overloaded", "service_unavailable", "server_error", "internal_error", "bad_gateway", "upstream"):
+		return http.StatusServiceUnavailable
+	case containsAny(meta, "authentication", "invalid_api_key", "unauthorized"):
+		return http.StatusUnauthorized
+	case containsAny(meta, "permission", "forbidden"):
+		return http.StatusForbidden
+	case containsAny(meta, "not_found", "model_not_found"):
+		return http.StatusNotFound
+	case containsAny(meta, "invalid", "context_length", "bad_request", "unsupported", "quota", "billing", "content_filter"):
+		return http.StatusBadRequest
+	default:
+		return 0
+	}
+}
+
 func sseErrorToHTTPError(e *sseErrorPayload) *HTTPError {
 	body := strings.TrimSpace(e.Message)
 	var codeStr string
@@ -704,41 +745,34 @@ func sseErrorToHTTPError(e *sseErrorPayload) *HTTPError {
 		status = e.Status
 	}
 
+	// Spezifischer Fehlercode hat Vorrang vor dem allgemeineren Typ (z. B. type="server_error", code="invalid_...").
 	if status == 0 {
-		meta := strings.ToLower(strings.TrimSpace(codeStr + " " + e.Type))
-		switch {
-		case strings.Contains(meta, "rate_limit") || strings.Contains(meta, "too_many_requests"):
-			status = http.StatusTooManyRequests
-		case strings.Contains(meta, "timeout") || strings.Contains(meta, "timed_out"):
-			status = http.StatusRequestTimeout
-		case strings.Contains(meta, "overloaded") || strings.Contains(meta, "service_unavailable") || strings.Contains(meta, "server_error") || strings.Contains(meta, "internal_error") || strings.Contains(meta, "bad_gateway") || strings.Contains(meta, "upstream"):
-			status = http.StatusServiceUnavailable
-		case strings.Contains(meta, "authentication") || strings.Contains(meta, "invalid_api_key") || strings.Contains(meta, "unauthorized"):
-			status = http.StatusUnauthorized
-		case strings.Contains(meta, "permission") || strings.Contains(meta, "forbidden"):
-			status = http.StatusForbidden
-		case strings.Contains(meta, "not_found") || strings.Contains(meta, "model_not_found"):
-			status = http.StatusNotFound
-		case strings.Contains(meta, "invalid") || strings.Contains(meta, "context_length") || strings.Contains(meta, "bad_request") || strings.Contains(meta, "unsupported") || strings.Contains(meta, "quota") || strings.Contains(meta, "billing") || strings.Contains(meta, "content_filter"):
-			status = http.StatusBadRequest
-		}
+		status = classifySSEMeta(codeStr)
+	}
+	if status == 0 {
+		status = classifySSEMeta(e.Type)
 	}
 
 	if status == 0 {
 		lowerBody := strings.ToLower(body)
 		switch {
-		case strings.Contains(lowerBody, "rate limit") || strings.Contains(lowerBody, "too many requests"):
+		case containsAny(lowerBody, "rate limit", "too many requests"):
 			status = http.StatusTooManyRequests
-		case strings.Contains(lowerBody, "timeout") || strings.Contains(lowerBody, "timed out"):
+		case containsAny(lowerBody, "timeout", "timed out"):
 			status = http.StatusRequestTimeout
-		case strings.Contains(lowerBody, "overloaded") || strings.Contains(lowerBody, "temporarily unavailable") || strings.Contains(lowerBody, "service unavailable") || strings.Contains(lowerBody, "internal server error") || strings.Contains(lowerBody, "bad gateway"):
+		case containsAny(lowerBody, "overloaded", "temporarily unavailable", "service unavailable", "internal server error", "bad gateway", "upstream", "connection reset", "disconnected", "try again"):
 			status = http.StatusServiceUnavailable
-		case strings.Contains(lowerBody, "unauthorized") || strings.Contains(lowerBody, "invalid api key"):
+		case containsAny(lowerBody, "unauthorized", "invalid api key", "authentication"):
 			status = http.StatusUnauthorized
-		case strings.Contains(lowerBody, "not found"):
+		case containsAny(lowerBody, "forbidden", "permission denied"):
+			status = http.StatusForbidden
+		case containsAny(lowerBody, "not found", "unknown model", "does not exist"):
 			status = http.StatusNotFound
-		default:
+		case containsAny(lowerBody, "invalid", "bad request", "context length", "context_length", "maximum context", "unsupported", "not supported", "does not support", "quota", "billing", "content filter", "content_filter"):
 			status = http.StatusBadRequest
+		default:
+			// Unbekannte SSE-Fehler ohne eindeutiges dauerhaftes Muster als vorübergehend behandeln.
+			status = http.StatusServiceUnavailable
 		}
 	}
 
@@ -1178,6 +1212,9 @@ done:
 }
 
 func isToolUnsupportedError(err error) bool {
+	if errors.Is(err, ErrStreamLost) {
+		return false
+	}
 	var httpErr *HTTPError
 	if !errors.As(err, &httpErr) {
 		return false
@@ -1338,7 +1375,7 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 		resp, err = c.invokeToolText(ctx, apiFn, prepared)
 	} else {
 		resp, err = c.invokeAPI(ctx, apiFn, prepared)
-		if err != nil && len(prepared.Tools) > 0 && isToolUnsupportedError(err) {
+		if err != nil && !errors.Is(err, ErrStreamLost) && len(prepared.Tools) > 0 && isToolUnsupportedError(err) {
 			c.SetWithoutTools(prepared.Provider, true)
 			resp, err = c.invokeToolText(ctx, apiFn, prepared)
 		}

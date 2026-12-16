@@ -285,7 +285,7 @@ func (r *Registry) Run(ctx context.Context, call llm.ToolCall) (out Result) {
 	}
 	hooks := r.hookRegistry()
 
-	hookRes, hookErr := hooks.InvokeContext(ctx, "tools.run", func(runCtx context.Context, c *core.Call) (any, error) {
+	hookRes, hookErr := hooks.InvokeContext(ctx, "tools.run", func(runCtx context.Context, c *core.Call) (runRes any, runErr error) {
 		activeCall := call
 		if len(c.Args) > 0 {
 			if passed, ok := c.Args[0].(llm.ToolCall); ok {
@@ -342,6 +342,48 @@ func (r *Registry) Run(ctx context.Context, call llm.ToolCall) (out Result) {
 			Extras: make(map[string]any),
 		}
 
+		var (
+			result       Result
+			startedAt    time.Time
+			stepStarted  bool
+			stepFinished bool
+		)
+		finishStep := func(res *Result) {
+			if stepFinished {
+				return
+			}
+			stepFinished = true
+			if !startedAt.IsZero() && step.Duration == 0 {
+				step.Duration = time.Since(startedAt)
+			}
+			step.Output = res.Text
+			step.OK = res.OK
+			if len(res.Extras) > 0 {
+				for k, v := range res.Extras {
+					step.Extras[k] = v
+				}
+			}
+			_, _ = hooks.InvokeContext(runCtx, "tools.finish", func(_ context.Context, _ *core.Call) (any, error) {
+				return step, nil
+			}, step, res, *matched, args)
+		}
+		defer func() {
+			if rec := recover(); rec != nil {
+				panicResult := formatErrorResult(result, fmt.Errorf("panic: %v", rec))
+				runRes = panicResult
+				runErr = nil
+				if stepStarted && !stepFinished {
+					defer func() {
+						if finishRec := recover(); finishRec != nil {
+							runRes = formatErrorResult(panicResult, fmt.Errorf("panic in tools.finish: %v", finishRec))
+						}
+					}()
+					finishStep(&panicResult)
+					runRes = panicResult
+				}
+			}
+		}()
+
 		titleRes, _ := hooks.InvokeContext(runCtx, "tools.title", func(_ context.Context, _ *core.Call) (any, error) {
 			return matched.Name, nil
 		}, *matched, args, step)
@@ -353,11 +395,13 @@ func (r *Registry) Run(ctx context.Context, call llm.ToolCall) (out Result) {
 			return step, nil
 		}, step, *matched, args)
 
+		startedAt = time.Now()
+		stepStarted = true
 		_, _ = hooks.InvokeContext(runCtx, "tools.start", func(_ context.Context, _ *core.Call) (any, error) {
 			return step, nil
 		}, step, *matched, args)
 
-		startedAt := time.Now()
+		startedAt = time.Now()
 		invokeRes, invokeErr := hooks.InvokeContext(runCtx, "tools.invoke", func(invokeCtx context.Context, _ *core.Call) (res any, err error) {
 			if matched.Run == nil {
 				return Result{
@@ -375,7 +419,6 @@ func (r *Registry) Run(ctx context.Context, call llm.ToolCall) (out Result) {
 		}, *matched, args, step)
 		step.Duration = time.Since(startedAt)
 
-		var result Result
 		if res, ok := invokeRes.(Result); ok {
 			result = res
 		}
@@ -389,17 +432,7 @@ func (r *Registry) Run(ctx context.Context, call llm.ToolCall) (out Result) {
 			result.Text = Shorten(result.Text, MaxOutputChars)
 		}
 
-		step.Output = result.Text
-		step.OK = result.OK
-		if len(result.Extras) > 0 {
-			for k, v := range result.Extras {
-				step.Extras[k] = v
-			}
-		}
-
-		_, _ = hooks.InvokeContext(runCtx, "tools.finish", func(_ context.Context, _ *core.Call) (any, error) {
-			return step, nil
-		}, step, &result, *matched, args)
+		finishStep(&result)
 
 		return result, nil
 	}, call)

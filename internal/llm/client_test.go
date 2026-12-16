@@ -1034,3 +1034,153 @@ func TestChatAPISSELineStreamAndBufferLimits(t *testing.T) {
 		t.Fatalf("Übergroßer Stream: err=%v, erwartet nicht-retryables ErrResponseTooLarge", err)
 	}
 }
+
+func TestSSEErrorClassificationTransientDefaultAndCodePrecedence(t *testing.T) {
+	cases := []struct {
+		name            string
+		payload         sseErrorPayload
+		wantStatus      int
+		wantUnavailable bool
+	}{
+		{
+			name:            "connection-reset-text",
+			payload:         sseErrorPayload{Message: "connection reset by peer"},
+			wantStatus:      http.StatusServiceUnavailable,
+			wantUnavailable: true,
+		},
+		{
+			name:            "upstream-disconnected-text",
+			payload:         sseErrorPayload{Message: "upstream disconnected"},
+			wantStatus:      http.StatusServiceUnavailable,
+			wantUnavailable: true,
+		},
+		{
+			name:            "unknown-unclassified-text",
+			payload:         sseErrorPayload{Message: "unexpected glitch without keywords"},
+			wantStatus:      http.StatusServiceUnavailable,
+			wantUnavailable: true,
+		},
+		{
+			name:            "code-precedes-server-error-type",
+			payload:         sseErrorPayload{Type: "server_error", Code: "invalid_request", Message: "bad parameter"},
+			wantStatus:      http.StatusBadRequest,
+			wantUnavailable: false,
+		},
+		{
+			name:            "server-error-type-without-code",
+			payload:         sseErrorPayload{Type: "server_error", Message: "backend failed"},
+			wantStatus:      http.StatusServiceUnavailable,
+			wantUnavailable: true,
+		},
+		{
+			name:            "does-not-support-tools-text",
+			payload:         sseErrorPayload{Message: "This model does not support tools"},
+			wantStatus:      http.StatusBadRequest,
+			wantUnavailable: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			httpErr := sseErrorToHTTPError(&tc.payload)
+			if httpErr.StatusCode != tc.wantStatus {
+				t.Fatalf("StatusCode = %d, erwartet %d", httpErr.StatusCode, tc.wantStatus)
+			}
+			if got := IsUnavailable(httpErr); got != tc.wantUnavailable {
+				t.Fatalf("IsUnavailable = %v, erwartet %v (err=%v)", got, tc.wantUnavailable, httpErr)
+			}
+		})
+	}
+
+	// End-to-End: "upstream disconnected" vor erstem Token wird wiederholt und gelingt im 2. Versuch.
+	var retryHits atomic.Int32
+	transientSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if retryHits.Add(1) == 1 {
+			_, _ = io.WriteString(w, "data: {\"error\":{\"message\":\"upstream disconnected\"}}\n\n")
+			return
+		}
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"wieder da\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer transientSrv.Close()
+
+	retryClient := NewClient(nil, core.NewHookRegistry(), transientSrv.Client())
+	retryClient.Sleep = func(_ context.Context, _ time.Duration) error { return nil }
+	resp, err := retryClient.Complete(context.Background(), Request{
+		Provider: Provider{Name: "sse-transient", URL: transientSrv.URL, Key: "", HasKey: true},
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil || resp.Message.Text() != "wieder da" || retryHits.Load() != 2 {
+		t.Fatalf("SSE-Retry für upstream disconnected unerwartet: err=%v text=%q hits=%d", err, resp.Message.Text(), retryHits.Load())
+	}
+
+	// End-to-End: {"type":"server_error","code":"invalid_model"} schlägt sofort ohne Retry fehl.
+	var permHits atomic.Int32
+	permSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		permHits.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"error\":{\"type\":\"server_error\",\"code\":\"invalid_model\",\"message\":\"bad model\"}}\n\n")
+	}))
+	defer permSrv.Close()
+
+	permClient := NewClient(nil, core.NewHookRegistry(), permSrv.Client())
+	permClient.Sleep = func(_ context.Context, _ time.Duration) error {
+		t.Fatal("Permanenter Fehlercode invalid_model darf keinen Retry auslösen")
+		return nil
+	}
+	_, err = permClient.Complete(context.Background(), Request{
+		Provider: Provider{Name: "sse-code-perm", URL: permSrv.URL, Key: "", HasKey: true},
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if err == nil || IsUnavailable(err) || permHits.Load() != 1 {
+		t.Fatalf("code=invalid_model hätte sofort nach 1 Versuch fehlschlagen müssen: err=%v hits=%d", err, permHits.Load())
+	}
+}
+
+func TestChatAPISSEErrorAfterFirstTokenReturnsStreamLostWithoutToolFallback(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Teilantwort\"}}]}\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		_, _ = io.WriteString(w, "data: {\"error\":{\"code\":400,\"message\":\"error parsing tool call: invalid arguments\"}}\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(nil, core.NewHookRegistry(), srv.Client())
+	client.Sleep = func(_ context.Context, _ time.Duration) error {
+		t.Fatal("SSE-Fehler nach erstem Token darf keinen Retry-Sleep auslösen")
+		return nil
+	}
+
+	prov := Provider{Name: "ollama-stream-err", URL: srv.URL, Key: "", HasKey: true}
+	var streamed strings.Builder
+	_, err := client.Complete(context.Background(), Request{
+		Provider: prov,
+		Model:    "llama3",
+		Messages: []Message{{Role: "user", Content: "führe tool aus"}},
+		Tools:    []ToolDef{{Type: "function", Function: ToolDefFunction{Name: "terminal"}}},
+		OnText:   func(s string) { streamed.WriteString(s) },
+	})
+	if !errors.Is(err, ErrStreamLost) {
+		t.Fatalf("Erwartete ErrStreamLost nach Teil-Stream + Tool-SSE-Fehler, bekam %v", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("HTTP-Anfragen = %d, erwartet 1 (kein Tooltext-Fallback nach erstem Token)", hits.Load())
+	}
+	if client.WithoutTools(prov) {
+		t.Fatal("Provider darf nach ErrStreamLost nicht in withoutTools landen")
+	}
+	if streamed.String() != "Teilantwort" {
+		t.Fatalf("Gestreamter Text = %q, erwartet \"Teilantwort\"", streamed.String())
+	}
+}

@@ -263,3 +263,134 @@ func TestRegistryRunRecoversToolAndHookPanics(t *testing.T) {
 		t.Fatalf("Hook-Panic Text unerwartet: %q", hookPanicRes.Text)
 	}
 }
+
+func TestRegistryRunCallsFinishAfterHookPanic(t *testing.T) {
+	newReg := func() (*core.HookRegistry, *Registry) {
+		h := core.NewHookRegistry()
+		r := NewRegistry(h)
+		r.Register(Tool{
+			Name: "oktool",
+			Run: func(_ context.Context, _ map[string]any) (Result, error) {
+				return Result{Text: "ok", OK: BoolPtr(true)}, nil
+			},
+		})
+		return h, r
+	}
+
+	t.Run("panic-in-tools-start-finishes-started-step", func(t *testing.T) {
+		h, r := newReg()
+		started := false
+		finishCount := 0
+		var finishedStep *Step
+
+		h.Before("tools.start", 0, func(_ *core.Call) error {
+			started = true
+			return nil
+		})
+		h.After("tools.start", 0, func(_ *core.Call) error {
+			panic("start boom")
+		})
+		h.After("tools.finish", 0, func(c *core.Call) error {
+			finishCount++
+			if len(c.Args) > 0 {
+				if st, ok := c.Args[0].(*Step); ok {
+					cp := *st
+					finishedStep = &cp
+				}
+			}
+			return nil
+		})
+
+		res := r.Run(context.Background(), llm.ToolCall{
+			Function: llm.ToolCallFunction{Name: "oktool", Arguments: `{}`},
+		})
+		if !started {
+			t.Fatal("tools.start Before-Hook wurde nicht ausgeführt")
+		}
+		if res.OK == nil || *res.OK || !strings.HasPrefix(res.Text, "Error:") || !strings.Contains(res.Text, "start boom") {
+			t.Fatalf("Result nach tools.start-Panic unerwartet: %#v", res)
+		}
+		if finishCount != 1 || finishedStep == nil {
+			t.Fatalf("tools.finish Aufrufe = %d, step=%#v, erwartet 1", finishCount, finishedStep)
+		}
+		if finishedStep.OK == nil || *finishedStep.OK || !strings.Contains(finishedStep.Output, "start boom") {
+			t.Fatalf("finishedStep nach tools.start-Panic unerwartet: %#v", finishedStep)
+		}
+	})
+
+	t.Run("panic-in-tools-invoke-hook-finishes-started-step", func(t *testing.T) {
+		h, r := newReg()
+		finishCount := 0
+		var finishedStep *Step
+
+		h.Before("tools.invoke", 0, func(_ *core.Call) error {
+			panic("invoke hook boom")
+		})
+		h.After("tools.finish", 0, func(c *core.Call) error {
+			finishCount++
+			if len(c.Args) > 0 {
+				if st, ok := c.Args[0].(*Step); ok {
+					cp := *st
+					finishedStep = &cp
+				}
+			}
+			return nil
+		})
+
+		res := r.Run(context.Background(), llm.ToolCall{
+			Function: llm.ToolCallFunction{Name: "oktool", Arguments: `{}`},
+		})
+		if res.OK == nil || *res.OK || !strings.HasPrefix(res.Text, "Error:") || !strings.Contains(res.Text, "invoke hook boom") {
+			t.Fatalf("Result nach tools.invoke-Hook-Panic unerwartet: %#v", res)
+		}
+		if finishCount != 1 || finishedStep == nil {
+			t.Fatalf("tools.finish Aufrufe = %d, step=%#v, erwartet 1", finishCount, finishedStep)
+		}
+		if finishedStep.OK == nil || *finishedStep.OK || !strings.Contains(finishedStep.Output, "invoke hook boom") {
+			t.Fatalf("finishedStep nach tools.invoke-Hook-Panic unerwartet: %#v", finishedStep)
+		}
+	})
+
+	t.Run("panic-before-tools-start-does-not-call-finish", func(t *testing.T) {
+		h, r := newReg()
+		finishCount := 0
+
+		h.Before("tools.title", 0, func(_ *core.Call) error {
+			panic("title boom")
+		})
+		h.After("tools.finish", 0, func(_ *core.Call) error {
+			finishCount++
+			return nil
+		})
+
+		res := r.Run(context.Background(), llm.ToolCall{
+			Function: llm.ToolCallFunction{Name: "oktool", Arguments: `{}`},
+		})
+		if res.OK == nil || *res.OK || !strings.HasPrefix(res.Text, "Error:") || !strings.Contains(res.Text, "title boom") {
+			t.Fatalf("Result nach tools.title-Panic unerwartet: %#v", res)
+		}
+		if finishCount != 0 {
+			t.Fatalf("tools.finish darf nicht aufgerufen werden, wenn tools.start nie lief (Aufrufe=%d)", finishCount)
+		}
+	})
+
+	t.Run("panic-in-tools-finish-does-not-recurse", func(t *testing.T) {
+		h, r := newReg()
+		finishCount := 0
+
+		h.After("tools.finish", 0, func(_ *core.Call) error {
+			finishCount++
+			panic("finish boom")
+		})
+
+		res := r.Run(context.Background(), llm.ToolCall{
+			Function: llm.ToolCallFunction{Name: "oktool", Arguments: `{}`},
+		})
+		if res.OK == nil || *res.OK || !strings.Contains(res.Text, "Error:") || !strings.Contains(res.Text, "finish boom") {
+			t.Fatalf("Result nach tools.finish-Panic unerwartet: %#v", res)
+		}
+		if finishCount != 1 {
+			t.Fatalf("tools.finish darf bei eigenem Panic nur einmal laufen (Aufrufe=%d)", finishCount)
+		}
+	})
+}
