@@ -60,8 +60,9 @@ type Store struct {
 	// ChooseChatFunc ermöglicht eine interaktive Chat-Auswahl (#7), falls kein Hook gesetzt ist.
 	ChooseChatFunc func(ctx context.Context, chats []ChatSummary) (string, error)
 
-	opMu sync.Mutex
-	mu   sync.RWMutex
+	switchMu sync.Mutex
+	opMu     sync.Mutex
+	mu       sync.RWMutex
 
 	id         string
 	isolated   bool
@@ -650,31 +651,37 @@ func (s *Store) Restart(msgs []llm.Message) error {
 		return err
 	}
 
-	var linkedArchive string
+	var archivePath string
 	if _, statErr := os.Stat(msgPath); statErr == nil {
 		for n := 1; ; n++ {
 			cand := filepath.Join(dir, fmt.Sprintf("messages.%d.jsonl", n))
-			linkErr := os.Link(msgPath, cand)
+			linkErr := linkFileFunc(msgPath, cand)
 			if linkErr == nil {
-				linkedArchive = cand
+				archivePath = cand
 				break
 			}
 			if errors.Is(linkErr, os.ErrExist) {
 				continue
 			}
-			// Fallback falls das Dateisystem keine Hardlinks unterstützt.
-			if renameErr := os.Rename(msgPath, cand); renameErr == nil {
+			// Fallback falls das Dateisystem keine Hardlinks unterstützt:
+			// exklusive Kopie nach cand, damit messages.jsonl zu keinem Zeitpunkt fehlt.
+			copyErr := copyFileExclusive(msgPath, cand, 0o600)
+			if copyErr == nil {
+				archivePath = cand
 				break
 			}
-			return fmt.Errorf("messages.jsonl archivieren: %w", linkErr)
+			if errors.Is(copyErr, os.ErrExist) {
+				continue
+			}
+			return fmt.Errorf("messages.jsonl archivieren: %w", copyErr)
 		}
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return statErr
 	}
 
 	if err := os.Rename(tmpPath, msgPath); err != nil {
-		if linkedArchive != "" {
-			_ = os.Remove(linkedArchive)
+		if archivePath != "" {
+			_ = os.Remove(archivePath)
 		}
 		return err
 	}
@@ -809,19 +816,27 @@ func (s *Store) End() {
 	}
 }
 
-// Reopen stellt den Chat-Lebenszyklus nach einem vorzeitigen End() (z. B. nach fehlgeschlagenem /reload) wieder her.
+// Reopen stellt den Chat-Lebenszyklus nach einem vorzeitigen End() (z. B. nach fehlgeschlagenem /reload)
+// wieder her und löst den Hook chat.start erneut aus.
 func (s *Store) Reopen() {
 	if s == nil {
 		return
 	}
+	reopened := false
 	s.mu.Lock()
 	if s.ended || s.chatCtx == nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		s.chatCtx = ctx
 		s.chatCancel = cancel
 		s.ended = false
+		reopened = true
 	}
 	s.mu.Unlock()
+	if reopened {
+		if hooks := s.hooks(); hooks != nil {
+			_, _ = hooks.Invoke("chat.start", nil, s)
+		}
+	}
 }
 
 // Farewell gibt bei einem persistierten Chat den passenden Resume-Befehl über core.CommandPath() aus
@@ -840,15 +855,21 @@ func (s *Store) Clear() error {
 	return s.ClearContext(context.Background())
 }
 
-// ClearContext prüft zunächst über agent.ready, ob der Agent frei ist,
+// ClearContext prüft und reserviert atomar über agent.ready / agent.acquire_idle, dass der Agent frei ist,
 // beendet dann den aktuellen Chat und startet einen neuen leeren Chat (/clear, /new).
 func (s *Store) ClearContext(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := s.checkReady(ctx); err != nil {
+	s.switchMu.Lock()
+	defer s.switchMu.Unlock()
+
+	release, err := s.acquireReady(ctx)
+	if err != nil {
 		return err
 	}
+	defer release()
+
 	s.End()
 
 	s.opMu.Lock()
@@ -913,21 +934,38 @@ func (s *Store) Redraw() {
 	}
 }
 
-func (s *Store) checkReady(ctx context.Context) error {
+func (s *Store) acquireReady(ctx context.Context) (func(), error) {
 	hooks := s.hooks()
 	if hooks == nil {
-		return nil
+		return func() {}, nil
 	}
 	res, err := hooks.InvokeContext(ctx, "agent.ready", func(_ context.Context, _ *core.Call) (any, error) {
 		return true, nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if ready, ok := res.(bool); ok && !ready {
-		return errors.New("Agent ist aktuell beschäftigt")
+		return nil, errors.New("Agent ist aktuell beschäftigt")
 	}
-	return nil
+
+	lockRes, lockErr := hooks.InvokeContext(ctx, "agent.acquire_idle", func(_ context.Context, _ *core.Call) (any, error) {
+		return nil, nil
+	})
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	switch v := lockRes.(type) {
+	case func():
+		if v != nil {
+			return v, nil
+		}
+	case bool:
+		if !v {
+			return nil, errors.New("Agent ist aktuell beschäftigt")
+		}
+	}
+	return func() {}, nil
 }
 
 // ListChats listet alle gespeicherten Chats absteigend nach Aktualität auf.
@@ -1037,9 +1075,14 @@ func (s *Store) Resume(ctx context.Context, id string) error {
 	if !isValidChatID(trimmed) {
 		return fmt.Errorf("ungültige Chat-ID %q", id)
 	}
-	if err := s.checkReady(ctx); err != nil {
+	s.switchMu.Lock()
+	defer s.switchMu.Unlock()
+
+	release, err := s.acquireReady(ctx)
+	if err != nil {
 		return err
 	}
+	defer release()
 
 	targetDir := filepath.Join(ChatsDir(), trimmed)
 	metaPath := filepath.Join(targetDir, "meta.json")
@@ -1650,6 +1693,45 @@ func quoteCommandPath(path string) string {
 		return cleaned
 	}
 	return "'" + strings.ReplaceAll(cleaned, "'", `'\''`) + "'"
+}
+
+var linkFileFunc = os.Link
+
+func copyFileExclusive(src, dst string, perm os.FileMode) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+	if err != nil {
+		return err
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(dst)
+		}
+	}()
+
+	if err := out.Chmod(perm); err != nil {
+		_ = out.Close()
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		return err
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func atomicWriteFile(path string, data []byte, perm os.FileMode) error {

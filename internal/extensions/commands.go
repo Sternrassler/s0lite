@@ -368,7 +368,7 @@ func (c *CommandsExtension) runReloadCommand(ctx context.Context, _ string) (int
 		if c.Store != nil {
 			c.Store.Reopen()
 		}
-		return 1, fmt.Errorf("Reload fehlgeschlagen (Hintergrund-Tasks wurden zuvor gestoppt): %w", err)
+		return 1, fmt.Errorf("Reload fehlgeschlagen (Chat-Lebenszyklus über chat.start wiederhergestellt): %w", err)
 	}
 	return 0, nil
 }

@@ -201,11 +201,16 @@ func TestCommandsHelpInitCleanupReloadAndExit(t *testing.T) {
 		t.Fatalf("shutdownArg=%v exited=%v, erwartet false und true", shutdownArg, exited.Load())
 	}
 
-	// 8. Fehlgeschlagenes /reload stellt den Chat-Lebenszyklus über Store.Reopen wieder her.
+	// 8. Fehlgeschlagenes /reload stellt den Chat-Lebenszyklus über Store.Reopen inkl. chat.start wieder her.
 	store.Reopen()
 	var endAfterReopen atomic.Int32
+	var startAfterReopen atomic.Int32
 	hooks.After("chat.end", 0, func(_ *core.Call) error {
 		endAfterReopen.Add(1)
+		return nil
+	})
+	hooks.After("chat.start", 0, func(_ *core.Call) error {
+		startAfterReopen.Add(1)
 		return nil
 	})
 	cmdsExt.IsTurnActive = func() bool { return false }
@@ -217,6 +222,9 @@ func TestCommandsHelpInitCleanupReloadAndExit(t *testing.T) {
 	}
 	if endAfterReopen.Load() != 1 {
 		t.Fatalf("chat.end Aufrufe vor fehlgeschlagenem Exec = %d, erwartet 1", endAfterReopen.Load())
+	}
+	if startAfterReopen.Load() != 1 {
+		t.Fatalf("chat.start Aufrufe nach fehlgeschlagenem /reload = %d, erwartet 1", startAfterReopen.Load())
 	}
 	store.End()
 	if endAfterReopen.Load() != 2 {

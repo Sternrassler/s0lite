@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +15,29 @@ import (
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
 )
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *syncBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}
 
 func TestWaitCommandReadyAndCancelZero(t *testing.T) {
 	base := t.TempDir()
@@ -26,7 +50,7 @@ func TestWaitCommandReadyAndCancelZero(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stdout, stderr bytes.Buffer
+	var stdout, stderr syncBuffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
 	store := chat.NewStore(cfg, hooks, cmds, ui)
 	ag := agent.NewAgent(store, nil, nil, hooks, cmds, cfg)
@@ -80,6 +104,7 @@ func TestWaitCommandReadyAndCancelZero(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Timeout beim Warten auf /wait-Turn")
 	}
+	waitExt.Wait()
 
 	if readyChecks.Load() < 2 {
 		t.Fatalf("agent.ready sollte mindestens 2x geprüft worden sein: %d", readyChecks.Load())
@@ -114,8 +139,8 @@ func TestWaitCommandReadyAndCancelZero(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Timeout beim Warten auf fehlgeschlagenen /wait-Turn")
 	}
-	// Kurz warten bis goroutine ui.Fail geschrieben hat.
-	waitExt.Stop()
+	// Warten bis die Goroutine vollständig abgeschlossen ist (inkl. ui.Fail).
+	waitExt.Wait()
 	if !strings.Contains(stderr.String(), "provider ausgefallen") {
 		t.Fatalf("stderr = %q, erwartet Fehlermeldung aus triggerTurn", stderr.String())
 	}
@@ -133,7 +158,7 @@ func TestWaitUsesKernelHandleAndSupportsCancelTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stdout, stderr bytes.Buffer
+	var stdout, stderr syncBuffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
 	kernel := core.NewKernel(cfg, hooks, cmds, plugins, ui)
 

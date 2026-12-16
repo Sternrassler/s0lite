@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -510,5 +511,55 @@ func TestHardeningResumeSanitizeTruncateDirIDPermissionsAndAge(t *testing.T) {
 	<-done
 	if !reopenedRan.Load() {
 		t.Fatal("Start nach Reopen erhielt abgebrochenen Kontext")
+	}
+}
+
+func TestRestartFallbackWithoutHardlinksAndReopenChatStart(t *testing.T) {
+	cfg, hooks, cmds, ui, _, _ := setupChatTestEnv(t)
+	store := NewStore(cfg, hooks, cmds, ui)
+
+	origLink := linkFileFunc
+	t.Cleanup(func() {
+		linkFileFunc = origLink
+	})
+	linkFileFunc = func(_, _ string) error {
+		return errors.New("operation not supported")
+	}
+
+	if err := store.AppendMessage(llm.Message{Role: "user", Content: "runde 1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Restart([]llm.Message{{Role: "system", Content: "kompakt 1"}}); err != nil {
+		t.Fatalf("Restart im Copy-Fallback fehlgeschlagen: %v", err)
+	}
+	arch1, err := readJSONLMessages(filepath.Join(store.Dir(), "messages.1.jsonl"))
+	if err != nil || len(arch1) != 1 || arch1[0].Text() != "runde 1" {
+		t.Fatalf("messages.1.jsonl im Fallback unerwartet: %#v (err=%v)", arch1, err)
+	}
+	cur1, err := readJSONLMessages(filepath.Join(store.Dir(), "messages.jsonl"))
+	if err != nil || len(cur1) != 1 || cur1[0].Text() != "kompakt 1" {
+		t.Fatalf("messages.jsonl nach Fallback-Restart unerwartet: %#v (err=%v)", cur1, err)
+	}
+
+	// Zweiter Restart im Fallback überspringt existierende messages.1.jsonl und legt messages.2.jsonl an.
+	if err := store.Restart([]llm.Message{{Role: "system", Content: "kompakt 2"}}); err != nil {
+		t.Fatalf("Zweiter Restart im Copy-Fallback fehlgeschlagen: %v", err)
+	}
+	arch2, err := readJSONLMessages(filepath.Join(store.Dir(), "messages.2.jsonl"))
+	if err != nil || len(arch2) != 1 || arch2[0].Text() != "kompakt 1" {
+		t.Fatalf("messages.2.jsonl im Fallback unerwartet: %#v (err=%v)", arch2, err)
+	}
+
+	// Reopen löst chat.start genau einmal nach End() aus.
+	var chatStartCount atomic.Int32
+	hooks.After("chat.start", 0, func(_ *core.Call) error {
+		chatStartCount.Add(1)
+		return nil
+	})
+	store.End()
+	store.Reopen()
+	store.Reopen()
+	if chatStartCount.Load() != 1 {
+		t.Fatalf("chat.start Aufrufe nach End()+Reopen()+Reopen() = %d, erwartet 1", chatStartCount.Load())
 	}
 }

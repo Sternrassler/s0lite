@@ -12,6 +12,13 @@ import (
 	"sync/atomic"
 )
 
+type turnCanceledError struct {
+	err error
+}
+
+func (e turnCanceledError) Error() string { return e.err.Error() }
+func (e turnCanceledError) Unwrap() error { return e.err }
+
 // Kernel koordiniert Konfiguration, Plugins, Hooks, Commands und Terminal-UI
 // über eine vollständig hookbare Dispatch-Kette.
 type Kernel struct {
@@ -22,15 +29,15 @@ type Kernel struct {
 	UI       *UI
 	Args     []string
 
-	mu               sync.Mutex
-	bootstrapped     bool
-	bootstrapping    bool
-	bootstrapDone    chan struct{}
-	busy             atomic.Bool
-	lastTurnCanceled atomic.Bool
-	turnCancel       context.CancelFunc
-	answerCh         chan string
-	messages         []string
+	mu            sync.Mutex
+	bootstrapped  bool
+	bootstrapping bool
+	bootstrapDone chan struct{}
+	busy          atomic.Bool
+	nextHandleID  uint64
+	activeHandles map[uint64]context.CancelFunc
+	answerCh      chan string
+	messages      []string
 }
 
 // NewKernel erzeugt eine Kernel-Instanz und registriert Standardbefehle.
@@ -363,7 +370,8 @@ func (k *Kernel) Session(ctx context.Context) error {
 				if callCtx.Err() != nil {
 					return nil, callCtx.Err()
 				}
-				if errors.Is(err, context.Canceled) && k.lastTurnCanceled.Load() {
+				var tcErr turnCanceledError
+				if errors.As(err, &tcErr) {
 					if interactive {
 						k.UI.Write("Turn abgebrochen\n", WriteOptions{Color: "muted"})
 					}
@@ -448,14 +456,19 @@ func (k *Kernel) Busy() bool {
 	return b
 }
 
-// CancelTurn bricht einen laufenden Turn über den Hook "kernel.cancel_turn" ab.
+// CancelTurn bricht alle laufenden Turns über den Hook "kernel.cancel_turn" ab.
 func (k *Kernel) CancelTurn() {
 	_, _ = k.Hooks.Invoke("kernel.cancel_turn", func(_ *Call) (any, error) {
 		k.mu.Lock()
-		cancel := k.turnCancel
+		cancels := make([]context.CancelFunc, 0, len(k.activeHandles))
+		for _, fn := range k.activeHandles {
+			if fn != nil {
+				cancels = append(cancels, fn)
+			}
+		}
 		k.mu.Unlock()
-		if cancel != nil {
-			cancel()
+		for _, fn := range cancels {
+			fn()
 		}
 		return nil, nil
 	})
@@ -526,7 +539,7 @@ func (k *Kernel) Handle(ctx context.Context, text string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	k.lastTurnCanceled.Store(false)
+	var canceled atomic.Bool
 	_, err := k.Hooks.InvokeContext(ctx, "kernel.handle", func(callCtx context.Context, c *Call) (any, error) {
 		input := text
 		if len(c.Args) > 0 {
@@ -536,21 +549,25 @@ func (k *Kernel) Handle(ctx context.Context, text string) error {
 		}
 
 		turnCtx, cancel := context.WithCancel(callCtx)
-		var canceled atomic.Bool
-		k.mu.Lock()
-		k.turnCancel = func() {
+		cancelFn := func() {
 			canceled.Store(true)
 			cancel()
 		}
-		k.mu.Unlock()
+		k.mu.Lock()
+		if k.activeHandles == nil {
+			k.activeHandles = make(map[uint64]context.CancelFunc)
+		}
+		k.nextHandleID++
+		handleID := k.nextHandleID
+		k.activeHandles[handleID] = cancelFn
 		k.busy.Store(true)
+		k.mu.Unlock()
 		defer func() {
 			cancel()
 			k.mu.Lock()
-			k.turnCancel = nil
-			k.lastTurnCanceled.Store(canceled.Load())
+			delete(k.activeHandles, handleID)
+			k.busy.Store(len(k.activeHandles) > 0)
 			k.mu.Unlock()
-			k.busy.Store(false)
 		}()
 
 		handled, err := k.Attempt(turnCtx, input)
@@ -562,6 +579,9 @@ func (k *Kernel) Handle(ctx context.Context, text string) error {
 		}
 		return nil, k.Message(turnCtx, input)
 	}, text)
+	if err != nil && canceled.Load() && errors.Is(err, context.Canceled) {
+		return turnCanceledError{err: err}
+	}
 	return err
 }
 

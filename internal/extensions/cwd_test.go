@@ -116,8 +116,36 @@ func TestCwdSectionAndCommand(t *testing.T) {
 		t.Fatalf("Reload wurde nicht ausgelöst: calls=%d hook=%v", reloadCalls.Load(), reloadHookHit.Load())
 	}
 
-	// Schlägt Reload nach os.Chdir fehl, werden Arbeitsverzeichnis, Config und Store zurückgerollt.
+	// Schlägt Reload nach os.Chdir fehl, werden Arbeitsverzeichnis, Config (inkl. lokaler Config)
+	// und Store zurückgerollt, ohne cwd.reload fälschlich für das fehlgeschlagene Ziel auszulösen.
+	if err := os.MkdirAll(core.Personal(nextDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(core.Personal(nextDir), "config.json"), []byte(`{"cwd_test":"from-next"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(core.Personal(startDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(core.Personal(startDir), "config.json"), []byte(`{"cwd_test":"from-start"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Reload(); err != nil {
+		t.Fatal(err)
+	}
+
+	var failedHookTargets []string
+	hooks.After("cwd.reload", 10, func(c *core.Call) error {
+		if len(c.Args) > 0 {
+			if p, ok := c.Args[0].(string); ok {
+				failedHookTargets = append(failedHookTargets, p)
+			}
+		}
+		return nil
+	})
 	cwdExt.ReloadFunc = func(_ context.Context) error {
+		// Simuliert teilweise neu geladene Config des neuen Verzeichnisses vor dem Fehler.
+		_ = cfg.Reload()
 		return errors.New("reload fehlgeschlagen")
 	}
 	if code, err := cmds.Run(context.Background(), "/cwd "+startDir); err == nil || code == 0 {
@@ -135,5 +163,32 @@ func TestCwdSectionAndCommand(t *testing.T) {
 	}
 	if store.Cwd() != nextDir {
 		t.Fatalf("store.Cwd() nach Rollback = %q, erwartet %q", store.Cwd(), nextDir)
+	}
+	if val, ok := cfg.Get("cwd_test"); !ok || val != "from-next" {
+		t.Fatalf("cfg nach Rollback = (%v, %v), erwartet lokale Config %q des alten Verzeichnisses", val, ok, "from-next")
+	}
+	if len(failedHookTargets) != 0 {
+		t.Fatalf("cwd.reload durfte bei fehlgeschlagenem ReloadFunc nicht ausgelöst werden: %v", failedHookTargets)
+	}
+
+	// Schlägt ein cwd.reload-Hook fehl, werden Config und Listener wieder auf das alte Verzeichnis zurückgesetzt.
+	cwdExt.ReloadFunc = func(_ context.Context) error {
+		return cfg.Reload()
+	}
+	var failOnce atomic.Bool
+	hooks.Before("cwd.reload", 0, func(c *core.Call) error {
+		if len(c.Args) > 0 && c.Args[0] == startDir && failOnce.CompareAndSwap(false, true) {
+			return errors.New("hook abgelehnt")
+		}
+		return nil
+	})
+	if code, err := cmds.Run(context.Background(), "/cwd "+startDir); err == nil || code == 0 {
+		t.Fatal("/cwd hätte bei fehlgeschlagenem cwd.reload-Hook fehlschlagen müssen")
+	}
+	if val, ok := cfg.Get("cwd_test"); !ok || val != "from-next" {
+		t.Fatalf("cfg nach Hook-Rollback = (%v, %v), erwartet %q", val, ok, "from-next")
+	}
+	if len(failedHookTargets) == 0 || failedHookTargets[len(failedHookTargets)-1] != nextDir {
+		t.Fatalf("cwd.reload-Rollback hat Listener nicht mit altem Pfad %q benachrichtigt: %v", nextDir, failedHookTargets)
 	}
 }

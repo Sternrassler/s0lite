@@ -59,6 +59,52 @@ func shouldEnterSessionAfterCLI(argv []string) bool {
 	return sub == "continue"
 }
 
+func streamedCursorUpLines(text string, cols int) int {
+	if cols <= 0 {
+		cols = 80
+	}
+	lines := 0
+	col := 0
+	for _, r := range text {
+		if r == '\n' {
+			lines++
+			col = 0
+			continue
+		}
+		if r == '\t' {
+			nextTab := ((col / 8) + 1) * 8
+			if nextTab > cols {
+				lines++
+				col = 0
+			} else {
+				col = nextTab
+			}
+			continue
+		}
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		if col >= cols {
+			lines++
+			col = 0
+		}
+		col++
+	}
+	return lines
+}
+
+func resetStreamedOnRetry(ui *core.UI, partial string, wasStreamed, endedNL bool) {
+	if ui == nil || !wasStreamed {
+		return
+	}
+	if ui.EraseLines(streamedCursorUpLines(partial, ui.Columns())) {
+		return
+	}
+	if !endedNL {
+		ui.Write("\n", core.WriteOptions{})
+	}
+}
+
 func loadTerminalToolDescription(cfg *core.Config) string {
 	if cfg != nil {
 		if content, err := cfg.Prompt("terminal"); err == nil && strings.TrimSpace(content) != "" {
@@ -251,6 +297,7 @@ func executeWithSignalStop(
 	var streamMu sync.Mutex
 	var streamedInRound bool
 	var streamEndsWithNL bool
+	var streamedBuf strings.Builder
 
 	kernel.Hooks.After("agent.stream", 0, func(c *core.Call) error {
 		if c != nil && len(c.Args) > 0 {
@@ -258,6 +305,7 @@ func executeWithSignalStop(
 				streamMu.Lock()
 				streamedInRound = true
 				streamEndsWithNL = strings.HasSuffix(chunk, "\n")
+				streamedBuf.WriteString(chunk)
 				streamMu.Unlock()
 				ui.Write(chunk, core.WriteOptions{})
 			}
@@ -275,13 +323,13 @@ func executeWithSignalStop(
 			streamMu.Lock()
 			wasStreamed := streamedInRound
 			endedNL := streamEndsWithNL
+			partialText := streamedBuf.String()
 			streamedInRound = false
 			streamEndsWithNL = false
+			streamedBuf.Reset()
 			streamMu.Unlock()
 
-			if wasStreamed && !endedNL {
-				ui.Write("\n", core.WriteOptions{})
-			}
+			resetStreamedOnRetry(ui, partialText, wasStreamed, endedNL)
 			var attempt, maxAttempts int
 			if len(c.Args) > 1 {
 				attempt, _ = c.Args[1].(int)
@@ -300,6 +348,7 @@ func executeWithSignalStop(
 			endedNL := streamEndsWithNL
 			streamedInRound = false
 			streamEndsWithNL = false
+			streamedBuf.Reset()
 			streamMu.Unlock()
 			if wasStreamed && !endedNL {
 				ui.Write("\n", core.WriteOptions{})
@@ -318,6 +367,7 @@ func executeWithSignalStop(
 		endedNL := streamEndsWithNL
 		streamedInRound = false
 		streamEndsWithNL = false
+		streamedBuf.Reset()
 		streamMu.Unlock()
 
 		if text != "" {
@@ -355,6 +405,7 @@ func executeWithSignalStop(
 		streamMu.Lock()
 		streamedInRound = false
 		streamEndsWithNL = false
+		streamedBuf.Reset()
 		streamMu.Unlock()
 		return ag.Turn(c.Context, text)
 	})

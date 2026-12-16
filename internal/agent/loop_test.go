@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -462,5 +463,118 @@ func TestLoopAllHooksAndReadyIdleSerialization(t *testing.T) {
 	}
 	if !sawAttach {
 		t.Fatalf("Attach-Part fehlt in User-Nachricht: %#v", store.Messages())
+	}
+}
+
+func TestLoopClearAndConcurrentTurnAtomicOpening(t *testing.T) {
+	apiCalled := make(chan struct{}, 1)
+	ag, store, _, hooks, _ := setupLoopTestAgent(t, func(_ context.Context, _ *llm.Client, _ llm.Request) (llm.Response, error) {
+		select {
+		case apiCalled <- struct{}{}:
+		default:
+		}
+		return llm.Response{
+			Message: llm.Message{Role: "assistant", Content: "antwort nach clear"},
+		}, nil
+	})
+
+	if err := store.AppendMessage(llm.Message{Role: "user", Content: "alter chat"}); err != nil {
+		t.Fatal(err)
+	}
+	oldID := store.ID()
+
+	inEnd := make(chan struct{})
+	releaseEnd := make(chan struct{})
+	hooks.After("chat.end", 0, func(_ *core.Call) error {
+		close(inEnd)
+		<-releaseEnd
+		return nil
+	})
+
+	clearDone := make(chan error, 1)
+	go func() {
+		clearDone <- store.ClearContext(context.Background())
+	}()
+
+	select {
+	case <-inEnd:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ClearContext hat chat.end nicht erreicht")
+	}
+
+	if ag.Idle() {
+		t.Fatal("Agent.Idle() muss während ClearContext false sein (atomare Reservierung)")
+	}
+
+	// Konkurrierender Turn während laufendem ClearContext muss blockieren,
+	// bis der Reset abgeschlossen ist, und danach sauber Opening() ausführen.
+	turnDone := make(chan error, 1)
+	go func() {
+		turnDone <- ag.Turn(context.Background(), "nach clear")
+	}()
+
+	select {
+	case <-apiCalled:
+		t.Fatal("Konkurrierender Turn durfte vor Abschluss von ClearContext nicht starten")
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	close(releaseEnd)
+	if err := <-clearDone; err != nil {
+		t.Fatalf("ClearContext Fehler: %v", err)
+	}
+	if err := <-turnDone; err != nil {
+		t.Fatalf("Turn nach ClearContext Fehler: %v", err)
+	}
+
+	if store.ID() == oldID {
+		t.Fatal("ClearContext hätte eine neue Chat-ID anlegen müssen")
+	}
+	msgs := store.Messages()
+	if len(msgs) < 3 {
+		t.Fatalf("Erwartete System-, User- und Assistant-Nachricht nach Clear+Turn, bekam %d: %#v", len(msgs), msgs)
+	}
+	if msgs[0].Role != "system" {
+		t.Fatalf("Opening() wurde übersprungen: erste Nachricht hat Rolle %q statt system", msgs[0].Role)
+	}
+	if msgs[1].Role != "user" || msgs[1].Text() != "nach clear" {
+		t.Fatalf("User-Nachricht unerwartet: %#v", msgs[1])
+	}
+	if msgs[2].Role != "assistant" || msgs[2].Text() != "antwort nach clear" {
+		t.Fatalf("Assistant-Nachricht unerwartet: %#v", msgs[2])
+	}
+}
+
+func TestLoopCancelPartialSaveErrorNotMaskedAsCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	var storeRef *chat.Store
+
+	ag, store, _, _, _ := setupLoopTestAgent(t, func(callCtx context.Context, _ *llm.Client, req llm.Request) (llm.Response, error) {
+		if req.OnText != nil {
+			req.OnText("teilantwort-bei-abbruch")
+		}
+		// messages.jsonl durch ein Verzeichnis ersetzen, damit AppendMessage deterministisch fehlschlägt.
+		msgPath := filepath.Join(storeRef.Dir(), "messages.jsonl")
+		if err := os.Remove(msgPath); err != nil {
+			return llm.Response{}, err
+		}
+		if err := os.Mkdir(msgPath, 0o700); err != nil {
+			return llm.Response{}, err
+		}
+		cancel()
+		<-callCtx.Done()
+		return llm.Response{}, callCtx.Err()
+	})
+	storeRef = store
+
+	err := ag.Turn(ctx, "bitte abbrechen")
+	if err == nil {
+		t.Fatal("Turn hätte einen Speicherfehler liefern müssen")
+	}
+	if errors.Is(err, context.Canceled) {
+		t.Fatalf("Speicherfehler beim Abbruch darf nicht als context.Canceled gewickelt sein: %v", err)
+	}
+	if !strings.Contains(err.Error(), "Teilantwort speichern fehlgeschlagen") {
+		t.Fatalf("Unerwartete Fehlermeldung: %v", err)
 	}
 }

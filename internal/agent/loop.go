@@ -217,6 +217,72 @@ func (a *Agent) onAgentReady(call *core.Call) error {
 	return nil
 }
 
+// TryLockIdle reserviert den Agenten atomar, sofern aktuell kein Turn/Continue/Work läuft.
+// Während die Reservierung aktiv ist, blockieren konkurrierende Turn-/Continue-Aufrufe
+// an turnSem und Idle() liefert false, bis release aufgerufen wird.
+func (a *Agent) TryLockIdle() (func(), bool) {
+	if a == nil {
+		return func() {}, true
+	}
+	sem := a.ensureTurnSem()
+	select {
+	case sem <- struct{}{}:
+	default:
+		return nil, false
+	}
+
+	a.mu.Lock()
+	if a.working {
+		a.mu.Unlock()
+		<-sem
+		return nil, false
+	}
+	if a.jobs == nil {
+		a.jobs = make(map[string]int)
+	}
+	a.jobs["switch"]++
+	a.working = true
+	a.idleCh = make(chan struct{})
+	a.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			a.mu.Lock()
+			if a.jobs["switch"] > 1 {
+				a.jobs["switch"]--
+			} else {
+				delete(a.jobs, "switch")
+			}
+			if len(a.jobs) == 0 {
+				a.working = false
+				if a.idleCh != nil {
+					close(a.idleCh)
+					a.idleCh = nil
+				}
+			}
+			a.mu.Unlock()
+			<-sem
+		})
+	}, true
+}
+
+func (a *Agent) onAgentAcquireIdle(call *core.Call) error {
+	if call == nil {
+		return nil
+	}
+	if b, ok := call.Result.(bool); ok && !b {
+		return nil
+	}
+	release, ok := a.TryLockIdle()
+	if !ok {
+		call.SetResult(false)
+		return nil
+	}
+	call.SetResult(release)
+	return nil
+}
+
 // Attach reiht einen Nachrichtenbestandteil (string oder llm.ContentPart) über den Hook
 // agent.attach für die nächste Nutzernachricht ein.
 func (a *Agent) Attach(ctx context.Context, part any) error {
@@ -572,7 +638,7 @@ func (a *Agent) runLoop(ctx context.Context) error {
 						Role:    "assistant",
 						Content: partial,
 					}); appendErr != nil {
-						return fmt.Errorf("Teilantwort speichern fehlgeschlagen: %w (%w)", appendErr, cancelErr)
+						return fmt.Errorf("Teilantwort speichern fehlgeschlagen (nach Abbruch: %v): %w", cancelErr, appendErr)
 					}
 					_, _ = a.hooks().InvokeContext(context.Background(), "agent.say", nil, partial)
 				}
@@ -709,12 +775,13 @@ func (a *Agent) continueCommand() core.Command {
 	}
 }
 
-// RegisterHooks registriert den agent.ready-Hook für Idle/Ready-Serialisierung.
+// RegisterHooks registriert agent.ready und agent.acquire_idle für atomare Idle/Ready-Serialisierung.
 func (a *Agent) RegisterHooks(hooks *core.HookRegistry) {
 	if hooks == nil {
 		return
 	}
 	hooks.Before("agent.ready", -10, a.onAgentReady)
+	hooks.Before("agent.acquire_idle", -10, a.onAgentAcquireIdle)
 }
 
 // RegisterCommands registriert /continue in cmds.
@@ -740,6 +807,7 @@ func (a *Agent) Plugin() core.Plugin {
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
 			reg.Before("agent.ready", -10, a.onAgentReady)
+			reg.Before("agent.acquire_idle", -10, a.onAgentAcquireIdle)
 			reg.RegisterCommand(a.continueCommand())
 		},
 	}

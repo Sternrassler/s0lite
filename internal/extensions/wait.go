@@ -72,6 +72,19 @@ func (w *WaitExtension) unit() time.Duration {
 	return time.Minute
 }
 
+// Wait wartet auf den Abschluss eines laufenden Wait-Timers bzw. dessen Turns, ohne ihn abzubrechen.
+func (w *WaitExtension) Wait() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	done := w.done
+	w.mu.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
 // Stop bricht einen eventuell laufenden Wait-Timer ab und wartet auf dessen Ende.
 func (w *WaitExtension) Stop() {
 	if w == nil {
@@ -239,8 +252,8 @@ func (w *WaitExtension) runWaitCommand(ctx context.Context, args string) (int, e
 				w.turnCancel = nil
 				w.done = nil
 			}
-			w.mu.Unlock()
 			close(done)
+			w.mu.Unlock()
 		}()
 
 		timer := time.NewTimer(dur)
@@ -252,6 +265,9 @@ func (w *WaitExtension) runWaitCommand(ctx context.Context, args string) (int, e
 		}
 
 		if err := w.waitReady(waitCtx); err != nil {
+			return
+		}
+		if waitCtx.Err() != nil {
 			return
 		}
 		msg := fmt.Sprintf("Waited %s minutes", nStr)

@@ -974,3 +974,84 @@ func TestKernelHelpCommandDetailAndUnknown(t *testing.T) {
 		t.Fatalf("Slash-Fehlermeldung %q sollte \"/help\" ohne \"--help\" nennen", err.Error())
 	}
 }
+
+func TestKernelConcurrentHandlePreservesBusyAndCancelTurn(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("S0LITE_HOME", home)
+
+	hooks := NewHookRegistry()
+	cmds := NewCommandRegistry()
+	plugins := NewPluginRegistry()
+	var stdout, stderr bytes.Buffer
+	ui := NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
+
+	k := NewKernel(nil, hooks, cmds, plugins, ui)
+	if err := k.Configure(nil); err != nil {
+		t.Fatal(err)
+	}
+
+	startedA := make(chan struct{})
+	releaseA := make(chan struct{})
+	startedB := make(chan struct{})
+	canceledB := make(chan struct{})
+
+	hooks.Before("kernel.message", 1, func(c *Call) error {
+		if len(c.Args) == 0 {
+			return nil
+		}
+		switch c.Args[0] {
+		case "turnA":
+			close(startedA)
+			<-releaseA
+		case "turnB":
+			close(startedB)
+			<-c.Context.Done()
+			close(canceledB)
+			return c.Context.Err()
+		}
+		return nil
+	})
+
+	doneA := make(chan error, 1)
+	go func() {
+		doneA <- k.Handle(context.Background(), "turnA")
+	}()
+	<-startedA
+
+	// Während turnA läuft, startet ein weiterer Handle-Aufruf (turnB).
+	doneB := make(chan error, 1)
+	go func() {
+		doneB <- k.Handle(context.Background(), "turnB")
+	}()
+	<-startedB
+
+	// Auch ein zwischengeschobener Slash-Befehl darf busy nicht auf false setzen.
+	if err := k.Handle(context.Background(), "/version"); err != nil {
+		t.Fatalf("Handle(/version) während laufender Turns Fehler: %v", err)
+	}
+	if !k.Busy() {
+		t.Fatal("Kernel.Busy() muss true bleiben, solange turnA und turnB laufen")
+	}
+
+	// Endet turnA, muss Busy() wegen turnB weiter true bleiben und CancelTurn() turnB abbrechen.
+	close(releaseA)
+	if err := <-doneA; err != nil {
+		t.Fatalf("turnA Fehler: %v", err)
+	}
+	if !k.Busy() {
+		t.Fatal("Kernel.Busy() muss nach Ende von turnA weiterhin true sein, solange turnB läuft")
+	}
+
+	k.CancelTurn()
+	select {
+	case <-canceledB:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Kernel.CancelTurn() konnte turnB nach Ende von turnA nicht abbrechen")
+	}
+	if err := <-doneB; !errors.Is(err, context.Canceled) {
+		t.Fatalf("turnB Fehler = %v, erwartet context.Canceled", err)
+	}
+	if k.Busy() {
+		t.Fatal("Kernel.Busy() muss nach Abschluss aller Handles false sein")
+	}
+}

@@ -716,6 +716,22 @@ func (u *UI) Clear() {
 	_, _ = io.WriteString(u.Stdout, "\x1b[2J\x1b[H")
 }
 
+// EraseLines setzt im TTY-Modus (außer bei TERM=dumb) den Cursor um upLines Zeilen nach oben
+// an den Zeilenanfang und löscht bis zum Bildschirmende. Gibt true zurück, wenn gelöscht wurde.
+func (u *UI) EraseLines(upLines int) bool {
+	if !u.tty() || strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") {
+		return false
+	}
+	seq := "\r\x1b[J"
+	if upLines > 0 {
+		seq = fmt.Sprintf("\x1b[%dA\r\x1b[J", upLines)
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	_, _ = io.WriteString(u.Stdout, seq)
+	return true
+}
+
 func (u *UI) resolveStdinLocked() io.Reader {
 	if u.Stdin == nil {
 		return nil

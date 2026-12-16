@@ -162,7 +162,7 @@ func (c *CwdExtension) runCwdCommand(ctx context.Context, args string) (int, err
 		hasPrevStoreCwd = true
 	}
 
-	rollback := func() {
+	rollback := func(reloadInvoked, hookInvoked bool) {
 		if wdErr == nil && prevWd != "" {
 			_ = os.Chdir(prevWd)
 		}
@@ -176,6 +176,23 @@ func (c *CwdExtension) runCwdCommand(ctx context.Context, args string) (int, err
 				_ = c.Store.Update("cwd", nil)
 			}
 		}
+		if reloadInvoked {
+			if c.Kernel != nil {
+				_ = c.Kernel.Configure(nil)
+			} else if cfg != nil {
+				_ = cfg.Reload()
+				_ = cfg.ApplyEnv()
+			}
+		}
+		if hookInvoked {
+			prevTarget := prevWd
+			if prevTarget == "" {
+				prevTarget = prevCfgCwd
+			}
+			if hooks := c.hooks(); hooks != nil && prevTarget != "" {
+				_, _ = hooks.InvokeContext(ctx, "cwd.reload", nil, prevTarget)
+			}
+		}
 	}
 
 	if err := os.Chdir(absTarget); err != nil {
@@ -187,35 +204,35 @@ func (c *CwdExtension) runCwdCommand(ctx context.Context, args string) (int, err
 	}
 	if c.Store != nil {
 		if err := c.Store.Update("cwd", absTarget); err != nil {
-			rollback()
-			return 1, err
-		}
-	}
-
-	if hooks := c.hooks(); hooks != nil {
-		if _, err := hooks.InvokeContext(ctx, "cwd.reload", nil, absTarget); err != nil {
-			rollback()
+			rollback(false, false)
 			return 1, err
 		}
 	}
 
 	if c.ReloadFunc != nil {
 		if err := c.ReloadFunc(ctx); err != nil {
-			rollback()
+			rollback(true, false)
 			return 1, err
 		}
 	} else if c.Kernel != nil {
 		if err := c.Kernel.Configure(nil); err != nil {
-			rollback()
+			rollback(true, false)
 			return 1, err
 		}
 	} else if cfg != nil {
 		if err := cfg.Reload(); err != nil {
-			rollback()
+			rollback(true, false)
 			return 1, err
 		}
 		if err := cfg.ApplyEnv(); err != nil {
-			rollback()
+			rollback(true, false)
+			return 1, err
+		}
+	}
+
+	if hooks := c.hooks(); hooks != nil {
+		if _, err := hooks.InvokeContext(ctx, "cwd.reload", nil, absTarget); err != nil {
+			rollback(true, true)
 			return 1, err
 		}
 	}

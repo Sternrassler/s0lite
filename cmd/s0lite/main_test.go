@@ -704,3 +704,38 @@ func TestExecuteStreamLostRetryNoticeAndStateReset(t *testing.T) {
 		t.Fatalf("stdout fehlt finale Antwort nach Retry: %q", out)
 	}
 }
+
+func TestResetStreamedOnRetryTTYAndPipe(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("COLUMNS", "20")
+
+	if got := streamedCursorUpLines("kurz", 20); got != 0 {
+		t.Fatalf("streamedCursorUpLines(einzeilig) = %d, erwartet 0", got)
+	}
+	if got := streamedCursorUpLines("zeile1\nzeile2", 20); got != 1 {
+		t.Fatalf("streamedCursorUpLines(zweizeilig) = %d, erwartet 1", got)
+	}
+	if got := streamedCursorUpLines(strings.Repeat("a", 25), 20); got != 1 {
+		t.Fatalf("streamedCursorUpLines(Soft-Wrap) = %d, erwartet 1", got)
+	}
+
+	var ttyOut, ttyErr bytes.Buffer
+	ttyUI := core.NewUI(strings.NewReader(""), &ttyOut, &ttyErr, func() bool { return true })
+	resetStreamedOnRetry(ttyUI, "abgebrochen", true, false)
+	if got := ttyOut.String(); got != "\r\x1b[J" {
+		t.Fatalf("TTY-Reset einzeilig = %q, erwartet %q", got, "\r\x1b[J")
+	}
+
+	ttyOut.Reset()
+	resetStreamedOnRetry(ttyUI, "teil1\nteil2", true, false)
+	if got := ttyOut.String(); got != "\x1b[1A\r\x1b[J" {
+		t.Fatalf("TTY-Reset mehrzeilig = %q, erwartet %q", got, "\x1b[1A\r\x1b[J")
+	}
+
+	var pipeOut, pipeErr bytes.Buffer
+	pipeUI := core.NewUI(strings.NewReader(""), &pipeOut, &pipeErr, func() bool { return false })
+	resetStreamedOnRetry(pipeUI, "abgebrochen", true, false)
+	if got := pipeOut.String(); got != "\n" {
+		t.Fatalf("Pipe-Reset = %q, erwartet %q", got, "\n")
+	}
+}
