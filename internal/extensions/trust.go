@@ -272,13 +272,20 @@ func isTrustCommandArgv(argv []string) bool {
 	return strings.EqualFold(strings.TrimSpace(head), "trust")
 }
 
-func parseTrustAnswer(answer string) bool {
+func parseTrustChoiceInput(answer string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(answer)) {
 	case "trust", "t", "y", "yes", "j", "ja":
-		return true
+		return "trust", true
+	case "skip", "s", "n", "no", "nein", "":
+		return "skip", true
 	default:
-		return false
+		return "", false
 	}
+}
+
+func parseTrustAnswer(answer string) bool {
+	choice, ok := parseTrustChoiceInput(answer)
+	return ok && choice == "trust"
 }
 
 func isTrustChoice(res any) bool {
@@ -296,21 +303,29 @@ func (t *TrustExtension) promptChooseStdin(ctx context.Context, dirs []string) (
 	ui := t.ui()
 	ui.Write("Untrusted project folders:\n", core.WriteOptions{Color: "warning"})
 	for _, dir := range dirs {
-		ui.Write("  "+dir+"\n", core.WriteOptions{})
+		ui.Write("  "+core.SanitizeTerminalText(dir)+"\n", core.WriteOptions{})
 	}
-	ui.Write("Choose [trust/skip]: ", core.WriteOptions{Color: "highlight"})
+	for {
+		ui.Write("Choose [trust/skip]: ", core.WriteOptions{Color: "highlight"})
 
-	line, err := ui.Read(ctx)
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return "skip", nil
+		line, err := ui.Read(ctx)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				ui.Write("Skipped – run /trust to trust later\n", core.WriteOptions{Color: "muted"})
+				return "skip", nil
+			}
+			return "", err
 		}
-		return "", err
+		choice, ok := parseTrustChoiceInput(line)
+		if !ok {
+			ui.Write("Invalid choice. Please enter 'trust' or 'skip'.\n", core.WriteOptions{Color: "warning"})
+			continue
+		}
+		if choice == "skip" {
+			ui.Write("Skipped – run /trust to trust later\n", core.WriteOptions{Color: "muted"})
+		}
+		return choice, nil
 	}
-	if parseTrustAnswer(line) {
-		return "trust", nil
-	}
-	return "skip", nil
 }
 
 func (t *TrustExtension) restartWithOriginalArgs(argv []string) error {
@@ -333,7 +348,7 @@ func (t *TrustExtension) restartWithOriginalArgs(argv []string) error {
 		execFn = t.ExecFunc
 	}
 	if err := execFn(exe, execArgv, envv); err != nil {
-		return fmt.Errorf("Neustart nach Trust fehlgeschlagen: %w", err)
+		return fmt.Errorf("Restart after trust failed: %w", err)
 	}
 	return nil
 }
@@ -421,11 +436,11 @@ func (t *TrustExtension) runTrustCommand(ctx context.Context, args string) (int,
 	if len(fields) == 1 {
 		opt := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(fields[0])), "--")
 		if opt != "off" {
-			return 1, errors.New("Verwendung: /trust [off]")
+			return 1, errors.New("Usage: /trust [off]")
 		}
 		trusted = false
 	} else if len(fields) > 1 {
-		return 1, errors.New("Verwendung: /trust [off]")
+		return 1, errors.New("Usage: /trust [off]")
 	}
 
 	cwd := t.currentCwd()
@@ -442,10 +457,14 @@ func (t *TrustExtension) runTrustCommand(ctx context.Context, args string) (int,
 		}
 	}
 
+	safeProjects := make([]string, len(projects))
+	for i, dir := range projects {
+		safeProjects[i] = core.SanitizeTerminalText(dir)
+	}
 	if trusted {
-		ui.Write(fmt.Sprintf("Trusted: %s\n", strings.Join(projects, ", ")), core.WriteOptions{})
+		ui.Write(fmt.Sprintf("Trusted: %s\n", strings.Join(safeProjects, ", ")), core.WriteOptions{})
 	} else {
-		ui.Write(fmt.Sprintf("Untrusted: %s\n", strings.Join(projects, ", ")), core.WriteOptions{})
+		ui.Write(fmt.Sprintf("Untrusted: %s\n", strings.Join(safeProjects, ", ")), core.WriteOptions{})
 	}
 
 	_, fromArgv := core.CommandArgsFromContext(ctx)

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/Sternrassler/s0lite/assets"
 	"github.com/Sternrassler/s0lite/internal/agent"
@@ -136,21 +137,36 @@ func isYAMLBlockIndicator(s string) bool {
 	}
 }
 
+func sanitizeSkillField(s string) string {
+	cleaned := core.SanitizeTerminalText(s)
+	cleaned = strings.Map(func(r rune) rune {
+		if r == '\t' || r == '\n' || r == '\r' {
+			return ' '
+		}
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, cleaned)
+	return strings.Join(strings.Fields(cleaned), " ")
+}
+
 func collapseSingleLine(parts []string) string {
 	if len(parts) == 0 {
 		return ""
 	}
-	return strings.Join(strings.Fields(strings.Join(parts, " ")), " ")
+	return sanitizeSkillField(strings.Join(parts, " "))
 }
 
 func parseSkillFrontmatter(content, dirName string) (name, description string) {
+	fallbackName := sanitizeSkillField(dirName)
 	normalized := strings.TrimPrefix(content, "\xef\xbb\xbf")
 	normalized = strings.ReplaceAll(normalized, "\r\n", "\n")
 	normalized = strings.ReplaceAll(normalized, "\r", "\n")
 
 	lines := strings.Split(normalized, "\n")
 	if len(lines) < 2 || strings.TrimSpace(lines[0]) != "---" {
-		return dirName, ""
+		return fallbackName, ""
 	}
 
 	endIdx := -1
@@ -162,7 +178,7 @@ func parseSkillFrontmatter(content, dirName string) (name, description string) {
 		}
 	}
 	if endIdx == -1 {
-		return dirName, ""
+		return fallbackName, ""
 	}
 
 	var nameParts []string
@@ -219,7 +235,7 @@ func parseSkillFrontmatter(content, dirName string) (name, description string) {
 
 	name = collapseSingleLine(nameParts)
 	if name == "" {
-		name = dirName
+		name = fallbackName
 	}
 	description = collapseSingleLine(descParts)
 	runes := []rune(description)

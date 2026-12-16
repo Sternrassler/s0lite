@@ -212,3 +212,67 @@ func TestHeaderKernelStartOutputWarningInitHintContextAndSkills(t *testing.T) {
 		t.Fatalf("Mit eigenem Root darf kein /init-Hinweis mehr erscheinen:\n%s", out2)
 	}
 }
+
+func TestHeaderSanitizesTerminalSequencesInPaths(t *testing.T) {
+	base := t.TempDir()
+	userHome := filepath.Join(base, "user")
+	s0Home := filepath.Join(userHome, ".s0lite")
+	t.Setenv("HOME", userHome)
+	t.Setenv("S0LITE_HOME", s0Home)
+	t.Setenv("NO_COLOR", "1")
+
+	evilParent := filepath.Join(userHome, "org-\x1b[31mevil\x1b[0m")
+	cwd := filepath.Join(evilParent, "proj-\x1b]0;title\x07app")
+	if err := os.MkdirAll(cwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(evilParent, "AGENTS.md"), []byte("untrusted\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(core.Personal(cwd), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(core.Personal(cwd), "AGENTS.md"), []byte("personal\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+	var stdout, stderr bytes.Buffer
+	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
+
+	cfg, err := core.NewConfigWithHooks(cwd, "", hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kernel := core.NewKernel(cfg, hooks, cmds, plugins, ui)
+	ctxExt := NewContextExtension(cfg, hooks)
+	skillsExt := NewSkillsExtension(cfg, hooks, plugins)
+	headerExt := NewHeaderExtension(cfg, hooks, plugins, ui, ctxExt, skillsExt)
+	headerExt.Register(hooks, cmds)
+
+	for _, line := range headerExt.Hierarchy(true) {
+		if strings.Contains(line, "\x1b") || strings.Contains(line, "\x07") {
+			t.Fatalf("Hierarchy enthält Steuerzeichen: %q", line)
+		}
+	}
+
+	if err := kernel.Start(context.Background()); err != nil {
+		t.Fatalf("kernel.Start Fehler: %v", err)
+	}
+	out := stdout.String()
+	if strings.Contains(out, "\x1b") || strings.Contains(out, "\x07") {
+		t.Fatalf("Header-Ausgabe enthält unerwartete Steuerzeichen: %q", out)
+	}
+	for _, want := range []string{
+		"CWD: ~/org-evil/proj-app",
+		"▲ Untrusted: ~/org-evil — run /trust",
+		"Context:",
+		"org-evil/proj-app/.s0lite/AGENTS.md",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("Header fehlt bereinigte Ausgabe %q:\n%s", want, out)
+		}
+	}
+}

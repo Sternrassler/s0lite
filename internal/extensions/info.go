@@ -152,15 +152,16 @@ func filterNonEmptySections(sections []InfoSection) []InfoSection {
 	for _, sec := range sections {
 		lines := make([]string, 0, len(sec.Lines))
 		for _, line := range sec.Lines {
-			if strings.TrimSpace(line) != "" {
-				lines = append(lines, line)
+			cleaned := core.SanitizeTerminalText(line)
+			if strings.TrimSpace(cleaned) != "" {
+				lines = append(lines, cleaned)
 			}
 		}
 		if len(lines) == 0 {
 			continue
 		}
 		out = append(out, InfoSection{
-			Title: strings.TrimSpace(sec.Title),
+			Title: strings.TrimSpace(core.SanitizeTerminalText(sec.Title)),
 			Lines: lines,
 		})
 	}
@@ -318,14 +319,15 @@ func (i *InfoExtension) runInfoCommand(ctx context.Context, _ string) (int, erro
 		if idx > 0 {
 			ui.Write("\n", core.WriteOptions{})
 		}
-		if sec.Title != "" {
-			ui.Write(sec.Title+":\n", core.WriteOptions{Bold: true})
+		title := core.SanitizeTerminalText(sec.Title)
+		if title != "" {
+			ui.Write(title+":\n", core.WriteOptions{Bold: true})
 			for _, line := range sec.Lines {
-				ui.Write("  "+line+"\n", core.WriteOptions{})
+				ui.Write("  "+core.SanitizeTerminalText(line)+"\n", core.WriteOptions{})
 			}
 		} else {
 			for _, line := range sec.Lines {
-				ui.Write(line+"\n", core.WriteOptions{})
+				ui.Write(core.SanitizeTerminalText(line)+"\n", core.WriteOptions{})
 			}
 		}
 	}

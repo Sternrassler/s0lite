@@ -249,3 +249,28 @@ func TestSkillsFrontmatterParserListingAndSection(t *testing.T) {
 		t.Fatalf("skills Section Inhalt unerwartet: %q", secs[0].Text)
 	}
 }
+
+func TestSkillsFrontmatterSanitizesControlSequences(t *testing.T) {
+	name, desc := parseSkillFrontmatter(
+		"---\nname: \"\x1b[31mevil\x1b[0m\x07-skill\"\ndescription: \"safe\x1b]0;title\x07\x00 text\u0085more\"\n---\n",
+		"fallback-dir",
+	)
+	if name != "evil-skill" {
+		t.Fatalf("bereinigter Name = %q, erwartet %q", name, "evil-skill")
+	}
+	if desc != "safe textmore" {
+		t.Fatalf("bereinigte Description = %q, erwartet %q", desc, "safe textmore")
+	}
+	if strings.ContainsAny(name+desc, "\x1b\x00\x07\x7f") {
+		t.Fatalf("Steuerzeichen im Frontmatter nicht entfernt: name=%q desc=%q", name, desc)
+	}
+
+	// Wenn name nur aus Steuersequenzen besteht, greift der bereinigte Ordnername als Fallback.
+	onlyCtrlName, _ := parseSkillFrontmatter(
+		"---\nname: \"\x1b[31m\x1b[0m\"\n---\n",
+		"\x1b[32mclean-dir\x1b[0m",
+	)
+	if onlyCtrlName != "clean-dir" {
+		t.Fatalf("Fallback-Name nach Bereinigung = %q, erwartet %q", onlyCtrlName, "clean-dir")
+	}
+}

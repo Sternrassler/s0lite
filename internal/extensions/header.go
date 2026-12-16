@@ -126,7 +126,7 @@ func (h *HeaderExtension) Hierarchy(full bool) []string {
 
 	out := make([]string, 0, len(roots))
 	for _, r := range roots {
-		label := shortenHome(r)
+		label := core.SanitizeTerminalText(shortenHome(r))
 		if isSamePath(r, closest) {
 			label += " (read-write)"
 		} else {
@@ -160,13 +160,13 @@ func (h *HeaderExtension) onKernelStart(_ *core.Call) error {
 	ui := h.ui()
 	cwd := h.currentCwd()
 
-	ui.Write(fmt.Sprintf("s0lite %s\n", core.Version), core.WriteOptions{Bold: true})
-	ui.Write(fmt.Sprintf("CWD: %s\n", shortenHome(cwd)), core.WriteOptions{Color: "muted"})
+	ui.Write(fmt.Sprintf("s0lite %s\n", core.SanitizeTerminalText(core.Version)), core.WriteOptions{Bold: true})
+	ui.Write(fmt.Sprintf("CWD: %s\n", core.SanitizeTerminalText(shortenHome(cwd))), core.WriteOptions{Color: "muted"})
 
 	if untrusted, err := untrustedProjectDirs(cwd); err == nil && len(untrusted) > 0 {
 		shortDirs := make([]string, len(untrusted))
 		for i, dir := range untrusted {
-			shortDirs[i] = shortenHome(dir)
+			shortDirs[i] = core.SanitizeTerminalText(shortenHome(dir))
 		}
 		ui.Write(fmt.Sprintf("▲ Untrusted: %s — run /trust\n", strings.Join(shortDirs, ", ")), core.WriteOptions{Color: "warning"})
 	}
@@ -175,10 +175,11 @@ func (h *HeaderExtension) onKernelStart(_ *core.Call) error {
 	if len(configs) > 0 {
 		ui.Write("Configs:\n", core.WriteOptions{Color: "muted"})
 		for _, line := range configs {
-			if strings.HasSuffix(line, " (read-write)") {
-				ui.Write("  "+line+"\n", core.WriteOptions{Color: "highlight", Bold: true})
+			safeLine := core.SanitizeTerminalText(line)
+			if strings.HasSuffix(safeLine, " (read-write)") {
+				ui.Write("  "+safeLine+"\n", core.WriteOptions{Color: "highlight", Bold: true})
 			} else {
-				ui.Write("  "+line+"\n", core.WriteOptions{Color: "muted"})
+				ui.Write("  "+safeLine+"\n", core.WriteOptions{Color: "muted"})
 			}
 		}
 	}
@@ -191,7 +192,7 @@ func (h *HeaderExtension) onKernelStart(_ *core.Call) error {
 	if len(ctxFiles) > 0 {
 		ui.Write("Context:\n", core.WriteOptions{Color: "muted"})
 		for i := len(ctxFiles) - 1; i >= 0; i-- {
-			ui.Write("  "+shortenHome(ctxFiles[i])+"\n", core.WriteOptions{Color: "muted"})
+			ui.Write("  "+core.SanitizeTerminalText(shortenHome(ctxFiles[i]))+"\n", core.WriteOptions{Color: "muted"})
 		}
 	}
 
