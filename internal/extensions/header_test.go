@@ -51,10 +51,12 @@ func TestHeaderHierarchyClosestLocalDirAndTildeShortening(t *testing.T) {
 	}
 	headerExt := NewHeaderExtension(cfg, hooks, nil, nil, nil, nil)
 
+	wantPersonalCwd := filepath.Join("~", ".s0lite", "config", strings.TrimPrefix(cwd, string(filepath.Separator)), ".s0lite")
+
 	// Ohne LocalDir ist Personal(cwd) Closest() -> (read-write).
 	shortList := headerExt.Hierarchy(false)
 	wantShort := []string{
-		"~/.s0lite/config/org/app/.s0lite (read-write)",
+		wantPersonalCwd + " (read-write)",
 		"~/.s0lite/config/.s0lite (read)",
 	}
 	if !slices.Equal(shortList, wantShort) {
@@ -63,7 +65,7 @@ func TestHeaderHierarchyClosestLocalDirAndTildeShortening(t *testing.T) {
 
 	fullList := headerExt.Hierarchy(true)
 	wantFull := []string{
-		"~/.s0lite/config/org/app/.s0lite (read-write)",
+		wantPersonalCwd + " (read-write)",
 		"~/org/.s0lite (read)",
 		"~/.s0lite/config/.s0lite (read)",
 	}
@@ -88,7 +90,7 @@ func TestHeaderHierarchyClosestLocalDirAndTildeShortening(t *testing.T) {
 	localFull := headerLocal.Hierarchy(true)
 	wantLocalFull := []string{
 		"~/.s0lite/chats/chat123 (read-write)",
-		"~/.s0lite/config/org/app/.s0lite (read)",
+		wantPersonalCwd + " (read)",
 		"~/org/.s0lite (read)",
 		"~/.s0lite/config/.s0lite (read)",
 	}
@@ -184,8 +186,9 @@ func TestHeaderKernelStartOutputWarningInitHintContextAndSkills(t *testing.T) {
 	}
 
 	// Context-Reihenfolge: fernster (global) vor nächstem (Personal(parent)).
+	wantParentCtx := filepath.Join("~", ".s0lite", "config", strings.TrimPrefix(parent, string(filepath.Separator)), ".s0lite", "AGENTS.md")
 	idxGlobal := strings.Index(out, "~/.s0lite/config/.s0lite/AGENTS.md")
-	idxParent := strings.Index(out, "~/.s0lite/config/org/.s0lite/AGENTS.md")
+	idxParent := strings.Index(out, wantParentCtx)
 	if idxGlobal < 0 || idxParent < 0 || idxGlobal > idxParent {
 		t.Fatalf("Context-Reihenfolge (fern -> nah) unerwartet:\n%s", out)
 	}

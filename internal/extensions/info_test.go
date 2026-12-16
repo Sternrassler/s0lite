@@ -102,6 +102,8 @@ func TestInfoCommandFullDiagnosticsAndHook(t *testing.T) {
 		t.Fatalf("/info Fehler (%d, %v)", code, err)
 	}
 
+	wantPersonalCwd := filepath.Join("~", ".s0lite", "config", strings.TrimPrefix(cwd, string(filepath.Separator)), ".s0lite")
+
 	out := stdout.String()
 	for _, want := range []string{
 		"s0lite " + core.Version,
@@ -114,7 +116,7 @@ func TestInfoCommandFullDiagnosticsAndHook(t *testing.T) {
 		"Provider: openai",
 		"Model: gpt-4o",
 		"Config roots:",
-		"~/.s0lite/config/workspace/demo/.s0lite (read-write)",
+		wantPersonalCwd + " (read-write)",
 		"~/.s0lite/config/.s0lite (read)",
 		"Untrusted:",
 		untrustedSub,
