@@ -1,0 +1,1057 @@
+package llm
+
+import (
+	"bufio"
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"math"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	"github.com/Sternrassler/s0lite/internal/core"
+)
+
+// ErrUnavailable kennzeichnet vorübergehende Verfügbarkeitsfehler
+// (Netzwerkfehler, Timeout, HTTP 408/429/5xx, Abbruch vor dem ersten Token).
+var ErrUnavailable = errors.New("LLM-Dienst vorübergehend nicht verfügbar")
+
+// ErrStreamLost kennzeichnet einen Verbindungsabbruch nach bereits empfangenen Stream-Chunks.
+var ErrStreamLost = errors.New("Stream-Verbindung nach erstem Chunk unterbrochen")
+
+// WaitTier beschreibt eine Zeitstufe des gestuften Retry-Plans WAITS.
+type WaitTier struct {
+	Until time.Duration
+	Wait  time.Duration
+}
+
+// WAITS definiert die Retry-Wartezeiten bei Unavailable:
+// 1. Fehler 0s, danach 60s, ab 15m alle 300s, ab 2h alle 900s.
+var WAITS = []WaitTier{
+	{Until: 0, Wait: 0},
+	{Until: 15 * time.Minute, Wait: 60 * time.Second},
+	{Until: 2 * time.Hour, Wait: 300 * time.Second},
+	{Until: math.MaxInt64, Wait: 900 * time.Second},
+}
+
+// WaitForAttempt liefert die Wartezeit aus WAITS für den nullbasierten Fehlversuch attempt
+// und die bisher verstrichene Gesamtzeit elapsed.
+func WaitForAttempt(attempt int, elapsed time.Duration) time.Duration {
+	if attempt <= 0 {
+		return WAITS[0].Wait
+	}
+	for _, tier := range WAITS[1:] {
+		if elapsed < tier.Until {
+			return tier.Wait
+		}
+	}
+	return WAITS[len(WAITS)-1].Wait
+}
+
+// HTTPError repräsentiert eine fehlerhafte HTTP-Antwort eines Providers.
+type HTTPError struct {
+	StatusCode int
+	Body       string
+	RetryAfter time.Duration
+}
+
+func (e *HTTPError) Error() string {
+	msg := strings.TrimSpace(e.Body)
+	if len(msg) > 512 {
+		msg = msg[:512] + "..."
+	}
+	if msg == "" {
+		return fmt.Sprintf("HTTP %d", e.StatusCode)
+	}
+	return fmt.Sprintf("HTTP %d: %s", e.StatusCode, msg)
+}
+
+// Unwrap ordnet 408, 429 und 5xx-Statuscodes als ErrUnavailable ein;
+// 400, 401, 404 und sonstige 4xx bleiben sofortige Fehler.
+func (e *HTTPError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	if e.StatusCode == http.StatusRequestTimeout || e.StatusCode == http.StatusTooManyRequests || (e.StatusCode >= 500 && e.StatusCode <= 599) {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+// IsUnavailable prüft, ob err einen wiederholbaren Verfügbarkeitsfehler darstellt.
+func IsUnavailable(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrStreamLost) {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	if errors.Is(err, ErrUnavailable) {
+		return true
+	}
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) {
+		return errors.Is(httpErr.Unwrap(), ErrUnavailable)
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		if errors.Is(urlErr.Err, context.Canceled) {
+			return false
+		}
+		return true
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	return false
+}
+
+// APIFunc implementiert einen konkreten Provider-API-Adapter (z. B. "chat").
+type APIFunc func(ctx context.Context, client *Client, req Request) (Response, error)
+
+// APIs ist die globale Registry aller unterstützten LLM-API-Adapter.
+var APIs = map[string]APIFunc{
+	"chat": ChatAPI,
+}
+
+// Client kapselt HTTP-Aufrufe, API-Dispatch, Retry-Strategie und Session-Fallback-Zustand.
+type Client struct {
+	HTTPClient *http.Client
+	Hooks      *core.HookRegistry
+	Config     *core.Config
+	APIs       map[string]APIFunc
+	Now        func() time.Time
+	Sleep      func(context.Context, time.Duration) error
+
+	mu           sync.RWMutex
+	withoutTools map[string]bool
+}
+
+// NewClient erzeugt einen neuen LLM-Client mit optional injizierbarem HTTP-Client,
+// Hook-Registry und Konfiguration.
+func NewClient(cfg *core.Config, hooks *core.HookRegistry, httpClient *http.Client) *Client {
+	return &Client{
+		Config:       cfg,
+		Hooks:        hooks,
+		HTTPClient:   httpClient,
+		withoutTools: make(map[string]bool),
+	}
+}
+
+// DefaultClient ist der globale Standard-LLM-Client.
+var DefaultClient = NewClient(nil, nil, nil)
+
+func (c *Client) hooks() *core.HookRegistry {
+	if c != nil && c.Hooks != nil {
+		return c.Hooks
+	}
+	return core.Hooks
+}
+
+func (c *Client) config() *core.Config {
+	if c != nil && c.Config != nil {
+		return c.Config
+	}
+	cfg, _ := core.DefaultConfig()
+	return cfg
+}
+
+func (c *Client) httpClient() *http.Client {
+	if c != nil && c.HTTPClient != nil {
+		return c.HTTPClient
+	}
+	return http.DefaultClient
+}
+
+func (c *Client) now() time.Time {
+	if c != nil && c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
+func (c *Client) sleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	if c != nil && c.Sleep != nil {
+		return c.Sleep(ctx, d)
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func (c *Client) apiFunc(name string) (APIFunc, bool) {
+	key := strings.TrimSpace(name)
+	if key == "" {
+		key = "chat"
+	}
+	if c != nil && c.APIs != nil {
+		if fn, ok := c.APIs[key]; ok && fn != nil {
+			return fn, true
+		}
+	}
+	fn, ok := APIs[key]
+	return fn, ok && fn != nil
+}
+
+func providerSessionKey(p Provider) string {
+	if name := strings.TrimSpace(p.Name); name != "" {
+		return name
+	}
+	return strings.TrimRight(strings.TrimSpace(p.URL), "/")
+}
+
+// WithoutTools meldet, ob für den Provider in dieser Session auf tooltext gewechselt wurde.
+func (c *Client) WithoutTools(p Provider) bool {
+	if c == nil {
+		return false
+	}
+	key := providerSessionKey(p)
+	if key == "" {
+		return false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.withoutTools[key]
+}
+
+// SetWithoutTools setzt den tooltext-Fallback-Status für einen Provider in der Session.
+func (c *Client) SetWithoutTools(p Provider, disabled bool) {
+	if c == nil {
+		return
+	}
+	key := providerSessionKey(p)
+	if key == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.withoutTools == nil {
+		c.withoutTools = make(map[string]bool)
+	}
+	if disabled {
+		c.withoutTools[key] = true
+	} else {
+		delete(c.withoutTools, key)
+	}
+}
+
+func buildEndpointURL(baseURL, endpoint string) (string, error) {
+	trimmedEndpoint := strings.TrimSpace(endpoint)
+	if strings.HasPrefix(trimmedEndpoint, "http://") || strings.HasPrefix(trimmedEndpoint, "https://") {
+		return trimmedEndpoint, nil
+	}
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return "", errors.New("Provider-URL darf nicht leer sein")
+	}
+	if trimmedEndpoint == "" {
+		return base, nil
+	}
+	return base + "/" + strings.TrimLeft(trimmedEndpoint, "/"), nil
+}
+
+func resolveHeaderValue(v string) string {
+	if strings.HasPrefix(v, "$") {
+		return core.Resolve(v)
+	}
+	return v
+}
+
+// Fetch führt einen HTTP-Request gegen provider aus, löst $VAR in Key und Headers
+// zur Request-Zeit über core.Resolve auf und setzt Authorization: Bearer <key>
+// über den Hook llm.auth.
+func (c *Client) Fetch(
+	ctx context.Context,
+	provider Provider,
+	method string,
+	endpoint string,
+	body any,
+	extraHeaders map[string]string,
+) (*http.Response, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	targetURL, err := buildEndpointURL(provider.URL, endpoint)
+	if err != nil {
+		return nil, err
+	}
+
+	var bodyReader io.Reader
+	if body != nil {
+		switch b := body.(type) {
+		case []byte:
+			bodyReader = bytes.NewReader(b)
+		case io.Reader:
+			bodyReader = b
+		default:
+			encoded, err := json.Marshal(body)
+			if err != nil {
+				return nil, fmt.Errorf("Request-Body serialisieren: %w", err)
+			}
+			bodyReader = bytes.NewReader(encoded)
+		}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, targetURL, bodyReader)
+	if err != nil {
+		return nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
+	for k, v := range provider.Headers {
+		resolved := resolveHeaderValue(v)
+		if resolved == "" && strings.HasPrefix(v, "$") {
+			continue
+		}
+		req.Header.Set(k, resolved)
+	}
+	for k, v := range extraHeaders {
+		resolved := resolveHeaderValue(v)
+		if resolved == "" && strings.HasPrefix(v, "$") {
+			continue
+		}
+		req.Header.Set(k, resolved)
+	}
+
+	effectiveKey := provider.EffectiveKey()
+	resolvedKey := core.Resolve(effectiveKey)
+
+	_, authErr := c.hooks().InvokeContext(ctx, "llm.auth", func(_ context.Context, _ *core.Call) (any, error) {
+		if resolvedKey != "" && req.Header.Get("Authorization") == "" {
+			req.Header.Set("Authorization", "Bearer "+resolvedKey)
+		}
+		return req, nil
+	}, req, provider, resolvedKey)
+	if authErr != nil {
+		return nil, authErr
+	}
+
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	return resp, nil
+}
+
+// Fetch verwendet DefaultClient.Fetch.
+func Fetch(
+	ctx context.Context,
+	provider Provider,
+	method string,
+	endpoint string,
+	body any,
+	extraHeaders map[string]string,
+) (*http.Response, error) {
+	return DefaultClient.Fetch(ctx, provider, method, endpoint, body, extraHeaders)
+}
+
+func readHTTPError(resp *http.Response) error {
+	limited := io.LimitReader(resp.Body, 64*1024)
+	raw, _ := io.ReadAll(limited)
+	var retryAfter time.Duration
+	if ra := strings.TrimSpace(resp.Header.Get("Retry-After")); ra != "" {
+		if secs, err := strconv.Atoi(ra); err == nil && secs > 0 {
+			retryAfter = time.Duration(secs) * time.Second
+		}
+	}
+	return &HTTPError{
+		StatusCode: resp.StatusCode,
+		Body:       string(raw),
+		RetryAfter: retryAfter,
+	}
+}
+
+// Models ruft GET <url>/models ab und liefert sortierte Modell-IDs.
+func (c *Client) Models(ctx context.Context, provider Provider) ([]string, error) {
+	resp, err := c.Fetch(ctx, provider, http.MethodGet, "models", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		return nil, readHTTPError(resp)
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16*1024*1024))
+	if err != nil {
+		return nil, err
+	}
+
+	var parsed struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+		Models []struct {
+			ID string `json:"id"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, fmt.Errorf("Modellantwort parsen: %w", err)
+	}
+
+	seen := make(map[string]struct{})
+	var ids []string
+	collect := func(items []struct {
+		ID string `json:"id"`
+	}) {
+		for _, item := range items {
+			id := strings.TrimSpace(item.ID)
+			if id == "" {
+				continue
+			}
+			if _, exists := seen[id]; exists {
+				continue
+			}
+			seen[id] = struct{}{}
+			ids = append(ids, id)
+		}
+	}
+	collect(parsed.Data)
+	if len(ids) == 0 {
+		collect(parsed.Models)
+	}
+	slices.SortFunc(ids, func(a, b string) int {
+		return cmp.Compare(a, b)
+	})
+	return ids, nil
+}
+
+// Models verwendet DefaultClient.Models.
+func Models(ctx context.Context, provider Provider) ([]string, error) {
+	return DefaultClient.Models(ctx, provider)
+}
+
+// Patient umschließt einen LLM-Aufruf mit der gestuften Retry-Schleife WAITS
+// bei ErrUnavailable, abbrechbar über ctx sowie die Hooks llm.pace und llm.waiting.
+func (c *Client) Patient(ctx context.Context, fn func(context.Context) (Response, error)) (Response, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	start := c.now()
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return Response{}, err
+		}
+
+		res, err := fn(ctx)
+		if err == nil {
+			return res, nil
+		}
+		if ctx.Err() != nil {
+			return Response{}, ctx.Err()
+		}
+		if errors.Is(err, ErrStreamLost) || !IsUnavailable(err) {
+			return Response{}, err
+		}
+
+		elapsed := c.now().Sub(start)
+		wait := WaitForAttempt(attempt, elapsed)
+		var httpErr *HTTPError
+		if errors.As(err, &httpErr) && httpErr.RetryAfter > wait && attempt >= 1 {
+			wait = httpErr.RetryAfter
+		}
+
+		paceRes, paceErr := c.hooks().InvokeContext(ctx, "llm.pace", func(_ context.Context, _ *core.Call) (any, error) {
+			return true, nil
+		}, attempt+1, wait, err)
+		if paceErr != nil {
+			return Response{}, paceErr
+		}
+		if cont, ok := paceRes.(bool); ok && !cont {
+			return Response{}, err
+		}
+		if customWait, ok := paceRes.(time.Duration); ok && customWait >= 0 {
+			wait = customWait
+		}
+
+		if attempt >= 1 {
+			_, waitErr := c.hooks().InvokeContext(ctx, "llm.waiting", func(_ context.Context, _ *core.Call) (any, error) {
+				return nil, nil
+			}, wait, err, attempt+1)
+			if waitErr != nil {
+				return Response{}, waitErr
+			}
+		}
+
+		if wait > 0 {
+			if sleepErr := c.sleep(ctx, wait); sleepErr != nil {
+				return Response{}, sleepErr
+			}
+		}
+	}
+}
+
+// Patient verwendet DefaultClient.Patient.
+func Patient(ctx context.Context, fn func(context.Context) (Response, error)) (Response, error) {
+	return DefaultClient.Patient(ctx, fn)
+}
+
+func buildChatPayload(req Request) map[string]any {
+	payload := make(map[string]any)
+	for k, v := range req.Body {
+		payload[k] = cloneAnyValue(v)
+	}
+	if req.Model != "" {
+		payload["model"] = req.Model
+	}
+	payload["messages"] = Plain(req.Messages)
+	if len(req.Tools) > 0 {
+		payload["tools"] = req.Tools
+	} else {
+		delete(payload, "tools")
+	}
+	payload["stream"] = true
+
+	streamOpts := map[string]any{"include_usage": true}
+	if existing, ok := payload["stream_options"].(map[string]any); ok {
+		merged := maps.Clone(existing)
+		merged["include_usage"] = true
+		streamOpts = merged
+	}
+	payload["stream_options"] = streamOpts
+	return payload
+}
+
+type sseErrorPayload struct {
+	Message string `json:"message"`
+	Type    string `json:"type"`
+	Code    any    `json:"code"`
+}
+
+type sseToolCallDelta struct {
+	Index    *int   `json:"index"`
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
+type sseDelta struct {
+	Role             string             `json:"role"`
+	Content          string             `json:"content"`
+	ReasoningContent string             `json:"reasoning_content"`
+	Reasoning        string             `json:"reasoning"`
+	ToolCalls        []sseToolCallDelta `json:"tool_calls"`
+}
+
+type sseChoice struct {
+	Index        int       `json:"index"`
+	Delta        sseDelta  `json:"delta"`
+	Message      *sseDelta `json:"message"`
+	FinishReason *string   `json:"finish_reason"`
+}
+
+type sseUsage struct {
+	PromptTokens         int `json:"prompt_tokens"`
+	CompletionTokens     int `json:"completion_tokens"`
+	TotalTokens          int `json:"total_tokens"`
+	PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
+	PromptTokensDetails  *struct {
+		CachedTokens int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
+}
+
+type sseChunk struct {
+	ID      string           `json:"id"`
+	Model   string           `json:"model"`
+	Choices []sseChoice      `json:"choices"`
+	Usage   *sseUsage        `json:"usage"`
+	Error   *sseErrorPayload `json:"error"`
+}
+
+func hasNonSpaceRune(s string) bool {
+	for _, r := range s {
+		if !unicode.IsSpace(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// ChatAPI implementiert die Standard-API "chat" (POST <url>/chat/completions mit SSE-Streaming).
+func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error) {
+	if client == nil {
+		client = DefaultClient
+	}
+	payload := buildChatPayload(req)
+	resp, err := client.Fetch(ctx, req.Provider, http.MethodPost, "chat/completions", payload, req.Headers)
+	if err != nil {
+		return Response{}, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		return Response{}, readHTTPError(resp)
+	}
+
+	reader := bufio.NewReader(resp.Body)
+	var (
+		role                  string
+		model                 = req.Model
+		contentBuf            strings.Builder
+		reasoningBuf          strings.Builder
+		pendingLeadingSpace   strings.Builder
+		leadingWhitespaceDone bool
+		toolCalls             []ToolCall
+		hasToolCall           []bool
+		usage                 Usage
+		receivedChunk         bool
+		sawFinish             bool
+		sawDone               bool
+		eventData             []string
+	)
+
+	flushText := func(s string) {
+		if s == "" {
+			return
+		}
+		contentBuf.WriteString(s)
+		if req.OnText != nil {
+			req.OnText(s)
+		}
+	}
+
+	processPayload := func(rawPayload string) error {
+		trimmed := strings.TrimSpace(rawPayload)
+		if trimmed == "" {
+			return nil
+		}
+		if trimmed == "[DONE]" {
+			sawDone = true
+			return nil
+		}
+
+		var chunk sseChunk
+		if err := json.Unmarshal([]byte(trimmed), &chunk); err != nil {
+			return fmt.Errorf("ungültiger SSE-Chunk: %w", err)
+		}
+		if chunk.Error != nil && chunk.Error.Message != "" {
+			httpErr := &HTTPError{StatusCode: http.StatusBadGateway, Body: chunk.Error.Message}
+			if receivedChunk {
+				return fmt.Errorf("%w: %v", ErrStreamLost, httpErr)
+			}
+			return fmt.Errorf("%w: %v", ErrUnavailable, httpErr)
+		}
+
+		if chunk.Model != "" {
+			model = chunk.Model
+		}
+		if chunk.Usage != nil {
+			receivedChunk = true
+			usage.PromptTokens = chunk.Usage.PromptTokens
+			usage.CompletionTokens = chunk.Usage.CompletionTokens
+			usage.TotalTokens = chunk.Usage.TotalTokens
+			if chunk.Usage.PromptTokensDetails != nil && chunk.Usage.PromptTokensDetails.CachedTokens > 0 {
+				usage.CachedTokens = chunk.Usage.PromptTokensDetails.CachedTokens
+			} else if chunk.Usage.PromptCacheHitTokens > 0 {
+				usage.CachedTokens = chunk.Usage.PromptCacheHitTokens
+			}
+		}
+
+		for _, choice := range chunk.Choices {
+			if choice.FinishReason != nil && *choice.FinishReason != "" {
+				receivedChunk = true
+				sawFinish = true
+			}
+			delta := choice.Delta
+			if choice.Message != nil && delta.Content == "" && len(delta.ToolCalls) == 0 && delta.ReasoningContent == "" && delta.Reasoning == "" && delta.Role == "" {
+				delta = *choice.Message
+			}
+			if delta.Role != "" {
+				receivedChunk = true
+				role = delta.Role
+			}
+
+			reasoning := delta.ReasoningContent
+			if reasoning == "" {
+				reasoning = delta.Reasoning
+			}
+			if reasoning != "" {
+				receivedChunk = true
+				reasoningBuf.WriteString(reasoning)
+				if req.OnThink != nil {
+					req.OnThink(reasoning)
+				}
+			}
+
+			if len(delta.ToolCalls) > 0 {
+				receivedChunk = true
+				if !leadingWhitespaceDone {
+					pendingLeadingSpace.Reset()
+					leadingWhitespaceDone = true
+				}
+				for _, tcDelta := range delta.ToolCalls {
+					idx := 0
+					if tcDelta.Index != nil && *tcDelta.Index >= 0 {
+						idx = *tcDelta.Index
+					} else if len(toolCalls) > 0 {
+						idx = len(toolCalls) - 1
+					}
+					for len(toolCalls) <= idx {
+						toolCalls = append(toolCalls, ToolCall{})
+						hasToolCall = append(hasToolCall, false)
+					}
+					hasToolCall[idx] = true
+					if tcDelta.ID != "" {
+						toolCalls[idx].ID = tcDelta.ID
+					}
+					if tcDelta.Type != "" {
+						toolCalls[idx].Type = tcDelta.Type
+					}
+					if tcDelta.Function.Name != "" {
+						toolCalls[idx].Function.Name += tcDelta.Function.Name
+					}
+					if tcDelta.Function.Arguments != "" {
+						toolCalls[idx].Function.Arguments += tcDelta.Function.Arguments
+					}
+				}
+			}
+
+			if delta.Content != "" {
+				receivedChunk = true
+				if leadingWhitespaceDone {
+					flushText(delta.Content)
+				} else {
+					combined := pendingLeadingSpace.String() + delta.Content
+					if hasNonSpaceRune(combined) {
+						pendingLeadingSpace.Reset()
+						leadingWhitespaceDone = true
+						flushText(combined)
+					} else {
+						pendingLeadingSpace.WriteString(delta.Content)
+					}
+				}
+			}
+		}
+		return nil
+	}
+
+	flushEvent := func() error {
+		if len(eventData) == 0 {
+			return nil
+		}
+		joined := strings.Join(eventData, "\n")
+		eventData = eventData[:0]
+		return processPayload(joined)
+	}
+
+	for {
+		line, readErr := reader.ReadString('\n')
+		if len(line) > 0 {
+			trimmedLine := strings.TrimRight(line, "\r\n")
+			switch {
+			case trimmedLine == "":
+				if err := flushEvent(); err != nil {
+					return Response{}, err
+				}
+				if sawDone {
+					goto done
+				}
+			case strings.HasPrefix(trimmedLine, ":"):
+				// SSE-Kommentar/Keep-Alive ignorieren
+			case strings.HasPrefix(trimmedLine, "data:"):
+				dataPart := strings.TrimPrefix(trimmedLine, "data:")
+				dataPart = strings.TrimPrefix(dataPart, " ")
+				if strings.TrimSpace(dataPart) == "[DONE]" && len(eventData) == 0 {
+					sawDone = true
+					goto done
+				}
+				eventData = append(eventData, dataPart)
+			}
+		}
+
+		if readErr != nil {
+			if err := flushEvent(); err != nil {
+				return Response{}, err
+			}
+			if sawDone {
+				break
+			}
+			if readErr == io.EOF {
+				if !receivedChunk {
+					return Response{}, fmt.Errorf("%w: leerer SSE-Stream ohne Antwort", ErrUnavailable)
+				}
+				if !sawFinish {
+					return Response{}, fmt.Errorf("%w: Stream ohne [DONE] beendet", ErrStreamLost)
+				}
+				break
+			}
+			if ctx.Err() != nil {
+				return Response{}, ctx.Err()
+			}
+			if receivedChunk {
+				return Response{}, fmt.Errorf("%w: %v", ErrStreamLost, readErr)
+			}
+			return Response{}, fmt.Errorf("%w: %v", ErrUnavailable, readErr)
+		}
+	}
+
+done:
+	if role == "" {
+		role = "assistant"
+	}
+
+	finalCalls := make([]ToolCall, 0, len(toolCalls))
+	for i, tc := range toolCalls {
+		if !hasToolCall[i] {
+			continue
+		}
+		if tc.ID == "" {
+			tc.ID = generateToolCallID()
+		}
+		if tc.Type == "" {
+			tc.Type = "function"
+		}
+		finalCalls = append(finalCalls, tc)
+	}
+
+	if !leadingWhitespaceDone && pendingLeadingSpace.Len() > 0 && len(finalCalls) == 0 {
+		flushText(pendingLeadingSpace.String())
+		pendingLeadingSpace.Reset()
+	}
+
+	content := contentBuf.String()
+	if len(finalCalls) > 0 {
+		content = strings.TrimLeftFunc(content, unicode.IsSpace)
+	}
+
+	msg := Message{
+		Role:      role,
+		Content:   content,
+		ToolCalls: finalCalls,
+	}
+	if reasoningBuf.Len() > 0 {
+		msg.Extras = map[string]any{
+			"llm.reasoning": reasoningBuf.String(),
+		}
+	}
+
+	if req.OnCall != nil {
+		for _, tc := range finalCalls {
+			req.OnCall(tc)
+		}
+	}
+
+	return Response{
+		Message:  msg,
+		Usage:    usage,
+		Model:    model,
+		Provider: req.Provider.Name,
+	}, nil
+}
+
+func isToolUnsupportedError(err error) bool {
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) {
+		return false
+	}
+	if httpErr.StatusCode != http.StatusBadRequest &&
+		httpErr.StatusCode != http.StatusNotFound &&
+		httpErr.StatusCode != http.StatusUnprocessableEntity &&
+		httpErr.StatusCode != http.StatusNotImplemented {
+		return false
+	}
+	lower := strings.ToLower(httpErr.Body)
+	if lower == "" {
+		return false
+	}
+	if strings.Contains(lower, "tool") || strings.Contains(lower, "function_call") || strings.Contains(lower, "function calling") || strings.Contains(lower, "functions") {
+		return true
+	}
+	return false
+}
+
+func (c *Client) usesTextTools(req Request) bool {
+	if c != nil && c.WithoutTools(req.Provider) {
+		return true
+	}
+	if cfg := c.config(); cfg != nil {
+		if val, ok := cfg.Get("tools"); ok {
+			if s, ok := val.(string); ok && strings.EqualFold(strings.TrimSpace(s), "text") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (c *Client) applyCurrentHook(ctx context.Context, req Request) (Request, error) {
+	initial := Current{
+		Provider: req.Provider,
+		Model:    req.Model,
+		Body:     req.Body,
+	}
+	res, err := c.hooks().InvokeContext(ctx, "llm.current", func(_ context.Context, _ *core.Call) (any, error) {
+		return initial, nil
+	}, initial)
+	if err != nil {
+		return req, err
+	}
+	switch cur := res.(type) {
+	case Current:
+		if req.Provider.URL == "" && cur.Provider.URL != "" {
+			req.Provider = cur.Provider
+		} else if req.Provider.Name == "" && cur.Provider.Name != "" {
+			req.Provider = cur.Provider
+		}
+		if req.Model == "" && cur.Model != "" {
+			req.Model = cur.Model
+		}
+		if len(cur.Body) > 0 {
+			if len(req.Body) == 0 {
+				req.Body = cloneAnyValue(cur.Body).(map[string]any)
+			} else {
+				req.Body = core.DeepMerge(cloneAnyValue(cur.Body).(map[string]any), req.Body)
+			}
+		}
+	case *Current:
+		if cur != nil {
+			if req.Provider.URL == "" && cur.Provider.URL != "" {
+				req.Provider = cur.Provider
+			} else if req.Provider.Name == "" && cur.Provider.Name != "" {
+				req.Provider = cur.Provider
+			}
+			if req.Model == "" && cur.Model != "" {
+				req.Model = cur.Model
+			}
+			if len(cur.Body) > 0 {
+				if len(req.Body) == 0 {
+					req.Body = cloneAnyValue(cur.Body).(map[string]any)
+				} else {
+					req.Body = core.DeepMerge(cloneAnyValue(cur.Body).(map[string]any), req.Body)
+				}
+			}
+		}
+	}
+	return req, nil
+}
+
+func (c *Client) invokeAPI(ctx context.Context, apiFn APIFunc, req Request) (Response, error) {
+	return c.Patient(ctx, func(callCtx context.Context) (Response, error) {
+		return apiFn(callCtx, c, req)
+	})
+}
+
+func (c *Client) invokeToolText(ctx context.Context, apiFn APIFunc, req Request) (Response, error) {
+	textReq := req
+	textReq.Messages = WriteWithConfig(c.config(), req.Messages, req.Tools)
+	textReq.Tools = nil
+
+	var streamFilter *StreamFilter
+	origOnText := req.OnText
+	origOnCall := req.OnCall
+	if origOnText != nil || origOnCall != nil {
+		streamFilter = VisibleStream(origOnText, origOnCall)
+		textReq.OnText = streamFilter.Write
+		textReq.OnCall = nil
+	}
+
+	resp, err := c.invokeAPI(ctx, apiFn, textReq)
+	if err != nil {
+		return Response{}, err
+	}
+	if streamFilter != nil {
+		streamFilter.Flush()
+	}
+
+	visible, calls := Read(resp.Message.Text())
+	resp.Message.Content = visible
+	if len(calls) > 0 {
+		resp.Message.ToolCalls = calls
+		if streamFilter == nil && origOnCall != nil {
+			for _, tc := range calls {
+				origOnCall(tc)
+			}
+		}
+	}
+	return resp, nil
+}
+
+// Complete führt eine LLM-Anfrage über den passenden API-Adapter inklusive
+// llm.current-Merge, Patient-Retry, automatischem tooltext-Fallback und
+// llm.complete-Hook aus.
+func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
+	if c == nil {
+		c = DefaultClient
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	prepared, err := c.applyCurrentHook(ctx, req)
+	if err != nil {
+		return Response{}, err
+	}
+	prepared.Provider.Normalize()
+
+	apiName := prepared.Provider.EffectiveAPI()
+	apiFn, ok := c.apiFunc(apiName)
+	if !ok {
+		return Response{}, fmt.Errorf("unbekannte Provider-API %q", apiName)
+	}
+
+	var resp Response
+	if c.usesTextTools(prepared) {
+		resp, err = c.invokeToolText(ctx, apiFn, prepared)
+	} else {
+		resp, err = c.invokeAPI(ctx, apiFn, prepared)
+		if err != nil && len(prepared.Tools) > 0 && isToolUnsupportedError(err) {
+			c.SetWithoutTools(prepared.Provider, true)
+			resp, err = c.invokeToolText(ctx, apiFn, prepared)
+		}
+	}
+	if err != nil {
+		return Response{}, err
+	}
+
+	hookRes, hookErr := c.hooks().InvokeContext(ctx, "llm.complete", func(_ context.Context, _ *core.Call) (any, error) {
+		return resp, nil
+	}, resp, prepared)
+	if hookErr != nil {
+		return Response{}, hookErr
+	}
+	if r, ok := hookRes.(Response); ok {
+		resp = r
+	}
+	return resp, nil
+}
+
+// Complete verwendet DefaultClient.Complete.
+func Complete(ctx context.Context, req Request) (Response, error) {
+	return DefaultClient.Complete(ctx, req)
+}
