@@ -520,3 +520,47 @@ func TestTrustLegacySymlinkKeyFailClosedAndMigration(t *testing.T) {
 		t.Fatalf("Trust(link) nach Migration und Umleitung = (%v, %v), erwartet (nil, nil)", v, err)
 	}
 }
+
+func TestResolveRootForReadBlocksSymlinkedDotS0lite(t *testing.T) {
+	base := t.TempDir()
+	s0Home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", s0Home)
+
+	proj := filepath.Join(base, "proj")
+	evil := filepath.Join(base, "evil")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(evil, ".s0lite"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(evil, ".s0lite", "config.json"), []byte(`{"hijacked":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(evil, ".s0lite", ".env"), []byte("HIJACKED_ENV=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(evil, ".s0lite"), filepath.Join(proj, ".s0lite")); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetTrust(proj, true); err != nil {
+		t.Fatal(err)
+	}
+
+	isTrusted := newLazyTrustChecker()
+	if got, ok := resolveRootForRead(filepath.Join(proj, ".s0lite"), s0Home, isTrusted); ok {
+		t.Fatalf("resolveRootForRead hätte Symlink-Umleitung auf unvertrautes Ziel ablehnen müssen, lieferte %q", got)
+	}
+
+	cfg, err := NewConfig(proj, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := cfg.Get("hijacked"); exists {
+		t.Fatal("umgeleitete config.json aus unvertrautem Ziel darf nicht geladen werden")
+	}
+	if _, exists := cfg.Env()["HIJACKED_ENV"]; exists {
+		t.Fatal("umgeleitete .env aus unvertrautem Ziel darf nicht geladen werden")
+	}
+}

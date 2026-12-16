@@ -20,18 +20,95 @@ type PluginMeta struct {
 	Disabled    bool   `json:"disabled,omitempty"`
 }
 
+// PluginRegistrar bietet einen expliziten Registrierungskontext für Plugins,
+// sodass Hooks und Commands ohne Goroutine-ID-Zuordnung (und auch aus
+// Kind-Goroutines) eindeutig diesem Plugin zugeordnet werden.
+type PluginRegistrar struct {
+	registry *PluginRegistry
+	plugin   string
+}
+
+// PluginName gibt den Namen des zugeordneten Plugins zurück.
+func (p *PluginRegistrar) PluginName() string {
+	if p == nil {
+		return ""
+	}
+	return p.plugin
+}
+
+func (p *PluginRegistrar) hookRegistries() []*HookRegistry {
+	if p == nil || p.registry == nil {
+		return []*HookRegistry{Hooks}
+	}
+	p.registry.mu.RLock()
+	defer p.registry.mu.RUnlock()
+	if len(p.registry.hookRegs) == 0 {
+		return []*HookRegistry{Hooks}
+	}
+	out := make([]*HookRegistry, 0, len(p.registry.hookRegs))
+	for h := range p.registry.hookRegs {
+		out = append(out, h)
+	}
+	return out
+}
+
+func (p *PluginRegistrar) commandRegistries() []*CommandRegistry {
+	if p == nil || p.registry == nil {
+		return []*CommandRegistry{Commands}
+	}
+	p.registry.mu.RLock()
+	defer p.registry.mu.RUnlock()
+	if len(p.registry.cmdRegs) == 0 {
+		return []*CommandRegistry{Commands}
+	}
+	out := make([]*CommandRegistry, 0, len(p.registry.cmdRegs))
+	for c := range p.registry.cmdRegs {
+		out = append(out, c)
+	}
+	return out
+}
+
+// Before registriert einen Before-Hook explizit für dieses Plugin.
+func (p *PluginRegistrar) Before(name string, order int, fn BeforeFunc) {
+	for _, h := range p.hookRegistries() {
+		h.beforeForPlugin(name, order, p.plugin, fn)
+	}
+}
+
+// After registriert einen After-Hook explizit für dieses Plugin.
+func (p *PluginRegistrar) After(name string, order int, fn AfterFunc) {
+	for _, h := range p.hookRegistries() {
+		h.afterForPlugin(name, order, p.plugin, fn)
+	}
+}
+
+// Wrap registriert einen Wrap-Hook explizit für dieses Plugin.
+func (p *PluginRegistrar) Wrap(name string, order int, fn WrapFunc) {
+	for _, h := range p.hookRegistries() {
+		h.wrapForPlugin(name, order, p.plugin, fn)
+	}
+}
+
+// RegisterCommand registriert einen Befehl explizit für dieses Plugin.
+func (p *PluginRegistrar) RegisterCommand(cmd Command) {
+	for _, c := range p.commandRegistries() {
+		c.registerForPlugin(cmd, p.plugin)
+	}
+}
+
 // Plugin repräsentiert ein gebündeltes oder auf der Festplatte gefundenes Plugin.
 //
-// Vertrag für Init: Alle Hooks und Commands müssen synchron innerhalb der
-// Goroutine registriert werden, die Init ausführt. Registrierungen aus von Init
-// gestarteten Kind-Goroutines werden keinem Plugin zugeordnet und bei einer
-// Deaktivierung oder einem erneuten RegisterBundled nicht deaktiviert bzw. entfernt.
+// Bei gesetztem InitWith wird der explizite PluginRegistrar ohne runtime.Stack
+// verwendet (auch aus Kind-Goroutines). Für das spezifikationskonforme Init()
+// ohne Parameter gilt der Vertrag: Alle Hooks und Commands müssen synchron
+// innerhalb der Goroutine registriert werden, die Init ausführt.
 type Plugin struct {
-	Name    string
-	Path    string
-	Bundled bool
-	Meta    PluginMeta
-	Init    func()
+	Name     string
+	Path     string
+	Bundled  bool
+	Meta     PluginMeta
+	Init     func()
+	InitWith func(reg *PluginRegistrar)
 }
 
 // PluginRegistry verwaltet gebündelte, gefundene und geladene Plugins.
@@ -319,9 +396,15 @@ func (r *PluginRegistry) Found(cwd string) []Plugin {
 	}
 	r.mu.RUnlock()
 
+	home := Home()
+	isTrusted := newLazyTrustChecker()
 	diskSeen := make(map[string]struct{})
 	for _, root := range Roots(cwd, false) {
-		pluginsDir := filepath.Join(root, "plugins")
+		safeRoot, ok := resolveRootForRead(root, home, isTrusted)
+		if !ok {
+			continue
+		}
+		pluginsDir := filepath.Join(safeRoot, "plugins")
 		authors, err := os.ReadDir(pluginsDir)
 		if err != nil {
 			continue
@@ -433,11 +516,17 @@ func (r *PluginRegistry) updateDisabledState(found []Plugin, enabledSet map[stri
 	}
 }
 
-// runPluginInit bindet die aktive Plugin-Zuordnung ausschließlich an die
-// Goroutine-ID von p.Init. Kind-Goroutines werden bewusst nicht zugeordnet,
-// um Fehlzuordnungen anderer paralleler Goroutines auszuschließen; schlägt
-// currentGoroutineID fehl, erfolgt keine Zuordnung.
+// runPluginInit bevorzugt den expliziten PluginRegistrar (InitWith) ohne
+// runtime.Stack-Abhängigkeit. Für Init() ohne Parameter wird die aktive
+// Plugin-Zuordnung ausschließlich an die Goroutine-ID von p.Init gebunden.
 func (r *PluginRegistry) runPluginInit(p Plugin) {
+	if p.InitWith != nil {
+		p.InitWith(&PluginRegistrar{registry: r, plugin: p.Name})
+		return
+	}
+	if p.Init == nil {
+		return
+	}
 	r.initMu.Lock()
 	defer r.initMu.Unlock()
 
@@ -463,7 +552,7 @@ func (r *PluginRegistry) runPluginInit(p Plugin) {
 }
 
 func (r *PluginRegistry) ensurePluginInit(p Plugin) {
-	if p.Init == nil {
+	if p.Init == nil && p.InitWith == nil {
 		return
 	}
 	for {

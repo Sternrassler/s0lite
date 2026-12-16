@@ -319,12 +319,15 @@ func sameReaderValue(va, vb reflect.Value) bool {
 	}
 }
 
-// WriteOptions steuert Farben, Fettschrift und Mark/Cut-Sequenzen bei UI.Write.
+// WriteOptions steuert Farben, Fettschrift, Mark/Cut-Sequenzen und optionale
+// unbereinigte Rohausgabe (z. B. für vorab komponiertes Paint oder \r-Fortschritt)
+// bei UI.Write.
 type WriteOptions struct {
 	Color  string
 	Bold   bool
 	Marked bool
 	Mark   string
+	Raw    bool
 }
 
 // UI kapselt Terminal-Ein- und Ausgabe mit injizierbaren Streams für Tests.
@@ -427,13 +430,17 @@ func (u *UI) Paint(text, color string, bold bool) string {
 }
 
 // Write schreibt text gemäß opts auf Stdout. Zum Schutz vor Terminal-Escape-Injection
-// werden sämtliche Terminal-Steuersequenzen (inklusive SGR-Farbcodes) im Eingabetext
-// stets entfernt; Farben und Fettschrift müssen daher über WriteOptions.Color bzw.
-// WriteOptions.Bold statt über vorab komponiertes Paint übergeben werden.
-// Bei Marked == true wird zusätzlich opts.Mark bereinigt und die (optional gefärbte)
-// Ausgabe in Mark-/Cut-APC-Sequenzen eingerahmt.
+// werden bei Raw == false sämtliche Terminal-Steuersequenzen (inklusive SGR-Farbcodes)
+// sowie C0-Steuerzeichen wie \r entfernt; Farben müssen dann über WriteOptions.Color bzw.
+// WriteOptions.Bold oder mit explizitem Raw == true (z. B. für vorab komponiertes Paint
+// oder Fortschrittsanzeigen mit \r) übergeben werden.
+// Bei Marked == true und nicht leerem Mark wird zusätzlich opts.Mark bereinigt und die
+// (optional gefärbte) Ausgabe in Mark-/Cut-APC-Sequenzen eingerahmt.
 func (u *UI) Write(text string, opts WriteOptions) {
-	out := sanitizeTerminalText(text)
+	out := text
+	if !opts.Raw {
+		out = sanitizeTerminalText(text)
+	}
 	if opts.Color != "" || opts.Bold {
 		out = u.Paint(out, opts.Color, opts.Bold)
 	}

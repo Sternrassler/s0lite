@@ -75,9 +75,30 @@ func (k *Kernel) registerBuiltinCommands() {
 	if _, ok := k.Commands.Find("help"); !ok {
 		k.Commands.Register(Command{
 			Name:        "help",
-			Description: "Listet verfügbare Befehle auf",
+			Description: "Listet verfügbare Befehle auf oder zeigt Detailhilfe zu einem Befehl",
 			Aliases:     []string{"h", "?"},
-			Run: func(_ context.Context, _ string) (int, error) {
+			Run: func(ctx context.Context, args string) (int, error) {
+				var target string
+				if rawArgs, ok := CommandArgsFromContext(ctx); ok {
+					if len(rawArgs) > 0 {
+						target = strings.TrimSpace(rawArgs[0])
+					}
+				} else if fields := strings.Fields(args); len(fields) > 0 {
+					target = fields[0]
+				}
+				if target != "" {
+					cmd, found := k.Commands.Find(target)
+					if !found {
+						token := parseCommandToken(target)
+						if token == "" {
+							token = target
+						}
+						return 1, k.Commands.commandNotFoundError(token, false)
+					}
+					k.writeCommandDetail(cmd)
+					return 0, nil
+				}
+
 				cmds := k.Commands.ListCommands()
 				nameWidth := 0
 				for _, cmd := range cmds {
@@ -88,25 +109,45 @@ func (k *Kernel) registerBuiltinCommands() {
 				for _, cmd := range cmds {
 					padding := strings.Repeat(" ", nameWidth-len([]rune(cmd.Name)))
 					k.UI.Write(fmt.Sprintf("%s%s  %s\n", cmd.Name, padding, cmd.Description), WriteOptions{})
-					if len(cmd.Options) > 0 {
-						optNames := make([]string, 0, len(cmd.Options))
-						optWidth := 0
-						for opt := range cmd.Options {
-							optNames = append(optNames, opt)
-							if l := len([]rune(opt)); l > optWidth {
-								optWidth = l
-							}
-						}
-						slices.Sort(optNames)
-						for _, opt := range optNames {
-							optPad := strings.Repeat(" ", optWidth-len([]rune(opt)))
-							k.UI.Write(fmt.Sprintf("  %s%s  %s\n", opt, optPad, cmd.Options[opt]), WriteOptions{})
-						}
-					}
+					k.writeCommandOptions(cmd.Options)
 				}
 				return 0, nil
 			},
 		})
+	}
+}
+
+func (k *Kernel) writeCommandOptions(options map[string]string) {
+	if len(options) == 0 {
+		return
+	}
+	optNames := make([]string, 0, len(options))
+	optWidth := 0
+	for opt := range options {
+		optNames = append(optNames, opt)
+		if l := len([]rune(opt)); l > optWidth {
+			optWidth = l
+		}
+	}
+	slices.Sort(optNames)
+	for _, opt := range optNames {
+		optPad := strings.Repeat(" ", optWidth-len([]rune(opt)))
+		k.UI.Write(fmt.Sprintf("  %s%s  %s\n", opt, optPad, options[opt]), WriteOptions{})
+	}
+}
+
+func (k *Kernel) writeCommandDetail(cmd *Command) {
+	if cmd.Description != "" {
+		k.UI.Write(fmt.Sprintf("%s  %s\n", cmd.Name, cmd.Description), WriteOptions{})
+	} else {
+		k.UI.Write(cmd.Name+"\n", WriteOptions{})
+	}
+	if len(cmd.Aliases) > 0 {
+		k.UI.Write(fmt.Sprintf("Aliase: %s\n", strings.Join(cmd.Aliases, ", ")), WriteOptions{})
+	}
+	if len(cmd.Options) > 0 {
+		k.UI.Write("Optionen:\n", WriteOptions{})
+		k.writeCommandOptions(cmd.Options)
 	}
 }
 

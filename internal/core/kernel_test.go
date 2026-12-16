@@ -900,3 +900,62 @@ func TestKernelSessionInteractiveCancelFeedbackAndUnexpectedCanceledError(t *tes
 		t.Fatalf("MessagesSnapshot = %v, erwartet [\"weiter\"]", got)
 	}
 }
+
+func TestKernelHelpCommandDetailAndUnknown(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+
+	hooks := NewHookRegistry()
+	cmds := NewCommandRegistry()
+	plugins := NewPluginRegistry()
+	cmds.Register(Command{
+		Name:        "status",
+		Description: "Zeigt den Status an",
+		Aliases:     []string{"st", "s"},
+		Options: map[string]string{
+			"--short": "Kurze Ausgabe",
+			"-v":      "Ausführlich",
+		},
+		Run: func(_ context.Context, _ string) (int, error) {
+			return 0, nil
+		},
+	})
+
+	var stdout, stderr bytes.Buffer
+	ui := NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
+	k := NewKernel(nil, hooks, cmds, plugins, ui)
+
+	// CLI: --help status
+	code, err := k.Run(context.Background(), []string{"--help", "status"})
+	if err != nil || code != 0 {
+		t.Fatalf("Run(--help status) = (%d, %v), erwartet (0, nil)", code, err)
+	}
+	out := stdout.String()
+	for _, want := range []string{"status", "Zeigt den Status an", "Aliase: st, s", "Optionen:", "--short", "Kurze Ausgabe", "-v", "Ausführlich"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("Detailhilfe enthält %q nicht:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "s0lite-Version") {
+		t.Fatalf("Detailhilfe zu status darf nicht die gesamte Befehlsliste ausgeben:\n%s", out)
+	}
+
+	// Slash-Aufruf über Alias: /help st
+	stdout.Reset()
+	if err := k.Handle(context.Background(), "/help st"); err != nil {
+		t.Fatalf("Handle(/help st) Fehler: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "status") || !strings.Contains(stdout.String(), "Aliase: st, s") {
+		t.Fatalf("Slash-Detailhilfe für Alias fehlgeschlagen:\n%s", stdout.String())
+	}
+
+	// Unbekannter Befehl in help liefert ErrCommandNotFound
+	code, err = k.Run(context.Background(), []string{"help", "statuz"})
+	if code == 0 || !errors.Is(err, ErrCommandNotFound) {
+		t.Fatalf("Run(help statuz) = (%d, %v), erwartet (!=0, ErrCommandNotFound)", code, err)
+	}
+	if !strings.Contains(err.Error(), `"status"`) {
+		t.Fatalf("Fehlermeldung %q sollte Vorschlag \"status\" enthalten", err.Error())
+	}
+}

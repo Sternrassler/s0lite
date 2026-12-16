@@ -556,3 +556,76 @@ func TestPluginsSynchronousInitAttributionAndChildGoroutineContract(t *testing.T
 		t.Fatalf("Kind-Goroutine-Command bleibt unzugeordnet: code=%d err=%v calls=%d", code, err, childCmdCalls.Load())
 	}
 }
+
+func TestPluginsInitWithExplicitRegistrar(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+
+	reg := NewPluginRegistry()
+	hooks := NewHookRegistry()
+	cmds := NewCommandRegistry()
+	reg.bindHookRegistry(hooks)
+	reg.bindCommandRegistry(cmds)
+
+	var hookCalls atomic.Int32
+	var cmdCalls atomic.Int32
+
+	reg.RegisterBundled(Plugin{
+		Name: "acme/explicit-reg",
+		InitWith: func(r *PluginRegistrar) {
+			if r.PluginName() != "acme/explicit-reg" {
+				t.Errorf("PluginName = %q, erwartet acme/explicit-reg", r.PluginName())
+			}
+			// Auch Registrierungen aus Kind-Goroutines werden über den Registrar sauber zugeordnet.
+			done := make(chan struct{})
+			go func() {
+				r.Before("kernel.message", 1, func(_ *Call) error {
+					hookCalls.Add(1)
+					return nil
+				})
+				r.RegisterCommand(Command{
+					Name: "reg-cmd",
+					Run: func(_ context.Context, _ string) (int, error) {
+						cmdCalls.Add(1)
+						return 0, nil
+					},
+				})
+				close(done)
+			}()
+			<-done
+		},
+	})
+
+	cfg, err := NewConfig(base, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.Load(base, cfg)
+
+	if _, err := hooks.Invoke("kernel.message", nil); err != nil {
+		t.Fatal(err)
+	}
+	if hookCalls.Load() != 1 {
+		t.Fatalf("hookCalls = %d, erwartet 1", hookCalls.Load())
+	}
+	if code, err := cmds.Run(context.Background(), "reg-cmd"); err != nil || code != 0 || cmdCalls.Load() != 1 {
+		t.Fatalf("cmds.Run(reg-cmd) = (%d, %v), calls=%d", code, err, cmdCalls.Load())
+	}
+
+	// Deaktivieren schaltet auch aus Kind-Goroutines über den Registrar registrierte Hooks/Commands ab.
+	if err := cfg.Save(map[string]any{"plugins": map[string]any{"acme/explicit-reg": false}}, false); err != nil {
+		t.Fatal(err)
+	}
+	reg.Load(base, cfg)
+
+	if _, err := hooks.Invoke("kernel.message", nil); err != nil {
+		t.Fatal(err)
+	}
+	if hookCalls.Load() != 1 {
+		t.Fatalf("deaktivierter Registrar-Hook lief weiter: %d", hookCalls.Load())
+	}
+	if _, err := cmds.Run(context.Background(), "reg-cmd"); !errors.Is(err, ErrCommandNotFound) {
+		t.Fatalf("deaktivierter Registrar-Command lief weiter: %v", err)
+	}
+}

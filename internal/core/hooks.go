@@ -114,16 +114,42 @@ func (r *HookRegistry) resolveActivePlugin() string {
 	return currentActivePluginForHookRegistry(r)
 }
 
+func (r *HookRegistry) beforeForPlugin(name string, order int, pluginName string, fn BeforeFunc) {
+	if fn == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.seq++
+	r.before[name] = append(r.before[name], hookEntry[BeforeFunc]{order: order, seq: r.seq, plugin: pluginName, fn: fn})
+}
+
+func (r *HookRegistry) afterForPlugin(name string, order int, pluginName string, fn AfterFunc) {
+	if fn == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.seq++
+	r.after[name] = append(r.after[name], hookEntry[AfterFunc]{order: order, seq: r.seq, plugin: pluginName, fn: fn})
+}
+
+func (r *HookRegistry) wrapForPlugin(name string, order int, pluginName string, fn WrapFunc) {
+	if fn == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.seq++
+	r.wrap[name] = append(r.wrap[name], hookEntry[WrapFunc]{order: order, seq: r.seq, plugin: pluginName, fn: fn})
+}
+
 // Before registriert einen Before-Hook für name mit Sortiergewicht order.
 func (r *HookRegistry) Before(name string, order int, fn BeforeFunc) {
 	if fn == nil {
 		return
 	}
-	pluginName := r.resolveActivePlugin()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.seq++
-	r.before[name] = append(r.before[name], hookEntry[BeforeFunc]{order: order, seq: r.seq, plugin: pluginName, fn: fn})
+	r.beforeForPlugin(name, order, r.resolveActivePlugin(), fn)
 }
 
 // After registriert einen After-Hook für name mit Sortiergewicht order.
@@ -131,11 +157,7 @@ func (r *HookRegistry) After(name string, order int, fn AfterFunc) {
 	if fn == nil {
 		return
 	}
-	pluginName := r.resolveActivePlugin()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.seq++
-	r.after[name] = append(r.after[name], hookEntry[AfterFunc]{order: order, seq: r.seq, plugin: pluginName, fn: fn})
+	r.afterForPlugin(name, order, r.resolveActivePlugin(), fn)
 }
 
 // Wrap registriert einen Wrap-Hook für name mit Sortiergewicht order (kleinste order außen).
@@ -146,11 +168,7 @@ func (r *HookRegistry) Wrap(name string, order int, fn WrapFunc) {
 	if fn == nil {
 		return
 	}
-	pluginName := r.resolveActivePlugin()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.seq++
-	r.wrap[name] = append(r.wrap[name], hookEntry[WrapFunc]{order: order, seq: r.seq, plugin: pluginName, fn: fn})
+	r.wrapForPlugin(name, order, r.resolveActivePlugin(), fn)
 }
 
 // Clear entfernt alle Hooks eines Namens.

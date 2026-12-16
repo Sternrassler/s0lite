@@ -647,3 +647,31 @@ func TestSameRawReaderNoPanicOnDynamicUncomparableInterfaces(t *testing.T) {
 		t.Fatal("verschiedene Map-Instanzen dürfen nicht als gleich gelten")
 	}
 }
+
+func TestUIWriteRawPreservesPaintAndCarriageReturn(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+
+	var stdout, stderr bytes.Buffer
+	ui := NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return true })
+
+	painted := ui.Paint("fertig", "green", true)
+	ui.Write(painted, WriteOptions{Raw: true})
+	if got := stdout.String(); got != painted {
+		t.Fatalf("Write mit Raw=true = %q, erwartet %q", got, painted)
+	}
+
+	stdout.Reset()
+	ui.Write("50%\r100%", WriteOptions{Raw: true, Marked: true, Mark: "prog\n"})
+	want := "\x1b_prog\x1b\\50%\r100%\x1b_\x1b\\"
+	if got := stdout.String(); got != want {
+		t.Fatalf("Write mit Raw=true und Marked=true = %q, erwartet %q", got, want)
+	}
+
+	// Standard ohne Raw bereinigt weiterhin SGR und \r
+	stdout.Reset()
+	ui.Write(painted+"\r", WriteOptions{})
+	if got := stdout.String(); got != "fertig" {
+		t.Fatalf("Write ohne Raw = %q, erwartet \"fertig\"", got)
+	}
+}

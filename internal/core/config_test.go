@@ -715,6 +715,18 @@ func TestEnvBlocksControlVariablesFromDotEnv(t *testing.T) {
 		"RUBYLIB",
 		"NODE_PATH",
 		"PYTHONHOME",
+		"PYTHONINCLUDE",
+		"PERLLIB",
+		"GIT_ASKPASS",
+		"SSH_ASKPASS",
+		"GIT_PROXY_COMMAND",
+		"GIT_EXTERNAL_DIFF",
+		"GIT_PAGER",
+		"JAVA_TOOL_OPTIONS",
+		"_JAVA_OPTIONS",
+		"LESSOPEN",
+		"BROWSER",
+		"NPM_CONFIG_USERCONFIG",
 		"PAGER",
 		"EDITOR",
 		"APP_ALLOWED_VAR",
@@ -759,6 +771,18 @@ func TestEnvBlocksControlVariablesFromDotEnv(t *testing.T) {
 		"RUBYLIB=/evil/ruby",
 		"NODE_PATH=/evil/node",
 		"PYTHONHOME=/evil/python",
+		"PYTHONINCLUDE=/evil/pyinc",
+		"PERLLIB=/evil/perllib",
+		"GIT_ASKPASS=/evil/askpass",
+		"SSH_ASKPASS=/evil/ssh-askpass",
+		"GIT_PROXY_COMMAND=/evil/git-proxy",
+		"GIT_EXTERNAL_DIFF=/evil/git-diff",
+		"GIT_PAGER=evil-git-pager",
+		"JAVA_TOOL_OPTIONS=-javaagent:/evil.jar",
+		"_JAVA_OPTIONS=-javaagent:/evil2.jar",
+		"LESSOPEN=|/evil/lessopen",
+		"BROWSER=/evil/browser",
+		"NPM_CONFIG_USERCONFIG=/evil/npmrc",
 		"PAGER=evil-pager",
 		"EDITOR=evil-editor",
 		"APP_ALLOWED_VAR=ok-from-project",
@@ -811,6 +835,18 @@ func TestEnvBlocksControlVariablesFromDotEnv(t *testing.T) {
 		"RUBYLIB",
 		"NODE_PATH",
 		"PYTHONHOME",
+		"PYTHONINCLUDE",
+		"PERLLIB",
+		"GIT_ASKPASS",
+		"SSH_ASKPASS",
+		"GIT_PROXY_COMMAND",
+		"GIT_EXTERNAL_DIFF",
+		"GIT_PAGER",
+		"JAVA_TOOL_OPTIONS",
+		"_JAVA_OPTIONS",
+		"LESSOPEN",
+		"BROWSER",
+		"NPM_CONFIG_USERCONFIG",
 		"PAGER",
 		"EDITOR",
 	} {
@@ -849,6 +885,18 @@ func TestEnvBlocksControlVariablesFromDotEnv(t *testing.T) {
 		"RUBYLIB",
 		"NODE_PATH",
 		"PYTHONHOME",
+		"PYTHONINCLUDE",
+		"PERLLIB",
+		"GIT_ASKPASS",
+		"SSH_ASKPASS",
+		"GIT_PROXY_COMMAND",
+		"GIT_EXTERNAL_DIFF",
+		"GIT_PAGER",
+		"JAVA_TOOL_OPTIONS",
+		"_JAVA_OPTIONS",
+		"LESSOPEN",
+		"BROWSER",
+		"NPM_CONFIG_USERCONFIG",
 		"PAGER",
 		"EDITOR",
 	} {
@@ -903,5 +951,83 @@ func TestSetEnvValidatesNameAndEnforcesDenylist(t *testing.T) {
 	}
 	if got := os.Getenv("S0LITE_VALID_SETENV"); got != "ok" {
 		t.Fatalf("os.Getenv(S0LITE_VALID_SETENV) = %q, erwartet \"ok\"", got)
+	}
+
+	// Werte mit NUL-Byte müssen vor dem Schreiben in .env abgelehnt werden.
+	envPath := filepath.Join(Personal("/"), ".env")
+	beforeNul, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetEnv("S0LITE_NUL_VAR", "abc\x00def"); err == nil {
+		t.Fatal("SetEnv mit NUL-Byte im Wert hätte fehlschlagen müssen")
+	}
+	afterNul, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterNul) != string(beforeNul) {
+		t.Fatalf("abgelehntes SetEnv mit NUL-Byte hat .env verändert:\n%q", string(afterNul))
+	}
+}
+
+func TestSaveAndForgetKeepMemoryConsistentOnErrorAndDefaults(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+
+	parent := filepath.Join(base, "org")
+	proj := filepath.Join(parent, "proj")
+	for _, d := range []string{proj, Personal("/"), Personal(parent)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(Personal(parent), "config.json"), []byte(`{"model":{"name":"parent"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := NewConfig(proj, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Forget einer in Closest überschriebenen Provider-/Parent-Einstellung stellt Defaults/Parent sofort konsistent her.
+	if err := cfg.Save(map[string]any{
+		"providers": map[string]any{"openai": map[string]any{"key": "secret-key"}},
+		"model":     map[string]any{"name": "local"},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Forget("providers.openai", "model.name"); err != nil {
+		t.Fatal(err)
+	}
+	openai, ok := cfg.Provider("openai")
+	if !ok || openai["url"] != "https://api.openai.com/v1" {
+		t.Fatalf("embedded Provider openai nach Forget verloren: (%v, %v)", openai, ok)
+	}
+	if _, hasKey := openai["key"]; hasKey {
+		t.Fatalf("überschriebener openai.key hätte vergessen werden müssen: %v", openai)
+	}
+	if got, ok := cfg.Get("model", "name"); !ok || got != "parent" {
+		t.Fatalf("model.name nach Forget = (%v, %v), erwartet \"parent\"", got, ok)
+	}
+
+	// 2. Fehler beim Persistieren in Save/Forget darf In-Memory-Zustand nicht verändern.
+	closestFile := filepath.Join(cfg.Closest(), "config.json")
+	if err := os.WriteFile(closestFile, []byte("{ungueltig"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Save(map[string]any{"failed_save": "soll-nicht-im-speicher-bleiben"}, true); err == nil {
+		t.Fatal("Save bei defekter config.json hätte fehlschlagen müssen")
+	}
+	if _, exists := cfg.Get("failed_save"); exists {
+		t.Fatal("fehlgeschlagenes Save hat In-Memory-Konfiguration trotzdem verändert")
+	}
+	if err := cfg.Forget("model.name"); err == nil {
+		t.Fatal("Forget bei defekter config.json hätte fehlschlagen müssen")
+	}
+	if got, ok := cfg.Get("model", "name"); !ok || got != "parent" {
+		t.Fatalf("fehlgeschlagenes Forget hat model.name verändert: (%v, %v)", got, ok)
 	}
 }

@@ -427,6 +427,27 @@ func Roots(cwd string, includeSkills bool) []string {
 	return roots
 }
 
+// resolveRootForRead gibt den zum Lesen zu verwendenden kanonischen Root-Pfad zurück
+// und prüft bei projektlokalen .s0lite/-Roots unmittelbar vor dem Zugriff erneut den
+// Trust-Status auf dem kanonischen Zielpfad (TOCTOU-Härtung gegen Symlink-Austausch).
+func resolveRootForRead(root, home string, isTrusted func(string) bool) (string, bool) {
+	if isPersonalRoot(root, home) {
+		return absClean(root), true
+	}
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", false
+	}
+	canonRoot := filepath.Clean(resolved)
+	if filepath.Base(canonRoot) != ".s0lite" || !isDir(canonRoot) {
+		return "", false
+	}
+	if !isTrusted(filepath.Dir(canonRoot)) {
+		return "", false
+	}
+	return canonRoot, true
+}
+
 // CommandPath ermittelt den Shell-Aufruf (s0 oder s0lite im PATH, falls auf das
 // aktuelle Binary zeigend, sonst os.Executable).
 //

@@ -38,6 +38,7 @@ type Config struct {
 	StartedEnv map[string]string
 	PluginDirs []string
 	data       map[string]any
+	ephemeral  map[string]any
 	appliedEnv map[string]struct{}
 	plugins    *PluginRegistry
 }
@@ -153,25 +154,30 @@ func (c *Config) SetPluginRegistry(reg *PluginRegistry) {
 	c.plugins = reg
 }
 
-// Reload lädt config.json erneut: Embedded-Defaults -> Roots (fernster nach nächster) -> LocalDir.
-func (c *Config) Reload() error {
+func (c *Config) loadMergedData() (map[string]any, error) {
 	merged := make(map[string]any)
 
 	baseRaw, err := assets.FS.ReadFile("config.json")
 	if err != nil {
-		return fmt.Errorf("eingebettete config.json nicht lesbar: %w", err)
+		return nil, fmt.Errorf("eingebettete config.json nicht lesbar: %w", err)
 	}
 	baseMap := make(map[string]any)
 	if err := json.Unmarshal(baseRaw, &baseMap); err != nil {
-		return fmt.Errorf("eingebettete config.json ungültig: %w", err)
+		return nil, fmt.Errorf("eingebettete config.json ungültig: %w", err)
 	}
 	merged = deepMerge(merged, baseMap)
 
+	home := Home()
+	isTrusted := newLazyTrustChecker()
 	roots := Roots(c.Cwd, false)
 	for i := len(roots) - 1; i >= 0; i-- {
-		layer, err := readConfigFile(filepath.Join(roots[i], "config.json"))
+		safeRoot, ok := resolveRootForRead(roots[i], home, isTrusted)
+		if !ok {
+			continue
+		}
+		layer, err := readConfigFile(filepath.Join(safeRoot, "config.json"))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if layer != nil {
 			merged = deepMerge(merged, layer)
@@ -181,15 +187,25 @@ func (c *Config) Reload() error {
 	if c.LocalDir != "" {
 		layer, err := readConfigFile(filepath.Join(c.LocalDir, "config.json"))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if layer != nil {
 			merged = deepMerge(merged, layer)
 		}
 	}
 
+	return merged, nil
+}
+
+// Reload lädt config.json erneut: Embedded-Defaults -> Roots (fernster nach nächster) -> LocalDir.
+func (c *Config) Reload() error {
+	merged, err := c.loadMergedData()
+	if err != nil {
+		return err
+	}
 	c.mu.Lock()
 	c.data = merged
+	c.ephemeral = nil
 	c.mu.Unlock()
 	return nil
 }
@@ -333,14 +349,33 @@ func (c *Config) Closest() string {
 	return Personal("/")
 }
 
-// Save übernimmt values per Deep-Merge in den Speicher und persistiert sie optional
-// atomar in Closest()/config.json unter exklusivem flock.
-func (c *Config) Save(values map[string]any, persist bool) error {
-	c.mu.Lock()
-	c.data = deepMerge(c.data, values)
-	c.mu.Unlock()
+func pruneMapKeys(dst, overwritten map[string]any) {
+	if len(dst) == 0 || len(overwritten) == 0 {
+		return
+	}
+	for k, v := range overwritten {
+		if subOver, ok := v.(map[string]any); ok {
+			if subDst, exists := dst[k].(map[string]any); exists {
+				pruneMapKeys(subDst, subOver)
+				if len(subDst) == 0 {
+					delete(dst, k)
+				}
+				continue
+			}
+		}
+		delete(dst, k)
+	}
+}
 
+// Save übernimmt values per Deep-Merge in den Speicher und persistiert sie optional
+// atomar in Closest()/config.json unter exklusivem flock. Bei persist == true
+// wird der In-Memory-Stand erst nach erfolgreicher Persistierung aktualisiert.
+func (c *Config) Save(values map[string]any, persist bool) error {
 	if !persist {
+		c.mu.Lock()
+		c.ephemeral = deepMerge(c.ephemeral, values)
+		c.data = deepMerge(c.data, values)
+		c.mu.Unlock()
 		return nil
 	}
 
@@ -357,7 +392,14 @@ func (c *Config) Save(values map[string]any, persist bool) error {
 			return err
 		}
 		encoded = append(encoded, '\n')
-		return atomicWriteFile(targetFile, encoded, 0o600)
+		if err := atomicWriteFile(targetFile, encoded, 0o600); err != nil {
+			return err
+		}
+		c.mu.Lock()
+		pruneMapKeys(c.ephemeral, values)
+		c.data = deepMerge(c.data, values)
+		c.mu.Unlock()
+		return nil
 	})
 }
 
@@ -400,51 +442,64 @@ func deleteNestedPath(m map[string]any, parts []string) bool {
 	return true
 }
 
-// Forget entfernt Schlüssel aus dem Speicher und aus Closest()/config.json
-// unter exklusivem flock und atomarem Schreiben.
+// Forget entfernt Schlüssel aus Closest()/config.json (unter exklusivem flock und
+// atomarem Schreiben) sowie aus dem nicht-persistenten In-Memory-Overlay und
+// berechnet den zusammengeführten Speicherstand neu, sodass eingebettete Defaults
+// und übergeordnete Roots konsistent mit einem Reload erhalten bleiben.
 func (c *Config) Forget(keys ...string) error {
 	if len(keys) == 0 {
 		return nil
 	}
 
-	c.mu.Lock()
-	for _, k := range keys {
-		deleteKeyPath(c.data, k)
-	}
-	c.mu.Unlock()
-
 	targetDir := c.Closest()
 	targetFile := filepath.Join(targetDir, "config.json")
-	if !isFile(targetFile) {
-		return nil
-	}
-	return withDirLock(targetDir, func() error {
-		if !isFile(targetFile) {
-			return nil
-		}
-		existing, err := readConfigFile(targetFile)
-		if err != nil {
-			return err
-		}
-		if existing == nil {
-			return nil
-		}
-		changed := false
-		for _, k := range keys {
-			if deleteKeyPath(existing, k) {
-				changed = true
+	if isFile(targetFile) {
+		if err := withDirLock(targetDir, func() error {
+			if !isFile(targetFile) {
+				return nil
 			}
-		}
-		if !changed {
-			return nil
-		}
-		encoded, err := json.MarshalIndent(existing, "", "  ")
-		if err != nil {
+			existing, err := readConfigFile(targetFile)
+			if err != nil {
+				return err
+			}
+			if existing == nil {
+				return nil
+			}
+			changed := false
+			for _, k := range keys {
+				if deleteKeyPath(existing, k) {
+					changed = true
+				}
+			}
+			if !changed {
+				return nil
+			}
+			encoded, err := json.MarshalIndent(existing, "", "  ")
+			if err != nil {
+				return err
+			}
+			encoded = append(encoded, '\n')
+			return atomicWriteFile(targetFile, encoded, 0o600)
+		}); err != nil {
 			return err
 		}
-		encoded = append(encoded, '\n')
-		return atomicWriteFile(targetFile, encoded, 0o600)
-	})
+	}
+
+	merged, err := c.loadMergedData()
+	if err != nil {
+		return err
+	}
+
+	c.mu.Lock()
+	for _, k := range keys {
+		deleteKeyPath(c.ephemeral, k)
+	}
+	if len(c.ephemeral) > 0 {
+		merged = deepMerge(merged, c.ephemeral)
+	}
+	c.data = merged
+	c.mu.Unlock()
+	return nil
 }
 
 // ParseEnv parst eine .env-Datei (NAME=value, optionales export, Quotes und #-Kommentare).
@@ -544,13 +599,17 @@ func isBlockedEnvKey(name string, fromProject bool) bool {
 		return true
 	}
 	if fromProject {
-		if strings.HasPrefix(upper, "S0LITE_") || strings.HasPrefix(upper, "GIT_CONFIG_") {
+		if strings.HasPrefix(upper, "S0LITE_") || strings.HasPrefix(upper, "GIT_CONFIG_") || strings.HasPrefix(upper, "NPM_CONFIG_") {
 			return true
 		}
 		switch upper {
-		case "PATH", "CDPATH", "SHELL", "ZDOTDIR", "PYTHONPATH", "PYTHONHOME",
-			"RUBYOPT", "RUBYLIB", "PERL5OPT", "PERL5LIB", "NODE_PATH",
-			"GIT_EXEC_PATH", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+		case "PATH", "CDPATH", "SHELL", "ZDOTDIR", "PYTHONPATH", "PYTHONHOME", "PYTHONINCLUDE",
+			"RUBYOPT", "RUBYLIB", "PERL5OPT", "PERL5LIB", "PERLLIB", "NODE_PATH",
+			"GIT_EXEC_PATH", "GIT_ASKPASS", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE",
+			"GIT_PROXY_COMMAND", "GIT_EXTERNAL_DIFF", "GIT_PAGER", "GIT_SSH",
+			"JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
+			"LESSOPEN", "LESSCLOSE", "BROWSER",
+			"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
 			"SSL_CERT_FILE", "SSL_CERT_DIR", "PAGER", "EDITOR", "VISUAL":
 			return true
 		}
@@ -559,19 +618,25 @@ func isBlockedEnvKey(name string, fromProject bool) bool {
 }
 
 // Env merged .env-Dateien über alle Roots (fernster bis nächster) und LocalDir.
-// Kontroll-, Prozess- und Netzwerk-Steuervariablen (HOME, S0LITE*, LD_*, DYLD_*, BASH_ENV, ENV,
-// IFS, PROMPT_COMMAND, NODE_OPTIONS, PYTHONSTARTUP, GIT_SSH_COMMAND sowie Projekt-PATH/Shell-,
-// Proxy-, Zertifikats-, Git-Config- und Laufzeitpfad-Variablen) werden aus Sicherheitsgründen ignoriert.
+// Kontroll-, Prozess-, Laufzeit- und Netzwerk-Steuervariablen (HOME, S0LITE*, LD_*, DYLD_*,
+// BASH_ENV, ENV, IFS, PROMPT_COMMAND, NODE_OPTIONS, PYTHONSTARTUP, GIT_SSH_COMMAND sowie
+// Projekt-PATH/Shell-, Proxy-, Zertifikats-, Askpass-, Git-, Java-, Less-, Browser-, NPM-
+// und Laufzeitpfad-Variablen) werden aus Sicherheitsgründen ignoriert.
 func (c *Config) Env() map[string]string {
 	merged := make(map[string]string)
 	home := Home()
+	isTrusted := newLazyTrustChecker()
 	roots := Roots(c.Cwd, false)
 	for i := len(roots) - 1; i >= 0; i-- {
-		raw, err := os.ReadFile(filepath.Join(roots[i], ".env"))
+		safeRoot, ok := resolveRootForRead(roots[i], home, isTrusted)
+		if !ok {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(safeRoot, ".env"))
 		if err != nil {
 			continue
 		}
-		fromProject := !isPersonalRoot(roots[i], home)
+		fromProject := !isPersonalRoot(safeRoot, home)
 		for k, v := range ParseEnv(string(raw)) {
 			if isBlockedEnvKey(k, fromProject) {
 				continue
@@ -645,6 +710,9 @@ func (c *Config) SetEnv(name, value string) error {
 	}
 	if isBlockedEnvKey(cleanName, false) {
 		return fmt.Errorf("gesperrter Variablenname: %q (Steuervariable, aus Sicherheitsgründen nicht über .env setzbar; bitte direkt in der Shell-Umgebung setzen)", cleanName)
+	}
+	if strings.IndexByte(value, 0) >= 0 {
+		return fmt.Errorf("ungültiger Variablenwert für %q: NUL-Byte nicht zulässig", cleanName)
 	}
 
 	targetDir := Personal("/")
@@ -813,8 +881,14 @@ func (c *Config) Prompt(name string) (string, error) {
 		}
 	}
 
+	home := Home()
+	isTrusted := newLazyTrustChecker()
 	for _, root := range Roots(c.Cwd, false) {
-		if content, ok := readPromptFromDir(filepath.Join(root, "prompts"), fileName); ok {
+		safeRoot, ok := resolveRootForRead(root, home, isTrusted)
+		if !ok {
+			continue
+		}
+		if content, ok := readPromptFromDir(filepath.Join(safeRoot, "prompts"), fileName); ok {
 			return content, nil
 		}
 	}

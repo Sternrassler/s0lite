@@ -94,8 +94,7 @@ func (r *CommandRegistry) isEntryEnabledLocked(entry *commandEntry) bool {
 	return true
 }
 
-// Register fügt einen Befehl inklusive seiner Aliase in die Registry ein.
-func (r *CommandRegistry) Register(cmd Command) {
+func (r *CommandRegistry) registerForPlugin(cmd Command, pluginName string) {
 	key := strings.ToLower(strings.TrimSpace(cmd.Name))
 	if key == "" {
 		return
@@ -119,8 +118,6 @@ func (r *CommandRegistry) Register(cmd Command) {
 		}
 	}
 
-	pluginName := r.resolveActivePlugin()
-
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -140,6 +137,11 @@ func (r *CommandRegistry) Register(cmd Command) {
 			r.aliases[a] = key
 		}
 	}
+}
+
+// Register fügt einen Befehl inklusive seiner Aliase in die Registry ein.
+func (r *CommandRegistry) Register(cmd Command) {
+	r.registerForPlugin(cmd, r.resolveActivePlugin())
 }
 
 // ListCommands gibt alle registrierten Befehle alphabetisch sortiert zurück.
