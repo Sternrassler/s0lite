@@ -1,0 +1,1186 @@
+package llm
+
+import (
+	"bytes"
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Sternrassler/s0lite/internal/core"
+)
+
+func TestMessagePlainAndContentParts(t *testing.T) {
+	orig := []Message{
+		{
+			Role:    "user",
+			Content: "Hallo",
+			Extras:  map[string]any{"trace": "abc"},
+		},
+		{
+			Role: "user",
+			Content: []ContentPart{
+				{Type: "text", Text: "Siehe Bild"},
+				{Type: "image_url", ImageURL: &ImageURL{URL: "https://example.com/a.png", Detail: "high"}},
+			},
+			Extras: map[string]any{"llm.reasoning": "secret"},
+		},
+		{
+			Role: "assistant",
+			ToolCalls: []ToolCall{
+				{ID: "call_1", Type: "function", Function: ToolCallFunction{Name: "terminal", Arguments: `{"command":"ls"}`}},
+			},
+			Extras: map[string]any{"llm.reasoning": "denkprozess"},
+		},
+	}
+
+	plain := Plain(orig)
+	if len(plain) != len(orig) {
+		t.Fatalf("Plain Länge = %d, erwartet %d", len(plain), len(orig))
+	}
+	for i := range plain {
+		if plain[i].Extras != nil {
+			t.Fatalf("plain[%d].Extras = %#v, erwartet nil", i, plain[i].Extras)
+		}
+		if orig[i].Extras == nil {
+			t.Fatalf("orig[%d].Extras wurde mutiert", i)
+		}
+	}
+
+	// Mutation der Kopie darf Original nicht verändern.
+	plain[2].ToolCalls[0].Function.Name = "changed"
+	if orig[2].ToolCalls[0].Function.Name != "terminal" {
+		t.Fatalf("Original-ToolCall wurde durch Plain-Kopie mutiert")
+	}
+	parts := plain[1].Parts()
+	if len(parts) != 2 || parts[1].ImageURL == nil || parts[1].ImageURL.Detail != "high" {
+		t.Fatalf("ContentParts unerwartet: %#v", parts)
+	}
+
+	encoded, err := json.Marshal(plain)
+	if err != nil {
+		t.Fatalf("Marshal(plain) Fehler: %v", err)
+	}
+	if strings.Contains(string(encoded), "_extras") {
+		t.Fatalf("Plain-JSON darf kein _extras enthalten: %s", encoded)
+	}
+
+	var roundTrip []Message
+	if err := json.Unmarshal(encoded, &roundTrip); err != nil {
+		t.Fatalf("Unmarshal Fehler: %v", err)
+	}
+	if _, ok := roundTrip[1].Content.([]ContentPart); !ok {
+		t.Fatalf("roundTrip[1].Content Typ = %T, erwartet []ContentPart", roundTrip[1].Content)
+	}
+}
+
+func TestProviderKeyDefaultsAndPresetsMerge(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("HOME", filepath.Join(t.TempDir(), "user"))
+	t.Setenv("S0LITE_HOME", home)
+
+	globalRoot := filepath.Join(home, "config", ".s0lite")
+	if err := os.MkdirAll(globalRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalRoot, "config.json"), []byte(`{
+		"providers": {
+			"custom-plugin": {
+				"url": "https://override.example/v1",
+				"body": {"temperature": 0.2}
+			}
+		}
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	hooks := core.NewHookRegistry()
+	presets := NewPresetRegistry()
+	presets.Register(Provider{
+		Name:        "custom-plugin",
+		Title:       "Custom Plugin",
+		Description: "Plugin-Provider",
+		URL:         "https://default.example/v1",
+		API:         "chat",
+		Placement:   "first",
+		Body:        map[string]any{"temperature": 0.9, "top_p": 0.8},
+		Headers:     map[string]string{"X-Plugin": "yes"},
+		Reasoning:   ReasoningConfig{Field: "reasoning/effort", Levels: []string{"low", "high"}},
+	})
+	presets.RegisterHooks(hooks)
+
+	cfg, err := core.NewConfig(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.SetHookRegistry(hooks)
+	if err := cfg.Reload(); err != nil {
+		t.Fatal(err)
+	}
+
+	cp, ok := ProviderFromConfig(cfg, "custom-plugin")
+	if !ok {
+		t.Fatal("Preset-Provider custom-plugin fehlt nach core.config.load")
+	}
+	if cp.URL != "https://override.example/v1" {
+		t.Fatalf("URL = %q, config.json muss Preset überschreiben", cp.URL)
+	}
+	if cp.Title != "Custom Plugin" || cp.Placement != "first" || cp.EffectiveAPI() != "chat" {
+		t.Fatalf("Preset-Felder unerwartet: %#v", cp)
+	}
+	if cp.Body["temperature"] != 0.2 || cp.Body["top_p"] != 0.8 {
+		t.Fatalf("Body-DeepMerge unerwartet: %#v", cp.Body)
+	}
+	if cp.EffectiveKey() != "$CUSTOM_PLUGIN_API_KEY" {
+		t.Fatalf("EffectiveKey() = %q, erwartet $CUSTOM_PLUGIN_API_KEY", cp.EffectiveKey())
+	}
+
+	ollama, ok := ProviderFromConfig(cfg, "ollama")
+	if !ok {
+		t.Fatal("ollama Provider fehlt")
+	}
+	if ollama.EffectiveKey() != "" || !ollama.HasKey {
+		t.Fatalf("ollama mit key=\"\" muss leeren Key liefern, bekam %q (HasKey=%v)", ollama.EffectiveKey(), ollama.HasKey)
+	}
+
+	openai, ok := ProviderFromConfig(cfg, "openai")
+	if !ok {
+		t.Fatal("openai Provider fehlt")
+	}
+	if openai.EffectiveKey() != "$OPENAI_API_KEY" {
+		t.Fatalf("openai EffectiveKey() = %q, erwartet $OPENAI_API_KEY", openai.EffectiveKey())
+	}
+
+	sorted := ListProviders(cfg)
+	if len(sorted) == 0 || sorted[0].Name != "custom-plugin" {
+		t.Fatalf("Placement first erwartet custom-plugin zuerst, bekam %#v", sorted[0].Name)
+	}
+	if sorted[len(sorted)-1].Name != "custom" {
+		t.Fatalf("Placement last erwartet custom zuletzt, bekam %#v", sorted[len(sorted)-1].Name)
+	}
+}
+
+func TestChatAPISSEToolCallsReasoningUsageAndLeadingWhitespace(t *testing.T) {
+	var capturedBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" || r.Method != http.MethodPost {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &capturedBody)
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		chunks := []string{
+			`: keep-alive`,
+			`data: {"model":"gpt-test","choices":[{"index":0,"delta":{"role":"assistant","content":"  \n\t"}}]}`,
+			`data: {"choices":[{"index":0,"delta":{"reasoning_content":"step 1; "}}]}`,
+			`data: {"choices":[{"index":0,"delta":{"reasoning":"step 2"}}]}`,
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"name":"term","arguments":"{\"comm"}}]}}]}`,
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"inal","arguments":"and\":\"ls\"}"}}]}}]}`,
+			`data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_custom","function":{"name":"read","arguments":"{}"}}]}}]}`,
+			`data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`,
+			`data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":30,"total_tokens":150,"prompt_tokens_details":{"cached_tokens":96}}}`,
+			`data: [DONE]`,
+		}
+		for _, c := range chunks {
+			_, _ = fmt.Fprintf(w, "%s\n\n", c)
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+	}))
+	defer srv.Close()
+
+	hooks := core.NewHookRegistry()
+	client := NewClient(nil, hooks, srv.Client())
+
+	var streamedText strings.Builder
+	var streamedThink strings.Builder
+	var streamedCalls []ToolCall
+
+	resp, err := client.Complete(context.Background(), Request{
+		Provider: Provider{Name: "test", URL: srv.URL, Key: "", HasKey: true},
+		Model:    "gpt-test",
+		Messages: []Message{
+			{Role: "user", Content: "hi", Extras: map[string]any{"internal": 1}},
+		},
+		Tools: []ToolDef{
+			{Type: "function", Function: ToolDefFunction{Name: "terminal"}},
+		},
+		OnText:  func(s string) { streamedText.WriteString(s) },
+		OnThink: func(s string) { streamedThink.WriteString(s) },
+		OnCall:  func(tc ToolCall) { streamedCalls = append(streamedCalls, tc) },
+	})
+	if err != nil {
+		t.Fatalf("Complete Fehler: %v", err)
+	}
+
+	if capturedBody["stream"] != true {
+		t.Fatalf("stream = %v, erwartet true", capturedBody["stream"])
+	}
+	so, _ := capturedBody["stream_options"].(map[string]any)
+	if so["include_usage"] != true {
+		t.Fatalf("stream_options = %#v, erwartet include_usage:true", so)
+	}
+	msgsJSON, _ := json.Marshal(capturedBody["messages"])
+	if strings.Contains(string(msgsJSON), "_extras") {
+		t.Fatalf("Gesendete Messages dürfen kein _extras enthalten: %s", msgsJSON)
+	}
+
+	if streamedText.Len() != 0 {
+		t.Fatalf("Führende Whitespaces vor Tool-Calls dürfen nicht gestreamt werden, bekam %q", streamedText.String())
+	}
+	if resp.Message.Text() != "" {
+		t.Fatalf("resp.Message.Text() = %q, erwartet \"\"", resp.Message.Text())
+	}
+	if streamedThink.String() != "step 1; step 2" {
+		t.Fatalf("streamedThink = %q, erwartet \"step 1; step 2\"", streamedThink.String())
+	}
+	if got := resp.Message.Extras["llm.reasoning"]; got != "step 1; step 2" {
+		t.Fatalf("Extras[\"llm.reasoning\"] = %#v, erwartet \"step 1; step 2\"", got)
+	}
+
+	if len(resp.Message.ToolCalls) != 2 {
+		t.Fatalf("ToolCalls Länge = %d, erwartet 2", len(resp.Message.ToolCalls))
+	}
+	tc0 := resp.Message.ToolCalls[0]
+	if tc0.ID == "" || tc0.Function.Name != "terminal" || tc0.Function.Arguments != `{"command":"ls"}` {
+		t.Fatalf("ToolCall[0] unerwartet: %#v", tc0)
+	}
+	tc1 := resp.Message.ToolCalls[1]
+	if tc1.ID != "call_custom" || tc1.Function.Name != "read" {
+		t.Fatalf("ToolCall[1] unerwartet: %#v", tc1)
+	}
+	if len(streamedCalls) != 2 {
+		t.Fatalf("OnCall Aufrufe = %d, erwartet 2", len(streamedCalls))
+	}
+
+	if resp.Usage.PromptTokens != 120 || resp.Usage.CompletionTokens != 30 || resp.Usage.TotalTokens != 150 || resp.Usage.CachedTokens != 96 {
+		t.Fatalf("Usage unerwartet: %#v", resp.Usage)
+	}
+}
+
+func TestChatAPIPromptCacheHitTokensFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":5,\"total_tokens\":55,\"prompt_cache_hit_tokens\":40}}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	client := NewClient(nil, core.NewHookRegistry(), srv.Client())
+	resp, err := client.Complete(context.Background(), Request{
+		Provider: Provider{Name: "deepseek", URL: srv.URL, Key: "", HasKey: true},
+		Model:    "deepseek-chat",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Complete Fehler: %v", err)
+	}
+	if resp.Usage.CachedTokens != 40 {
+		t.Fatalf("CachedTokens = %d, erwartet 40", resp.Usage.CachedTokens)
+	}
+}
+
+func TestFetchEnvResolutionAuthHookAndModels(t *testing.T) {
+	t.Setenv("TEST_FETCH_KEY", "secret-123")
+	t.Setenv("TEST_HDR_VAL", "hdr-xyz")
+
+	var gotAuth string
+	var gotCustomHdr string
+	var gotAltAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotCustomHdr = r.Header.Get("X-Session")
+		gotAltAuth = r.Header.Get("X-Custom-Auth")
+		if r.URL.Path == "/models" && r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `{"data":[{"id":"z-model"},{"id":"a-model"},{"id":"m-model"}]}`)
+			return
+		}
+		http.Error(w, "unexpected", http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	hooks := core.NewHookRegistry()
+	hooks.After("llm.auth", 0, func(c *core.Call) error {
+		if req, ok := c.Result.(*http.Request); ok && req != nil {
+			req.Header.Set("X-Custom-Auth", "hooked")
+		}
+		return nil
+	})
+	client := NewClient(nil, hooks, srv.Client())
+
+	prov := Provider{
+		Name:    "test_fetch",
+		URL:     srv.URL,
+		Key:     "$TEST_FETCH_KEY",
+		Headers: map[string]string{"X-Session": "$TEST_HDR_VAL"},
+	}
+	ids, err := client.Models(context.Background(), prov)
+	if err != nil {
+		t.Fatalf("Models Fehler: %v", err)
+	}
+	want := []string{"a-model", "m-model", "z-model"}
+	if !slices.Equal(ids, want) {
+		t.Fatalf("Models = %v, erwartet %v", ids, want)
+	}
+	if gotAuth != "Bearer secret-123" {
+		t.Fatalf("Authorization = %q, erwartet Bearer secret-123", gotAuth)
+	}
+	if gotCustomHdr != "hdr-xyz" {
+		t.Fatalf("X-Session = %q, erwartet hdr-xyz", gotCustomHdr)
+	}
+	if gotAltAuth != "hooked" {
+		t.Fatalf("X-Custom-Auth = %q, erwartet hooked", gotAltAuth)
+	}
+}
+
+func TestPatientRetryWaitsScheduleAndErrors(t *testing.T) {
+	hooks := core.NewHookRegistry()
+	client := NewClient(nil, hooks, nil)
+
+	fakeNow := time.Unix(1_700_000_000, 0)
+	var slept []time.Duration
+	client.Now = func() time.Time { return fakeNow }
+	client.Sleep = func(_ context.Context, d time.Duration) error {
+		slept = append(slept, d)
+		fakeNow = fakeNow.Add(d)
+		return nil
+	}
+
+	var waitingCalls []time.Duration
+	hooks.After("llm.waiting", 0, func(c *core.Call) error {
+		if len(c.Args) > 0 {
+			if d, ok := c.Args[0].(time.Duration); ok {
+				waitingCalls = append(waitingCalls, d)
+			}
+		}
+		return nil
+	})
+
+	// Test 1: Stufenplan 0s -> 60s -> (bei >=15m) 300s -> (bei >=2h) 900s -> Erfolg
+	attempts := 0
+	res, err := client.Patient(context.Background(), func(_ context.Context) (Response, error) {
+		attempts++
+		switch attempts {
+		case 1:
+			return Response{}, &HTTPError{StatusCode: 503, Body: "busy"}
+		case 2:
+			return Response{}, &HTTPError{StatusCode: 429, Body: "rate limit"}
+		case 3:
+			fakeNow = fakeNow.Add(15 * time.Minute)
+			return Response{}, &HTTPError{StatusCode: 408, Body: "timeout"}
+		case 4:
+			fakeNow = fakeNow.Add(2 * time.Hour)
+			return Response{}, fmt.Errorf("%w: conn reset", ErrUnavailable)
+		default:
+			return Response{Message: Message{Role: "assistant", Content: "ok"}}, nil
+		}
+	})
+	if err != nil {
+		t.Fatalf("Patient unerwarteter Fehler: %v", err)
+	}
+	if res.Message.Text() != "ok" {
+		t.Fatalf("Patient Ergebnis = %q, erwartet \"ok\"", res.Message.Text())
+	}
+	wantSleeps := []time.Duration{60 * time.Second, 300 * time.Second, 900 * time.Second}
+	if !slices.Equal(slept, wantSleeps) {
+		t.Fatalf("Schlafzeiten = %v, erwartet %v (1. Retry muss 0s sein)", slept, wantSleeps)
+	}
+	if !slices.Equal(waitingCalls, wantSleeps) {
+		t.Fatalf("llm.waiting Aufrufe = %v, erwartet %v (ab 2. Fehler)", waitingCalls, wantSleeps)
+	}
+
+	// Test 2: Sofortige Fehler bei 400, 401, 404 und ErrStreamLost
+	for _, tc := range []error{
+		&HTTPError{StatusCode: 400, Body: "bad request"},
+		&HTTPError{StatusCode: 401, Body: "unauthorized"},
+		&HTTPError{StatusCode: 404, Body: "not found"},
+		ErrStreamLost,
+	} {
+		calls := 0
+		_, err := client.Patient(context.Background(), func(_ context.Context) (Response, error) {
+			calls++
+			return Response{}, tc
+		})
+		if err == nil || calls != 1 {
+			t.Fatalf("Fehler %v hätte sofort nach 1 Versuch abbrechen müssen (calls=%d, err=%v)", tc, calls, err)
+		}
+	}
+
+	// Test 3: Abbruch via llm.pace
+	hooks.Clear("llm.pace")
+	hooks.Before("llm.pace", 0, func(c *core.Call) error {
+		c.SetResult(false)
+		return nil
+	})
+	paceCalls := 0
+	_, err = client.Patient(context.Background(), func(_ context.Context) (Response, error) {
+		paceCalls++
+		return Response{}, &HTTPError{StatusCode: 500}
+	})
+	if err == nil || paceCalls != 1 {
+		t.Fatalf("llm.pace=false hätte nach 1 Versuch abbrechen müssen (calls=%d, err=%v)", paceCalls, err)
+	}
+
+	// Test 4: Abbruch via ctx.Cancel
+	hooks.Clear("llm.pace")
+	ctx, cancel := context.WithCancel(context.Background())
+	client.Sleep = func(sleepCtx context.Context, _ time.Duration) error {
+		cancel()
+		return sleepCtx.Err()
+	}
+	_, err = client.Patient(ctx, func(_ context.Context) (Response, error) {
+		return Response{}, &HTTPError{StatusCode: 502}
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ctx.Cancel sollte context.Canceled liefern, bekam %v", err)
+	}
+}
+
+func TestChatAPIStreamLostVsUnavailableBeforeFirstChunk(t *testing.T) {
+	// Abbruch nach erstem Chunk -> ErrStreamLost
+	lostSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"teil\"}}]}\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		// Verbindung ohne finish_reason / [DONE] beenden.
+	}))
+	defer lostSrv.Close()
+
+	client := NewClient(nil, core.NewHookRegistry(), lostSrv.Client())
+	_, err := ChatAPI(context.Background(), client, Request{
+		Provider: Provider{Name: "lost", URL: lostSrv.URL, Key: "", HasKey: true},
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if !errors.Is(err, ErrStreamLost) {
+		t.Fatalf("Erwartete ErrStreamLost nach Teil-Stream, bekam %v", err)
+	}
+
+	// Leerer Stream vor erstem Token -> ErrUnavailable
+	emptySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+	}))
+	defer emptySrv.Close()
+
+	_, err = ChatAPI(context.Background(), client, Request{
+		Provider: Provider{Name: "empty", URL: emptySrv.URL, Key: "", HasKey: true},
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Erwartete ErrUnavailable vor erstem Token, bekam %v", err)
+	}
+}
+
+func TestTextToolFallbackWithoutToolsAndConfigToolsText(t *testing.T) {
+	var requestPayloads []map[string]any
+	var hitCount atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(raw, &payload)
+		requestPayloads = append(requestPayloads, payload)
+
+		n := hitCount.Add(1)
+		if n == 1 {
+			http.Error(w, `{"error":"This model does not support tools"}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		reply := "Ich starte das Tool.\n<tool_call>\n{\"name\":\"terminal\",\"arguments\":{\"command\":\"pwd\"}}\n</tool_call>"
+		chunk, _ := json.Marshal(map[string]any{
+			"choices": []map[string]any{
+				{"delta": map[string]any{"content": reply}, "finish_reason": "stop"},
+			},
+		})
+		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
+	}))
+	defer srv.Close()
+
+	hooks := core.NewHookRegistry()
+	client := NewClient(nil, hooks, srv.Client())
+	prov := Provider{Name: "no-tools-prov", URL: srv.URL, Key: "", HasKey: true}
+	toolDefs := []ToolDef{
+		{Type: "function", Function: ToolDefFunction{Name: "terminal", Description: "Bash"}},
+	}
+
+	var streamed strings.Builder
+	var called []ToolCall
+	resp, err := client.Complete(context.Background(), Request{
+		Provider: prov,
+		Model:    "plain-model",
+		Messages: []Message{{Role: "user", Content: "wo bin ich?"}},
+		Tools:    toolDefs,
+		OnText:   func(s string) { streamed.WriteString(s) },
+		OnCall:   func(tc ToolCall) { called = append(called, tc) },
+	})
+	if err != nil {
+		t.Fatalf("Fallback Complete Fehler: %v", err)
+	}
+	if !client.WithoutTools(prov) {
+		t.Fatal("Session muss Provider nach Tool-Fehler in withoutTools merken")
+	}
+	if len(requestPayloads) != 2 {
+		t.Fatalf("Erwartete 2 HTTP-Requests (nativ + fallback), bekam %d", len(requestPayloads))
+	}
+	if _, hasTools := requestPayloads[0]["tools"]; !hasTools {
+		t.Fatal("Erster Request hätte natives tools-Feld senden müssen")
+	}
+	if _, hasTools := requestPayloads[1]["tools"]; hasTools {
+		t.Fatal("Fallback-Request darf kein natives tools-Feld senden")
+	}
+	if len(called) != 1 || called[0].Function.Name != "terminal" {
+		t.Fatalf("Fallback OnCall unerwartet: %#v", called)
+	}
+	if len(resp.Message.ToolCalls) != 1 || resp.Message.ToolCalls[0].Function.Arguments != `{"command":"pwd"}` {
+		t.Fatalf("Fallback ToolCalls unerwartet: %#v", resp.Message.ToolCalls)
+	}
+	if called[0].ID == "" || called[0].ID != resp.Message.ToolCalls[0].ID {
+		t.Fatalf("OnCall ID (%q) stimmt nicht mit resp.Message.ToolCalls[0].ID (%q) überein", called[0].ID, resp.Message.ToolCalls[0].ID)
+	}
+	if strings.Contains(streamed.String(), "<tool_call>") {
+		t.Fatalf("StreamFilter hätte <tool_call> unterdrücken müssen: %q", streamed.String())
+	}
+
+	// Zweiter Aufruf für denselben Provider nutzt direkt tooltext ohne nativen Fehlversuch.
+	_, err = client.Complete(context.Background(), Request{
+		Provider: prov,
+		Model:    "plain-model",
+		Messages: []Message{{Role: "user", Content: "nochmal"}},
+		Tools:    toolDefs,
+	})
+	if err != nil {
+		t.Fatalf("Zweiter Aufruf mit withoutTools Fehler: %v", err)
+	}
+	if len(requestPayloads) != 3 {
+		t.Fatalf("Zweiter Aufruf sollte nur 1 Request senden (gesamt 3), bekam %d", len(requestPayloads))
+	}
+	if _, hasTools := requestPayloads[2]["tools"]; hasTools {
+		t.Fatal("Request mit gemerktem withoutTools darf kein natives tools-Feld senden")
+	}
+
+	// config.tools == "text" erzwingt ebenfalls tooltext für neue Provider.
+	t.Setenv("S0LITE_HOME", t.TempDir())
+	cfg, err := core.NewConfig(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Save(map[string]any{"tools": "text"}, false); err != nil {
+		t.Fatal(err)
+	}
+	var cfgPayloads []bytes.Buffer
+	textOnlySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var buf bytes.Buffer
+		buf.Write(raw)
+		cfgPayloads = append(cfgPayloads, buf)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"fertig\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer textOnlySrv.Close()
+
+	cfgClient := NewClient(cfg, hooks, textOnlySrv.Client())
+	_, err = cfgClient.Complete(context.Background(), Request{
+		Provider: Provider{Name: "text-cfg-prov", URL: textOnlySrv.URL, Key: "", HasKey: true},
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hallo"}},
+		Tools:    toolDefs,
+	})
+	if err != nil {
+		t.Fatalf("config.tools=text Complete Fehler: %v", err)
+	}
+	if len(cfgPayloads) != 1 || strings.Contains(cfgPayloads[0].String(), `"tools":`) {
+		t.Fatalf("config.tools=text darf kein natives tools-Feld senden: %v", cfgPayloads)
+	}
+}
+
+func TestHTTP501TriggersToolTextFallbackImmediately(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		if n == 1 {
+			http.Error(w, `{"error":"tools not supported on this endpoint"}`, http.StatusNotImplemented)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		reply := `<tool_call>{"name":"ping","arguments":{"a":1}}</tool_call><tool_call>{"name":"pong","arguments":{"b":2}}</tool_call>`
+		chunk, _ := json.Marshal(map[string]any{
+			"choices": []map[string]any{
+				{"delta": map[string]any{"content": reply}, "finish_reason": "stop"},
+			},
+		})
+		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
+	}))
+	defer srv.Close()
+
+	client := NewClient(nil, core.NewHookRegistry(), srv.Client())
+	client.Sleep = func(_ context.Context, _ time.Duration) error {
+		t.Fatal("HTTP 501 darf keinen Retry-Sleep auslösen")
+		return nil
+	}
+
+	var streamedCalls []ToolCall
+	prov := Provider{Name: "p501", URL: srv.URL, Key: "", HasKey: true}
+	resp, err := client.Complete(context.Background(), Request{
+		Provider: prov,
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "test"}},
+		Tools:    []ToolDef{{Type: "function", Function: ToolDefFunction{Name: "ping"}}},
+		OnCall:   func(tc ToolCall) { streamedCalls = append(streamedCalls, tc) },
+	})
+	if err != nil {
+		t.Fatalf("501 Fallback fehlgeschlagen: %v", err)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("HTTP-Anfragen = %d, erwartet 2 (1x 501 + 1x tooltext)", hits.Load())
+	}
+	if !client.WithoutTools(prov) {
+		t.Fatal("Provider muss nach 501-Tool-Fehler in withoutTools gespeichert sein")
+	}
+	if len(streamedCalls) != 2 || len(resp.Message.ToolCalls) != 2 {
+		t.Fatalf("ToolCalls Anzahl unerwartet: onCall=%d resp=%d", len(streamedCalls), len(resp.Message.ToolCalls))
+	}
+	for i := range streamedCalls {
+		if streamedCalls[i].ID == "" || streamedCalls[i].ID != resp.Message.ToolCalls[i].ID {
+			t.Fatalf("ToolCall[%d] ID-Mismatch: onCall=%q resp=%q", i, streamedCalls[i].ID, resp.Message.ToolCalls[i].ID)
+		}
+	}
+
+	// HTTP 501 ohne Tool-Bezug muss sofort fehlschlagen (nicht Unavailable).
+	if IsUnavailable(&HTTPError{StatusCode: http.StatusNotImplemented, Body: "not implemented"}) {
+		t.Fatal("HTTP 501 darf nicht als Unavailable eingestuft werden")
+	}
+}
+
+func TestFetchBlocksCrossHostRedirectAndLeaksNoHeaders(t *testing.T) {
+	var targetHits atomic.Int32
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer targetSrv.Close()
+
+	redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/same" {
+			http.Redirect(w, r, "/final", http.StatusFound)
+			return
+		}
+		if r.URL.Path == "/final" {
+			_, _ = io.WriteString(w, `{"data":[{"id":"ok-model"}]}`)
+			return
+		}
+		http.Redirect(w, r, targetSrv.URL+"/steal", http.StatusFound)
+	}))
+	defer redirectSrv.Close()
+
+	client := NewClient(nil, core.NewHookRegistry(), redirectSrv.Client())
+	prov := Provider{
+		Name:    "redir",
+		URL:     redirectSrv.URL,
+		Key:     "",
+		HasKey:  true,
+		Headers: map[string]string{"x-api-key": "super-secret"},
+	}
+
+	_, err := client.Fetch(context.Background(), prov, http.MethodGet, "models", nil, nil)
+	if err == nil {
+		t.Fatal("Cross-Host-Redirect hätte blockiert werden müssen")
+	}
+	if !errors.Is(err, ErrCrossHostRedirect) {
+		t.Fatalf("Erwartete ErrCrossHostRedirect, bekam %v", err)
+	}
+	if IsUnavailable(err) {
+		t.Fatalf("Blockierter Cross-Host-Redirect darf nicht retryable sein: %v", err)
+	}
+	if targetHits.Load() != 0 {
+		t.Fatalf("Ziel-Host erhielt %d Requests, erwartet 0", targetHits.Load())
+	}
+
+	// Same-Host-Redirect bleibt erlaubt.
+	resp, err := client.Fetch(context.Background(), prov, http.MethodGet, "same", nil, nil)
+	if err != nil {
+		t.Fatalf("Same-Host-Redirect hätte funktionieren müssen: %v", err)
+	}
+	_ = resp.Body.Close()
+}
+
+func TestPermanentTransportErrorsNotRetryable(t *testing.T) {
+	client := NewClient(nil, core.NewHookRegistry(), &http.Client{})
+
+	// 1. Ungültiges Protokollschema -> sofortiger Fehler ohne Retry.
+	_, err := client.Fetch(context.Background(), Provider{
+		Name:   "typo",
+		URL:    "htp://example.invalid/v1",
+		Key:    "",
+		HasKey: true,
+	}, http.MethodGet, "models", nil, nil)
+	if err == nil {
+		t.Fatal("Ungültiges Protokollschema hätte fehlschlagen müssen")
+	}
+	if IsUnavailable(err) {
+		t.Fatalf("Ungültiges Protokollschema darf nicht als Unavailable gelten: %v", err)
+	}
+
+	// 2. TLS-Zertifikatsfehler gegen selbstsignierten httptest.NewTLSServer -> nicht retryable.
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer tlsSrv.Close()
+
+	_, err = client.Fetch(context.Background(), Provider{
+		Name:   "badtls",
+		URL:    tlsSrv.URL,
+		Key:    "",
+		HasKey: true,
+	}, http.MethodGet, "models", nil, nil)
+	if err == nil {
+		t.Fatal("Nicht vertrauenswürdiges TLS-Zertifikat hätte fehlschlagen müssen")
+	}
+	if IsUnavailable(err) {
+		t.Fatalf("TLS-Zertifikatsfehler darf nicht als Unavailable gelten: %v", err)
+	}
+
+	// 3. Direkte Prüfung von URL-Parse- und x509-Fehlern in IsUnavailable.
+	_, parseErr := url.Parse("://bad")
+	if IsUnavailable(parseErr) {
+		t.Fatalf("URL-Parse-Fehler darf nicht retryable sein: %v", parseErr)
+	}
+	if IsUnavailable(&url.Error{Op: "Get", URL: "https://example.invalid", Err: x509.UnknownAuthorityError{}}) {
+		t.Fatal("x509.UnknownAuthorityError darf nicht retryable sein")
+	}
+}
+
+func TestPatientCapsRetryAfterAtMaxWait(t *testing.T) {
+	hooks := core.NewHookRegistry()
+	client := NewClient(nil, hooks, nil)
+
+	fakeNow := time.Unix(1_700_000_000, 0)
+	var slept []time.Duration
+	client.Now = func() time.Time { return fakeNow }
+	client.Sleep = func(_ context.Context, d time.Duration) error {
+		slept = append(slept, d)
+		fakeNow = fakeNow.Add(d)
+		return nil
+	}
+
+	attempts := 0
+	_, err := client.Patient(context.Background(), func(_ context.Context) (Response, error) {
+		attempts++
+		switch attempts {
+		case 1:
+			return Response{}, &HTTPError{StatusCode: 429, RetryAfter: 999999 * time.Second}
+		case 2:
+			return Response{}, &HTTPError{StatusCode: 429, RetryAfter: 999999 * time.Second}
+		default:
+			return Response{Message: Message{Role: "assistant", Content: "ok"}}, nil
+		}
+	})
+	if err != nil {
+		t.Fatalf("Patient Fehler: %v", err)
+	}
+	want := []time.Duration{900 * time.Second}
+	if !slices.Equal(slept, want) {
+		t.Fatalf("Retry-After wurde nicht auf max WAITS (900s) gedeckelt: %v", slept)
+	}
+
+	// Auch HTTP-Header Retry-After: 999999999 wird in readHTTPError gedeckelt.
+	hdrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "999999999")
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	}))
+	defer hdrSrv.Close()
+
+	httpClient := NewClient(nil, core.NewHookRegistry(), hdrSrv.Client())
+	_, err = ChatAPI(context.Background(), httpClient, Request{
+		Provider: Provider{Name: "ra", URL: hdrSrv.URL, Key: "", HasKey: true},
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) {
+		t.Fatalf("Erwartete HTTPError, bekam %v", err)
+	}
+	if httpErr.RetryAfter != 900*time.Second {
+		t.Fatalf("HTTPError.RetryAfter = %v, erwartet 900s", httpErr.RetryAfter)
+	}
+}
+
+func TestChatAPISSEErrorClassificationAndToolFallback(t *testing.T) {
+	// 1. Permanenter SSE-Fehler (400 / invalid_request_error) -> sofortiger Fehler ohne Retry.
+	permSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"error\":{\"code\":400,\"type\":\"invalid_request_error\",\"message\":\"context_length_exceeded\"}}\n\n")
+	}))
+	defer permSrv.Close()
+
+	client := NewClient(nil, core.NewHookRegistry(), permSrv.Client())
+	client.Sleep = func(_ context.Context, _ time.Duration) error {
+		t.Fatal("Permanenter SSE-400-Fehler darf keinen Retry auslösen")
+		return nil
+	}
+	_, err := client.Complete(context.Background(), Request{
+		Provider: Provider{Name: "sse400", URL: permSrv.URL, Key: "", HasKey: true},
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if err == nil {
+		t.Fatal("Erwartete Fehler bei SSE-400")
+	}
+	if IsUnavailable(err) {
+		t.Fatalf("SSE-400 darf nicht Unavailable sein: %v", err)
+	}
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusBadRequest {
+		t.Fatalf("Erwartete HTTPError 400, bekam %v", err)
+	}
+
+	// 2. SSE-Fehler "tools not supported" (code 400) -> löst tooltext-Fallback aus.
+	var sseHits atomic.Int32
+	fallbackSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if sseHits.Add(1) == 1 {
+			_, _ = io.WriteString(w, "data: {\"error\":{\"code\":400,\"message\":\"This model does not support tools\"}}\n\n")
+			return
+		}
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer fallbackSrv.Close()
+
+	fbClient := NewClient(nil, core.NewHookRegistry(), fallbackSrv.Client())
+	fbProv := Provider{Name: "sse-fb", URL: fallbackSrv.URL, Key: "", HasKey: true}
+	resp, err := fbClient.Complete(context.Background(), Request{
+		Provider: fbProv,
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+		Tools:    []ToolDef{{Type: "function", Function: ToolDefFunction{Name: "ping"}}},
+	})
+	if err != nil {
+		t.Fatalf("SSE tooltext-Fallback fehlgeschlagen: %v", err)
+	}
+	if resp.Message.Text() != "ok" || !fbClient.WithoutTools(fbProv) {
+		t.Fatalf("SSE tooltext-Fallback unerwartet: resp=%#v withoutTools=%v", resp, fbClient.WithoutTools(fbProv))
+	}
+
+	// 3. Vorübergehender SSE-Fehler (429) vor erstem Token -> Unavailable + Retry.
+	var retryHits atomic.Int32
+	retrySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if retryHits.Add(1) == 1 {
+			_, _ = io.WriteString(w, "data: {\"error\":{\"code\":429,\"message\":\"Rate limit exceeded\"}}\n\n")
+			return
+		}
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer retrySrv.Close()
+
+	retryClient := NewClient(nil, core.NewHookRegistry(), retrySrv.Client())
+	retryClient.Sleep = func(_ context.Context, _ time.Duration) error { return nil }
+	resp, err = retryClient.Complete(context.Background(), Request{
+		Provider: Provider{Name: "sse429", URL: retrySrv.URL, Key: "", HasKey: true},
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil || resp.Message.Text() != "recovered" || retryHits.Load() != 2 {
+		t.Fatalf("SSE-429 Retry unerwartet: err=%v text=%q hits=%d", err, resp.Message.Text(), retryHits.Load())
+	}
+}
+
+func TestChatAPIDropAfterRoleWhitespaceOrUsageIsUnavailable(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want error
+	}{
+		{
+			name: "role-only",
+			body: "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
+			want: ErrUnavailable,
+		},
+		{
+			name: "whitespace-only",
+			body: "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"  \\n\\t\"}}]}\n\n",
+			want: ErrUnavailable,
+		},
+		{
+			name: "usage-only",
+			body: "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10}}\n\n",
+			want: ErrUnavailable,
+		},
+		{
+			name: "after-reasoning-token",
+			body: "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hmm\"}}]}\n\n",
+			want: ErrStreamLost,
+		},
+		{
+			name: "after-tool-call-delta",
+			body: "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"ping\"}}]}}]}\n\n",
+			want: ErrStreamLost,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+
+			client := NewClient(nil, core.NewHookRegistry(), srv.Client())
+			_, err := ChatAPI(context.Background(), client, Request{
+				Provider: Provider{Name: tc.name, URL: srv.URL, Key: "", HasKey: true},
+				Model:    "m",
+				Messages: []Message{{Role: "user", Content: "hi"}},
+			})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("%s: Fehler = %v, erwartet %v", tc.name, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestChatAPISSELineStreamAndBufferLimits(t *testing.T) {
+	origLine := maxSSELineBytes
+	origStream := maxSSEStreamBytes
+	origBuf := maxResponseBufferBytes
+	t.Cleanup(func() {
+		maxSSELineBytes = origLine
+		maxSSEStreamBytes = origStream
+		maxResponseBufferBytes = origBuf
+	})
+
+	// 1. Übergroße SSE-Zeile -> ErrResponseTooLarge (nicht Unavailable).
+	maxSSELineBytes = 128
+	maxSSEStreamBytes = 1024 * 1024
+	maxResponseBufferBytes = 1024 * 1024
+
+	bigLineSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", strings.Repeat("x", 512))
+	}))
+	defer bigLineSrv.Close()
+
+	client := NewClient(nil, core.NewHookRegistry(), bigLineSrv.Client())
+	_, err := ChatAPI(context.Background(), client, Request{
+		Provider: Provider{Name: "bigline", URL: bigLineSrv.URL, Key: "", HasKey: true},
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if !errors.Is(err, ErrResponseTooLarge) || IsUnavailable(err) {
+		t.Fatalf("Übergroße SSE-Zeile: err=%v, erwartet nicht-retryables ErrResponseTooLarge", err)
+	}
+
+	// 2. Übergroßer Antwortpuffer über viele kleine Chunks -> ErrResponseTooLarge.
+	maxSSELineBytes = 4096
+	maxSSEStreamBytes = 1024 * 1024
+	maxResponseBufferBytes = 64
+
+	bigBufSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for i := 0; i < 10; i++ {
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"1234567890\"}}]}\n\n")
+		}
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer bigBufSrv.Close()
+
+	_, err = ChatAPI(context.Background(), client, Request{
+		Provider: Provider{Name: "bigbuf", URL: bigBufSrv.URL, Key: "", HasKey: true},
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if !errors.Is(err, ErrResponseTooLarge) || IsUnavailable(err) {
+		t.Fatalf("Übergroßer Puffer: err=%v, erwartet nicht-retryables ErrResponseTooLarge", err)
+	}
+
+	// 3. Übergroßer Gesamt-Stream -> ErrResponseTooLarge.
+	maxSSELineBytes = 4096
+	maxSSEStreamBytes = 128
+	maxResponseBufferBytes = 4096
+
+	bigStreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for i := 0; i < 20; i++ {
+			_, _ = io.WriteString(w, ": keep-alive-padding-1234567890\n\n")
+		}
+	}))
+	defer bigStreamSrv.Close()
+
+	_, err = ChatAPI(context.Background(), client, Request{
+		Provider: Provider{Name: "bigstream", URL: bigStreamSrv.URL, Key: "", HasKey: true},
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if !errors.Is(err, ErrResponseTooLarge) || IsUnavailable(err) {
+		t.Fatalf("Übergroßer Stream: err=%v, erwartet nicht-retryables ErrResponseTooLarge", err)
+	}
+}
+
+func TestSSEErrorClassificationTransientDefaultAndCodePrecedence(t *testing.T) {
+	cases := []struct {
+		name            string
+		payload         sseErrorPayload
+		wantStatus      int
+		wantUnavailable bool
+	}{
+		{
+			name:            "connection-reset-text",
+			payload:         sseErrorPayload{Message: "connection reset by peer"},
+			wantStatus:      http.StatusServiceUnavailable,
+			wantUnavailable: true,
+		},
+		{
+			name:            "upstream-disconnected-text",
+			payload:         sseErrorPayload{Message: "upstream disconnected"},
+			wantStatus:      http.StatusServiceUnavailable,
+			wantUnavailable: true,
+		},
+		{
+			name:            "unknown-unclassified-text",
+			payload:         sseErrorPayload{Message: "unexpected glitch without keywords"},
+			wantStatus:      http.StatusServiceUnavailable,
+			wantUnavailable: true,
+		},
+		{
+			name:            "code-precedes-server-error-type",
+			payload:         sseErrorPayload{Type: "server_error", Code: "invalid_request", Message: "bad parameter"},
+			wantStatus:      http.StatusBadRequest,
+			wantUnavailable: false,
+		},
+		{
+			name:            "server-error-type-without-code",
+			payload:         sseErrorPayload{Type: "server_error", Message: "backend failed"},
+			wantStatus:      http.StatusServiceUnavailable,
+			wantUnavailable: true,
+		},
+		{
+			name:            "does-not-support-tools-text",
+			payload:         sseErrorPayload{Message: "This model does not support tools"},
+			wantStatus:      http.StatusBadRequest,
+			wantUnavailable: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			httpErr := sseErrorToHTTPError(&tc.payload)
+			if httpErr.StatusCode != tc.wantStatus {
+				t.Fatalf("StatusCode = %d, erwartet %d", httpErr.StatusCode, tc.wantStatus)
+			}
+			if got := IsUnavailable(httpErr); got != tc.wantUnavailable {
+				t.Fatalf("IsUnavailable = %v, erwartet %v (err=%v)", got, tc.wantUnavailable, httpErr)
+			}
+		})
+	}
+
+	// End-to-End: "upstream disconnected" vor erstem Token wird wiederholt und gelingt im 2. Versuch.
+	var retryHits atomic.Int32
+	transientSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if retryHits.Add(1) == 1 {
+			_, _ = io.WriteString(w, "data: {\"error\":{\"message\":\"upstream disconnected\"}}\n\n")
+			return
+		}
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"wieder da\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer transientSrv.Close()
+
+	retryClient := NewClient(nil, core.NewHookRegistry(), transientSrv.Client())
+	retryClient.Sleep = func(_ context.Context, _ time.Duration) error { return nil }
+	resp, err := retryClient.Complete(context.Background(), Request{
+		Provider: Provider{Name: "sse-transient", URL: transientSrv.URL, Key: "", HasKey: true},
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil || resp.Message.Text() != "wieder da" || retryHits.Load() != 2 {
+		t.Fatalf("SSE-Retry für upstream disconnected unerwartet: err=%v text=%q hits=%d", err, resp.Message.Text(), retryHits.Load())
+	}
+
+	// End-to-End: {"type":"server_error","code":"invalid_model"} schlägt sofort ohne Retry fehl.
+	var permHits atomic.Int32
+	permSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		permHits.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"error\":{\"type\":\"server_error\",\"code\":\"invalid_model\",\"message\":\"bad model\"}}\n\n")
+	}))
+	defer permSrv.Close()
+
+	permClient := NewClient(nil, core.NewHookRegistry(), permSrv.Client())
+	permClient.Sleep = func(_ context.Context, _ time.Duration) error {
+		t.Fatal("Permanenter Fehlercode invalid_model darf keinen Retry auslösen")
+		return nil
+	}
+	_, err = permClient.Complete(context.Background(), Request{
+		Provider: Provider{Name: "sse-code-perm", URL: permSrv.URL, Key: "", HasKey: true},
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if err == nil || IsUnavailable(err) || permHits.Load() != 1 {
+		t.Fatalf("code=invalid_model hätte sofort nach 1 Versuch fehlschlagen müssen: err=%v hits=%d", err, permHits.Load())
+	}
+}
+
+func TestChatAPISSEErrorAfterFirstTokenReturnsStreamLostWithoutToolFallback(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Teilantwort\"}}]}\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		_, _ = io.WriteString(w, "data: {\"error\":{\"code\":400,\"message\":\"error parsing tool call: invalid arguments\"}}\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	defer srv.Close()
+
+	client := NewClient(nil, core.NewHookRegistry(), srv.Client())
+	client.Sleep = func(_ context.Context, _ time.Duration) error {
+		t.Fatal("SSE-Fehler nach erstem Token darf keinen Retry-Sleep auslösen")
+		return nil
+	}
+
+	prov := Provider{Name: "ollama-stream-err", URL: srv.URL, Key: "", HasKey: true}
+	var streamed strings.Builder
+	_, err := client.Complete(context.Background(), Request{
+		Provider: prov,
+		Model:    "llama3",
+		Messages: []Message{{Role: "user", Content: "führe tool aus"}},
+		Tools:    []ToolDef{{Type: "function", Function: ToolDefFunction{Name: "terminal"}}},
+		OnText:   func(s string) { streamed.WriteString(s) },
+	})
+	if !errors.Is(err, ErrStreamLost) {
+		t.Fatalf("Erwartete ErrStreamLost nach Teil-Stream + Tool-SSE-Fehler, bekam %v", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("HTTP-Anfragen = %d, erwartet 1 (kein Tooltext-Fallback nach erstem Token)", hits.Load())
+	}
+	if client.WithoutTools(prov) {
+		t.Fatal("Provider darf nach ErrStreamLost nicht in withoutTools landen")
+	}
+	if streamed.String() != "Teilantwort" {
+		t.Fatalf("Gestreamter Text = %q, erwartet \"Teilantwort\"", streamed.String())
+	}
+}

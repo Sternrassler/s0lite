@@ -42,6 +42,7 @@ type Config struct {
 	ephemeral  map[string]any
 	appliedEnv map[string]struct{}
 	plugins    *PluginRegistry
+	hooks      *HookRegistry
 }
 
 func captureEnvMap() map[string]string {
@@ -101,6 +102,12 @@ func cloneStringMap(src map[string]string) map[string]string {
 
 // NewConfig lädt die hierarchische Konfiguration für cwd und optional localDir.
 func NewConfig(cwd, localDir string) (*Config, error) {
+	return NewConfigWithHooks(cwd, localDir, nil)
+}
+
+// NewConfigWithHooks lädt die hierarchische Konfiguration für cwd und optional
+// localDir und bindet vor dem ersten Laden die angegebene Hook-Registry.
+func NewConfigWithHooks(cwd, localDir string, hooks *HookRegistry) (*Config, error) {
 	snap := snapshotStartedEnv()
 	cleanLocal := ""
 	if strings.TrimSpace(localDir) != "" {
@@ -113,6 +120,7 @@ func NewConfig(cwd, localDir string) (*Config, error) {
 		data:       make(map[string]any),
 		appliedEnv: make(map[string]struct{}),
 		plugins:    Plugins,
+		hooks:      hooks,
 	}
 	if err := c.Reload(); err != nil {
 		return nil, err
@@ -153,6 +161,48 @@ func (c *Config) SetPluginRegistry(reg *PluginRegistry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.plugins = reg
+}
+
+// SetHookRegistry verknüpft eine Hook-Registry für core.config.load.
+func (c *Config) SetHookRegistry(reg *HookRegistry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.hooks = reg
+}
+
+func (c *Config) bindHookRegistryIfUnset(reg *HookRegistry) {
+	if c == nil || reg == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.hooks == nil {
+		c.hooks = reg
+	}
+}
+
+func (c *Config) hookRegistry() *HookRegistry {
+	c.mu.RLock()
+	h := c.hooks
+	c.mu.RUnlock()
+	if h != nil {
+		return h
+	}
+	return Hooks
+}
+
+func (c *Config) loadConfigData() (map[string]any, error) {
+	res, err := c.hookRegistry().Invoke("core.config.load", func(_ *Call) (any, error) {
+		return c.loadMergedData()
+	}, c)
+	if err != nil {
+		return nil, err
+	}
+	merged, ok := res.(map[string]any)
+	if !ok || merged == nil {
+		return map[string]any{}, nil
+	}
+	return merged, nil
 }
 
 func (c *Config) loadMergedData() (map[string]any, error) {
@@ -203,7 +253,7 @@ func (c *Config) Reload() error {
 	c.opMu.Lock()
 	defer c.opMu.Unlock()
 
-	merged, err := c.loadMergedData()
+	merged, err := c.loadConfigData()
 	if err != nil {
 		return err
 	}
@@ -233,6 +283,11 @@ func readConfigFile(path string) (map[string]any, error) {
 		return nil, fmt.Errorf("ungültige Konfiguration %s: Top-Level-JSON-Objekt erwartet", path)
 	}
 	return out, nil
+}
+
+// DeepMerge führt src rekursiv in eine Kopie bzw. Erweiterung von dst zusammen.
+func DeepMerge(dst, src map[string]any) map[string]any {
+	return deepMerge(dst, src)
 }
 
 func deepMerge(dst, src map[string]any) map[string]any {
@@ -495,7 +550,7 @@ func (c *Config) Forget(keys ...string) error {
 		}
 	}
 
-	merged, err := c.loadMergedData()
+	merged, err := c.loadConfigData()
 	if err != nil {
 		return err
 	}

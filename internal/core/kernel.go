@@ -191,7 +191,7 @@ func (k *Kernel) bootstrapPlugins() (bool, error) {
 
 			if cfg == nil {
 				var loaded *Config
-				loaded, loadErr = NewConfig("", "")
+				loaded, loadErr = NewConfigWithHooks("", "", k.Hooks)
 				if loadErr == nil {
 					k.mu.Lock()
 					if k.Config == nil {
@@ -201,6 +201,7 @@ func (k *Kernel) bootstrapPlugins() (bool, error) {
 					k.mu.Unlock()
 				}
 			} else {
+				cfg.bindHookRegistryIfUnset(k.Hooks)
 				loadErr = cfg.Reload()
 			}
 
@@ -245,7 +246,7 @@ func (k *Kernel) configure(argv []string, skipReload bool) error {
 		k.mu.Unlock()
 
 		if cfg == nil {
-			loaded, err := NewConfig("", "")
+			loaded, err := NewConfigWithHooks("", "", k.Hooks)
 			if err != nil {
 				return nil, err
 			}
@@ -254,9 +255,12 @@ func (k *Kernel) configure(argv []string, skipReload bool) error {
 			cfg = loaded
 			k.mu.Unlock()
 		} else if !skipReload {
+			cfg.bindHookRegistryIfUnset(k.Hooks)
 			if err := cfg.Reload(); err != nil {
 				return nil, err
 			}
+		} else {
+			cfg.bindHookRegistryIfUnset(k.Hooks)
 		}
 		cfg.SetPluginRegistry(k.Plugins)
 		if err := cfg.ApplyEnv(); err != nil {

@@ -1,0 +1,480 @@
+package tools
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/llm"
+)
+
+// MaxOutputChars ist die Standard-Obergrenze für gekürzte Tool-Ausgaben.
+const MaxOutputChars = 20000
+
+// InterruptedMessage wird bei Abbruch (ctx.Cancel) an bisherige Tool-Ausgaben angehängt.
+const InterruptedMessage = "[Interrupted by the user]"
+
+// BoolPtr liefert einen Zeiger auf b.
+func BoolPtr(b bool) *bool {
+	return &b
+}
+
+// Tool beschreibt ein ausführbares Agent-Werkzeug.
+type Tool struct {
+	Name        string
+	Description string
+	Parameters  map[string]any
+	Run         func(ctx context.Context, args map[string]any) (Result, error)
+	Extras      map[string]any
+}
+
+// Result beschreibt das Rückgabeergebnis einer Tool-Ausführung.
+type Result struct {
+	Text   string
+	OK     *bool
+	Extras map[string]any
+}
+
+// Step protokolliert einen einzelnen Tool-Ausführungsschritt über die Hook-Kette.
+type Step struct {
+	Tool     string
+	Title    string
+	OK       *bool
+	Duration time.Duration
+	Output   string
+	Extras   map[string]any
+}
+
+// Shorten kürzt text UTF-8-sicher auf maximal limit Runes unter Erhalt von Anfang und Ende.
+func Shorten(text string, limit int) string {
+	if limit <= 0 {
+		limit = MaxOutputChars
+	}
+	total := utf8.RuneCountInString(text)
+	if total <= limit {
+		return text
+	}
+	const sep = "\n...[truncated]...\n"
+	sepRunes := utf8.RuneCountInString(sep)
+	runes := []rune(text)
+	if limit <= sepRunes+2 {
+		return string(runes[:limit])
+	}
+	avail := limit - sepRunes
+	headLen := avail / 2
+	tailLen := avail - headLen
+	return string(runes[:headLen]) + sep + string(runes[len(runes)-tailLen:])
+}
+
+// Flat normalisiert text einzeilig (Whitespaces zu einfachem Leerzeichen) und macht
+// Steuerzeichen als ^C bzw. \x.. sichtbar.
+func Flat(text string) string {
+	if text == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(text))
+	lastSpace := true
+	for _, r := range text {
+		switch {
+		case r == '\t' || r == '\n' || r == '\r' || r == ' ':
+			if !lastSpace {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+		case r >= 0x01 && r <= 0x1a:
+			b.WriteByte('^')
+			b.WriteByte(byte('A' + r - 1))
+			lastSpace = false
+		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+			_, _ = fmt.Fprintf(&b, `\x%02x`, r)
+			lastSpace = false
+		case unicode.IsControl(r):
+			if r <= 0xff {
+				_, _ = fmt.Fprintf(&b, `\x%02x`, r)
+			} else {
+				_, _ = fmt.Fprintf(&b, `\u%04x`, r)
+			}
+			lastSpace = false
+		case unicode.IsSpace(r):
+			if !lastSpace {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+		default:
+			b.WriteRune(r)
+			lastSpace = false
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// Registry verwaltet registrierte Tools und führt Aufrufe über Step-Lifecycle-Hooks aus.
+type Registry struct {
+	mu    sync.RWMutex
+	tools map[string]Tool
+	order []string
+	hooks *core.HookRegistry
+}
+
+// NewRegistry erzeugt eine isolierte Tool-Registry.
+func NewRegistry(hooks *core.HookRegistry) *Registry {
+	return &Registry{
+		tools: make(map[string]Tool),
+		hooks: hooks,
+	}
+}
+
+// DefaultRegistry ist die globale Standard-Tool-Registry.
+var DefaultRegistry = NewRegistry(core.Hooks)
+
+func (r *Registry) hookRegistry() *core.HookRegistry {
+	if r != nil && r.hooks != nil {
+		return r.hooks
+	}
+	return core.Hooks
+}
+
+// Register registriert oder aktualisiert ein Tool in der Registry.
+func (r *Registry) Register(t Tool) {
+	if r == nil {
+		return
+	}
+	name := strings.TrimSpace(t.Name)
+	if name == "" {
+		return
+	}
+	t.Name = name
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.tools == nil {
+		r.tools = make(map[string]Tool)
+	}
+	if _, exists := r.tools[name]; !exists {
+		r.order = append(r.order, name)
+	}
+	r.tools[name] = t
+}
+
+// Unregister entfernt ein Tool anhand seines Namens aus der Registry.
+func (r *Registry) Unregister(name string) {
+	if r == nil {
+		return
+	}
+	key := strings.TrimSpace(name)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.tools, key)
+	filtered := r.order[:0]
+	for _, item := range r.order {
+		if item != key {
+			filtered = append(filtered, item)
+		}
+	}
+	r.order = filtered
+}
+
+// Get liefert ein registriertes Tool ohne Hook-Filterung.
+func (r *Registry) Get(name string) (Tool, bool) {
+	if r == nil {
+		return Tool{}, false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	t, ok := r.tools[strings.TrimSpace(name)]
+	return t, ok
+}
+
+// List liefert alle verfügbaren Tools über den Hook tools.list.
+func (r *Registry) List(ctx context.Context) []Tool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	snapshot := func() []Tool {
+		if r == nil {
+			return nil
+		}
+		r.mu.RLock()
+		defer r.mu.RUnlock()
+		out := make([]Tool, 0, len(r.order))
+		for _, name := range r.order {
+			if t, ok := r.tools[name]; ok {
+				out = append(out, t)
+			}
+		}
+		return out
+	}
+
+	res, err := r.hookRegistry().InvokeContext(ctx, "tools.list", func(_ context.Context, _ *core.Call) (any, error) {
+		return snapshot(), nil
+	}, r)
+	if err != nil {
+		return snapshot()
+	}
+	if list, ok := res.([]Tool); ok {
+		return list
+	}
+	return snapshot()
+}
+
+// ToolDefs liefert alle aktiven Tools als OpenAI-kompatible ToolDef-Liste.
+func (r *Registry) ToolDefs(ctx context.Context) []llm.ToolDef {
+	list := r.List(ctx)
+	if len(list) == 0 {
+		return nil
+	}
+	defs := make([]llm.ToolDef, 0, len(list))
+	for _, t := range list {
+		defs = append(defs, llm.ToolDef{
+			Type: "function",
+			Function: llm.ToolDefFunction{
+				Name:        t.Name,
+				Description: t.Description,
+				Parameters:  t.Parameters,
+			},
+		})
+	}
+	return defs
+}
+
+func formatInterruptedResult(res Result) Result {
+	if res.Text == "" {
+		res.Text = InterruptedMessage
+	} else if !strings.Contains(res.Text, InterruptedMessage) {
+		res.Text = strings.TrimRight(res.Text, "\n") + "\n" + InterruptedMessage
+	}
+	if res.OK == nil {
+		res.OK = BoolPtr(false)
+	}
+	res.Text = Shorten(res.Text, MaxOutputChars)
+	return res
+}
+
+func formatErrorResult(res Result, err error) Result {
+	errLine := "Error: " + err.Error()
+	if res.Text == "" {
+		res.Text = errLine
+	} else {
+		res.Text = strings.TrimRight(res.Text, "\n") + "\n" + errLine
+	}
+	res.OK = BoolPtr(false)
+	res.Text = Shorten(res.Text, MaxOutputChars)
+	return res
+}
+
+// Run führt call innerhalb eines Step-Lifecycles über die Hooks tools.run,
+// tools.list, tools.title, tools.group, tools.start, tools.invoke und tools.finish aus.
+// Unbehandelte Go-Fehler werden niemals nach außen bzw. ans Modell weitergereicht.
+func (r *Registry) Run(ctx context.Context, call llm.ToolCall) (out Result) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			out = formatErrorResult(out, fmt.Errorf("panic: %v", rec))
+		}
+	}()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	hooks := r.hookRegistry()
+
+	hookRes, hookErr := hooks.InvokeContext(ctx, "tools.run", func(runCtx context.Context, c *core.Call) (runRes any, runErr error) {
+		activeCall := call
+		if len(c.Args) > 0 {
+			if passed, ok := c.Args[0].(llm.ToolCall); ok {
+				activeCall = passed
+			}
+		}
+
+		available := r.List(runCtx)
+		var matched *Tool
+		names := make([]string, 0, len(available))
+		for i := range available {
+			names = append(names, available[i].Name)
+			if available[i].Name == activeCall.Function.Name {
+				cp := available[i]
+				matched = &cp
+			}
+		}
+		slices.SortFunc(names, cmp.Compare)
+
+		if matched == nil {
+			availText := "No tools available."
+			if len(names) > 0 {
+				availText = "Available tools: " + strings.Join(names, ", ")
+			}
+			var msg string
+			if strings.TrimSpace(activeCall.Function.Name) == "" {
+				msg = fmt.Sprintf("Error: invalid tool call (missing tool name). %s", availText)
+			} else {
+				msg = fmt.Sprintf("Error: unknown tool %q. %s", activeCall.Function.Name, availText)
+			}
+			return Result{
+				Text: Shorten(msg, MaxOutputChars),
+				OK:   BoolPtr(false),
+			}, nil
+		}
+
+		var args map[string]any
+		rawArgs := strings.TrimSpace(activeCall.Function.Arguments)
+		if rawArgs == "" {
+			args = make(map[string]any)
+		} else if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+			return Result{
+				Text: Shorten(fmt.Sprintf("Error: invalid JSON arguments for tool %q: %v", matched.Name, err), MaxOutputChars),
+				OK:   BoolPtr(false),
+			}, nil
+		}
+		if args == nil {
+			args = make(map[string]any)
+		}
+
+		step := &Step{
+			Tool:   matched.Name,
+			Title:  matched.Name,
+			Extras: make(map[string]any),
+		}
+
+		var (
+			result       Result
+			startedAt    time.Time
+			stepStarted  bool
+			stepFinished bool
+		)
+		finishStep := func(res *Result) {
+			if stepFinished {
+				return
+			}
+			stepFinished = true
+			if !startedAt.IsZero() && step.Duration == 0 {
+				step.Duration = time.Since(startedAt)
+			}
+			step.Output = res.Text
+			step.OK = res.OK
+			if len(res.Extras) > 0 {
+				for k, v := range res.Extras {
+					step.Extras[k] = v
+				}
+			}
+			_, _ = hooks.InvokeContext(runCtx, "tools.finish", func(_ context.Context, _ *core.Call) (any, error) {
+				return step, nil
+			}, step, res, *matched, args)
+		}
+		defer func() {
+			if rec := recover(); rec != nil {
+				panicResult := formatErrorResult(result, fmt.Errorf("panic: %v", rec))
+				runRes = panicResult
+				runErr = nil
+				if stepStarted && !stepFinished {
+					defer func() {
+						if finishRec := recover(); finishRec != nil {
+							runRes = formatErrorResult(panicResult, fmt.Errorf("panic in tools.finish: %v", finishRec))
+						}
+					}()
+					finishStep(&panicResult)
+					runRes = panicResult
+				}
+			}
+		}()
+
+		titleRes, _ := hooks.InvokeContext(runCtx, "tools.title", func(_ context.Context, _ *core.Call) (any, error) {
+			return matched.Name, nil
+		}, *matched, args, step)
+		if s, ok := titleRes.(string); ok && strings.TrimSpace(s) != "" {
+			step.Title = s
+		}
+
+		_, _ = hooks.InvokeContext(runCtx, "tools.group", func(_ context.Context, _ *core.Call) (any, error) {
+			return step, nil
+		}, step, *matched, args)
+
+		startedAt = time.Now()
+		stepStarted = true
+		_, _ = hooks.InvokeContext(runCtx, "tools.start", func(_ context.Context, _ *core.Call) (any, error) {
+			return step, nil
+		}, step, *matched, args)
+
+		startedAt = time.Now()
+		invokeRes, invokeErr := hooks.InvokeContext(runCtx, "tools.invoke", func(invokeCtx context.Context, _ *core.Call) (res any, err error) {
+			if matched.Run == nil {
+				return Result{
+					Text: fmt.Sprintf("Error: tool %q has no handler", matched.Name),
+					OK:   BoolPtr(false),
+				}, nil
+			}
+			defer func() {
+				if rec := recover(); rec != nil {
+					res = Result{}
+					err = fmt.Errorf("panic: %v", rec)
+				}
+			}()
+			return matched.Run(invokeCtx, args)
+		}, *matched, args, step)
+		step.Duration = time.Since(startedAt)
+
+		if res, ok := invokeRes.(Result); ok {
+			result = res
+		}
+
+		switch {
+		case runCtx.Err() != nil || errors.Is(invokeErr, context.Canceled) || errors.Is(invokeErr, context.DeadlineExceeded):
+			result = formatInterruptedResult(result)
+		case invokeErr != nil:
+			result = formatErrorResult(result, invokeErr)
+		default:
+			result.Text = Shorten(result.Text, MaxOutputChars)
+		}
+
+		finishStep(&result)
+
+		return result, nil
+	}, call)
+
+	if res, ok := hookRes.(Result); ok {
+		out = res
+	}
+	if ctx.Err() != nil || errors.Is(hookErr, context.Canceled) || errors.Is(hookErr, context.DeadlineExceeded) {
+		return formatInterruptedResult(out)
+	}
+	if hookErr != nil {
+		return formatErrorResult(out, hookErr)
+	}
+	return out
+}
+
+// Register registriert ein Tool in DefaultRegistry.
+func Register(t Tool) {
+	DefaultRegistry.Register(t)
+}
+
+// Unregister entfernt ein Tool aus DefaultRegistry.
+func Unregister(name string) {
+	DefaultRegistry.Unregister(name)
+}
+
+// Get sucht ein Tool in DefaultRegistry.
+func Get(name string) (Tool, bool) {
+	return DefaultRegistry.Get(name)
+}
+
+// List liefert alle Tools aus DefaultRegistry über tools.list.
+func List(ctx context.Context) []Tool {
+	return DefaultRegistry.List(ctx)
+}
+
+// ToolDefs liefert alle Tool-Schemata aus DefaultRegistry.
+func ToolDefs(ctx context.Context) []llm.ToolDef {
+	return DefaultRegistry.ToolDefs(ctx)
+}
+
+// Run führt call über DefaultRegistry aus.
+func Run(ctx context.Context, call llm.ToolCall) Result {
+	return DefaultRegistry.Run(ctx, call)
+}
