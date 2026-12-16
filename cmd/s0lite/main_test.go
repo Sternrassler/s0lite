@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -325,5 +328,223 @@ func TestExecuteNonGlobalHooksRunConfigLoadAndPresetsMerge(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), presetName) {
 		t.Fatalf("--provider Ausgabe enthält Preset %q nicht: %q", presetName, stdout.String())
+	}
+}
+
+func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		[]string{"--help"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		hooks,
+		cmds,
+		plugins,
+	)
+	if code != 0 {
+		t.Fatalf("--help Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+
+	loadedNames := make(map[string]bool)
+	for _, p := range plugins.Loaded() {
+		loadedNames[p.Name] = true
+	}
+	for _, wantPlugin := range []string{
+		"terminal", "background", "params", "reasoning", "cache", "model",
+		"chat", "agent", "cwd", "today", "title", "wait", "commands",
+	} {
+		if !loadedNames[wantPlugin] {
+			t.Errorf("Plugin %q wurde nicht geladen: %v", wantPlugin, plugins.Loaded())
+		}
+	}
+
+	out := stdout.String()
+	for _, wantCmd := range []string{
+		"cleanup", "clear", "continue", "cwd", "exit", "help", "init",
+		"model", "params", "provider", "reasoning", "redraw", "reload",
+		"resume", "terminals", "title", "version", "wait",
+	} {
+		if !strings.Contains(out, wantCmd) {
+			t.Errorf("--help Ausgabe fehlt Befehl %q:\n%s", wantCmd, out)
+		}
+	}
+}
+
+func TestExecuteIsolatedFlagCreatesChatConfigAndEnv(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		[]string{"--isolated"},
+		strings.NewReader("/exit\n"),
+		&stdout,
+		&stderr,
+		nil,
+		hooks,
+		cmds,
+		plugins,
+	)
+	if code != 0 {
+		t.Fatalf("--isolated Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+
+	entries, err := os.ReadDir(filepath.Join(home, "chats"))
+	if err != nil {
+		t.Fatalf("chats-Verzeichnis fehlt: %v", err)
+	}
+	if len(entries) != 1 || !entries[0].IsDir() {
+		t.Fatalf("Erwartete genau 1 isolierten Chat-Ordner, bekam %d", len(entries))
+	}
+	chatDir := filepath.Join(home, "chats", entries[0].Name())
+	cfgRaw, err := os.ReadFile(filepath.Join(chatDir, "config.json"))
+	if err != nil {
+		t.Fatalf("isolierte config.json fehlt: %v", err)
+	}
+	if !strings.Contains(string(cfgRaw), `"isolated": true`) {
+		t.Fatalf("isolierte config.json enthält keinen isolated-Marker: %s", string(cfgRaw))
+	}
+	if _, err := os.Stat(filepath.Join(chatDir, ".env")); err != nil {
+		t.Fatalf("isolierte .env fehlt: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(chatDir, "meta.json")); err != nil {
+		t.Fatalf("isolierte meta.json fehlt: %v", err)
+	}
+}
+
+func TestExecutePipeTurnWithTerminalToolAndPersistence(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+
+	var reqCount atomic.Int32
+	var sawTerminalTool atomic.Bool
+	var sawSections atomic.Bool
+	var sawToolResult atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		var payload struct {
+			Messages []llm.Message `json:"messages"`
+			Tools    []llm.ToolDef `json:"tools"`
+		}
+		_ = json.Unmarshal(raw, &payload)
+
+		for _, td := range payload.Tools {
+			if td.Function.Name == "terminal" {
+				sawTerminalTool.Store(true)
+			}
+		}
+		if len(payload.Messages) > 0 && payload.Messages[0].Role == "system" {
+			sys := payload.Messages[0].Text()
+			if strings.Contains(sys, "<cwd>") && strings.Contains(sys, "<date>") {
+				sawSections.Store(true)
+			}
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		if reqCount.Add(1) == 1 {
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_term_1\",\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"arguments\":\"{\\\"command\\\":\\\"printf 'from-terminal'\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+
+		for _, m := range payload.Messages {
+			if m.Role == "tool" && strings.Contains(m.Text(), "from-terminal") {
+				sawToolResult.Store(true)
+			}
+		}
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Ergebnis: from-terminal\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	globalRoot := filepath.Join(home, "config", ".s0lite")
+	if err := os.MkdirAll(globalRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgJSON, err := json.Marshal(map[string]any{
+		"provider": "mock",
+		"model":    "mock-model",
+		"providers": map[string]any{
+			"mock": map[string]any{
+				"url": srv.URL,
+				"key": "",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalRoot, "config.json"), cfgJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		nil,
+		strings.NewReader("Bitte Terminal ausführen\n"),
+		&stdout,
+		&stderr,
+		nil,
+		hooks,
+		cmds,
+		plugins,
+	)
+	if code != 0 {
+		t.Fatalf("Pipe-Turn Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	if !sawTerminalTool.Load() {
+		t.Fatal("terminal-Tool wurde nicht an llm.Client.Complete übergeben")
+	}
+	if !sawSections.Load() {
+		t.Fatal("System-Prompt enthielt keine cwd/date Sections")
+	}
+	if !sawToolResult.Load() {
+		t.Fatal("Tool-Ergebnis 'from-terminal' wurde nicht an die 2. LLM-Runde übergeben")
+	}
+	if !strings.Contains(stdout.String(), "Ergebnis: from-terminal") {
+		t.Fatalf("stdout fehlt Modellantwort: %q", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "resume ") {
+		t.Fatalf("stdout fehlt Farewell Resume-Befehl: %q", stdout.String())
+	}
+
+	entries, err := os.ReadDir(filepath.Join(home, "chats"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("Erwartete 1 persistierten Chat nach Pipe-Turn: entries=%v err=%v", entries, err)
+	}
+	chatDir := filepath.Join(home, "chats", entries[0].Name())
+	for _, f := range []string{"meta.json", "messages.jsonl", "scrollback.jsonl", "inputs.json"} {
+		if _, err := os.Stat(filepath.Join(chatDir, f)); err != nil {
+			t.Errorf("Persistierte Chat-Datei %s fehlt: %v", f, err)
+		}
 	}
 }
