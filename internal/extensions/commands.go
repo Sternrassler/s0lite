@@ -26,6 +26,7 @@ type CommandsExtension struct {
 	Store    *chat.Store
 	Agent    *agent.Agent
 	UI       *core.UI
+	Header   *HeaderExtension
 
 	ExecFunc       func(argv0 string, argv []string, envv []string) error
 	ExecutableFunc func() (string, error)
@@ -263,6 +264,21 @@ func (c *CommandsExtension) runInitCommand(ctx context.Context, args string) (in
 	}
 
 	ui.Write(fmt.Sprintf("Initialisiert: %s\n", targetRoot), core.WriteOptions{})
+	var hierarchy []string
+	if c.Header != nil {
+		if c.Header.Config == nil {
+			cp := *c.Header
+			cp.Config = c.config()
+			hierarchy = cp.Hierarchy(false)
+		} else {
+			hierarchy = c.Header.Hierarchy(false)
+		}
+	} else {
+		hierarchy = NewHeaderExtension(c.config(), c.hooks(), nil, ui, nil, nil).Hierarchy(false)
+	}
+	for _, line := range hierarchy {
+		ui.Write("  "+line+"\n", core.WriteOptions{Color: "muted"})
+	}
 	return 0, nil
 }
 
@@ -309,66 +325,100 @@ func (c *CommandsExtension) turnActive() bool {
 	return false
 }
 
-func (c *CommandsExtension) runReloadCommand(ctx context.Context, _ string) (int, error) {
-	exeFn := os.Executable
-	if c.ExecutableFunc != nil {
-		exeFn = c.ExecutableFunc
-	}
-	exe, err := exeFn()
-	if err != nil {
-		return 1, fmt.Errorf("Executable ermitteln fehlgeschlagen: %w", err)
-	}
-
-	if c.ExecFunc == nil {
-		info, statErr := os.Stat(exe)
-		if statErr != nil {
-			return 1, fmt.Errorf("Executable %q nicht erreichbar: %w", exe, statErr)
-		}
-		if info.IsDir() {
-			return 1, fmt.Errorf("Executable %q ist ein Verzeichnis", exe)
-		}
-	}
-
-	turnActive := c.turnActive()
-	if turnActive {
-		if c.Agent != nil {
-			_ = c.Agent.Note(ctx, "reload", "reloading process")
-		} else {
-			_, _ = c.hooks().InvokeContext(ctx, "agent.note", nil, "reload", "reloading process")
-		}
-	}
-
-	argv := []string{exe}
-	if c.Store != nil {
-		if turnActive || len(c.Store.Messages()) > 0 || c.Store.Persisted() {
-			if err := c.Store.Persist(); err != nil {
-				return 1, err
-			}
-			argv = append(argv, "resume", c.Store.ID())
-			if turnActive {
-				argv = append(argv, "continue", "reloaded")
-			}
-		}
-		c.Store.End()
-	}
-
+func startedEnvSlice(cfg *core.Config) []string {
 	var envMap map[string]string
-	if cfg := c.config(); cfg != nil && len(cfg.StartedEnv) > 0 {
+	if cfg != nil && len(cfg.StartedEnv) > 0 {
 		envMap = cfg.StartedEnv
 	} else {
 		envMap = core.StartedEnv
 	}
-	envv := envMapToSlice(envMap)
+	return envMapToSlice(envMap)
+}
 
+func resolveExecutableForExec(executableFunc func() (string, error), hasCustomExec bool) (string, error) {
+	exeFn := os.Executable
+	if executableFunc != nil {
+		exeFn = executableFunc
+	}
+	exe, err := exeFn()
+	if err != nil {
+		return "", fmt.Errorf("Executable ermitteln fehlgeschlagen: %w", err)
+	}
+	if !hasCustomExec {
+		info, statErr := os.Stat(exe)
+		if statErr != nil {
+			return "", fmt.Errorf("Executable %q nicht erreichbar: %w", exe, statErr)
+		}
+		if info.IsDir() {
+			return "", fmt.Errorf("Executable %q ist ein Verzeichnis", exe)
+		}
+	}
+	return exe, nil
+}
+
+func reloadProcess(
+	ctx context.Context,
+	cfg *core.Config,
+	hooks *core.HookRegistry,
+	store *chat.Store,
+	ag *agent.Agent,
+	executableFunc func() (string, error),
+	execFunc func(argv0 string, argv []string, envv []string) error,
+	turnActive bool,
+) error {
+	exe, err := resolveExecutableForExec(executableFunc, execFunc != nil)
+	if err != nil {
+		return err
+	}
+
+	if turnActive {
+		if ag != nil {
+			_ = ag.Note(ctx, "reload", "reloading process")
+		} else if hooks != nil {
+			_, _ = hooks.InvokeContext(ctx, "agent.note", nil, "reload", "reloading process")
+		}
+	}
+
+	argv := []string{exe}
+	if store != nil {
+		if turnActive || len(store.Messages()) > 0 || store.Persisted() {
+			if err := store.Persist(); err != nil {
+				return err
+			}
+			argv = append(argv, "resume", store.ID())
+			if turnActive {
+				argv = append(argv, "continue", "reloaded")
+			}
+		}
+		store.End()
+	}
+
+	envv := startedEnvSlice(cfg)
 	execFn := syscall.Exec
-	if c.ExecFunc != nil {
-		execFn = c.ExecFunc
+	if execFunc != nil {
+		execFn = execFunc
 	}
 	if err := execFn(exe, argv, envv); err != nil {
-		if c.Store != nil {
-			c.Store.Reopen()
+		if store != nil {
+			store.Reopen()
 		}
-		return 1, fmt.Errorf("Reload fehlgeschlagen; Sitzung wurde wiederhergestellt (beendete Hintergrund-Tasks wie Terminal-Sessions müssen bei Bedarf neu gestartet werden): %w", err)
+		return fmt.Errorf("Reload fehlgeschlagen; Sitzung wurde wiederhergestellt (beendete Hintergrund-Tasks wie Terminal-Sessions müssen bei Bedarf neu gestartet werden): %w", err)
+	}
+	return nil
+}
+
+func (c *CommandsExtension) runReloadCommand(ctx context.Context, _ string) (int, error) {
+	if err := reloadProcess(
+		ctx,
+		c.config(),
+		c.hooks(),
+		c.Store,
+		c.Agent,
+		c.ExecutableFunc,
+		c.ExecFunc,
+		c.turnActive(),
+	); err != nil {
+		return 1, err
 	}
 	return 0, nil
 }
