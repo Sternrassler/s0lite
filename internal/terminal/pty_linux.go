@@ -83,6 +83,9 @@ func mergeEnv(base []string, overrides map[string]string) []string {
 			continue
 		}
 		key := entry[:eq]
+		if key == "PROMPT_COMMAND" {
+			continue
+		}
 		if _, replaced := overrides[key]; replaced {
 			continue
 		}

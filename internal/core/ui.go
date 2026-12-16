@@ -521,6 +521,9 @@ func cutLine(line string, width int) string {
 	taken := 0
 	openSGR := false
 	for i := 0; i < len(line); {
+		if taken >= limit {
+			break
+		}
 		if line[i] == 0x1b {
 			end, isSGR, isReset := skipEscapeSequence(line, i)
 			b.WriteString(line[i:end])
@@ -529,9 +532,6 @@ func cutLine(line string, width int) string {
 			}
 			i = end
 			continue
-		}
-		if taken >= limit {
-			break
 		}
 		_, size := utf8.DecodeRuneInString(line[i:])
 		b.WriteString(line[i : i+size])

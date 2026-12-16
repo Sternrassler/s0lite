@@ -178,8 +178,10 @@ func Register(hooks *core.HookRegistry, cmds *core.CommandRegistry, mgr *Manager
 // Plugin erzeugt das gebündelte terminal-Plugin für die PluginRegistry.
 func Plugin(mgr *Manager, ui *core.UI) core.Plugin {
 	return core.Plugin{
-		Name:        "terminal",
-		Description: "Persistente PTY-Bash-Sessions und /terminals-Verwaltung",
+		Name: "terminal",
+		Meta: core.PluginMeta{
+			Description: "Persistente PTY-Bash-Sessions und /terminals-Verwaltung",
+		},
 		InitWith: func(reg *core.PluginRegistrar) {
 			if mgr != nil {
 				reg.After("chat.end", 0, func(_ *core.Call) error {

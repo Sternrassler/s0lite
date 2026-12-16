@@ -183,3 +183,33 @@ func TestBackgroundAgentTurnWatcherReadyMutedAndStatusline(t *testing.T) {
 		t.Fatalf("StatusItem nach Abschluss = %q, erwartet \"\"", got)
 	}
 }
+
+func TestBackgroundPluginRegistersHooks(t *testing.T) {
+	t.Setenv("S0LITE_HOME", t.TempDir())
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+	var stdout, stderr bytes.Buffer
+	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
+	kernel := core.NewKernel(nil, hooks, cmds, plugins, ui)
+	mgr := terminal.NewManager(hooks, ui)
+	defer mgr.CloseAll()
+
+	bg := NewBackgroundExtension(mgr, hooks, kernel, ui)
+	defer bg.Stop()
+
+	p := bg.Plugin()
+	if p.Name != "background" || p.Meta.Description == "" {
+		t.Fatalf("Background-Plugin-Metadaten unerwartet: %#v", p)
+	}
+	kernel.Plugins.RegisterBundled(p)
+	kernel.Plugins.Load(t.TempDir(), nil)
+
+	statusMap := map[string]string{"terminals": "stale"}
+	if _, err := hooks.Invoke("statusline", nil, statusMap); err != nil {
+		t.Fatalf("statusline Invoke Fehler: %v", err)
+	}
+	if _, exists := statusMap["terminals"]; exists {
+		t.Fatalf("statusline-Hook des Plugins sollte terminals bei 0 entfernen: %#v", statusMap)
+	}
+}

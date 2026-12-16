@@ -137,3 +137,29 @@ func TestTerminalsCommandPlainScreenAndKill(t *testing.T) {
 		t.Fatalf("Nach kill all erwartet %q, bekam %q", NoRunningTerminalsMessage, stdout.String())
 	}
 }
+
+func TestTerminalPluginRegistersCommandAndChatEnd(t *testing.T) {
+	t.Setenv("S0LITE_HOME", t.TempDir())
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+	var stdout, stderr bytes.Buffer
+	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
+	kernel := core.NewKernel(nil, hooks, cmds, plugins, ui)
+	mgr := NewManager(hooks, ui)
+	defer mgr.CloseAll()
+
+	p := Plugin(mgr, ui)
+	if p.Name != "terminal" || p.Meta.Description == "" {
+		t.Fatalf("Plugin-Metadaten unerwartet: %#v", p)
+	}
+	kernel.Plugins.RegisterBundled(p)
+	kernel.Plugins.Load(t.TempDir(), nil)
+
+	if _, ok := cmds.Find("/terminals"); !ok {
+		t.Fatal("Plugin hat /terminals nicht registriert")
+	}
+	if _, ok := cmds.Find("/terminal"); !ok {
+		t.Fatal("Plugin hat Alias /terminal nicht registriert")
+	}
+}

@@ -334,8 +334,10 @@ func (b *BackgroundExtension) RegisterHooks(hooks *core.HookRegistry) {
 // Plugin liefert das gebündelte background-Plugin für die PluginRegistry.
 func (b *BackgroundExtension) Plugin() core.Plugin {
 	return core.Plugin{
-		Name:        "background",
-		Description: "Überwacht Background-Terminal-Sessions und speist Ergebnisse ein",
+		Name: "background",
+		Meta: core.PluginMeta{
+			Description: "Überwacht Background-Terminal-Sessions und speist Ergebnisse ein",
+		},
 		InitWith: func(reg *core.PluginRegistrar) {
 			reg.After("agent.more", 0, b.onAgentMore)
 			reg.After("agent.turn", 0, b.onAgentTurn)

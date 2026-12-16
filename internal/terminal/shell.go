@@ -389,6 +389,7 @@ type Shell struct {
 	manager *Manager
 
 	startMu sync.Mutex
+	turnSem chan struct{}
 	mu      sync.Mutex
 
 	pty        *PTY
@@ -417,6 +418,7 @@ func newShell(id int, mgr *Manager) *Shell {
 	return &Shell{
 		id:      id,
 		manager: mgr,
+		turnSem: make(chan struct{}, 1),
 	}
 }
 
@@ -446,7 +448,7 @@ func (s *Shell) ensureStarted(ctx context.Context) error {
 	var dir string
 	if s.manager != nil {
 		hooks = s.manager.hooks
-		dir = s.manager.dir
+		dir = s.manager.Dir()
 	}
 
 	p, err := SpawnPTY(ctx, hooks, dir)
@@ -622,8 +624,8 @@ func (s *Shell) handleChunk(p *PTY, chunk []byte, markReady func()) {
 
 func (s *Shell) extractOutputBeforeMarkerLocked(fullClean string, markerIdx int, markerText string) string {
 	maxOut := MaxOutputChars
-	if s.manager != nil && s.manager.maxOutput > 0 {
-		maxOut = s.manager.maxOutput
+	if s.manager != nil {
+		maxOut = s.manager.MaxOutput()
 	}
 	if s.deltaStart == 0 {
 		out := strings.TrimRight(fullClean[:markerIdx], "\n")
@@ -657,8 +659,8 @@ func (s *Shell) handleEOF(p *PTY, markReady func()) {
 	}
 	if s.running {
 		maxOut := MaxOutputChars
-		if s.manager != nil && s.manager.maxOutput > 0 {
-			maxOut = s.manager.maxOutput
+		if s.manager != nil {
+			maxOut = s.manager.MaxOutput()
 		}
 		var out string
 		if s.deltaStart <= len(s.rawBuf) {
@@ -713,8 +715,8 @@ func (s *Shell) snapshotDeltaLocked() string {
 	}
 	raw := string(s.rawBuf[s.deltaStart:])
 	maxOut := MaxOutputChars
-	if s.manager != nil && s.manager.maxOutput > 0 {
-		maxOut = s.manager.maxOutput
+	if s.manager != nil {
+		maxOut = s.manager.MaxOutput()
 	}
 	return limitOutput(Clean(raw), maxOut)
 }
@@ -724,11 +726,18 @@ func (s *Shell) consumeDeltaLocked() string {
 		return ""
 	}
 	end := len(s.rawBuf)
-	// Teilweisen Marker oder unvollständige ESC-Sequenz nicht abschneiden.
-	if idx := strings.LastIndex(string(s.rawBuf[s.deltaStart:]), "[s0:"); idx >= 0 {
-		abs := s.deltaStart + idx
-		if !strings.ContainsRune(string(s.rawBuf[abs:]), ']') {
-			end = abs
+	// Teilweisen Marker nicht abschneiden.
+	tail := string(s.rawBuf[s.deltaStart:])
+	if idx := strings.LastIndex(tail, "[s0:"); idx >= 0 {
+		if !strings.ContainsRune(tail[idx:], ']') {
+			end = s.deltaStart + idx
+		}
+	} else {
+		for _, prefix := range []string{"[s0", "[s", "["} {
+			if strings.HasSuffix(tail, prefix) {
+				end = len(s.rawBuf) - len(prefix)
+				break
+			}
 		}
 	}
 	if end <= s.deltaStart {
@@ -737,8 +746,8 @@ func (s *Shell) consumeDeltaLocked() string {
 	raw := string(s.rawBuf[s.deltaStart:end])
 	s.deltaStart = end
 	maxOut := MaxOutputChars
-	if s.manager != nil && s.manager.maxOutput > 0 {
-		maxOut = s.manager.maxOutput
+	if s.manager != nil {
+		maxOut = s.manager.MaxOutput()
 	}
 	return limitOutput(Clean(raw), maxOut)
 }
@@ -934,7 +943,7 @@ func (s *Shell) waitForCommand(ctx context.Context, profile TimeoutProfile, back
 			if pty != nil && pty.Master != nil {
 				_, _ = pty.Master.Write([]byte("\x03"))
 			}
-			drainTimer := time.NewTimer(200 * time.Millisecond)
+			drainTimer := time.NewTimer(350 * time.Millisecond)
 			select {
 			case <-doneCh:
 				drainTimer.Stop()
@@ -1032,11 +1041,28 @@ func (m *Manager) SetDir(dir string) {
 	m.dir = dir
 }
 
+// Dir liefert das konfigurierte Standard-Arbeitsverzeichnis.
+func (m *Manager) Dir() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.dir
+}
+
 // SetMaxOutput setzt das Ausgabelimit in Zeichen (Default 20000).
 func (m *Manager) SetMaxOutput(maxChars int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.maxOutput = maxChars
+}
+
+// MaxOutput liefert das konfigurierte Ausgabelimit in Zeichen.
+func (m *Manager) MaxOutput() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.maxOutput <= 0 {
+		return MaxOutputChars
+	}
+	return m.maxOutput
 }
 
 func (m *Manager) getOrCreateShell(session int) *Shell {
@@ -1105,6 +1131,17 @@ func (m *Manager) Execute(ctx context.Context, req Request) Result {
 	times := m.Times()
 	sh := m.getOrCreateShell(req.Session)
 
+	select {
+	case sh.turnSem <- struct{}{}:
+		defer func() { <-sh.turnSem }()
+	case <-ctx.Done():
+		return Result{
+			Output:   "[Cancelled]",
+			OK:       BoolPtr(false),
+			ExitCode: 130,
+		}
+	}
+
 	if req.Reset {
 		sh.closeInternal(true)
 		if req.Command == "" && req.Input == "" {
@@ -1128,6 +1165,12 @@ func (m *Manager) Execute(ctx context.Context, req Request) Result {
 		if req.Input != "" {
 			pty := sh.pty
 			sh.fgWaiting = true
+			if sh.notifyCh != nil {
+				select {
+				case <-sh.notifyCh:
+				default:
+				}
+			}
 			sh.mu.Unlock()
 			if pty == nil || pty.Master == nil {
 				return Result{
@@ -1155,6 +1198,12 @@ func (m *Manager) Execute(ctx context.Context, req Request) Result {
 			}
 		}
 		sh.fgWaiting = true
+		if sh.notifyCh != nil {
+			select {
+			case <-sh.notifyCh:
+			default:
+			}
+		}
 		sh.mu.Unlock()
 		return sh.waitForCommand(ctx, times.Wait, req.Background, times.Grace)
 	}

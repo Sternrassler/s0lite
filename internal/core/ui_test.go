@@ -717,7 +717,7 @@ func TestUICutPreservesANSIAndHandlesWidth(t *testing.T) {
 
 	colored := ui.Paint("git", "blue", false) + " " + ui.Paint("status --long", "muted", false)
 	gotColored := ui.Cut(colored, 10)
-	wantColored := "\x1b[" + Colors["blue"] + "mgit\x1b[0m \x1b[" + Colors["muted"] + "mstatus…\x1b[0m"
+	wantColored := "\x1b[" + Colors["blue"] + "mgit\x1b[0m \x1b[" + Colors["muted"] + "mstatu…\x1b[0m"
 	if gotColored != wantColored {
 		t.Fatalf("Cut mit ANSI = %q, erwartet %q", gotColored, wantColored)
 	}

@@ -233,7 +233,7 @@ func TestShellRejectRunningCommandInputPriorityResetAndTimeouts(t *testing.T) {
 	}
 
 	// Idle-Timeout gefolgt von Wait (leeres command/input) bis zum Abschluss.
-	resIdle := mgr.Execute(context.Background(), Request{Command: "echo part1; sleep 0.25; echo part2"})
+	resIdle := mgr.Execute(context.Background(), Request{Command: "echo part1; sleep 0.35; echo part2"})
 	if resIdle.OK != nil || !strings.Contains(resIdle.Output, "part1") || !strings.Contains(resIdle.Output, TimeoutHint) {
 		t.Fatalf("Idle-Timeout erwartet mit part1: %#v", resIdle)
 	}
@@ -270,8 +270,12 @@ func TestShellContextCancelOutputLimitBackgroundAndChatEnd(t *testing.T) {
 	times.Grace = 80 * time.Millisecond
 	mgr.SetTimes(times)
 
-	// 1. ctx.Done() sendet \x03.
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	// 1. Session vorwärmen, dann ctx.Done() sendet \x03.
+	warm := mgr.Execute(context.Background(), Request{Command: "true"})
+	if warm.OK == nil || !*warm.OK {
+		t.Fatalf("Vorwärmen der Session fehlgeschlagen: %#v", warm)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	cancelRes := mgr.Execute(ctx, Request{Command: "echo before-cancel; sleep 10"})
 	if cancelRes.OK == nil || *cancelRes.OK {
