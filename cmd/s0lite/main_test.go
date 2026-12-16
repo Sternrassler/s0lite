@@ -363,6 +363,7 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 	for _, wantPlugin := range []string{
 		"terminal", "background", "params", "reasoning", "cache", "model",
 		"chat", "agent", "cwd", "today", "title", "wait", "commands",
+		"trust", "context", "skills", "header", "info",
 	} {
 		if !loadedNames[wantPlugin] {
 			t.Errorf("Plugin %q wurde nicht geladen: %v", wantPlugin, plugins.Loaded())
@@ -371,9 +372,9 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 
 	out := stdout.String()
 	for _, wantCmd := range []string{
-		"cleanup", "clear", "continue", "cwd", "exit", "help", "init",
+		"cleanup", "clear", "continue", "cwd", "exit", "help", "info", "init",
 		"model", "params", "provider", "reasoning", "redraw", "reload",
-		"resume", "terminals", "title", "version", "wait",
+		"resume", "terminals", "title", "trust", "version", "wait",
 	} {
 		if !strings.Contains(out, wantCmd) {
 			t.Errorf("--help Ausgabe fehlt Befehl %q:\n%s", wantCmd, out)
@@ -778,5 +779,141 @@ func TestStreamedCursorUpLinesSanitizesANSIAndMeasuresDisplayWidth(t *testing.T)
 	resetStreamedOnRetry(ttyUI, "日本語", true, false)
 	if got := ttyOut.String(); got != "\x1b[1A\r\x1b[J" {
 		t.Fatalf("TTY-Reset mit CJK = %q, erwartet %q", got, "\x1b[1A\r\x1b[J")
+	}
+}
+
+func TestExecuteTrustInfoHeaderContextAndSkillsIntegration(t *testing.T) {
+	origWd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chdir(origWd)
+	})
+
+	base := t.TempDir()
+	userHome := filepath.Join(base, "user")
+	s0Home := filepath.Join(base, "s0home")
+	proj := filepath.Join(base, "proj")
+	skillDir := filepath.Join(proj, ".s0lite", "skills", "hello")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proj, "AGENTS.md"), []byte("project rule\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	skillMD := filepath.Join(skillDir, "SKILL.md")
+	if err := os.WriteFile(skillMD, []byte("---\nname: hello\ndescription: greets user\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(proj); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", userHome)
+	t.Setenv("S0LITE_HOME", s0Home)
+	t.Setenv("NO_COLOR", "1")
+
+	// 1. Vor trust: --info warnt auf Stderr, listet proj als Untrusted und lädt weder AGENTS.md noch Skill.
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		[]string{"--info"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("--info vor trust Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "▲") || !strings.Contains(stderr.String(), proj) {
+		t.Fatalf("Stderr-Trust-Warnung fehlt: %q", stderr.String())
+	}
+	infoBefore := stdout.String()
+	if !strings.Contains(infoBefore, "Untrusted:") || !strings.Contains(infoBefore, proj) {
+		t.Fatalf("/info vor trust fehlt Untrusted %q:\n%s", proj, infoBefore)
+	}
+	if strings.Contains(infoBefore, filepath.Join(proj, "AGENTS.md")) || strings.Contains(infoBefore, skillMD) {
+		t.Fatalf("Unvertrautes Projekt durfte in /info nicht als Context/Skill geladen werden:\n%s", infoBefore)
+	}
+
+	// 2. CLI trust aktiviert Vertrauen für proj.
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		[]string{"trust"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("trust Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	if v, err := core.Trust(proj); err != nil || v == nil || !*v {
+		t.Fatalf("Trust(proj) nach CLI trust = (%v, %v), erwartet true", v, err)
+	}
+
+	// 3. In laufender Session erscheinen Header (mit Context & Skills) sowie /info ohne Untrusted-Warnung.
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		nil,
+		strings.NewReader("/info\n/exit\n"),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("Session mit /info Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	sessOut := stdout.String()
+	for _, want := range []string{
+		"s0lite " + core.Version,
+		"Skills: 0 built-in, 1 custom",
+		filepath.Join(proj, "AGENTS.md"),
+		skillMD,
+		"trust (on)",
+		"info (on)",
+	} {
+		if !strings.Contains(sessOut, want) {
+			t.Fatalf("Session-/info-Ausgabe fehlt %q:\n%s", want, sessOut)
+		}
+	}
+	if strings.Contains(sessOut, "▲") {
+		t.Fatalf("Nach Trust darf Header keine ▲-Warnung enthalten:\n%s", sessOut)
+	}
+
+	// 4. CLI trust off entzieht Vertrauen wieder.
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		[]string{"trust", "off"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("trust off Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	if v, err := core.Trust(proj); err != nil || v == nil || *v {
+		t.Fatalf("Trust(proj) nach trust off = (%v, %v), erwartet false", v, err)
 	}
 }

@@ -271,6 +271,13 @@ func executeWithSignalStop(
 	titleExt := extensions.NewTitleExtension(store, ui)
 	waitExt := extensions.NewWaitExtension(kernel.Hooks, kernel, ag, ui)
 	cmdsExt := extensions.NewCommandsExtension(initialCfg, kernel.Hooks, kernel.Commands, kernel, store, ag, ui)
+	trustExt := extensions.NewTrustExtension(initialCfg, kernel.Hooks, kernel.Commands, kernel, store, ag, ui)
+	trustExt.OrigArgs = append([]string(nil), argv...)
+	contextExt := extensions.NewContextExtension(initialCfg, kernel.Hooks)
+	skillsExt := extensions.NewSkillsExtension(initialCfg, kernel.Hooks, kernel.Plugins)
+	headerExt := extensions.NewHeaderExtension(initialCfg, kernel.Hooks, kernel.Plugins, ui, contextExt, skillsExt)
+	infoExt := extensions.NewInfoExtension(initialCfg, kernel.Hooks, kernel.Plugins, store, llmClient, ui, headerExt, contextExt, skillsExt, modelExt)
+	cmdsExt.Header = headerExt
 
 	var cleanExit atomic.Bool
 	cmdsExt.ExitFunc = func() {
@@ -305,6 +312,11 @@ func executeWithSignalStop(
 			cwdExt.Config = kernel.Config
 			todayExt.Config = kernel.Config
 			cmdsExt.Config = kernel.Config
+			trustExt.Config = kernel.Config
+			contextExt.Config = kernel.Config
+			skillsExt.Config = kernel.Config
+			headerExt.Config = kernel.Config
+			infoExt.Config = kernel.Config
 			mgr.SetDir(kernel.Config.Cwd)
 		}
 		return nil
@@ -441,6 +453,11 @@ func executeWithSignalStop(
 	kernel.Plugins.RegisterBundled(titleExt.Plugin())
 	kernel.Plugins.RegisterBundled(waitExt.Plugin())
 	kernel.Plugins.RegisterBundled(cmdsExt.Plugin())
+	kernel.Plugins.RegisterBundled(trustExt.Plugin())
+	kernel.Plugins.RegisterBundled(contextExt.Plugin())
+	kernel.Plugins.RegisterBundled(skillsExt.Plugin())
+	kernel.Plugins.RegisterBundled(headerExt.Plugin())
+	kernel.Plugins.RegisterBundled(infoExt.Plugin())
 
 	defer func() {
 		waitExt.Stop()
