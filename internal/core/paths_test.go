@@ -360,7 +360,56 @@ func TestTrustResolvesSymlinkTargetAndBlocksRedirect(t *testing.T) {
 	}
 }
 
-func TestTrustLegacySymlinkKeyFallbackAndMigration(t *testing.T) {
+func TestTrustRealDirReplacedBySymlinkBlocksTrustAndRoots(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+
+	proj := filepath.Join(base, "proj")
+	evil := filepath.Join(base, "evil")
+	for _, dir := range []string{
+		filepath.Join(proj, ".s0lite"),
+		filepath.Join(proj, ".agents"),
+		filepath.Join(evil, ".s0lite"),
+		filepath.Join(evil, ".agents"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := SetTrust(proj, true); err != nil {
+		t.Fatalf("SetTrust(proj, true) fehlgeschlagen: %v", err)
+	}
+	if v, err := Trust(proj); err != nil || v == nil || !*v {
+		t.Fatalf("Trust(proj) vor Ersetzung = (%v, %v), erwartet true", v, err)
+	}
+	rootsBefore := Roots(proj, true)
+	if !slices.Contains(rootsBefore, filepath.Join(proj, ".s0lite")) || !slices.Contains(rootsBefore, filepath.Join(proj, ".agents")) {
+		t.Fatalf("Roots(proj, true) vor Ersetzung = %v, erwartet .s0lite und .agents", rootsBefore)
+	}
+
+	// Echtes vertrautes Verzeichnis durch einen Symlink auf ein unvertrautes Ziel ersetzen.
+	if err := os.RemoveAll(proj); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(evil, proj); err != nil {
+		t.Fatalf("Symlink fehlgeschlagen: %v", err)
+	}
+
+	if v, err := Trust(proj); err != nil || v != nil {
+		t.Fatalf("Trust(proj) nach Symlink-Ersetzung = (%v, %v), erwartet (nil, nil)", v, err)
+	}
+	if v, err := Trust(evil); err != nil || v != nil {
+		t.Fatalf("Trust(evil) = (%v, %v), erwartet (nil, nil)", v, err)
+	}
+	rootsAfter := Roots(proj, true)
+	if slices.Contains(rootsAfter, filepath.Join(proj, ".s0lite")) || slices.Contains(rootsAfter, filepath.Join(proj, ".agents")) {
+		t.Fatalf("Roots(proj, true) nach Symlink-Ersetzung darf unvertrautes Ziel nicht laden: %v", rootsAfter)
+	}
+}
+
+func TestTrustLegacySymlinkKeyFailClosedAndMigration(t *testing.T) {
 	base := t.TempDir()
 	s0Home := filepath.Join(base, "s0home")
 	t.Setenv("HOME", filepath.Join(base, "user"))
@@ -397,14 +446,36 @@ func TestTrustLegacySymlinkKeyFallbackAndMigration(t *testing.T) {
 		}
 	}
 
-	// Altbestand: trust.json enthält nur den nicht-kanonischen Symlink-Schlüssel.
+	// Unmigrierter Alt-Schlüssel unter Symlink-Pfad muss fail-closed nil liefern.
 	writeTrustJSON(map[string]bool{legacyKey: true})
 
-	if v, err := Trust(link); err != nil || v == nil || !*v {
-		t.Fatalf("Trust(link) mit Alt-Schlüssel = (%v, %v), erwartet true", v, err)
+	if v, err := Trust(link); err != nil || v != nil {
+		t.Fatalf("Trust(link) mit unmigriertem Alt-Schlüssel = (%v, %v), erwartet (nil, nil)", v, err)
 	}
-	if roots := Roots(link, false); !slices.Contains(roots, filepath.Join(link, ".s0lite")) {
-		t.Fatalf("Roots(link) mit Alt-Schlüssel = %v, erwartet %q", roots, filepath.Join(link, ".s0lite"))
+	if roots := Roots(link, false); slices.Contains(roots, filepath.Join(link, ".s0lite")) {
+		t.Fatalf("Roots(link) mit unmigriertem Alt-Schlüssel darf %q nicht enthalten: %v", filepath.Join(link, ".s0lite"), roots)
+	}
+
+	// Auch beim Umbiegen auf targetB ohne SetTrust bleibt ein Alt-Schlüssel fail-closed.
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(targetB, link); err != nil {
+		t.Fatalf("Symlink umbiegen fehlgeschlagen: %v", err)
+	}
+	if v, err := Trust(link); err != nil || v != nil {
+		t.Fatalf("Trust(link) nach Umbiegen auf targetB ohne SetTrust = (%v, %v), erwartet (nil, nil)", v, err)
+	}
+	if roots := Roots(link, false); slices.Contains(roots, filepath.Join(link, ".s0lite")) {
+		t.Fatalf("Roots(link) nach Umbiegen ohne SetTrust darf targetB/.s0lite nicht enthalten: %v", roots)
+	}
+
+	// Symlink zurück auf targetA setzen für Konflikt- und Migrationsprüfung.
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(targetA, link); err != nil {
+		t.Fatalf("Symlink wiederherstellen fehlgeschlagen: %v", err)
 	}
 
 	// Kanonischer Eintrag hat stets Vorrang vor einem veralteten Symlink-Schlüssel.

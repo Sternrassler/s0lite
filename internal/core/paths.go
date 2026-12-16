@@ -309,20 +309,14 @@ func lookupTrustInMap(trustMap map[string]*bool, dir string) (*bool, bool) {
 	if v, ok := trustMap[canon]; ok && v != nil {
 		return v, true
 	}
-	clean := absClean(dir)
-	if clean != canon {
-		if v, ok := trustMap[clean]; ok && v != nil {
-			return v, true
-		}
-	}
 	return nil, false
 }
 
 // Trust liest den Vertrauensstatus für project aus <HOME>/trust.json unter flock,
 // ohne das HOME-Verzeichnis bei reinem Lesen anzulegen. nil bedeutet ungefragt.
-// Kanonische Schlüssel (aufgelöste Symlinks) haben Vorrang; zur Abwärtskompatibilität
-// mit bestehenden trust.json-Dateien wird bei fehlendem kanonischem Eintrag zusätzlich
-// der bereinigte Pfad (absClean) geprüft.
+// Die Prüfung erfolgt fail-closed ausschließlich über den kanonischen Pfad
+// (aufgelöste Symlinks), sodass umgebogene oder nachträglich durch Symlinks
+// ersetzte Projektpfade kein Vertrauen erben.
 func Trust(project string) (*bool, error) {
 	m, err := loadTrustMap()
 	if err != nil {
