@@ -203,3 +203,23 @@ func TestCommandPathResolution(t *testing.T) {
 		t.Fatalf("CommandPath() mit s0-Symlink = %q, erwartet \"s0\"", got)
 	}
 }
+
+func TestTrustNullJSONReturnsError(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("S0LITE_HOME", home)
+
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "trust.json"), []byte("null\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	proj := filepath.Join(t.TempDir(), "proj")
+	if _, err := Trust(proj); err == nil {
+		t.Fatal("Trust mit null in trust.json muss einen Fehler liefern")
+	}
+	if err := SetTrust(proj, true); err == nil {
+		t.Fatal("SetTrust mit null in trust.json muss einen Fehler liefern statt zu paniken")
+	}
+}

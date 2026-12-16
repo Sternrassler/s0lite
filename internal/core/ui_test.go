@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -75,6 +76,20 @@ func TestNumberFormattingAndPromotion(t *testing.T) {
 	if got := Number(999.4); got != "999" {
 		t.Fatalf("Number(999.4) = %q, erwartet \"999\"", got)
 	}
+
+	// uint64-Obergrenze ohne Additions-Überlauf prüfen
+	if got := Number(uint64(math.MaxUint64)); got != "18447Q" {
+		t.Fatalf("Number(MaxUint64) = %q, erwartet \"18447Q\"", got)
+	}
+	if got := Number(uint64(18446499999999999999)); got != "18446Q" {
+		t.Fatalf("Number(18446499999999999999) = %q, erwartet \"18446Q\"", got)
+	}
+	if got := Number(uint64(18446500000000000000)); got != "18447Q" {
+		t.Fatalf("Number(18446500000000000000) = %q, erwartet \"18447Q\"", got)
+	}
+	if got := Number(int64(math.MinInt64)); got != "-9223Q" {
+		t.Fatalf("Number(MinInt64) = %q, erwartet \"-9223Q\"", got)
+	}
 }
 
 func TestUIPaintWriteFailAndClear(t *testing.T) {
@@ -124,6 +139,50 @@ func TestUIPaintWriteFailAndClear(t *testing.T) {
 	}
 }
 
+func TestUIWriteStripsMalformedAndNestedAPC(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	ui := NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
+
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "unvollstaendiges APC vor Mark mit ANSI-Steuerzeichen",
+			in:   "ok\x1b_unvollstaendig\x1b_mark\x1b\\\x1b[31minjected\x1b[0m\x1b_\x1b\\",
+			want: "ok",
+		},
+		{
+			name: "verschachteltes APC",
+			in:   "A\x1b_outer\x1b_inner\x1b\\\x1b[31mhidden\x1b[0m\x1b\\B",
+			want: "AB",
+		},
+		{
+			name: "nicht terminiertes APC am Ende",
+			in:   "vor\x1b_offen\x1b[31mrot\x1b[0m",
+			want: "vor",
+		},
+		{
+			name: "verwaistes ST",
+			in:   "A\x1b\\B",
+			want: "AB",
+		},
+	}
+
+	for _, tc := range cases {
+		stdout.Reset()
+		ui.Write(tc.in, WriteOptions{Marked: false})
+		got := stdout.String()
+		if got != tc.want {
+			t.Errorf("%s: Write = %q, erwartet %q", tc.name, got, tc.want)
+		}
+		if strings.Contains(got, "\x1b") {
+			t.Errorf("%s: Ausgabe enthält unerlaubte ESC-Sequenz: %q", tc.name, got)
+		}
+	}
+}
+
 func TestUIReadPipeWithoutReadAheadAndCancel(t *testing.T) {
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -160,5 +219,58 @@ func TestUIReadPipeWithoutReadAheadAndCancel(t *testing.T) {
 	_, err = ui.Read(ctx)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Read nach Timeout = %v, erwartet context.DeadlineExceeded", err)
+	}
+}
+
+func TestUIReadFallbackCancelPreservesSubsequentInput(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+
+	ui := NewUI(pr, io.Discard, io.Discard, func() bool { return false })
+
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel1()
+	if _, err := ui.Read(ctx1); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("erstes Read nach Timeout = %v, erwartet context.DeadlineExceeded", err)
+	}
+
+	// Nach dem Abbruch geschriebene Zeile darf nicht von einer verlassenen Goroutine verschluckt werden.
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := io.WriteString(pw, "zeile-nach-abbruch\n")
+		writeDone <- err
+	}()
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			t.Fatalf("Schreiben in Pipe fehlgeschlagen: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Schreiben in Pipe blockierte unerwartet")
+	}
+
+	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second)
+	defer cancel2()
+	got1, err := ui.Read(ctx2)
+	if err != nil {
+		t.Fatalf("zweites Read Fehler: %v", err)
+	}
+	if got1 != "zeile-nach-abbruch" {
+		t.Fatalf("zweites Read = %q, erwartet \"zeile-nach-abbruch\"", got1)
+	}
+
+	// Nachfolgende Zeile muss ebenfalls vollständig und geordnet ankommen.
+	go func() {
+		_, _ = io.WriteString(pw, "zweite-zeile\n")
+	}()
+	ctx3, cancel3 := context.WithTimeout(context.Background(), time.Second)
+	defer cancel3()
+	got2, err := ui.Read(ctx3)
+	if err != nil {
+		t.Fatalf("drittes Read Fehler: %v", err)
+	}
+	if got2 != "zweite-zeile" {
+		t.Fatalf("drittes Read = %q, erwartet \"zweite-zeile\"", got2)
 	}
 }

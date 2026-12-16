@@ -20,11 +20,12 @@ type Kernel struct {
 	UI       *UI
 	Args     []string
 
-	mu         sync.Mutex
-	busy       atomic.Bool
-	turnCancel context.CancelFunc
-	answerCh   chan string
-	messages   []string
+	mu           sync.Mutex
+	bootstrapped bool
+	busy         atomic.Bool
+	turnCancel   context.CancelFunc
+	answerCh     chan string
+	messages     []string
 }
 
 // NewKernel erzeugt eine Kernel-Instanz und registriert Standardbefehle.
@@ -79,8 +80,46 @@ func (k *Kernel) registerBuiltinCommands() {
 	}
 }
 
+func (k *Kernel) bootstrapPlugins() error {
+	k.mu.Lock()
+	if k.bootstrapped {
+		k.mu.Unlock()
+		return nil
+	}
+	cfg := k.Config
+	k.mu.Unlock()
+
+	if cfg == nil {
+		loaded, err := NewConfig("", "")
+		if err != nil {
+			return err
+		}
+		k.mu.Lock()
+		if k.Config == nil {
+			k.Config = loaded
+		}
+		cfg = k.Config
+		k.mu.Unlock()
+	}
+
+	cfg.SetPluginRegistry(k.Plugins)
+	if err := cfg.ApplyEnv(); err != nil {
+		return err
+	}
+	SetDefaultConfig(cfg)
+	k.Plugins.Load(cfg.Cwd, cfg)
+
+	k.mu.Lock()
+	k.bootstrapped = true
+	k.mu.Unlock()
+	return nil
+}
+
 // Configure lädt bzw. aktualisiert Konfiguration, .env und Plugins über den Hook "kernel.configure".
 func (k *Kernel) Configure(argv []string) error {
+	if err := k.bootstrapPlugins(); err != nil {
+		return err
+	}
 	_, err := k.Hooks.Invoke("kernel.configure", func(c *Call) (any, error) {
 		args := argv
 		if len(c.Args) > 0 {
@@ -90,6 +129,7 @@ func (k *Kernel) Configure(argv []string) error {
 		}
 		k.mu.Lock()
 		k.Args = append([]string(nil), args...)
+		alreadyBootstrapped := k.bootstrapped
 		k.mu.Unlock()
 
 		if k.Config == nil {
@@ -108,7 +148,12 @@ func (k *Kernel) Configure(argv []string) error {
 			return nil, err
 		}
 		SetDefaultConfig(k.Config)
-		k.Plugins.Load(k.Config.Cwd, k.Config)
+		if !alreadyBootstrapped {
+			k.Plugins.Load(k.Config.Cwd, k.Config)
+			k.mu.Lock()
+			k.bootstrapped = true
+			k.mu.Unlock()
+		}
 		return nil, nil
 	}, argv)
 	return err
@@ -118,6 +163,9 @@ func (k *Kernel) Configure(argv []string) error {
 func (k *Kernel) Run(ctx context.Context, argv []string) (int, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if err := k.bootstrapPlugins(); err != nil {
+		return 1, err
 	}
 	res, err := k.Hooks.InvokeContext(ctx, "kernel.run", func(callCtx context.Context, c *Call) (any, error) {
 		args := argv
@@ -131,10 +179,8 @@ func (k *Kernel) Run(ctx context.Context, argv []string) (int, error) {
 		}
 		if len(args) > 0 {
 			joined := strings.Join(args, " ")
-			if _, ok := k.Commands.Find(args[0]); ok {
-				code, runErr := k.Commands.Run(callCtx, joined)
-				return code, runErr
-			}
+			code, runErr := k.Commands.Run(callCtx, joined)
+			return code, runErr
 		}
 		if err := k.Session(callCtx); err != nil {
 			if errors.Is(err, context.Canceled) {
@@ -235,7 +281,9 @@ func (k *Kernel) Answer(ctx context.Context, text string, strict bool) (string, 
 		if ch != nil {
 			select {
 			case ch <- val:
-				_ = k.Answered(callCtx)
+				if err := k.Answered(callCtx); err != nil {
+					return val, err
+				}
 				return val, nil
 			case <-callCtx.Done():
 				return "", callCtx.Err()
@@ -286,7 +334,12 @@ func (k *Kernel) Attempt(ctx context.Context, text string) (bool, error) {
 				input = s
 			}
 		}
+		trimmed := strings.TrimSpace(input)
 		if _, ok := k.Commands.Find(input); !ok {
+			if strings.HasPrefix(trimmed, "/") {
+				_, runErr := k.Commands.Run(callCtx, input)
+				return true, runErr
+			}
 			return false, nil
 		}
 		code, runErr := k.Commands.Run(callCtx, input)

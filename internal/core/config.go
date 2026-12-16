@@ -12,8 +12,12 @@ import (
 	"github.com/Sternrassler/s0lite/assets"
 )
 
-// StartedEnv hält den Snapshot der Prozess-Umgebungsvariablen vor dem Boot-Laden von .env.
-var StartedEnv = captureEnvMap()
+var (
+	startedEnvMu sync.Mutex
+	// StartedEnv hält den Snapshot der Prozess-Umgebungsvariablen vor dem Boot-Laden von .env.
+	StartedEnv = captureEnvMap()
+	managedEnv = make(map[string]string)
+)
 
 var (
 	defaultConfigMu sync.RWMutex
@@ -44,7 +48,34 @@ func captureEnvMap() map[string]string {
 
 // CaptureStartedEnv aktualisiert StartedEnv auf den aktuellen Prozess-Zustand.
 func CaptureStartedEnv() map[string]string {
+	startedEnvMu.Lock()
+	defer startedEnvMu.Unlock()
 	snap := captureEnvMap()
+	managedEnv = make(map[string]string)
+	StartedEnv = cloneStringMap(snap)
+	return snap
+}
+
+func snapshotStartedEnv() map[string]string {
+	startedEnvMu.Lock()
+	defer startedEnvMu.Unlock()
+
+	current := captureEnvMap()
+	snap := make(map[string]string, len(current))
+	for k, v := range current {
+		if managedVal, isManaged := managedEnv[k]; isManaged {
+			if managedVal == v {
+				continue
+			}
+			delete(managedEnv, k)
+		}
+		snap[k] = v
+	}
+	for k := range managedEnv {
+		if _, exists := current[k]; !exists {
+			delete(managedEnv, k)
+		}
+	}
 	StartedEnv = cloneStringMap(snap)
 	return snap
 }
@@ -59,7 +90,7 @@ func cloneStringMap(src map[string]string) map[string]string {
 
 // NewConfig lädt die hierarchische Konfiguration für cwd und optional localDir.
 func NewConfig(cwd, localDir string) (*Config, error) {
-	snap := CaptureStartedEnv()
+	snap := snapshotStartedEnv()
 	cleanLocal := ""
 	if strings.TrimSpace(localDir) != "" {
 		cleanLocal = absClean(localDir)
@@ -165,9 +196,12 @@ func readConfigFile(path string) (map[string]any, error) {
 	if len(strings.TrimSpace(string(raw))) == 0 {
 		return map[string]any{}, nil
 	}
-	out := make(map[string]any)
+	var out map[string]any
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, fmt.Errorf("ungültige Konfiguration %s: %w", path, err)
+	}
+	if out == nil {
+		return nil, fmt.Errorf("ungültige Konfiguration %s: Top-Level-JSON-Objekt erwartet", path)
 	}
 	return out, nil
 }
@@ -501,6 +535,9 @@ func (c *Config) ApplyEnv() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	startedEnvMu.Lock()
+	defer startedEnvMu.Unlock()
+
 	for k := range c.appliedEnv {
 		if _, inStarted := c.StartedEnv[k]; inStarted {
 			continue
@@ -510,6 +547,7 @@ func (c *Config) ApplyEnv() error {
 				return err
 			}
 			delete(c.appliedEnv, k)
+			delete(managedEnv, k)
 		}
 	}
 
@@ -521,6 +559,7 @@ func (c *Config) ApplyEnv() error {
 			return err
 		}
 		c.appliedEnv[k] = struct{}{}
+		managedEnv[k] = v
 	}
 	return nil
 }
@@ -550,29 +589,42 @@ func (c *Config) SetEnv(name, value string) error {
 			return err
 		}
 
+		updated := make([]string, 0, len(lines)+1)
 		replaced := false
-		for i, line := range lines {
+		for _, line := range lines {
 			if envLineKey(line) == cleanName {
-				lines[i] = formatted
-				replaced = true
-				break
+				if !replaced {
+					updated = append(updated, formatted)
+					replaced = true
+				}
+				continue
 			}
+			updated = append(updated, line)
 		}
 		if !replaced {
-			lines = append(lines, formatted)
+			updated = append(updated, formatted)
 		}
 
-		out := strings.Join(lines, "\n") + "\n"
-		return atomicWriteFile(targetFile, []byte(out), 0o600)
+		out := strings.Join(updated, "\n") + "\n"
+		return atomicWriteFileFixedMode(targetFile, []byte(out), 0o600)
 	})
 	if err != nil {
 		return err
 	}
 
 	c.mu.Lock()
+	_, inStarted := c.StartedEnv[cleanName]
 	c.appliedEnv[cleanName] = struct{}{}
 	c.mu.Unlock()
-	return os.Setenv(cleanName, value)
+	if err := os.Setenv(cleanName, value); err != nil {
+		return err
+	}
+	if !inStarted {
+		startedEnvMu.Lock()
+		managedEnv[cleanName] = value
+		startedEnvMu.Unlock()
+	}
+	return nil
 }
 
 func envLineKey(rawLine string) string {
@@ -630,22 +682,56 @@ func isValidEnvName(name string) bool {
 	return len(name) > 0
 }
 
-// Prompt sucht prompts/<name>.md über LocalDir -> Config-Roots -> Plugin-Ordner -> embed.FS.
-func (c *Config) Prompt(name string) (string, error) {
+func validatePromptName(name string) (string, error) {
 	if strings.TrimSpace(name) == "" {
 		return "", errors.New("Prompt-Name darf nicht leer sein")
 	}
-	fileName := name + ".md"
+	if name != strings.TrimSpace(name) {
+		return "", fmt.Errorf("ungültiger Prompt-Name: %q", name)
+	}
+	if name == "." || name == ".." || strings.Contains(name, "..") {
+		return "", fmt.Errorf("ungültiger Prompt-Name: %q", name)
+	}
+	if strings.ContainsAny(name, `/\:`+"\x00") || filepath.IsAbs(name) {
+		return "", fmt.Errorf("ungültiger Prompt-Name: %q", name)
+	}
+	if filepath.Base(name) != name {
+		return "", fmt.Errorf("ungültiger Prompt-Name: %q", name)
+	}
+	return name, nil
+}
+
+func readPromptFromDir(promptsDir, fileName string) (string, bool) {
+	baseDir := absClean(promptsDir)
+	target := filepath.Join(baseDir, fileName)
+	rel, err := filepath.Rel(baseDir, target)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || strings.ContainsAny(rel, `/\`) {
+		return "", false
+	}
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		return "", false
+	}
+	return string(raw), true
+}
+
+// Prompt sucht prompts/<name>.md über LocalDir -> Config-Roots -> Plugin-Ordner -> embed.FS.
+func (c *Config) Prompt(name string) (string, error) {
+	safeName, err := validatePromptName(name)
+	if err != nil {
+		return "", err
+	}
+	fileName := safeName + ".md"
 
 	if c.LocalDir != "" {
-		if raw, err := os.ReadFile(filepath.Join(c.LocalDir, "prompts", fileName)); err == nil {
-			return string(raw), nil
+		if content, ok := readPromptFromDir(filepath.Join(c.LocalDir, "prompts"), fileName); ok {
+			return content, nil
 		}
 	}
 
 	for _, root := range Roots(c.Cwd, false) {
-		if raw, err := os.ReadFile(filepath.Join(root, "prompts", fileName)); err == nil {
-			return string(raw), nil
+		if content, ok := readPromptFromDir(filepath.Join(root, "prompts"), fileName); ok {
+			return content, nil
 		}
 	}
 
@@ -656,20 +742,20 @@ func (c *Config) Prompt(name string) (string, error) {
 
 	if reg != nil {
 		for _, folder := range reg.Folders("prompts") {
-			if raw, err := os.ReadFile(filepath.Join(folder, fileName)); err == nil {
-				return string(raw), nil
+			if content, ok := readPromptFromDir(folder, fileName); ok {
+				return content, nil
 			}
 		}
 	}
 	for _, dir := range pluginDirs {
-		if raw, err := os.ReadFile(filepath.Join(dir, "prompts", fileName)); err == nil {
-			return string(raw), nil
+		if content, ok := readPromptFromDir(filepath.Join(dir, "prompts"), fileName); ok {
+			return content, nil
 		}
 	}
 
 	raw, err := assets.FS.ReadFile("prompts/" + fileName)
 	if err != nil {
-		return "", fmt.Errorf("Prompt %q nicht gefunden: %w", name, err)
+		return "", fmt.Errorf("Prompt %q nicht gefunden: %w", safeName, err)
 	}
 	return string(raw), nil
 }

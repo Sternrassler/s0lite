@@ -332,3 +332,185 @@ func TestPromptResolutionAndAll13EmbeddedPrompts(t *testing.T) {
 		t.Fatalf("system.md beginnt unerwartet: %q", sysPrompt)
 	}
 }
+
+func TestSetEnvEnforces0600AndDeduplicates(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+	t.Cleanup(func() {
+		_ = os.Unsetenv("S0LITE_ROTATE_KEY")
+		_ = os.Unsetenv("S0LITE_LOCAL_KEY")
+	})
+
+	globalRoot := Personal("/")
+	if err := os.MkdirAll(globalRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	globalEnv := filepath.Join(globalRoot, ".env")
+	initial := "# header\nS0LITE_ROTATE_KEY=alt1\nOTHER_VAR=bleibt\nexport S0LITE_ROTATE_KEY=alt2\n"
+	if err := os.WriteFile(globalEnv, []byte(initial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(globalEnv, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := NewConfig(base, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetEnv("S0LITE_ROTATE_KEY", "neu-secret"); err != nil {
+		t.Fatalf("SetEnv fehlgeschlagen: %v", err)
+	}
+
+	info, err := os.Stat(globalEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("globale .env Dateirechte = %o, erwartet 0600", info.Mode().Perm())
+	}
+
+	raw, err := os.ReadFile(globalEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "alt1") || strings.Contains(string(raw), "alt2") {
+		t.Fatalf("alte Duplikat-Werte wurden nicht entfernt: %q", string(raw))
+	}
+
+	reloaded, err := NewConfig(base, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	envMap := reloaded.Env()
+	if envMap["S0LITE_ROTATE_KEY"] != "neu-secret" {
+		t.Fatalf("Env()[S0LITE_ROTATE_KEY] = %q, erwartet \"neu-secret\"", envMap["S0LITE_ROTATE_KEY"])
+	}
+	if envMap["OTHER_VAR"] != "bleibt" {
+		t.Fatalf("Env()[OTHER_VAR] = %q, erwartet \"bleibt\"", envMap["OTHER_VAR"])
+	}
+
+	// Auch bei LocalDir mit bestehender 0644-.env muss SetEnv 0600 erzwingen.
+	localDir := filepath.Join(base, "chat-local")
+	if err := os.MkdirAll(localDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	localEnv := filepath.Join(localDir, ".env")
+	if err := os.WriteFile(localEnv, []byte("S0LITE_LOCAL_KEY=v1\nS0LITE_LOCAL_KEY=v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(localEnv, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgLocal, err := NewConfig(base, localDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfgLocal.SetEnv("S0LITE_LOCAL_KEY", "v3"); err != nil {
+		t.Fatalf("SetEnv(LocalDir) fehlgeschlagen: %v", err)
+	}
+	localInfo, err := os.Stat(localEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if localInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("LocalDir .env Dateirechte = %o, erwartet 0600", localInfo.Mode().Perm())
+	}
+	if got := cfgLocal.Env()["S0LITE_LOCAL_KEY"]; got != "v3" {
+		t.Fatalf("LocalDir Env()[S0LITE_LOCAL_KEY] = %q, erwartet \"v3\"", got)
+	}
+}
+
+func TestStartedEnvPreservedAcrossMultipleConfigs(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+	_ = os.Unsetenv("S0LITE_MULTI_ENV_VAR")
+	t.Cleanup(func() {
+		_ = os.Unsetenv("S0LITE_MULTI_ENV_VAR")
+	})
+
+	dir1 := filepath.Join(base, "chat1")
+	dir2 := filepath.Join(base, "chat2")
+	for _, d := range []string{dir1, dir2} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir1, ".env"), []byte("S0LITE_MULTI_ENV_VAR=eins\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir2, ".env"), []byte("S0LITE_MULTI_ENV_VAR=zwei\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg1, err := NewConfig(base, dir1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg1.ApplyEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if got := os.Getenv("S0LITE_MULTI_ENV_VAR"); got != "eins" {
+		t.Fatalf("nach cfg1.ApplyEnv = %q, erwartet \"eins\"", got)
+	}
+
+	cfg2, err := NewConfig(base, dir2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, leaked := cfg2.StartedEnv["S0LITE_MULTI_ENV_VAR"]; leaked {
+		t.Fatal("cfg2.StartedEnv darf keine zuvor per .env geladene Variable enthalten")
+	}
+	if _, leaked := StartedEnv["S0LITE_MULTI_ENV_VAR"]; leaked {
+		t.Fatal("globales StartedEnv darf keine zuvor per .env geladene Variable enthalten")
+	}
+	if err := cfg2.ApplyEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if got := os.Getenv("S0LITE_MULTI_ENV_VAR"); got != "zwei" {
+		t.Fatalf("nach cfg2.ApplyEnv = %q, erwartet \"zwei\"", got)
+	}
+}
+
+func TestPromptRejectsPathTraversal(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+
+	untrustedDir := filepath.Join(base, "untrusted")
+	localDir := filepath.Join(base, "work", "chat")
+	for _, d := range []string{untrustedDir, filepath.Join(localDir, "prompts")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(untrustedDir, "AGENTS.md"), []byte("GEHEIM"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := NewConfig(base, localDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	invalidNames := []string{
+		"",
+		"   ",
+		"..",
+		".",
+		"../secret",
+		"../../../untrusted/AGENTS",
+		"../../untrusted/AGENTS",
+		"/etc/passwd",
+		"sub/prompt",
+		`sub\prompt`,
+		"system ",
+	}
+	for _, name := range invalidNames {
+		if got, err := cfg.Prompt(name); err == nil {
+			t.Fatalf("Prompt(%q) hätte fehlschlagen müssen, lieferte aber %q", name, got)
+		}
+	}
+}

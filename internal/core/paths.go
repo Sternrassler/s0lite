@@ -175,9 +175,12 @@ func readTrustMapUnlocked(path string) (map[string]*bool, error) {
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return map[string]*bool{}, nil
 	}
-	out := make(map[string]*bool)
+	var out map[string]*bool
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, err
+	}
+	if out == nil {
+		return nil, errors.New("ungültige trust.json: Top-Level-JSON-Objekt erwartet")
 	}
 	return out, nil
 }
@@ -311,9 +314,19 @@ func CommandPath() string {
 }
 
 func atomicWriteFile(path string, data []byte, defaultPerm os.FileMode) error {
+	return atomicWriteFileWithMode(path, data, defaultPerm, true)
+}
+
+func atomicWriteFileFixedMode(path string, data []byte, perm os.FileMode) error {
+	return atomicWriteFileWithMode(path, data, perm, false)
+}
+
+func atomicWriteFileWithMode(path string, data []byte, defaultPerm os.FileMode, preservePerm bool) error {
 	perm := defaultPerm
-	if info, err := os.Stat(path); err == nil {
-		perm = info.Mode().Perm()
+	if preservePerm {
+		if info, err := os.Stat(path); err == nil {
+			perm = info.Mode().Perm()
+		}
 	}
 
 	dir := filepath.Dir(path)

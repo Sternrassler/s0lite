@@ -7,7 +7,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,7 +32,48 @@ var Colors = map[string]string{
 	"bar":       "48;5;243",
 }
 
-var apcPattern = regexp.MustCompile(`(?s)\x1b_.*?\x1b\\`)
+// stripAPC entfernt sämtliche APC-Sequenzen (\x1b_ ... \x1b\\), einschließlich
+// verschachtelter, unvollständiger (nicht terminierter) Sequenzen sowie verwaister
+// String-Terminatoren (\x1b\\).
+func stripAPC(s string) string {
+	if !strings.Contains(s, "\x1b") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	depth := 0
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b && i+1 < len(s) {
+			switch s[i+1] {
+			case '_':
+				depth++
+				i += 2
+				continue
+			case '\\':
+				if depth > 0 {
+					depth--
+				}
+				i += 2
+				continue
+			}
+		}
+		if depth == 0 {
+			b.WriteByte(s[i])
+		}
+		i++
+	}
+	return b.String()
+}
+
+type readResult struct {
+	line string
+	err  error
+}
+
+type pendingRead struct {
+	reader io.Reader
+	ch     chan readResult
+}
 
 // WriteOptions steuert Farben, Fettschrift und Mark/Cut-Sequenzen bei UI.Write.
 type WriteOptions struct {
@@ -45,11 +85,13 @@ type WriteOptions struct {
 
 // UI kapselt Terminal-Ein- und Ausgabe mit injizierbaren Streams für Tests.
 type UI struct {
-	mu     sync.Mutex
-	Stdin  io.Reader
-	Stdout io.Writer
-	Stderr io.Writer
-	IsTTY  func() bool
+	mu      sync.Mutex
+	readMu  sync.Mutex
+	pending *pendingRead
+	Stdin   io.Reader
+	Stdout  io.Writer
+	Stderr  io.Writer
+	IsTTY   func() bool
 }
 
 // DefaultUI ist die globale Standard-Terminal-UI über os.Stdin/os.Stdout/os.Stderr.
@@ -123,7 +165,7 @@ func (u *UI) Write(text string, opts WriteOptions) {
 			out = "\x1b_" + opts.Mark + "\x1b\\" + out + "\x1b_\x1b\\"
 		}
 	} else {
-		out = apcPattern.ReplaceAllString(out, "")
+		out = stripAPC(out)
 	}
 
 	if opts.Color != "" || opts.Bold {
@@ -169,28 +211,54 @@ func (u *UI) Read(ctx context.Context) (string, error) {
 		SetReadDeadline(time.Time) error
 	}
 
-	if dr, ok := u.Stdin.(deadlineReader); ok {
-		line, handled, err := readLineWithDeadline(ctx, dr)
-		if handled {
-			return line, err
+	u.readMu.Lock()
+	stdin := u.Stdin
+	hasPending := u.pending != nil && u.pending.reader == stdin
+	u.readMu.Unlock()
+
+	if !hasPending {
+		if dr, ok := stdin.(deadlineReader); ok {
+			line, handled, err := readLineWithDeadline(ctx, dr)
+			if handled {
+				return line, err
+			}
 		}
 	}
 
-	type readResult struct {
-		line string
-		err  error
-	}
-	ch := make(chan readResult, 1)
-	go func() {
-		line, err := readLineByteByByte(u.Stdin)
-		ch <- readResult{line: line, err: err}
-	}()
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 
-	select {
-	case <-ctx.Done():
-		return "", ctx.Err()
-	case res := <-ch:
-		return res.line, res.err
+		u.readMu.Lock()
+		stdin = u.Stdin
+		p := u.pending
+		if p == nil || p.reader != stdin {
+			ch := make(chan readResult, 1)
+			r := stdin
+			p = &pendingRead{reader: r, ch: ch}
+			u.pending = p
+			go func() {
+				line, err := readLineByteByByte(r)
+				ch <- readResult{line: line, err: err}
+				close(ch)
+			}()
+		}
+		u.readMu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case res, ok := <-p.ch:
+			u.readMu.Lock()
+			if u.pending == p {
+				u.pending = nil
+			}
+			u.readMu.Unlock()
+			if ok {
+				return res.line, res.err
+			}
+		}
 	}
 }
 
@@ -306,6 +374,14 @@ func Number[T NumberConstraint](count T) string {
 	}
 }
 
+func divRoundHalfUp(n, d uint64) uint64 {
+	q := n / d
+	if n%d >= d-d/2 {
+		q++
+	}
+	return q
+}
+
 func formatIntNumber(n uint64, neg bool) string {
 	sign := ""
 	if neg && n > 0 {
@@ -323,14 +399,14 @@ func formatIntNumber(n uint64, neg bool) string {
 
 	if n < 10*div {
 		div10 := div / 10
-		tenths := (n + div10/2) / div10
+		tenths := divRoundHalfUp(n, div10)
 		if tenths >= 100 {
 			return sign + strconv.FormatUint(tenths/10, 10) + numberUnits[idx]
 		}
 		return fmt.Sprintf("%s%d.%d%s", sign, tenths/10, tenths%10, numberUnits[idx])
 	}
 
-	whole := (n + div/2) / div
+	whole := divRoundHalfUp(n, div)
 	if whole >= 1000 && idx < len(numberUnits)-1 {
 		return sign + "1.0" + numberUnits[idx+1]
 	}
