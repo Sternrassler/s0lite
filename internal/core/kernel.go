@@ -1,0 +1,591 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+)
+
+// Kernel koordiniert Konfiguration, Plugins, Hooks, Commands und Terminal-UI
+// über eine vollständig hookbare Dispatch-Kette.
+type Kernel struct {
+	Config   *Config
+	Hooks    *HookRegistry
+	Commands *CommandRegistry
+	Plugins  *PluginRegistry
+	UI       *UI
+	Args     []string
+
+	mu               sync.Mutex
+	bootstrapped     bool
+	bootstrapping    bool
+	bootstrapDone    chan struct{}
+	busy             atomic.Bool
+	lastTurnCanceled atomic.Bool
+	turnCancel       context.CancelFunc
+	answerCh         chan string
+	messages         []string
+}
+
+// NewKernel erzeugt eine Kernel-Instanz und registriert Standardbefehle.
+func NewKernel(cfg *Config, hooks *HookRegistry, cmds *CommandRegistry, plugins *PluginRegistry, ui *UI) *Kernel {
+	if hooks == nil {
+		hooks = Hooks
+	}
+	if cmds == nil {
+		cmds = Commands
+	}
+	if plugins == nil {
+		plugins = Plugins
+	}
+	if ui == nil {
+		ui = DefaultUI
+	}
+	k := &Kernel{
+		Config:   cfg,
+		Hooks:    hooks,
+		Commands: cmds,
+		Plugins:  plugins,
+		UI:       ui,
+	}
+	k.Plugins.bindHookRegistry(k.Hooks)
+	k.Plugins.bindCommandRegistry(k.Commands)
+	k.registerBuiltinCommands()
+	return k
+}
+
+func (k *Kernel) registerBuiltinCommands() {
+	if _, ok := k.Commands.Find("version"); !ok {
+		k.Commands.Register(Command{
+			Name:        "version",
+			Description: "Zeigt die s0lite-Version an",
+			Aliases:     []string{"v"},
+			Run: func(_ context.Context, _ string) (int, error) {
+				k.UI.Write("s0lite "+Version+"\n", WriteOptions{})
+				return 0, nil
+			},
+		})
+	}
+	if _, ok := k.Commands.Find("help"); !ok {
+		k.Commands.Register(Command{
+			Name:        "help",
+			Description: "Listet verfügbare Befehle auf oder zeigt Detailhilfe zu einem Befehl",
+			Aliases:     []string{"h", "?"},
+			Run: func(ctx context.Context, args string) (int, error) {
+				var target string
+				if rawArgs, ok := CommandArgsFromContext(ctx); ok {
+					if len(rawArgs) > 0 {
+						target = strings.TrimSpace(rawArgs[0])
+					}
+				} else if fields := strings.Fields(args); len(fields) > 0 {
+					target = fields[0]
+				}
+				if target != "" {
+					cmd, found := k.Commands.Find(target)
+					if !found {
+						token := parseCommandToken(target)
+						if token == "" {
+							token = target
+						}
+						return 1, k.Commands.commandNotFoundError(token, commandSlashFromContext(ctx))
+					}
+					k.writeCommandDetail(cmd)
+					return 0, nil
+				}
+
+				cmds := k.Commands.ListCommands()
+				nameWidth := 0
+				for _, cmd := range cmds {
+					if l := len([]rune(cmd.Name)); l > nameWidth {
+						nameWidth = l
+					}
+				}
+				for _, cmd := range cmds {
+					padding := strings.Repeat(" ", nameWidth-len([]rune(cmd.Name)))
+					k.UI.Write(fmt.Sprintf("%s%s  %s\n", cmd.Name, padding, cmd.Description), WriteOptions{})
+					k.writeCommandOptions(cmd.Options)
+				}
+				return 0, nil
+			},
+		})
+	}
+}
+
+func (k *Kernel) writeCommandOptions(options map[string]string) {
+	if len(options) == 0 {
+		return
+	}
+	optNames := make([]string, 0, len(options))
+	optWidth := 0
+	for opt := range options {
+		optNames = append(optNames, opt)
+		if l := len([]rune(opt)); l > optWidth {
+			optWidth = l
+		}
+	}
+	slices.Sort(optNames)
+	for _, opt := range optNames {
+		optPad := strings.Repeat(" ", optWidth-len([]rune(opt)))
+		k.UI.Write(fmt.Sprintf("  %s%s  %s\n", opt, optPad, options[opt]), WriteOptions{})
+	}
+}
+
+func (k *Kernel) writeCommandDetail(cmd *Command) {
+	if cmd.Description != "" {
+		k.UI.Write(fmt.Sprintf("%s  %s\n", cmd.Name, cmd.Description), WriteOptions{})
+	} else {
+		k.UI.Write(cmd.Name+"\n", WriteOptions{})
+	}
+	if len(cmd.Aliases) > 0 {
+		k.UI.Write(fmt.Sprintf("Aliase: %s\n", strings.Join(cmd.Aliases, ", ")), WriteOptions{})
+	}
+	if len(cmd.Options) > 0 {
+		k.UI.Write("Optionen:\n", WriteOptions{})
+		k.writeCommandOptions(cmd.Options)
+	}
+}
+
+func (k *Kernel) bootstrapPlugins() (bool, error) {
+	for {
+		k.mu.Lock()
+		if k.bootstrapped {
+			k.mu.Unlock()
+			return false, nil
+		}
+		if k.bootstrapping {
+			done := k.bootstrapDone
+			k.mu.Unlock()
+			<-done
+			k.mu.Lock()
+			ok := k.bootstrapped
+			k.mu.Unlock()
+			if ok {
+				return true, nil
+			}
+			continue
+		}
+		k.bootstrapping = true
+		done := make(chan struct{})
+		k.bootstrapDone = done
+		cfg := k.Config
+		k.mu.Unlock()
+
+		var loadErr error
+		completed := false
+		func() {
+			defer func() {
+				if !completed {
+					k.mu.Lock()
+					k.bootstrapping = false
+					k.bootstrapDone = nil
+					close(done)
+					k.mu.Unlock()
+				}
+			}()
+
+			if cfg == nil {
+				var loaded *Config
+				loaded, loadErr = NewConfig("", "")
+				if loadErr == nil {
+					k.mu.Lock()
+					if k.Config == nil {
+						k.Config = loaded
+					}
+					cfg = k.Config
+					k.mu.Unlock()
+				}
+			} else {
+				loadErr = cfg.Reload()
+			}
+
+			if loadErr == nil {
+				cfg.SetPluginRegistry(k.Plugins)
+				loadErr = cfg.ApplyEnv()
+			}
+			if loadErr == nil {
+				SetDefaultConfig(cfg)
+				k.Plugins.Load(cfg.Cwd, cfg)
+			}
+
+			k.mu.Lock()
+			completed = true
+			if loadErr == nil {
+				k.bootstrapped = true
+			}
+			k.bootstrapping = false
+			k.bootstrapDone = nil
+			close(done)
+			k.mu.Unlock()
+		}()
+
+		if loadErr != nil {
+			return false, loadErr
+		}
+		return true, nil
+	}
+}
+
+func (k *Kernel) configure(argv []string, skipReload bool) error {
+	_, err := k.Hooks.Invoke("kernel.configure", func(c *Call) (any, error) {
+		args := argv
+		if len(c.Args) > 0 {
+			if passed, ok := c.Args[0].([]string); ok {
+				args = passed
+			}
+		}
+		k.mu.Lock()
+		k.Args = append([]string(nil), args...)
+		cfg := k.Config
+		k.mu.Unlock()
+
+		if cfg == nil {
+			loaded, err := NewConfig("", "")
+			if err != nil {
+				return nil, err
+			}
+			k.mu.Lock()
+			k.Config = loaded
+			cfg = loaded
+			k.mu.Unlock()
+		} else if !skipReload {
+			if err := cfg.Reload(); err != nil {
+				return nil, err
+			}
+		}
+		cfg.SetPluginRegistry(k.Plugins)
+		if err := cfg.ApplyEnv(); err != nil {
+			return nil, err
+		}
+		SetDefaultConfig(cfg)
+		k.Plugins.Load(cfg.Cwd, cfg)
+		return nil, nil
+	}, argv)
+	return err
+}
+
+// Configure lädt bzw. aktualisiert Konfiguration, .env und Plugins über den Hook "kernel.configure".
+func (k *Kernel) Configure(argv []string) error {
+	bootstrappedNow, err := k.bootstrapPlugins()
+	if err != nil {
+		return err
+	}
+	return k.configure(argv, bootstrappedNow)
+}
+
+// Run führt den Lebenszyklus Configure -> Command/Session über den Hook "kernel.run" aus.
+func (k *Kernel) Run(ctx context.Context, argv []string) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	bootstrappedNow, err := k.bootstrapPlugins()
+	if err != nil {
+		return 1, err
+	}
+	res, err := k.Hooks.InvokeContext(ctx, "kernel.run", func(callCtx context.Context, c *Call) (any, error) {
+		args := argv
+		if len(c.Args) > 0 {
+			if passed, ok := c.Args[0].([]string); ok {
+				args = passed
+			}
+		}
+		if err := k.configure(args, bootstrappedNow); err != nil {
+			return 1, err
+		}
+		if len(args) > 0 {
+			code, runErr := k.Commands.RunArgv(callCtx, args)
+			return code, runErr
+		}
+		if err := k.Session(callCtx); err != nil {
+			if errors.Is(err, context.Canceled) {
+				return 130, err
+			}
+			return 1, err
+		}
+		return 0, nil
+	}, argv)
+
+	if code, ok := res.(int); ok {
+		return code, err
+	}
+	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			return 130, err
+		}
+		return 1, err
+	}
+	return 0, nil
+}
+
+// Session startet die Sitzung und liest Zeilen von Stdin über den Hook "kernel.session".
+func (k *Kernel) Session(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, err := k.Hooks.InvokeContext(ctx, "kernel.session", func(callCtx context.Context, _ *Call) (any, error) {
+		if err := k.Start(callCtx); err != nil {
+			return nil, err
+		}
+		interactive := k.UI != nil && k.UI.tty()
+		if interactive {
+			k.UI.Write(fmt.Sprintf("s0lite %s (/help für Befehle, Strg+D oder Strg+C zum Beenden)\n", Version), WriteOptions{Color: "muted"})
+		}
+		for {
+			if err := callCtx.Err(); err != nil {
+				return nil, err
+			}
+			if interactive {
+				k.UI.Write("> ", WriteOptions{Color: "highlight"})
+			}
+			line, readErr := k.UI.Read(callCtx)
+			if readErr != nil {
+				if errors.Is(readErr, io.EOF) {
+					if interactive {
+						k.UI.Write("\n", WriteOptions{})
+					}
+					return nil, nil
+				}
+				return nil, readErr
+			}
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			if err := k.Handle(callCtx, line); err != nil {
+				if callCtx.Err() != nil {
+					return nil, callCtx.Err()
+				}
+				if errors.Is(err, context.Canceled) && k.lastTurnCanceled.Load() {
+					if interactive {
+						k.UI.Write("Turn abgebrochen\n", WriteOptions{Color: "muted"})
+					}
+					continue
+				}
+				k.UI.Fail(err)
+			}
+		}
+	})
+	return err
+}
+
+// Start initialisiert eine Sitzung über den Hook "kernel.start".
+func (k *Kernel) Start(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, err := k.Hooks.InvokeContext(ctx, "kernel.start", func(_ context.Context, _ *Call) (any, error) {
+		return nil, nil
+	})
+	return err
+}
+
+// SetAnswerChannel setzt den Kanal zur Auslieferung interaktiver Antworten.
+func (k *Kernel) SetAnswerChannel(ch chan string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.answerCh = ch
+}
+
+// Answer liefert eine Antwort an eine wartende Rückfrage oder gibt bei strict ohne Empfänger einen Fehler zurück.
+func (k *Kernel) Answer(ctx context.Context, text string, strict bool) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	res, err := k.Hooks.InvokeContext(ctx, "kernel.answer", func(callCtx context.Context, c *Call) (any, error) {
+		val := text
+		isStrict := strict
+		if len(c.Args) > 0 {
+			if s, ok := c.Args[0].(string); ok {
+				val = s
+			}
+		}
+		if len(c.Args) > 1 {
+			if b, ok := c.Args[1].(bool); ok {
+				isStrict = b
+			}
+		}
+
+		k.mu.Lock()
+		ch := k.answerCh
+		k.mu.Unlock()
+
+		if ch != nil {
+			select {
+			case ch <- val:
+				if err := k.Answered(callCtx); err != nil {
+					return val, err
+				}
+				return val, nil
+			case <-callCtx.Done():
+				return "", callCtx.Err()
+			}
+		}
+		if isStrict {
+			return "", errors.New("keine offene Rückfrage")
+		}
+		return val, nil
+	}, text, strict)
+	if s, ok := res.(string); ok {
+		return s, err
+	}
+	return "", err
+}
+
+// Busy meldet über den Hook "kernel.busy", ob aktuell ein Turn läuft.
+func (k *Kernel) Busy() bool {
+	res, _ := k.Hooks.Invoke("kernel.busy", func(_ *Call) (any, error) {
+		return k.busy.Load(), nil
+	})
+	b, _ := res.(bool)
+	return b
+}
+
+// CancelTurn bricht einen laufenden Turn über den Hook "kernel.cancel_turn" ab.
+func (k *Kernel) CancelTurn() {
+	_, _ = k.Hooks.Invoke("kernel.cancel_turn", func(_ *Call) (any, error) {
+		k.mu.Lock()
+		cancel := k.turnCancel
+		k.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		return nil, nil
+	})
+}
+
+// Attempt versucht über den Hook "kernel.attempt", text als Befehl auszuführen.
+func (k *Kernel) Attempt(ctx context.Context, text string) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	res, err := k.Hooks.InvokeContext(ctx, "kernel.attempt", func(callCtx context.Context, c *Call) (any, error) {
+		input := text
+		if len(c.Args) > 0 {
+			if s, ok := c.Args[0].(string); ok {
+				input = s
+			}
+		}
+		trimmed := strings.TrimSpace(input)
+		if !strings.HasPrefix(trimmed, "/") {
+			return false, nil
+		}
+		head := trimmed
+		rest := ""
+		if idx := strings.IndexAny(trimmed, " \t\n\r"); idx >= 0 {
+			head = trimmed[:idx]
+			rest = strings.TrimSpace(trimmed[idx+1:])
+		}
+		candidate := head[1:]
+		if candidate == "" {
+			return false, nil
+		}
+		if _, ok := k.Commands.Find(head); !ok {
+			if strings.Contains(candidate, "/") || rest != "" {
+				return false, nil
+			}
+			if _, statErr := os.Stat(head); statErr == nil {
+				return false, nil
+			}
+			_, runErr := k.Commands.Run(callCtx, trimmed)
+			return true, runErr
+		}
+		code, runErr := k.Commands.Run(callCtx, trimmed)
+		if runErr != nil {
+			return true, runErr
+		}
+		if code != 0 {
+			return true, fmt.Errorf("Befehl mit Exit-Code %d beendet", code)
+		}
+		return true, nil
+	}, text)
+	handled, _ := res.(bool)
+	return handled, err
+}
+
+// Answered signalisiert den Abschluss einer Rückfrage über den Hook "kernel.answered".
+func (k *Kernel) Answered(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, err := k.Hooks.InvokeContext(ctx, "kernel.answered", func(_ context.Context, _ *Call) (any, error) {
+		return nil, nil
+	})
+	return err
+}
+
+// Handle verarbeitet eine Eingabe über Attempt (Befehl) oder Message (Freitext) via "kernel.handle".
+func (k *Kernel) Handle(ctx context.Context, text string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	k.lastTurnCanceled.Store(false)
+	_, err := k.Hooks.InvokeContext(ctx, "kernel.handle", func(callCtx context.Context, c *Call) (any, error) {
+		input := text
+		if len(c.Args) > 0 {
+			if s, ok := c.Args[0].(string); ok {
+				input = s
+			}
+		}
+
+		turnCtx, cancel := context.WithCancel(callCtx)
+		var canceled atomic.Bool
+		k.mu.Lock()
+		k.turnCancel = func() {
+			canceled.Store(true)
+			cancel()
+		}
+		k.mu.Unlock()
+		k.busy.Store(true)
+		defer func() {
+			cancel()
+			k.mu.Lock()
+			k.turnCancel = nil
+			k.lastTurnCanceled.Store(canceled.Load())
+			k.mu.Unlock()
+			k.busy.Store(false)
+		}()
+
+		handled, err := k.Attempt(turnCtx, input)
+		if err != nil {
+			return nil, err
+		}
+		if handled {
+			return nil, nil
+		}
+		return nil, k.Message(turnCtx, input)
+	}, text)
+	return err
+}
+
+// Message verarbeitet eine Benutzer-Nachricht über den Hook "kernel.message".
+func (k *Kernel) Message(ctx context.Context, text string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, err := k.Hooks.InvokeContext(ctx, "kernel.message", func(_ context.Context, c *Call) (any, error) {
+		input := text
+		if len(c.Args) > 0 {
+			if s, ok := c.Args[0].(string); ok {
+				input = s
+			}
+		}
+		k.mu.Lock()
+		k.messages = append(k.messages, input)
+		k.mu.Unlock()
+		return nil, nil
+	}, text)
+	return err
+}
+
+// Messages gibt eine Kopie der bisher über Message verarbeiteten Eingaben zurück.
+func (k *Kernel) MessagesSnapshot() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	out := make([]string, len(k.messages))
+	copy(out, k.messages)
+	return out
+}

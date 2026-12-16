@@ -1,0 +1,827 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Colors definiert die 15 Catppuccin-Mocha-SGR-Farbcodes.
+var Colors = map[string]string{
+	"primary":   "39",
+	"highlight": "38;2;180;190;254",
+	"muted":     "2",
+	"success":   "38;2;166;227;161",
+	"error":     "38;2;243;139;168",
+	"warning":   "33",
+	"red":       "38;2;243;139;168",
+	"orange":    "38;2;250;179;135",
+	"yellow":    "38;2;249;226;175",
+	"green":     "38;2;166;227;161",
+	"blue":      "38;2;137;180;250",
+	"purple":    "38;2;203;166;247",
+	"rule":      "38;2;88;91;112",
+	"userbg":    "48;2;52;57;70",
+	"bar":       "48;5;243",
+}
+
+// stripControlSequences entfernt Terminal-Steuersequenzen (CSI, OSC, DCS, PM, SOS,
+// verschachtelte/unvollständige APC, 2-Byte-/nF-ESC-Sequenzen, 8-Bit-C1-Steuerzeichen
+// in UTF-8 sowie C0-Steuerzeichen außer \n und \t und DEL), um Escape-Injection und
+// Layout-Verfälschungen in der Terminal-Ausgabe zu verhindern.
+func needsControlSequenceStrip(s string, allowCR bool) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if (b < 0x20 && b != '\n' && b != '\t' && (!allowCR || b != '\r')) || b == 0x7f || b == 0xc2 {
+			return true
+		}
+	}
+	return false
+}
+
+func isSafeSGRSequence(seq string) bool {
+	if len(seq) < 3 || seq[0] != 0x1b || seq[1] != '[' || seq[len(seq)-1] != 'm' {
+		return false
+	}
+	for i := 2; i < len(seq)-1; i++ {
+		ch := seq[i]
+		if (ch < '0' || ch > '9') && ch != ';' {
+			return false
+		}
+	}
+	return true
+}
+
+func stripControlSequences(s string) string {
+	return stripControlSequencesWithOptions(s, false)
+}
+
+func stripControlSequencesWithOptions(s string, allowSGRAndCR bool) string {
+	if !needsControlSequenceStrip(s, allowSGRAndCR) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			if i+1 >= len(s) {
+				break
+			}
+			next := s[i+1]
+			switch next {
+			case '[':
+				// CSI: ESC [ <params 0x30-0x3f>* <intermediates 0x20-0x2f>* <final 0x40-0x7e>
+				end := skipCSIPayload(s, i+2)
+				if allowSGRAndCR && isSafeSGRSequence(s[i:end]) {
+					b.WriteString(s[i:end])
+				}
+				i = end
+				continue
+			case ']':
+				// OSC: ESC ] ... (BEL | ST | 8-Bit ST)
+				i = skipStringTerminated(s, i+2, true)
+				continue
+			case '_':
+				// APC inkl. verschachtelter/unvollständiger Sequenzen: ESC _ ... ST
+				i = skipNestedAPC(s, i+2)
+				continue
+			case 'P', 'X', '^':
+				// DCS, SOS, PM: ESC <ch> ... (ST | 8-Bit ST)
+				i = skipStringTerminated(s, i+2, false)
+				continue
+			default:
+				// nF- oder 2-Byte-ESC-Sequenz (inkl. verwaistem ST ESC \): ESC (0x20-0x2f)* (0x30-0x7e)
+				j := i + 1
+				for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2f {
+					j++
+				}
+				if j < len(s) && s[j] >= 0x30 && s[j] <= 0x7e {
+					i = j + 1
+				} else {
+					i += 2
+				}
+				continue
+			}
+		}
+		// 8-Bit C1-Steuerzeichen in UTF-8: U+0080..U+009F -> 0xC2 0x80..0x9F
+		if s[i] == 0xc2 && i+1 < len(s) && s[i+1] >= 0x80 && s[i+1] <= 0x9f {
+			switch s[i+1] {
+			case 0x9b:
+				i = skipCSIPayload(s, i+2)
+			case 0x9d:
+				i = skipStringTerminated(s, i+2, true)
+			case 0x9f:
+				i = skipNestedAPC(s, i+2)
+			case 0x90, 0x98, 0x9e:
+				i = skipStringTerminated(s, i+2, false)
+			default:
+				i += 2
+			}
+			continue
+		}
+		if (s[i] < 0x20 && s[i] != '\n' && s[i] != '\t' && (!allowSGRAndCR || s[i] != '\r')) || s[i] == 0x7f {
+			i++
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func skipNestedAPC(s string, start int) int {
+	depth := 1
+	for i := start; i < len(s); {
+		if s[i] == 0x1b && i+1 < len(s) {
+			switch s[i+1] {
+			case '_':
+				depth++
+				i += 2
+				continue
+			case '\\':
+				depth--
+				i += 2
+				if depth == 0 {
+					return i
+				}
+				continue
+			}
+		}
+		if s[i] == 0xc2 && i+1 < len(s) {
+			switch s[i+1] {
+			case 0x9f:
+				depth++
+				i += 2
+				continue
+			case 0x9c:
+				depth--
+				i += 2
+				if depth == 0 {
+					return i
+				}
+				continue
+			}
+		}
+		i++
+	}
+	return len(s)
+}
+
+func skipCSIPayload(s string, start int) int {
+	i := start
+	for i < len(s) && s[i] >= 0x30 && s[i] <= 0x3f {
+		i++
+	}
+	for i < len(s) && s[i] >= 0x20 && s[i] <= 0x2f {
+		i++
+	}
+	if i < len(s) && s[i] >= 0x40 && s[i] <= 0x7e {
+		return i + 1
+	}
+	return i
+}
+
+func skipStringTerminated(s string, start int, allowBEL bool) int {
+	for i := start; i < len(s); i++ {
+		if allowBEL && s[i] == 0x07 {
+			return i + 1
+		}
+		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
+			return i + 2
+		}
+		if s[i] == 0xc2 && i+1 < len(s) && s[i+1] == 0x9c {
+			return i + 2
+		}
+	}
+	return len(s)
+}
+
+func sanitizeTerminalText(s string) string {
+	return stripControlSequences(s)
+}
+
+func sanitizeRawTerminalText(s string) string {
+	return stripControlSequencesWithOptions(s, true)
+}
+
+func sanitizeMark(mark string) string {
+	cleaned := sanitizeTerminalText(mark)
+	var b strings.Builder
+	b.Grow(len(cleaned))
+	for i := 0; i < len(cleaned); i++ {
+		ch := cleaned[i]
+		if ch < 0x20 || ch == 0x7f {
+			continue
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
+}
+
+type readResult struct {
+	line string
+	err  error
+}
+
+type pendingRead struct {
+	reader io.Reader
+	ch     chan readResult
+}
+
+type deadlineReader interface {
+	io.Reader
+	SetReadDeadline(time.Time) error
+}
+
+var nextTrackedReaderID atomic.Uint64
+
+type trackedReader struct {
+	id uint64
+	r  io.Reader
+}
+
+func (t *trackedReader) Read(p []byte) (int, error) {
+	return t.r.Read(p)
+}
+
+type trackedDeadlineReader struct {
+	trackedReader
+	dr deadlineReader
+}
+
+func (t *trackedDeadlineReader) SetReadDeadline(dl time.Time) error {
+	return t.dr.SetReadDeadline(dl)
+}
+
+func wrapTrackedReader(r io.Reader) io.Reader {
+	if r == nil || isTrackedReader(r) {
+		return r
+	}
+	id := nextTrackedReaderID.Add(1)
+	if dr, ok := r.(deadlineReader); ok {
+		return &trackedDeadlineReader{
+			trackedReader: trackedReader{id: id, r: r},
+			dr:            dr,
+		}
+	}
+	return &trackedReader{id: id, r: r}
+}
+
+func isTrackedReader(r io.Reader) bool {
+	switch r.(type) {
+	case *trackedReader, *trackedDeadlineReader:
+		return true
+	default:
+		return false
+	}
+}
+
+func unwrapReader(r io.Reader) io.Reader {
+	switch v := r.(type) {
+	case *trackedReader:
+		return v.r
+	case *trackedDeadlineReader:
+		return v.r
+	default:
+		return r
+	}
+}
+
+func sameRawReader(a, b io.Reader) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return sameReaderValue(reflect.ValueOf(a), reflect.ValueOf(b))
+}
+
+func sameReaderValue(va, vb reflect.Value) bool {
+	if !va.IsValid() || !vb.IsValid() {
+		return va.IsValid() == vb.IsValid()
+	}
+	if va.Type() != vb.Type() {
+		return false
+	}
+	if va.Comparable() && vb.Comparable() {
+		return va.Equal(vb)
+	}
+	switch va.Kind() {
+	case reflect.Slice:
+		return va.IsNil() == vb.IsNil() && va.Len() == vb.Len() && va.Cap() == vb.Cap() && va.Pointer() == vb.Pointer()
+	case reflect.Map:
+		return va.IsNil() == vb.IsNil() && va.Pointer() == vb.Pointer()
+	case reflect.Interface:
+		if va.IsNil() || vb.IsNil() {
+			return va.IsNil() == vb.IsNil()
+		}
+		return sameReaderValue(va.Elem(), vb.Elem())
+	case reflect.Struct:
+		for i := 0; i < va.NumField(); i++ {
+			if !sameReaderValue(va.Field(i), vb.Field(i)) {
+				return false
+			}
+		}
+		return true
+	case reflect.Array:
+		for i := 0; i < va.Len(); i++ {
+			if !sameReaderValue(va.Index(i), vb.Index(i)) {
+				return false
+			}
+		}
+		return true
+	case reflect.Func:
+		return va.IsNil() && vb.IsNil()
+	default:
+		return false
+	}
+}
+
+// WriteOptions steuert Farben, Fettschrift, Mark/Cut-Sequenzen und die optionale
+// SGR-/\r-Durchlassoption bei UI.Write.
+//
+// Sicherheitshinweis zu Raw: Raw == true lässt ausschließlich sichere SGR-Farbcodes
+// (ESC [ <0-9;>* m) sowie \r passieren und entfernt weiterhin sämtliche übrigen
+// Steuersequenzen (APC/Mark/Cut inkl. ST, OSC, nicht-SGR-CSI, DCS/SOS/PM, RIS,
+// 8-Bit-C1 und sonstige C0-Zeichen). Raw darf dennoch nur für vertrauenswürdige,
+// selbst erzeugte Ausgaben (z. B. vorab komponiertes Paint oder Fortschritt mit \r)
+// genutzt werden — niemals für LLM-, Tool- oder Dateiinhalte.
+type WriteOptions struct {
+	Color  string
+	Bold   bool
+	Marked bool
+	Mark   string
+	Raw    bool
+}
+
+// UI kapselt Terminal-Ein- und Ausgabe mit injizierbaren Streams für Tests.
+type UI struct {
+	mu      sync.Mutex
+	readMu  sync.Mutex
+	pending *pendingRead
+	Stdin   io.Reader
+	Stdout  io.Writer
+	Stderr  io.Writer
+	IsTTY   func() bool
+}
+
+// DefaultUI ist die globale Standard-Terminal-UI über os.Stdin/os.Stdout/os.Stderr.
+var DefaultUI = NewUI(os.Stdin, os.Stdout, os.Stderr, nil)
+
+// NewUI erzeugt eine UI-Instanz mit konfigurierbaren Streams und optionaler TTY-Prüfung.
+func NewUI(stdin io.Reader, stdout, stderr io.Writer, isTTY func() bool) *UI {
+	if stdin == nil {
+		stdin = os.Stdin
+	}
+	stdin = wrapTrackedReader(stdin)
+	if stdout == nil {
+		stdout = os.Stdout
+	}
+	if stderr == nil {
+		stderr = os.Stderr
+	}
+	u := &UI{
+		Stdin:  stdin,
+		Stdout: stdout,
+		Stderr: stderr,
+		IsTTY:  isTTY,
+	}
+	if u.IsTTY == nil {
+		u.IsTTY = func() bool {
+			f, ok := u.Stdout.(*os.File)
+			if !ok {
+				return false
+			}
+			info, err := f.Stat()
+			if err != nil {
+				return false
+			}
+			return (info.Mode() & os.ModeCharDevice) != 0
+		}
+	}
+	return u
+}
+
+// SetStdin ersetzt den Eingabe-Stream threadsicher und verpackt ihn mit stabiler Pointer-Identität.
+func (u *UI) SetStdin(r io.Reader) {
+	if r == nil {
+		r = os.Stdin
+	}
+	u.readMu.Lock()
+	u.Stdin = wrapTrackedReader(r)
+	u.readMu.Unlock()
+}
+
+func (u *UI) tty() bool {
+	if u != nil && u.IsTTY != nil {
+		return u.IsTTY()
+	}
+	return false
+}
+
+func (u *UI) colorEnabled() bool {
+	if !u.tty() {
+		return false
+	}
+	if noColor, ok := os.LookupEnv("NO_COLOR"); ok && noColor != "" {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") {
+		return false
+	}
+	return true
+}
+
+// Paint formatiert text mit der angegebenen Farbe und optional Fett, jedoch nur bei
+// aktivem TTY-Stdout und ohne NO_COLOR bzw. TERM=dumb.
+func (u *UI) Paint(text, color string, bold bool) string {
+	if !u.colorEnabled() {
+		return text
+	}
+	var codes []string
+	if bold {
+		codes = append(codes, "1")
+	}
+	if color != "" {
+		if sgr, ok := Colors[color]; ok {
+			codes = append(codes, sgr)
+		}
+	}
+	if len(codes) == 0 {
+		return text
+	}
+	return "\x1b[" + strings.Join(codes, ";") + "m" + text + "\x1b[0m"
+}
+
+// Write schreibt text gemäß opts auf Stdout. Zum Schutz vor Terminal-Escape-Injection
+// wird text stets bereinigt:
+//   - Bei Raw == false werden sämtliche Terminal-Steuersequenzen (inklusive SGR-Farbcodes
+//     und eingebetteter Mark-/Cut-APC-Sequenzen) sowie C0-Steuerzeichen wie \r entfernt.
+//   - Bei Raw == true bleiben ausschließlich sichere SGR-Farbcodes (ESC [ <0-9;>* m)
+//     sowie \r erhalten; alle übrigen Steuersequenzen (insbesondere Mark-/Cut-APC,
+//     verwaiste ST, OSC, nicht-SGR-CSI, DCS/SOS/PM, RIS, C1 und sonstige C0-Zeichen)
+//     werden weiterhin strikt entfernt. Raw darf nur für selbst erzeugte, vertrauenswürdige
+//     Ausgaben (z. B. vorab komponiertes Paint oder Fortschritt mit \r) verwendet werden,
+//     niemals für nicht vertrauenswürdigen Text aus Modell-, Tool- oder Dateiausgaben.
+//
+// Bei Marked == true und nicht leerem Mark wird zusätzlich opts.Mark bereinigt und die
+// (optional gefärbte) Ausgabe in Mark-/Cut-APC-Sequenzen eingerahmt.
+func (u *UI) Write(text string, opts WriteOptions) {
+	var out string
+	if opts.Raw {
+		out = sanitizeRawTerminalText(text)
+	} else {
+		out = sanitizeTerminalText(text)
+	}
+	if opts.Color != "" || opts.Bold {
+		out = u.Paint(out, opts.Color, opts.Bold)
+	}
+	if opts.Marked {
+		if cleanMark := sanitizeMark(opts.Mark); cleanMark != "" {
+			out = "\x1b_" + cleanMark + "\x1b\\" + out + "\x1b_\x1b\\"
+		}
+	}
+
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	_, _ = io.WriteString(u.Stdout, out)
+}
+
+// Fail gibt err bereinigt als "Error: <msg>\n" auf Stderr aus.
+func (u *UI) Fail(err error) {
+	if err == nil {
+		return
+	}
+	msg := sanitizeTerminalText(err.Error())
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	_, _ = fmt.Fprintf(u.Stderr, "Error: %s\n", msg)
+}
+
+// Clear leert die Terminal-Anzeige über ANSI-Steuersequenzen (nur im TTY-Modus und nicht bei TERM=dumb).
+func (u *UI) Clear() {
+	if !u.tty() || strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") {
+		return
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	_, _ = io.WriteString(u.Stdout, "\x1b[2J\x1b[H")
+}
+
+func (u *UI) resolveStdinLocked() io.Reader {
+	if u.Stdin == nil {
+		return nil
+	}
+	if isTrackedReader(u.Stdin) {
+		return u.Stdin
+	}
+	if u.pending != nil && sameRawReader(unwrapReader(u.pending.reader), u.Stdin) {
+		u.Stdin = u.pending.reader
+		return u.Stdin
+	}
+	u.Stdin = wrapTrackedReader(u.Stdin)
+	return u.Stdin
+}
+
+// Read liest exakt eine Zeile von Stdin ohne Vorauspuffern nachfolgender Zeilen bei Pipes.
+func (u *UI) Read(ctx context.Context) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	u.readMu.Lock()
+	stdin := u.resolveStdinLocked()
+	hasPending := u.pending != nil && u.pending.reader == stdin
+	u.readMu.Unlock()
+
+	if !hasPending {
+		if dr, ok := stdin.(deadlineReader); ok {
+			line, handled, err := readLineWithDeadline(ctx, dr)
+			if handled {
+				return line, err
+			}
+		}
+	}
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+
+		u.readMu.Lock()
+		stdin = u.resolveStdinLocked()
+		p := u.pending
+		if p == nil || p.reader != stdin {
+			ch := make(chan readResult, 1)
+			r := unwrapReader(stdin)
+			p = &pendingRead{reader: stdin, ch: ch}
+			u.pending = p
+			go func() {
+				line, err := readLineByteByByte(r)
+				ch <- readResult{line: line, err: err}
+				close(ch)
+			}()
+		}
+		u.readMu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case res, ok := <-p.ch:
+			u.readMu.Lock()
+			if u.pending == p {
+				u.pending = nil
+			}
+			u.readMu.Unlock()
+			if ok {
+				return res.line, res.err
+			}
+		}
+	}
+}
+
+func readLineWithDeadline(ctx context.Context, r interface {
+	io.Reader
+	SetReadDeadline(time.Time) error
+}) (string, bool, error) {
+	var buf []byte
+	var one [1]byte
+
+	for {
+		if err := ctx.Err(); err != nil {
+			_ = r.SetReadDeadline(time.Time{})
+			return "", true, err
+		}
+		if err := r.SetReadDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+			if len(buf) == 0 {
+				return "", false, nil
+			}
+			// Falls Deadline erst nach gelesenen Bytes scheitert, Rest ohne Deadline beenden.
+			rest, err := readLineByteByByte(r)
+			combined := string(buf) + rest
+			if errors.Is(err, io.EOF) && len(combined) > 0 {
+				return strings.TrimSuffix(combined, "\r"), true, nil
+			}
+			return combined, true, err
+		}
+
+		n, err := r.Read(one[:])
+		if n > 0 {
+			if one[0] == '\n' {
+				_ = r.SetReadDeadline(time.Time{})
+				return strings.TrimSuffix(string(buf), "\r"), true, nil
+			}
+			buf = append(buf, one[0])
+		}
+		if err != nil {
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				continue
+			}
+			_ = r.SetReadDeadline(time.Time{})
+			if errors.Is(err, io.EOF) {
+				if len(buf) > 0 {
+					return strings.TrimSuffix(string(buf), "\r"), true, nil
+				}
+				return "", true, io.EOF
+			}
+			return "", true, err
+		}
+	}
+}
+
+func readLineByteByByte(r io.Reader) (string, error) {
+	if r == nil {
+		return "", io.EOF
+	}
+	var buf []byte
+	var one [1]byte
+
+	for {
+		n, err := r.Read(one[:])
+		if n > 0 {
+			if one[0] == '\n' {
+				return strings.TrimSuffix(string(buf), "\r"), nil
+			}
+			buf = append(buf, one[0])
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				if len(buf) > 0 {
+					return strings.TrimSuffix(string(buf), "\r"), nil
+				}
+				return "", io.EOF
+			}
+			return "", err
+		}
+	}
+}
+
+// NumberConstraint umfasst alle Ganzzahl- und Gleitkommatypen für Number.
+type NumberConstraint interface {
+	~int | ~int64 | ~uint64 | ~float64
+}
+
+var numberUnits = []string{"", "K", "M", "B", "T", "Q"}
+
+var intDivisors = []uint64{
+	1,
+	1_000,
+	1_000_000,
+	1_000_000_000,
+	1_000_000_000_000,
+	1_000_000_000_000_000,
+}
+
+// Number formatiert große Zähler kompakt (exakt bis 999, ab 1000 K/M/B/T/Q,
+// half-up, 1 Nachkommastelle unter 10, sonst ganzzahlig, Promotion bei 999.5).
+func Number[T NumberConstraint](count T) string {
+	switch v := any(count).(type) {
+	case int:
+		if v < 0 {
+			return formatIntNumber(uint64(-int64(v)), true)
+		}
+		return formatIntNumber(uint64(v), false)
+	case int64:
+		if v < 0 {
+			return formatIntNumber(uint64(-v), true)
+		}
+		return formatIntNumber(uint64(v), false)
+	case uint64:
+		return formatIntNumber(v, false)
+	case float64:
+		return formatFloatNumber(v)
+	default:
+		return formatFloatNumber(float64(count))
+	}
+}
+
+func divRoundHalfUp(n, d uint64) uint64 {
+	q := n / d
+	if n%d >= d-d/2 {
+		q++
+	}
+	return q
+}
+
+func formatIntNumber(n uint64, neg bool) string {
+	sign := ""
+	if neg && n > 0 {
+		sign = "-"
+	}
+	if n < 1000 {
+		return sign + strconv.FormatUint(n, 10)
+	}
+
+	idx := 1
+	for idx < len(intDivisors)-1 && n >= intDivisors[idx+1] {
+		idx++
+	}
+	div := intDivisors[idx]
+
+	if n < 10*div {
+		div10 := div / 10
+		tenths := divRoundHalfUp(n, div10)
+		if tenths >= 100 {
+			return sign + strconv.FormatUint(tenths/10, 10) + numberUnits[idx]
+		}
+		return fmt.Sprintf("%s%d.%d%s", sign, tenths/10, tenths%10, numberUnits[idx])
+	}
+
+	whole := divRoundHalfUp(n, div)
+	if whole >= 1000 && idx < len(numberUnits)-1 {
+		return sign + "1.0" + numberUnits[idx+1]
+	}
+	return sign + strconv.FormatUint(whole, 10) + numberUnits[idx]
+}
+
+func formatFloatNumber(v float64) string {
+	if math.IsNaN(v) {
+		return "NaN"
+	}
+	if math.IsInf(v, 1) {
+		return "Inf"
+	}
+	if math.IsInf(v, -1) {
+		return "-Inf"
+	}
+
+	neg := v < 0
+	if neg {
+		v = -v
+	}
+	sign := ""
+	if neg && v > 0 {
+		sign = "-"
+	}
+
+	if v <= 1e18 && v == math.Trunc(v) {
+		return formatIntNumber(uint64(v), neg)
+	}
+
+	if v < 1000 {
+		r := math.Round(v)
+		if r == 0 {
+			return "0"
+		}
+		if r < 1000 {
+			return sign + strconv.FormatInt(int64(r), 10)
+		}
+		return sign + "1.0K"
+	}
+
+	idx := 0
+	val := v
+	for val >= 1000 && idx < len(numberUnits)-1 {
+		val /= 1000
+		idx++
+	}
+
+	if val < 10 {
+		tenths := math.Round(val * 10)
+		if tenths >= 100 {
+			return fmt.Sprintf("%s%d%s", sign, int64(tenths/10), numberUnits[idx])
+		}
+		return fmt.Sprintf("%s%.1f%s", sign, tenths/10, numberUnits[idx])
+	}
+
+	whole := math.Round(val)
+	if whole >= 1000 && idx < len(numberUnits)-1 {
+		return sign + "1.0" + numberUnits[idx+1]
+	}
+	return sign + strconv.FormatInt(int64(whole), 10) + numberUnits[idx]
+}
+
+// Paint formatiert text über DefaultUI.
+func Paint(text, color string, bold bool) string {
+	return DefaultUI.Paint(text, color, bold)
+}
+
+// Write schreibt text über DefaultUI.
+func Write(text string, opts WriteOptions) {
+	DefaultUI.Write(text, opts)
+}
+
+// Fail gibt err über DefaultUI auf Stderr aus.
+func Fail(err error) {
+	DefaultUI.Fail(err)
+}
+
+// Clear leert das Terminal über DefaultUI.
+func Clear() {
+	DefaultUI.Clear()
+}
+
+// Read liest eine Zeile über DefaultUI.
+func Read(ctx context.Context) (string, error) {
+	return DefaultUI.Read(ctx)
+}
