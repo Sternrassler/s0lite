@@ -296,7 +296,10 @@ func TestShellContextCancelOutputLimitBackgroundAndChatEnd(t *testing.T) {
 		t.Fatalf("Ausgabelänge = %d, erlaubt max %d", utf8.RuneCountInString(limitRes.Output), MaxOutputChars)
 	}
 	if !strings.HasPrefix(limitRes.Output, "START_MARK") || !strings.HasSuffix(limitRes.Output, "END_MARK") {
-		t.Fatalf("Start/Ende nicht erhalten: prefix=%q suffix=%q", limitRes.Output[:20], limitRes.Output[len(limitRes.Output)-20:])
+		n := len(limitRes.Output)
+		end := min(20, n)
+		start := max(0, n-20)
+		t.Fatalf("Start/Ende nicht erhalten (len=%d): prefix=%q suffix=%q", n, limitRes.Output[:end], limitRes.Output[start:])
 	}
 
 	// 3. background=true: schneller Befehl innerhalb Grace liefert direkt Ergebnis.
@@ -356,5 +359,147 @@ func TestShellContextCancelOutputLimitBackgroundAndChatEnd(t *testing.T) {
 	}
 	if count := mgr.RunningCount(); count != 0 {
 		t.Fatalf("Nach chat.end sollten 0 Sessions laufen, bekam %d", count)
+	}
+}
+
+func TestCompactRawBufDeltaStartInTail(t *testing.T) {
+	const sep = "\n...[truncated]...\n"
+	const keepHead = 32 * 1024
+	const keepTail = 64 * 1024
+
+	// 1. deltaStart im Tail-Bereich wird relativ zu tailStart umgerechnet.
+	sh := newShell(0, nil)
+	raw := strings.Repeat("a", 100*1024) + strings.Repeat("b", 40*1024) + "UNSEEN_TAIL"
+	sh.rawBuf = []byte(raw)
+	sh.deltaStart = len(raw) - len("UNSEEN_TAIL")
+	sh.compactRawBufLocked()
+
+	if got := string(sh.rawBuf[sh.deltaStart:]); got != "UNSEEN_TAIL" {
+		t.Fatalf("Delta nach Kompaktierung (Tail) = %q, erwartet %q", got, "UNSEEN_TAIL")
+	}
+
+	// 2. deltaStart im verworfenen Mittelteil wird auf Beginn des Tails gesetzt.
+	shMid := newShell(0, nil)
+	shMid.rawBuf = []byte(raw)
+	shMid.deltaStart = keepHead + 1024
+	shMid.compactRawBufLocked()
+
+	wantMidStart := keepHead + len(sep)
+	if shMid.deltaStart != wantMidStart {
+		t.Fatalf("deltaStart im Mittelteil = %d, erwartet %d", shMid.deltaStart, wantMidStart)
+	}
+	if !strings.HasSuffix(string(shMid.rawBuf[shMid.deltaStart:]), "UNSEEN_TAIL") {
+		t.Fatal("Tail-Suffix nach Mittelteil-Kompaktierung fehlt")
+	}
+
+	// 3. deltaStart im Head-Bereich bleibt unverändert.
+	shHead := newShell(0, nil)
+	shHead.rawBuf = []byte(raw)
+	shHead.deltaStart = 123
+	shHead.compactRawBufLocked()
+	if shHead.deltaStart != 123 {
+		t.Fatalf("deltaStart im Head = %d, erwartet 123", shHead.deltaStart)
+	}
+	if len(shHead.rawBuf) != keepHead+len(sep)+keepTail {
+		t.Fatalf("kompaktierte Länge = %d, erwartet %d", len(shHead.rawBuf), keepHead+len(sep)+keepTail)
+	}
+}
+
+func TestShellKillDuringWaitReturnsSessionClosedNotStaleResult(t *testing.T) {
+	mgr := NewManager(core.NewHookRegistry(), nil)
+	defer mgr.CloseAll()
+
+	for i := 0; i < 6; i++ {
+		prev := mgr.Execute(context.Background(), Request{Session: 0, Command: "echo prev-ok"})
+		if prev.OK == nil || !*prev.OK || prev.Output != "prev-ok" {
+			t.Fatalf("Vorlauf %d fehlgeschlagen: %#v", i, prev)
+		}
+
+		resCh := make(chan Result, 1)
+		go func() {
+			resCh <- mgr.Execute(context.Background(), Request{Session: 0, Command: "sleep 10"})
+		}()
+
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if mgr.RunningCount() > 0 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if mgr.RunningCount() == 0 {
+			t.Fatalf("Lauf %d: sleep 10 wurde nicht als laufend erkannt", i)
+		}
+
+		mgr.Kill(0)
+
+		select {
+		case res := <-resCh:
+			if res.OK == nil || *res.OK || res.ExitCode != 1 || res.Output != "[session closed]" {
+				t.Fatalf("Lauf %d: Kill während Wait lieferte %#v, erwartet [session closed] mit OK=false, ExitCode=1", i, res)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("Lauf %d: Timeout beim Warten auf Execute-Rückkehr nach Kill", i)
+		}
+	}
+}
+
+func TestShellQueuedExecuteReResolvesAfterKill(t *testing.T) {
+	mgr := NewManager(core.NewHookRegistry(), nil)
+	defer mgr.CloseAll()
+
+	firstDone := make(chan Result, 1)
+	go func() {
+		firstDone <- mgr.Execute(context.Background(), Request{Session: 0, Command: "sleep 10"})
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.RunningCount() > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if mgr.RunningCount() == 0 {
+		t.Fatal("Erster Befehl lief nicht an")
+	}
+
+	oldShell := mgr.getOrCreateShell(0)
+
+	secondDone := make(chan Result, 1)
+	go func() {
+		secondDone <- mgr.Execute(context.Background(), Request{Session: 0, Command: "echo after-kill"})
+	}()
+	time.Sleep(30 * time.Millisecond)
+
+	mgr.Kill(0)
+
+	select {
+	case res1 := <-firstDone:
+		if res1.OK == nil || *res1.OK || res1.Output != "[session closed]" {
+			t.Fatalf("Erster Call nach Kill = %#v, erwartet [session closed] mit OK=false", res1)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Timeout für ersten Call nach Kill")
+	}
+
+	select {
+	case res2 := <-secondDone:
+		if res2.OK == nil || !*res2.OK || res2.Output != "after-kill" {
+			t.Fatalf("Wartender zweiter Call nach Kill = %#v, erwartet after-kill mit OK=true", res2)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Timeout für wartenden zweiten Call nach Kill")
+	}
+
+	newShell := mgr.getOrCreateShell(0)
+	if newShell == oldShell {
+		t.Fatal("Nach Kill sollte eine neue Shell in mgr.shells registriert sein")
+	}
+	oldShell.mu.Lock()
+	oldPTY := oldShell.pty
+	oldShell.mu.Unlock()
+	if oldPTY != nil {
+		t.Fatal("Alte gekillte Shell darf keinen verwaisten PTY besitzen")
 	}
 }

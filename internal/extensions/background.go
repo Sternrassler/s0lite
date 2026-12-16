@@ -30,7 +30,7 @@ type BackgroundExtension struct {
 	mu       sync.Mutex
 	watching bool
 	cancel   context.CancelFunc
-	wg       sync.WaitGroup
+	done     chan struct{}
 }
 
 // NewBackgroundExtension erzeugt eine konfigurierte BackgroundExtension.
@@ -204,12 +204,13 @@ func (b *BackgroundExtension) startWatcher() {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	b.watching = true
 	b.cancel = cancel
-	b.wg.Add(1)
+	b.done = done
 	b.mu.Unlock()
 
-	go b.watchLoop(ctx)
+	go b.watchLoop(ctx, done)
 }
 
 // Stop beendet einen laufenden Background-Watcher und wartet auf dessen Abschluss.
@@ -219,12 +220,14 @@ func (b *BackgroundExtension) Stop() {
 	}
 	b.mu.Lock()
 	cancel := b.cancel
-	b.cancel = nil
+	done := b.done
 	b.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	b.wg.Wait()
+	if done != nil {
+		<-done
+	}
 }
 
 func (b *BackgroundExtension) waitAgentReady(ctx context.Context, interval time.Duration) bool {
@@ -267,35 +270,49 @@ func (b *BackgroundExtension) waitAgentReady(ctx context.Context, interval time.
 	}
 }
 
-func (b *BackgroundExtension) watchLoop(ctx context.Context) {
-	defer b.wg.Done()
+func (b *BackgroundExtension) watchLoop(ctx context.Context, done chan struct{}) {
+	defer func() {
+		b.mu.Lock()
+		if b.done == done {
+			b.watching = false
+			b.cancel = nil
+			b.done = nil
+		}
+		b.mu.Unlock()
+		close(done)
+	}()
+
 	interval := b.pollInterval()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	for {
-		msgs := b.Ended()
-		if len(msgs) > 0 {
+		if b.Manager != nil && b.Manager.EndedCount() > 0 {
 			if !b.waitAgentReady(ctx, interval) {
-				b.clearWatching()
 				return
 			}
-			for _, msg := range msgs {
-				line := firstLine(msg)
-				if line != "" && b.UI != nil {
-					b.UI.Write(line+"\n", core.WriteOptions{Color: "muted"})
+			msgs := b.Ended()
+			if len(msgs) > 0 {
+				for _, msg := range msgs {
+					line := firstLine(msg)
+					if line != "" && b.UI != nil {
+						b.UI.Write(line+"\n", core.WriteOptions{Color: "muted"})
+					}
 				}
-			}
-			if b.Kernel != nil {
-				_, _ = b.Kernel.Answer(ctx, strings.Join(msgs, "\n\n"), false)
+				if b.Kernel != nil {
+					_, _ = b.Kernel.Answer(ctx, strings.Join(msgs, "\n\n"), false)
+				}
 			}
 		}
 
 		b.mu.Lock()
 		more := b.Manager != nil && (b.Manager.HasBackgroundSessions() || b.Manager.EndedCount() > 0)
 		if !more {
-			b.watching = false
-			b.cancel = nil
+			if b.done == done {
+				b.watching = false
+				b.cancel = nil
+				b.done = nil
+			}
 			b.mu.Unlock()
 			return
 		}
@@ -303,18 +320,10 @@ func (b *BackgroundExtension) watchLoop(ctx context.Context) {
 
 		select {
 		case <-ctx.Done():
-			b.clearWatching()
 			return
 		case <-ticker.C:
 		}
 	}
-}
-
-func (b *BackgroundExtension) clearWatching() {
-	b.mu.Lock()
-	b.watching = false
-	b.cancel = nil
-	b.mu.Unlock()
 }
 
 // RegisterHooks registriert die Hooks agent.more, agent.turn, statusline und chat.end.

@@ -737,3 +737,38 @@ func TestUICutPreservesANSIAndHandlesWidth(t *testing.T) {
 		t.Fatalf("Cut() = %q, erwartet \"abc…\"", got)
 	}
 }
+
+func TestUICutUnicodeDisplayWidth(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	ui := NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return true })
+
+	// CJK-Zeichen belegen 2 Spalten.
+	if got := ui.Cut("日本語test", 5); got != "日本…" {
+		t.Fatalf("Cut CJK Breite 5 = %q, erwartet \"日本…\"", got)
+	}
+	if got := ui.Cut("日本語", 4); got != "日…" {
+		t.Fatalf("Cut CJK Breite 4 = %q, erwartet \"日…\"", got)
+	}
+	if got := ui.Cut("日本", 4); got != "日本" {
+		t.Fatalf("Cut CJK exakt passend = %q, erwartet \"日本\"", got)
+	}
+
+	// Emoji belegt 2 Spalten.
+	if got := ui.Cut("🚀abc", 4); got != "🚀a…" {
+		t.Fatalf("Cut Emoji Breite 4 = %q, erwartet \"🚀a…\"", got)
+	}
+	if got := ui.Cut("🚀a", 2); got != "…" {
+		t.Fatalf("Cut Emoji Breite 2 = %q, erwartet \"…\"", got)
+	}
+
+	// Kombinierende Zeichen belegen 0 Spalten und bleiben am Basiszeichen erhalten.
+	if got := ui.Cut("e\u0301abcd", 3); got != "e\u0301a…" {
+		t.Fatalf("Cut kombinierend Breite 3 = %q, erwartet \"e\\u0301a…\"", got)
+	}
+	if got := ui.Cut("e\u0301abcd", 2); got != "e\u0301…" {
+		t.Fatalf("Cut kombinierend Breite 2 = %q, erwartet \"e\\u0301…\"", got)
+	}
+	if got := ui.Cut("e\u0301a", 2); got != "e\u0301a" {
+		t.Fatalf("Cut kombinierend exakt passend = %q, erwartet \"e\\u0301a\"", got)
+	}
+}

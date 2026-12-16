@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -212,4 +213,91 @@ func TestBackgroundPluginRegistersHooks(t *testing.T) {
 	if _, exists := statusMap["terminals"]; exists {
 		t.Fatalf("statusline-Hook des Plugins sollte terminals bei 0 entfernen: %#v", statusMap)
 	}
+}
+
+func TestBackgroundStopConcurrentWithAgentTurnAndPreservesEndedOnCancel(t *testing.T) {
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+	var stdout, stderr bytes.Buffer
+	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
+
+	mgr := terminal.NewManager(hooks, ui)
+	defer mgr.CloseAll()
+
+	times := terminal.DefaultTimes()
+	times.Grace = 30 * time.Millisecond
+	mgr.SetTimes(times)
+
+	kernel := core.NewKernel(nil, hooks, cmds, plugins, ui)
+	bg := NewBackgroundExtension(mgr, hooks, kernel, ui)
+	bg.PollInterval = 15 * time.Millisecond
+	bg.RegisterHooks(hooks)
+	defer bg.Stop()
+
+	// agent.ready blockiert dauerhaft mit false, damit watchLoop in waitAgentReady verbleibt.
+	readyHit := make(chan struct{}, 1)
+	hooks.Before("agent.ready", 1, func(c *core.Call) error {
+		select {
+		case readyHit <- struct{}{}:
+		default:
+		}
+		c.SetResult(false)
+		return nil
+	})
+
+	res := mgr.Execute(context.Background(), terminal.Request{
+		Session:    0,
+		Command:    "sleep 0.08 && echo keep-me",
+		Background: true,
+	})
+	if res.OK != nil {
+		t.Fatalf("Background-Start erwartet, bekam %#v", res)
+	}
+
+	if _, err := hooks.Invoke("agent.turn", nil); err != nil {
+		t.Fatalf("agent.turn Invoke Fehler: %v", err)
+	}
+
+	select {
+	case <-readyHit:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Timeout beim Warten auf agent.ready")
+	}
+
+	// Stop während waitAgentReady darf die fertige Nachricht nicht verloren gehen lassen.
+	bg.Stop()
+	ended := bg.Ended()
+	want := "[system] Background session 0 has finished\nkeep-me"
+	if len(ended) != 1 || ended[0] != want {
+		t.Fatalf("Ended nach Stop während waitAgentReady = %#v, erwartet [%q]", ended, want)
+	}
+
+	// Parallele Stop()- und agent.turn-Aufrufe dürfen keine WaitGroup-Reuse-Race auslösen.
+	res2 := mgr.Execute(context.Background(), terminal.Request{
+		Session:    1,
+		Command:    "sleep 0.25 && echo race-check",
+		Background: true,
+	})
+	if res2.OK != nil {
+		t.Fatalf("Zweiter Background-Start erwartet, bekam %#v", res2)
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			_, _ = hooks.Invoke("agent.turn", nil)
+			time.Sleep(2 * time.Millisecond)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			bg.Stop()
+			time.Sleep(2 * time.Millisecond)
+		}
+	}()
+	wg.Wait()
+	bg.Stop()
 }

@@ -401,6 +401,7 @@ type Shell struct {
 
 	exited        bool
 	killed        bool
+	retired       bool
 	running       bool
 	bg            bool
 	fgWaiting     bool
@@ -427,6 +428,10 @@ func (s *Shell) ensureStarted(ctx context.Context) error {
 	defer s.startMu.Unlock()
 
 	s.mu.Lock()
+	if s.retired {
+		s.mu.Unlock()
+		return errors.New("[session closed]")
+	}
 	if s.pty != nil && !s.exited {
 		s.mu.Unlock()
 		return nil
@@ -462,6 +467,12 @@ func (s *Shell) ensureStarted(ctx context.Context) error {
 	closedCh := make(chan struct{})
 
 	s.mu.Lock()
+	if s.retired {
+		s.mu.Unlock()
+		_ = p.Close()
+		_ = os.Remove(scriptPath)
+		return errors.New("[session closed]")
+	}
 	s.pty = p
 	s.scriptPath = scriptPath
 	s.booting = true
@@ -485,12 +496,14 @@ func (s *Shell) ensureStarted(ctx context.Context) error {
 	select {
 	case <-readyCh:
 		s.mu.Lock()
-		exited := s.exited
+		exited := s.exited || s.retired
 		s.mu.Unlock()
 		if exited {
 			return errors.New("Shell wurde beim Start beendet")
 		}
 		return nil
+	case <-closedCh:
+		return errors.New("[session closed]")
 	case <-ctx.Done():
 		s.closeInternal(true)
 		return ctx.Err()
@@ -521,7 +534,12 @@ func (s *Shell) compactRawBufLocked() {
 	compacted = append(compacted, sep...)
 	compacted = append(compacted, s.rawBuf[tailStart:]...)
 	s.rawBuf = compacted
-	if s.deltaStart > headEnd {
+	if s.deltaStart >= tailStart {
+		s.deltaStart = headEnd + len(sep) + (s.deltaStart - tailStart)
+		if s.deltaStart > len(s.rawBuf) {
+			s.deltaStart = len(s.rawBuf)
+		}
+	} else if s.deltaStart > headEnd {
 		s.deltaStart = headEnd + len(sep)
 	}
 }
@@ -757,6 +775,13 @@ func (s *Shell) Close() {
 	s.closeInternal(true)
 }
 
+func (s *Shell) retire() {
+	s.mu.Lock()
+	s.retired = true
+	s.mu.Unlock()
+	s.closeInternal(true)
+}
+
 func (s *Shell) closeInternal(killed bool) {
 	s.mu.Lock()
 	if killed {
@@ -767,6 +792,13 @@ func (s *Shell) closeInternal(killed bool) {
 	readerDone := s.readerDone
 	closedCh := s.closedCh
 	doneCh := s.doneCh
+	if s.running || doneCh != nil {
+		s.cmdResult = Result{
+			Output:   "[session closed]",
+			OK:       BoolPtr(false),
+			ExitCode: 1,
+		}
+	}
 	s.pty = nil
 	s.scriptPath = ""
 	s.readerDone = nil
@@ -889,6 +921,9 @@ func (s *Shell) waitForCommand(ctx context.Context, profile TimeoutProfile, back
 			if timer != nil {
 				timer.Stop()
 			}
+			s.mu.Lock()
+			s.fgWaiting = false
+			s.mu.Unlock()
 			return Result{
 				Output:   "[session closed]",
 				OK:       BoolPtr(false),
@@ -1129,17 +1164,27 @@ func (m *Manager) Execute(ctx context.Context, req Request) Result {
 	}
 
 	times := m.Times()
-	sh := m.getOrCreateShell(req.Session)
-
-	select {
-	case sh.turnSem <- struct{}{}:
-		defer func() { <-sh.turnSem }()
-	case <-ctx.Done():
-		return Result{
-			Output:   "[Cancelled]",
-			OK:       BoolPtr(false),
-			ExitCode: 130,
+	var sh *Shell
+	for {
+		cand := m.getOrCreateShell(req.Session)
+		select {
+		case cand.turnSem <- struct{}{}:
+		case <-ctx.Done():
+			return Result{
+				Output:   "[Cancelled]",
+				OK:       BoolPtr(false),
+				ExitCode: 130,
+			}
 		}
+		m.mu.Lock()
+		current := m.shells[req.Session]
+		m.mu.Unlock()
+		if current == cand {
+			sh = cand
+			defer func() { <-sh.turnSem }()
+			break
+		}
+		<-cand.turnSem
 	}
 
 	if req.Reset {
@@ -1164,6 +1209,14 @@ func (m *Manager) Execute(ctx context.Context, req Request) Result {
 	if running {
 		if req.Input != "" {
 			pty := sh.pty
+			if pty == nil || pty.Master == nil {
+				sh.mu.Unlock()
+				return Result{
+					Output:   "[session closed]",
+					OK:       BoolPtr(false),
+					ExitCode: 1,
+				}
+			}
 			sh.fgWaiting = true
 			if sh.notifyCh != nil {
 				select {
@@ -1172,15 +1225,19 @@ func (m *Manager) Execute(ctx context.Context, req Request) Result {
 				}
 			}
 			sh.mu.Unlock()
-			if pty == nil || pty.Master == nil {
-				return Result{
-					Output:   "[session closed]",
-					OK:       BoolPtr(false),
-					ExitCode: 1,
-				}
-			}
 			payload := formatInputPayload(req.Input)
 			if _, err := pty.Master.Write([]byte(payload)); err != nil {
+				sh.mu.Lock()
+				closed := sh.retired || sh.killed || sh.pty == nil
+				sh.fgWaiting = false
+				sh.mu.Unlock()
+				if closed {
+					return Result{
+						Output:   "[session closed]",
+						OK:       BoolPtr(false),
+						ExitCode: 1,
+					}
+				}
 				return Result{
 					Output:   err.Error(),
 					OK:       BoolPtr(false),
@@ -1281,6 +1338,7 @@ func (m *Manager) Execute(ctx context.Context, req Request) Result {
 	sh.startedAt = time.Now()
 	sh.rawBuf = sh.rawBuf[:0]
 	sh.deltaStart = 0
+	sh.cmdResult = Result{}
 	sh.pendingResult = nil
 	sh.doneCh = make(chan struct{})
 	sh.notifyCh = make(chan struct{}, 1)
@@ -1289,6 +1347,7 @@ func (m *Manager) Execute(ctx context.Context, req Request) Result {
 	line := ". " + shellQuote(scriptPath) + "\n"
 	if _, err := pty.Master.Write([]byte(line)); err != nil {
 		sh.mu.Lock()
+		closed := sh.retired || sh.killed || sh.pty == nil
 		sh.running = false
 		sh.fgWaiting = false
 		if sh.doneCh != nil {
@@ -1296,6 +1355,13 @@ func (m *Manager) Execute(ctx context.Context, req Request) Result {
 			sh.doneCh = nil
 		}
 		sh.mu.Unlock()
+		if closed {
+			return Result{
+				Output:   "[session closed]",
+				OK:       BoolPtr(false),
+				ExitCode: 1,
+			}
+		}
 		return Result{
 			Output:   fmt.Sprintf("PTY schreiben fehlgeschlagen: %v", err),
 			OK:       BoolPtr(false),
@@ -1379,7 +1445,7 @@ func (m *Manager) Kill(session int) bool {
 	sh.mu.Lock()
 	wasRunning := sh.running
 	sh.mu.Unlock()
-	sh.Close()
+	sh.retire()
 	return wasRunning
 }
 
@@ -1394,6 +1460,6 @@ func (m *Manager) CloseAll() {
 	m.mu.Unlock()
 
 	for _, sh := range shells {
-		sh.Close()
+		sh.retire()
 	}
 }

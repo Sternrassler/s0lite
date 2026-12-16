@@ -118,6 +118,16 @@ func TestTerminalsCommandPlainScreenAndKill(t *testing.T) {
 		t.Fatalf("Nach kill 0 sollte noch 1 Session laufen, bekam %d", mgr.RunningCount())
 	}
 
+	// /terminals kill auf eine nicht laufende Session liefert genau einen deutschen Fehler ohne doppelte stdout-Meldung.
+	stdout.Reset()
+	code, err = cmds.Run(context.Background(), "/terminals kill 99")
+	if code != 1 || err == nil || !strings.Contains(err.Error(), "Terminal 99 läuft nicht") {
+		t.Fatalf("/terminals kill 99 = (%d, %v), erwartet (1, Terminal 99 läuft nicht)", code, err)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("/terminals kill 99 darf keine doppelte stdout-Ausgabe schreiben, bekam %q", stdout.String())
+	}
+
 	// /terminals kill all beendet die verbleibende Session 1.
 	stdout.Reset()
 	code, err = cmds.Run(context.Background(), "/terminals kill all")

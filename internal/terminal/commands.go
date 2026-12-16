@@ -141,7 +141,6 @@ func killTerminals(mgr *Manager, ui *core.UI, target string) (int, error) {
 		}
 	}
 	if !found {
-		ui.Write(fmt.Sprintf("Terminal %d is not running\n", id), core.WriteOptions{})
 		return 1, fmt.Errorf("Terminal %d läuft nicht", id)
 	}
 
