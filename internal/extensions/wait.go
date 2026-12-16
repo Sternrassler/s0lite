@@ -2,6 +2,7 @@ package extensions
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -12,6 +13,8 @@ import (
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/core"
 )
+
+const maxWaitNS = float64(1 << 62)
 
 // WaitExtension stellt /wait <minutes> bereit (0 bricht aktiven Timer ab).
 // Nach Ablauf wird auf agent.Ready() gewartet, "Waited <N> minutes" ausgegeben
@@ -24,10 +27,11 @@ type WaitExtension struct {
 	Unit        time.Duration
 	TriggerFunc func(ctx context.Context, msg string) error
 
-	mu     sync.Mutex
-	gen    uint64
-	cancel context.CancelFunc
-	done   chan struct{}
+	mu         sync.Mutex
+	gen        uint64
+	cancel     context.CancelFunc
+	turnCancel context.CancelFunc
+	done       chan struct{}
 }
 
 // NewWaitExtension erzeugt eine konfigurierte WaitExtension.
@@ -75,11 +79,16 @@ func (w *WaitExtension) Stop() {
 	}
 	w.mu.Lock()
 	cancel := w.cancel
+	turnCancel := w.turnCancel
 	done := w.done
 	w.cancel = nil
+	w.turnCancel = nil
 	w.done = nil
 	w.mu.Unlock()
 
+	if turnCancel != nil {
+		turnCancel()
+	}
 	if cancel != nil {
 		cancel()
 	}
@@ -88,33 +97,51 @@ func (w *WaitExtension) Stop() {
 	}
 }
 
-func (w *WaitExtension) waitReady(ctx context.Context) error {
-	if w.Agent != nil {
-		return w.Agent.Ready(ctx)
+func (w *WaitExtension) cancelActiveTurn() {
+	if w == nil {
+		return
 	}
+	w.mu.Lock()
+	cancel := w.turnCancel
+	w.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (w *WaitExtension) waitReady(ctx context.Context) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		ready := true
-		if hooks := w.hooks(); hooks != nil {
-			res, err := hooks.InvokeContext(ctx, "agent.ready", func(_ context.Context, _ *core.Call) (any, error) {
-				if w.Kernel != nil && w.Kernel.Busy() {
-					return false, nil
-				}
-				return true, nil
-			})
-			if err != nil {
+		if w.Agent != nil {
+			if err := w.Agent.Ready(ctx); err != nil {
 				return err
 			}
-			if b, ok := res.(bool); ok {
-				ready = b
+			if w.Kernel == nil || !w.Kernel.Busy() {
+				return nil
 			}
-		} else if w.Kernel != nil && w.Kernel.Busy() {
-			ready = false
-		}
-		if ready {
-			return nil
+		} else {
+			ready := true
+			if hooks := w.hooks(); hooks != nil {
+				res, err := hooks.InvokeContext(ctx, "agent.ready", func(_ context.Context, _ *core.Call) (any, error) {
+					if w.Kernel != nil && w.Kernel.Busy() {
+						return false, nil
+					}
+					return true, nil
+				})
+				if err != nil {
+					return err
+				}
+				if b, ok := res.(bool); ok {
+					ready = b
+				}
+			} else if w.Kernel != nil && w.Kernel.Busy() {
+				ready = false
+			}
+			if ready {
+				return nil
+			}
 		}
 
 		t := time.NewTimer(25 * time.Millisecond)
@@ -132,7 +159,7 @@ func (w *WaitExtension) triggerTurn(ctx context.Context, msg string) error {
 		return w.TriggerFunc(ctx, msg)
 	}
 	if w.Kernel != nil {
-		return w.Kernel.Message(ctx, msg)
+		return w.Kernel.Handle(ctx, msg)
 	}
 	if w.Agent != nil {
 		return w.Agent.Turn(ctx, msg)
@@ -152,16 +179,33 @@ func (w *WaitExtension) runWaitCommand(ctx context.Context, args string) (int, e
 		return 1, fmt.Errorf("ungültige Minutenangabe %q", fields[0])
 	}
 
+	var dur time.Duration
+	if minutes > 0 {
+		ns := minutes * float64(w.unit())
+		if math.IsNaN(ns) || math.IsInf(ns, 0) || ns > maxWaitNS {
+			return 1, fmt.Errorf("Wartezeit %q ist zu groß", fields[0])
+		}
+		if ns < 1 {
+			return 1, fmt.Errorf("Wartezeit %q ist zu klein", fields[0])
+		}
+		dur = time.Duration(ns)
+	}
+
 	w.mu.Lock()
 	hadActive := w.cancel != nil
 	prevCancel := w.cancel
+	prevTurnCancel := w.turnCancel
 	prevDone := w.done
 	w.cancel = nil
+	w.turnCancel = nil
 	w.done = nil
 	w.gen++
 	myGen := w.gen
 	w.mu.Unlock()
 
+	if prevTurnCancel != nil {
+		prevTurnCancel()
+	}
 	if prevCancel != nil {
 		prevCancel()
 	}
@@ -171,15 +215,14 @@ func (w *WaitExtension) runWaitCommand(ctx context.Context, args string) (int, e
 
 	if minutes == 0 {
 		if hadActive {
-			ui.Write("Wait cancelled\n", core.WriteOptions{})
+			ui.Write("Warten abgebrochen\n", core.WriteOptions{})
 		} else {
-			ui.Write("No active wait\n", core.WriteOptions{})
+			ui.Write("Kein aktiver Timer\n", core.WriteOptions{})
 		}
 		return 0, nil
 	}
 
 	nStr := strconv.FormatFloat(minutes, 'f', -1, 64)
-	dur := time.Duration(minutes * float64(w.unit()))
 	waitCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 
@@ -193,6 +236,7 @@ func (w *WaitExtension) runWaitCommand(ctx context.Context, args string) (int, e
 			w.mu.Lock()
 			if w.gen == myGen {
 				w.cancel = nil
+				w.turnCancel = nil
 				w.done = nil
 			}
 			w.mu.Unlock()
@@ -212,10 +256,29 @@ func (w *WaitExtension) runWaitCommand(ctx context.Context, args string) (int, e
 		}
 		msg := fmt.Sprintf("Waited %s minutes", nStr)
 		ui.Write(msg+"\n", core.WriteOptions{})
-		_ = w.triggerTurn(waitCtx, msg)
+
+		turnCtx, turnCancel := context.WithCancel(waitCtx)
+		w.mu.Lock()
+		if w.gen == myGen {
+			w.turnCancel = turnCancel
+		}
+		w.mu.Unlock()
+
+		turnErr := w.triggerTurn(turnCtx, msg)
+		turnCancel()
+
+		w.mu.Lock()
+		if w.gen == myGen {
+			w.turnCancel = nil
+		}
+		w.mu.Unlock()
+
+		if turnErr != nil && !errors.Is(turnErr, context.Canceled) {
+			ui.Fail(turnErr)
+		}
 	}()
 
-	ui.Write(fmt.Sprintf("Waiting %s minutes\n", nStr), core.WriteOptions{})
+	ui.Write(fmt.Sprintf("Warte %s Minuten\n", nStr), core.WriteOptions{})
 	return 0, nil
 }
 
@@ -227,13 +290,17 @@ func (w *WaitExtension) waitCommand() core.Command {
 	}
 }
 
-// RegisterHooks registriert chat.end zum Stoppen aktiver Timer.
+// RegisterHooks registriert chat.end zum Stoppen aktiver Timer sowie kernel.cancel_turn.
 func (w *WaitExtension) RegisterHooks(hooks *core.HookRegistry) {
 	if hooks == nil {
 		return
 	}
 	hooks.After("chat.end", 0, func(_ *core.Call) error {
 		w.Stop()
+		return nil
+	})
+	hooks.After("kernel.cancel_turn", 0, func(_ *core.Call) error {
+		w.cancelActiveTurn()
 		return nil
 	})
 }
@@ -262,6 +329,10 @@ func (w *WaitExtension) Plugin() core.Plugin {
 		InitWith: func(reg *core.PluginRegistrar) {
 			reg.After("chat.end", 0, func(_ *core.Call) error {
 				w.Stop()
+				return nil
+			})
+			reg.After("kernel.cancel_turn", 0, func(_ *core.Call) error {
+				w.cancelActiveTurn()
 				return nil
 			})
 			reg.RegisterCommand(w.waitCommand())

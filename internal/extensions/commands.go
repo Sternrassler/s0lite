@@ -175,13 +175,13 @@ func (c *CommandsExtension) runHelpCommand(ctx context.Context, args string) (in
 	}
 
 	ui.Write(fmt.Sprintf("s0lite %s\n\n", core.Version), core.WriteOptions{})
-	ui.Write("Launch options:\n", core.WriteOptions{Bold: true})
+	ui.Write("Startoptionen:\n", core.WriteOptions{Bold: true})
 	ui.Write("  --isolated             Startet einen isolierten Chat im eigenen Chat-Ordner\n", core.WriteOptions{})
 	ui.Write("  resume <id> [command]  Setzt einen gespeicherten Chat fort\n", core.WriteOptions{})
 	ui.Write("  --version, -v          Zeigt die Version an\n", core.WriteOptions{})
 	ui.Write("  --help, -h             Zeigt diese Hilfe an\n\n", core.WriteOptions{})
 
-	ui.Write("Commands:\n", core.WriteOptions{Bold: true})
+	ui.Write("Befehle:\n", core.WriteOptions{Bold: true})
 	list := cmdsReg.ListCommands()
 	labels := make([]string, len(list))
 	labelWidth := 0
@@ -262,7 +262,7 @@ func (c *CommandsExtension) runInitCommand(ctx context.Context, args string) (in
 		}
 	}
 
-	ui.Write(fmt.Sprintf("Initialized %s\n", targetRoot), core.WriteOptions{})
+	ui.Write(fmt.Sprintf("Initialisiert: %s\n", targetRoot), core.WriteOptions{})
 	return 0, nil
 }
 
@@ -319,6 +319,16 @@ func (c *CommandsExtension) runReloadCommand(ctx context.Context, _ string) (int
 		return 1, fmt.Errorf("Executable ermitteln fehlgeschlagen: %w", err)
 	}
 
+	if c.ExecFunc == nil {
+		info, statErr := os.Stat(exe)
+		if statErr != nil {
+			return 1, fmt.Errorf("Executable %q nicht erreichbar: %w", exe, statErr)
+		}
+		if info.IsDir() {
+			return 1, fmt.Errorf("Executable %q ist ein Verzeichnis", exe)
+		}
+	}
+
 	turnActive := c.turnActive()
 	if turnActive {
 		if c.Agent != nil {
@@ -355,7 +365,10 @@ func (c *CommandsExtension) runReloadCommand(ctx context.Context, _ string) (int
 		execFn = c.ExecFunc
 	}
 	if err := execFn(exe, argv, envv); err != nil {
-		return 1, fmt.Errorf("Reload fehlgeschlagen: %w", err)
+		if c.Store != nil {
+			c.Store.Reopen()
+		}
+		return 1, fmt.Errorf("Reload fehlgeschlagen (Hintergrund-Tasks wurden zuvor gestoppt): %w", err)
 	}
 	return 0, nil
 }
@@ -373,7 +386,7 @@ func (c *CommandsExtension) runExitCommand(ctx context.Context, _ string) (int, 
 func (c *CommandsExtension) helpCommand() core.Command {
 	return core.Command{
 		Name:        "help",
-		Description: "Zeigt Launch-Optionen und alle Befehle an (<command>)",
+		Description: "Zeigt Startoptionen und alle Befehle an (<command>)",
 		Aliases:     []string{"h", "?"},
 		Run:         c.runHelpCommand,
 	}
@@ -393,7 +406,7 @@ func (c *CommandsExtension) initCommand() core.Command {
 func (c *CommandsExtension) cleanupCommand() core.Command {
 	return core.Command{
 		Name:        "cleanup",
-		Description: "Löscht alte Chats älter als <days> Tage (Default: 7)",
+		Description: "Löscht inaktive Chats älter als <days> Tage (Standard: 7; Achtung: 0 löscht alle inaktiven Chats unwiderruflich)",
 		Run:         c.runCleanupCommand,
 	}
 }

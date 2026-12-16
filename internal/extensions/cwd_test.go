@@ -3,6 +3,7 @@ package extensions
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,5 +114,26 @@ func TestCwdSectionAndCommand(t *testing.T) {
 	}
 	if reloadCalls.Load() != 1 || !reloadHookHit.Load() {
 		t.Fatalf("Reload wurde nicht ausgelöst: calls=%d hook=%v", reloadCalls.Load(), reloadHookHit.Load())
+	}
+
+	// Schlägt Reload nach os.Chdir fehl, werden Arbeitsverzeichnis, Config und Store zurückgerollt.
+	cwdExt.ReloadFunc = func(_ context.Context) error {
+		return errors.New("reload fehlgeschlagen")
+	}
+	if code, err := cmds.Run(context.Background(), "/cwd "+startDir); err == nil || code == 0 {
+		t.Fatal("/cwd hätte bei Reload-Fehler fehlschlagen müssen")
+	}
+	gotWdAfterFail, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotWdAfterFail != nextDir {
+		t.Fatalf("os.Getwd() nach Rollback = %q, erwartet %q", gotWdAfterFail, nextDir)
+	}
+	if cfg.Cwd != nextDir {
+		t.Fatalf("cfg.Cwd nach Rollback = %q, erwartet %q", cfg.Cwd, nextDir)
+	}
+	if store.Cwd() != nextDir {
+		t.Fatalf("store.Cwd() nach Rollback = %q, erwartet %q", store.Cwd(), nextDir)
 	}
 }

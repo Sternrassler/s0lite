@@ -369,3 +369,146 @@ func TestCommandsClearNewRedrawResumeLifecycleAndCleanup(t *testing.T) {
 		t.Fatalf("Neuer Chat %q darf nicht gelöscht werden: %v", chat2ID, err)
 	}
 }
+
+func TestClearChecksAgentReadyAndPreventsConcurrentSwitch(t *testing.T) {
+	cfg, hooks, cmds, ui, _, _ := setupChatTestEnv(t)
+	store := NewStore(cfg, hooks, cmds, ui)
+	store.Register(hooks, cmds)
+
+	if err := store.AppendMessage(llm.Message{Role: "user", Content: "läuft"}); err != nil {
+		t.Fatal(err)
+	}
+	origID := store.ID()
+
+	var chatEnded atomic.Bool
+	hooks.After("chat.end", 0, func(_ *core.Call) error {
+		chatEnded.Store(true)
+		return nil
+	})
+	hooks.Before("agent.ready", 0, func(c *core.Call) error {
+		c.SetResult(false)
+		return nil
+	})
+
+	if code, err := cmds.Run(context.Background(), "/clear"); err == nil || code == 0 {
+		t.Fatal("/clear hätte bei beschäftigtem Agent fehlschlagen müssen")
+	}
+	if code, err := cmds.Run(context.Background(), "/new"); err == nil || code == 0 {
+		t.Fatal("/new hätte bei beschäftigtem Agent fehlschlagen müssen")
+	}
+	if err := store.Clear(); err == nil {
+		t.Fatal("Store.Clear() hätte bei beschäftigtem Agent fehlschlagen müssen")
+	}
+	if store.ID() != origID {
+		t.Fatalf("Chat-ID hat sich trotz Busy geändert: %q != %q", store.ID(), origID)
+	}
+	if chatEnded.Load() {
+		t.Fatal("chat.end durfte bei fehlgeschlagenem /clear nicht ausgelöst werden")
+	}
+}
+
+func TestHardeningResumeSanitizeTruncateDirIDPermissionsAndAge(t *testing.T) {
+	cfg, hooks, cmds, ui, stdout, _ := setupChatTestEnv(t)
+	t.Setenv("COLUMNS", "80")
+	store := NewStore(cfg, hooks, cmds, ui)
+	store.Register(hooks, cmds)
+
+	// Age() liefert kurz unter einem Jahr niemals "12mo".
+	if got := Age(362 * 24 * time.Hour); got != "11mo 4w" {
+		t.Fatalf("Age(362d) = %q, erwartet %q", got, "11mo 4w")
+	}
+	if got := Age((365 + 362) * 24 * time.Hour); got != "1y 11mo" {
+		t.Fatalf("Age(727d) = %q, erwartet %q", got, "1y 11mo")
+	}
+
+	// Ordnername ist maßgebliche ID, selbst wenn meta.json eine andere id enthält.
+	dirID := "dirid12345"
+	chatDir := filepath.Join(ChatsDir(), dirID)
+	if err := os.MkdirAll(chatDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	maliciousTitle := "\x1b[31mTitel\x1b]0;evil\x07\r\t" + strings.Repeat("x", 120)
+	if err := writeMetaFile(filepath.Join(chatDir, "meta.json"), map[string]any{
+		"id":    "wrongid999",
+		"title": maliciousTitle,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	chats, err := store.ListChats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chats) != 1 || chats[0].ID != dirID {
+		t.Fatalf("ListChats IDs = %#v, erwartet maßgeblichen Ordnernamen %q", chats, dirID)
+	}
+
+	// /resume-Liste: bereinigt ESC/OSC/CR/Tab, kürzt mit Ellipse und zeigt Fortsetzen-Hinweis.
+	stdout.Reset()
+	if code, err := cmds.Run(context.Background(), "/resume"); err != nil || code != 0 {
+		t.Fatalf("/resume Fehler (%d, %v)", code, err)
+	}
+	out := stdout.String()
+	if !strings.Contains(out, dirID) || strings.Contains(out, "wrongid999") {
+		t.Fatalf("/resume zeigte falsche ID:\n%s", out)
+	}
+	if strings.ContainsAny(out, "\x1b\x07\r\t") {
+		t.Fatalf("/resume enthält unbereinigte Steuerzeichen: %q", out)
+	}
+	if !strings.Contains(out, "…") {
+		t.Fatalf("/resume hat überlanges Label nicht gekürzt:\n%s", out)
+	}
+	if !strings.Contains(out, "/resume <id>") {
+		t.Fatalf("/resume fehlt Bedienungshinweis:\n%s", out)
+	}
+
+	// Fehlermeldung bei fehlendem Chat enthält keinen rohen Dateisystempfad.
+	resumeErr := store.Resume(context.Background(), "notfound12")
+	if resumeErr == nil {
+		t.Fatal("Resume für fehlenden Chat hätte fehlschlagen müssen")
+	}
+	if strings.Contains(resumeErr.Error(), ChatsDir()) {
+		t.Fatalf("Resume-Fehler gibt Dateisystempfad preis: %v", resumeErr)
+	}
+
+	// atomicWriteFile erzwingt 0600 auch bei bestehender Datei mit breiteren Rechten.
+	secretFile := filepath.Join(chatDir, "config.json")
+	if err := os.WriteFile(secretFile, []byte(`{"old":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(secretFile, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := atomicWriteFile(secretFile, []byte(`{"new":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(secretFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("Dateirechte nach atomicWriteFile = %o, erwartet 0600", info.Mode().Perm())
+	}
+
+	// quoteCommandPath quotiert Pfade mit Leerzeichen und lässt Standardpfade unverändert.
+	if got := quoteCommandPath("s0lite"); got != "s0lite" {
+		t.Fatalf("quoteCommandPath(s0lite) = %q", got)
+	}
+	if got := quoteCommandPath("/opt/my apps/s0lite"); got != "'/opt/my apps/s0lite'" {
+		t.Fatalf("quoteCommandPath mit Leerzeichen = %q", got)
+	}
+
+	// Reopen stellt Chat-Lebenszyklus nach End() wieder her.
+	store.End()
+	store.Reopen()
+	var reopenedRan atomic.Bool
+	done := make(chan struct{})
+	store.Start(func(ctx context.Context) {
+		reopenedRan.Store(ctx.Err() == nil)
+		close(done)
+	})
+	<-done
+	if !reopenedRan.Load() {
+		t.Fatal("Start nach Reopen erhielt abgebrochenen Kontext")
+	}
+}

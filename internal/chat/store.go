@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
@@ -107,15 +108,26 @@ func NewIsolatedStore(cfg *core.Config, hooks *core.HookRegistry, cmds *core.Com
 	return s, nil
 }
 
-// GenerateID erzeugt eine zufällige 10-stellige ID aus [a-z0-9].
+// GenerateID erzeugt eine zufällige 10-stellige ID aus [a-z0-9] ohne Modulo-Verzerrung (Rejection-Sampling).
 func GenerateID() (string, error) {
-	buf := make([]byte, IDLength)
-	if _, err := rand.Read(buf); err != nil {
-		return "", fmt.Errorf("Chat-ID erzeugen: %w", err)
-	}
+	const limit = (256 / len(idAlphabet)) * len(idAlphabet)
 	out := make([]byte, IDLength)
-	for i, b := range buf {
-		out[i] = idAlphabet[int(b)%len(idAlphabet)]
+	buf := make([]byte, IDLength*2)
+	pos := 0
+	for pos < IDLength {
+		if _, err := rand.Read(buf); err != nil {
+			return "", fmt.Errorf("Chat-ID erzeugen: %w", err)
+		}
+		for _, b := range buf {
+			if int(b) >= limit {
+				continue
+			}
+			out[pos] = idAlphabet[int(b)%len(idAlphabet)]
+			pos++
+			if pos == IDLength {
+				break
+			}
+		}
 	}
 	return string(out), nil
 }
@@ -157,6 +169,13 @@ func Age(d time.Duration) string {
 		if secs >= units[i].secs {
 			major := secs / units[i].secs
 			minor := (secs % units[i].secs) / units[i+1].secs
+			if units[i].name == "y" && minor >= 12 {
+				minor = 11
+			}
+			if units[i].name == "mo" && major >= 12 {
+				major = 11
+				minor = (secs - 11*units[i].secs) / units[i+1].secs
+			}
 			return fmt.Sprintf("%d%s %d%s", major, units[i].name, minor, units[i+1].name)
 		}
 	}
@@ -332,12 +351,16 @@ func (s *Store) ensureIsolatedFiles() error {
 	}
 
 	envPath := filepath.Join(dir, ".env")
-	if _, err := os.Stat(envPath); errors.Is(err, os.ErrNotExist) {
+	if info, err := os.Stat(envPath); errors.Is(err, os.ErrNotExist) {
 		if err := atomicWriteFile(envPath, nil, 0o600); err != nil {
 			return err
 		}
 	} else if err != nil {
 		return err
+	} else if info.Mode().Perm()&^0o600 != 0 {
+		if err := os.Chmod(envPath, 0o600); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -627,16 +650,32 @@ func (s *Store) Restart(msgs []llm.Message) error {
 		return err
 	}
 
+	var linkedArchive string
 	if _, statErr := os.Stat(msgPath); statErr == nil {
-		archivePath := nextMessagesArchivePath(dir)
-		if err := os.Rename(msgPath, archivePath); err != nil {
-			return err
+		for n := 1; ; n++ {
+			cand := filepath.Join(dir, fmt.Sprintf("messages.%d.jsonl", n))
+			linkErr := os.Link(msgPath, cand)
+			if linkErr == nil {
+				linkedArchive = cand
+				break
+			}
+			if errors.Is(linkErr, os.ErrExist) {
+				continue
+			}
+			// Fallback falls das Dateisystem keine Hardlinks unterstützt.
+			if renameErr := os.Rename(msgPath, cand); renameErr == nil {
+				break
+			}
+			return fmt.Errorf("messages.jsonl archivieren: %w", linkErr)
 		}
 	} else if !errors.Is(statErr, os.ErrNotExist) {
 		return statErr
 	}
 
 	if err := os.Rename(tmpPath, msgPath); err != nil {
+		if linkedArchive != "" {
+			_ = os.Remove(linkedArchive)
+		}
 		return err
 	}
 	cleanupTmp = false
@@ -645,15 +684,6 @@ func (s *Store) Restart(msgs []llm.Message) error {
 	s.messages = llm.CloneMessages(msgs)
 	s.mu.Unlock()
 	return nil
-}
-
-func nextMessagesArchivePath(dir string) string {
-	for n := 1; ; n++ {
-		cand := filepath.Join(dir, fmt.Sprintf("messages.%d.jsonl", n))
-		if _, err := os.Stat(cand); errors.Is(err, os.ErrNotExist) {
-			return cand
-		}
-	}
 }
 
 // Scrollback gibt eine Kopie aller aufgezeichneten Scrollback-Events zurück.
@@ -779,19 +809,46 @@ func (s *Store) End() {
 	}
 }
 
+// Reopen stellt den Chat-Lebenszyklus nach einem vorzeitigen End() (z. B. nach fehlgeschlagenem /reload) wieder her.
+func (s *Store) Reopen() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.ended || s.chatCtx == nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		s.chatCtx = ctx
+		s.chatCancel = cancel
+		s.ended = false
+	}
+	s.mu.Unlock()
+}
+
 // Farewell gibt bei einem persistierten Chat den passenden Resume-Befehl über core.CommandPath() aus
 // und liefert diesen zurück; bei nicht persistierten Chats bleibt die Ausgabe leer.
 func (s *Store) Farewell() string {
 	if s == nil || !s.Persisted() {
 		return ""
 	}
-	cmd := fmt.Sprintf("%s resume %s", core.CommandPath(), s.ID())
+	cmd := fmt.Sprintf("%s resume %s", quoteCommandPath(core.CommandPath()), s.ID())
 	s.ui().Write("Resume: "+cmd+"\n", core.WriteOptions{Color: "muted"})
 	return cmd
 }
 
 // Clear beendet den aktuellen Chat und startet einen neuen leeren Chat (/clear, /new).
 func (s *Store) Clear() error {
+	return s.ClearContext(context.Background())
+}
+
+// ClearContext prüft zunächst über agent.ready, ob der Agent frei ist,
+// beendet dann den aktuellen Chat und startet einen neuen leeren Chat (/clear, /new).
+func (s *Store) ClearContext(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := s.checkReady(ctx); err != nil {
+		return err
+	}
 	s.End()
 
 	s.opMu.Lock()
@@ -835,7 +892,7 @@ func (s *Store) Clear() error {
 	return nil
 }
 
-// Redraw leert die Anzeige und gibt den gespeicherten Scrollback erneut aus (/redraw).
+// Redraw leert die Anzeige und gibt den gespeicherten Scrollback bereinigt erneut aus (/redraw).
 func (s *Store) Redraw() {
 	ui := s.ui()
 	ui.Clear()
@@ -843,15 +900,15 @@ func (s *Store) Redraw() {
 	for _, ev := range events {
 		switch ev.Kind {
 		case "in":
-			text := strings.TrimRight(ev.Text, "\n")
+			text := sanitizeDisplayText(strings.TrimRight(ev.Text, "\n"))
 			ui.Write("> "+text+"\n", core.WriteOptions{Color: "highlight"})
 		case "err":
-			text := strings.TrimRight(ev.Text, "\n")
+			text := sanitizeDisplayText(strings.TrimRight(ev.Text, "\n"))
 			if text != "" {
 				ui.Fail(errors.New(text))
 			}
 		default:
-			ui.Write(ev.Text, core.WriteOptions{})
+			ui.Write(sanitizeDisplayText(ev.Text), core.WriteOptions{})
 		}
 	}
 }
@@ -924,9 +981,6 @@ func readChatSummary(id, dir string) (ChatSummary, bool) {
 		if raw, err := os.ReadFile(metaPath); err == nil && len(bytes.TrimSpace(raw)) > 0 {
 			var m map[string]any
 			if err := json.Unmarshal(raw, &m); err == nil && m != nil {
-				if v, ok := m["id"].(string); ok && strings.TrimSpace(v) != "" {
-					sum.ID = v
-				}
 				if v, ok := m["cwd"].(string); ok {
 					sum.Cwd = v
 				}
@@ -991,7 +1045,10 @@ func (s *Store) Resume(ctx context.Context, id string) error {
 	metaPath := filepath.Join(targetDir, "meta.json")
 	msgPath := filepath.Join(targetDir, "messages.jsonl")
 	if _, err := os.Stat(targetDir); err != nil {
-		return fmt.Errorf("Chat %q nicht gefunden: %w", trimmed, err)
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("Chat %q nicht gefunden", trimmed)
+		}
+		return fmt.Errorf("Chat %q nicht lesbar: %w", trimmed, err)
 	}
 	_, metaErr := os.Stat(metaPath)
 	_, msgErr := os.Stat(msgPath)
@@ -1017,9 +1074,7 @@ func (s *Store) Resume(ctx context.Context, id string) error {
 			}
 		}
 	}
-	if _, ok := meta["id"]; !ok {
-		meta["id"] = trimmed
-	}
+	meta["id"] = trimmed
 
 	msgs, err := readJSONLMessages(msgPath)
 	if err != nil {
@@ -1149,8 +1204,8 @@ func (s *Store) chooseChat(ctx context.Context, chats []ChatSummary) (string, er
 	return "", nil
 }
 
-func (s *Store) runClearCommand(_ context.Context, _ string) (int, error) {
-	if err := s.Clear(); err != nil {
+func (s *Store) runClearCommand(ctx context.Context, _ string) (int, error) {
+	if err := s.ClearContext(ctx); err != nil {
 		return 1, err
 	}
 	return 0, nil
@@ -1195,7 +1250,11 @@ func (s *Store) runResumeCommand(ctx context.Context, args string) (int, error) 
 		}
 
 		now := s.now()
-		ui.Write(fmt.Sprintf("%-12s %-12s %s\n", "ID", "Age", "Title"), core.WriteOptions{Color: "muted"})
+		maxLabelWidth := ui.Columns() - 26
+		if maxLabelWidth < 20 {
+			maxLabelWidth = 20
+		}
+		ui.Write(fmt.Sprintf("%-12s %-12s %s\n", "ID", "Alter", "Titel"), core.WriteOptions{Color: "muted"})
 		for _, c := range chats {
 			ageStr := Age(now.Sub(c.Updated))
 			label := strings.TrimSpace(c.Title)
@@ -1205,9 +1264,11 @@ func (s *Store) runResumeCommand(ctx context.Context, args string) (int, error) 
 			if label == "" {
 				label = c.Cwd
 			}
-			label = strings.ReplaceAll(label, "\n", " ")
+			label = sanitizeSingleLine(label)
+			label = ui.Cut(label, maxLabelWidth)
 			ui.Write(fmt.Sprintf("%-12s %-12s %s\n", c.ID, ageStr, label), core.WriteOptions{})
 		}
+		ui.Write("Fortsetzen mit: /resume <id>\n", core.WriteOptions{Color: "muted"})
 		return 0, nil
 	}
 
@@ -1219,7 +1280,7 @@ func (s *Store) runResumeCommand(ctx context.Context, args string) (int, error) 
 		if len(s.Scrollback()) > 0 {
 			s.Redraw()
 		} else {
-			ui.Write(fmt.Sprintf("Resumed chat %s\n", id), core.WriteOptions{})
+			ui.Write(fmt.Sprintf("Chat %s fortgesetzt\n", id), core.WriteOptions{})
 		}
 		return 0, nil
 	}
@@ -1477,10 +1538,123 @@ func readInputsFile(path string) ([]string, error) {
 	return inputs, nil
 }
 
-func atomicWriteFile(path string, data []byte, defaultPerm os.FileMode) error {
-	perm := defaultPerm
-	if info, err := os.Stat(path); err == nil {
-		perm = info.Mode().Perm()
+func stripEscapeSequences(s string) string {
+	if !strings.ContainsAny(s, "\x1b\xc2") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			if i+1 >= len(s) {
+				break
+			}
+			switch s[i+1] {
+			case '[':
+				j := i + 2
+				for j < len(s) && s[j] >= 0x30 && s[j] <= 0x3f {
+					j++
+				}
+				for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2f {
+					j++
+				}
+				if j < len(s) && s[j] >= 0x40 && s[j] <= 0x7e {
+					j++
+				}
+				i = j
+				continue
+			case ']', '_', 'P', 'X', '^':
+				allowBEL := s[i+1] == ']'
+				j := i + 2
+				for j < len(s) {
+					if allowBEL && s[j] == 0x07 {
+						j++
+						break
+					}
+					if s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\' {
+						j += 2
+						break
+					}
+					if s[j] == 0xc2 && j+1 < len(s) && s[j+1] == 0x9c {
+						j += 2
+						break
+					}
+					j++
+				}
+				i = j
+				continue
+			default:
+				j := i + 1
+				for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2f {
+					j++
+				}
+				if j < len(s) && s[j] >= 0x30 && s[j] <= 0x7e {
+					i = j + 1
+				} else {
+					i += 2
+				}
+				continue
+			}
+		}
+		if s[i] == 0xc2 && i+1 < len(s) && s[i+1] >= 0x80 && s[i+1] <= 0x9f {
+			i += 2
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func sanitizeDisplayText(s string) string {
+	cleaned := stripEscapeSequences(s)
+	var b strings.Builder
+	b.Grow(len(cleaned))
+	for _, r := range cleaned {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func sanitizeSingleLine(s string) string {
+	cleaned := stripEscapeSequences(s)
+	var b strings.Builder
+	b.Grow(len(cleaned))
+	for _, r := range cleaned {
+		if unicode.IsControl(r) {
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func quoteCommandPath(path string) string {
+	cleaned := sanitizeSingleLine(path)
+	if cleaned == "" {
+		return "s0lite"
+	}
+	needsQuote := false
+	for _, r := range cleaned {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
+			r == '/' || r == '.' || r == '-' || r == '_' || r == '+' || r == ':' || r == '@') {
+			needsQuote = true
+			break
+		}
+	}
+	if !needsQuote {
+		return cleaned
+	}
+	return "'" + strings.ReplaceAll(cleaned, "'", `'\''`) + "'"
+}
+
+func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	if perm == 0 {
+		perm = 0o600
 	}
 
 	dir := filepath.Dir(path)

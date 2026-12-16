@@ -149,38 +149,73 @@ func (c *CwdExtension) runCwdCommand(ctx context.Context, args string) (int, err
 		return 1, fmt.Errorf("%q ist kein Verzeichnis", absTarget)
 	}
 
+	prevWd, wdErr := os.Getwd()
+	cfg := c.config()
+	var prevCfgCwd string
+	if cfg != nil {
+		prevCfgCwd = cfg.Cwd
+	}
+	var prevStoreCwd string
+	hasPrevStoreCwd := false
+	if c.Store != nil {
+		prevStoreCwd = c.Store.Cwd()
+		hasPrevStoreCwd = true
+	}
+
+	rollback := func() {
+		if wdErr == nil && prevWd != "" {
+			_ = os.Chdir(prevWd)
+		}
+		if cfg != nil {
+			cfg.Cwd = prevCfgCwd
+		}
+		if hasPrevStoreCwd {
+			if prevStoreCwd != "" {
+				_ = c.Store.Update("cwd", prevStoreCwd)
+			} else {
+				_ = c.Store.Update("cwd", nil)
+			}
+		}
+	}
+
 	if err := os.Chdir(absTarget); err != nil {
 		return 1, fmt.Errorf("Arbeitsverzeichnis wechseln fehlgeschlagen: %w", err)
 	}
 
-	if cfg := c.config(); cfg != nil {
+	if cfg != nil {
 		cfg.Cwd = absTarget
 	}
 	if c.Store != nil {
 		if err := c.Store.Update("cwd", absTarget); err != nil {
+			rollback()
 			return 1, err
 		}
 	}
 
 	if hooks := c.hooks(); hooks != nil {
 		if _, err := hooks.InvokeContext(ctx, "cwd.reload", nil, absTarget); err != nil {
+			rollback()
 			return 1, err
 		}
 	}
 
 	if c.ReloadFunc != nil {
 		if err := c.ReloadFunc(ctx); err != nil {
+			rollback()
 			return 1, err
 		}
 	} else if c.Kernel != nil {
 		if err := c.Kernel.Configure(nil); err != nil {
+			rollback()
 			return 1, err
 		}
-	} else if cfg := c.config(); cfg != nil {
+	} else if cfg != nil {
 		if err := cfg.Reload(); err != nil {
+			rollback()
 			return 1, err
 		}
 		if err := cfg.ApplyEnv(); err != nil {
+			rollback()
 			return 1, err
 		}
 	}

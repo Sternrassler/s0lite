@@ -344,9 +344,12 @@ func (a *Agent) consumeNotes() []string {
 	return out
 }
 
-func (a *Agent) emitState(ctx context.Context, state string) {
+func (a *Agent) emitState(ctx context.Context, state string, extra ...any) {
 	if hooks := a.hooks(); hooks != nil {
-		_, _ = hooks.InvokeContext(ctx, "agent.state", nil, state)
+		args := make([]any, 0, 1+len(extra))
+		args = append(args, state)
+		args = append(args, extra...)
+		_, _ = hooks.InvokeContext(ctx, "agent.state", nil, args...)
 	}
 }
 
@@ -554,22 +557,26 @@ func (a *Agent) runLoop(ctx context.Context) error {
 			}
 			if errors.Is(completeErr, llm.ErrStreamLost) {
 				if cuts < CUTS {
+					a.emitState(ctx, "retry", cuts+1, CUTS)
 					continue
 				}
 				return completeErr
 			}
 			if errors.Is(completeErr, context.Canceled) || ctx.Err() != nil {
+				cancelErr := completeErr
+				if ctx.Err() != nil {
+					cancelErr = ctx.Err()
+				}
 				if partial := streamed.String(); partial != "" {
-					_ = a.Store.AppendMessage(llm.Message{
+					if appendErr := a.Store.AppendMessage(llm.Message{
 						Role:    "assistant",
 						Content: partial,
-					})
+					}); appendErr != nil {
+						return fmt.Errorf("Teilantwort speichern fehlgeschlagen: %w (%w)", appendErr, cancelErr)
+					}
 					_, _ = a.hooks().InvokeContext(context.Background(), "agent.say", nil, partial)
 				}
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				return completeErr
+				return cancelErr
 			}
 			return completeErr
 		}

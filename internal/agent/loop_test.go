@@ -156,7 +156,9 @@ func TestLoopErrStreamLostRetriesUpToCUTSWithoutPersistingPartial(t *testing.T) 
 
 	// Fall 1: 3x ErrStreamLost, 4. Versuch erfolgreich -> Turn gelingt, nur finale Antwort gespeichert.
 	var attempts atomic.Int32
-	ag, store, _, _, _ := setupLoopTestAgent(t, func(_ context.Context, _ *llm.Client, req llm.Request) (llm.Response, error) {
+	var retryStates []string
+	var retryMu sync.Mutex
+	ag, store, _, hooks, _ := setupLoopTestAgent(t, func(_ context.Context, _ *llm.Client, req llm.Request) (llm.Response, error) {
 		n := attempts.Add(1)
 		if n <= 3 {
 			if req.OnText != nil {
@@ -171,12 +173,26 @@ func TestLoopErrStreamLostRetriesUpToCUTSWithoutPersistingPartial(t *testing.T) 
 			Message: llm.Message{Role: "assistant", Content: "erfolgreich"},
 		}, nil
 	})
+	hooks.After("agent.state", 0, func(c *core.Call) error {
+		if c != nil && len(c.Args) >= 3 && c.Args[0] == "retry" {
+			retryMu.Lock()
+			retryStates = append(retryStates, fmt.Sprintf("%v/%v", c.Args[1], c.Args[2]))
+			retryMu.Unlock()
+		}
+		return nil
+	})
 
 	if err := ag.Turn(context.Background(), "hallo"); err != nil {
 		t.Fatalf("Turn nach 3x ErrStreamLost fehlgeschlagen: %v", err)
 	}
 	if attempts.Load() != 4 {
 		t.Fatalf("Versuche = %d, erwartet 4", attempts.Load())
+	}
+	retryMu.Lock()
+	gotRetries := append([]string(nil), retryStates...)
+	retryMu.Unlock()
+	if !slices.Equal(gotRetries, []string{"1/3", "2/3", "3/3"}) {
+		t.Fatalf("agent.state retry Events = %v, erwartet [1/3 2/3 3/3]", gotRetries)
 	}
 	msgs := store.Messages()
 	for _, m := range msgs {

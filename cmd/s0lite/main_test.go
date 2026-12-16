@@ -548,3 +548,159 @@ func TestExecutePipeTurnWithTerminalToolAndPersistence(t *testing.T) {
 		}
 	}
 }
+
+func TestExecuteMisplacedIsolatedFlagReturnsError(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("S0LITE_HOME", home)
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		[]string{"--version", "--isolated"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		hooks,
+		cmds,
+		plugins,
+	)
+	if code == 0 {
+		t.Fatalf("nachgestelltes --isolated lieferte Exit-Code 0, erwartet != 0")
+	}
+	if !strings.Contains(stderr.String(), "--isolated") {
+		t.Fatalf("stderr = %q, erwartet Hinweis auf --isolated", stderr.String())
+	}
+}
+
+func TestExecuteSIGINTPersistedChatPrintsFarewell(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+
+	pr, pw := io.Pipe()
+	defer pw.Close()
+
+	sigCh := make(chan os.Signal, 1)
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+
+	started := make(chan struct{})
+	hooks.After("kernel.start", 1, func(_ *core.Call) error {
+		close(started)
+		return nil
+	})
+
+	done := make(chan int, 1)
+	var stdout, stderr bytes.Buffer
+	go func() {
+		done <- executeWithRegistries(
+			context.Background(),
+			[]string{"--isolated"},
+			pr,
+			&stdout,
+			&stderr,
+			sigCh,
+			hooks,
+			cmds,
+			plugins,
+		)
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Kernel-Start hat nicht rechtzeitig ausgelöst")
+	}
+
+	sigCh <- syscall.SIGINT
+
+	select {
+	case code := <-done:
+		if code != 130 {
+			t.Fatalf("Exit-Code = %d, erwartet 130", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("execute hat auf SIGINT nicht rechtzeitig reagiert")
+	}
+	if !strings.Contains(stdout.String(), "resume ") {
+		t.Fatalf("Bei SIGINT für persistierten Chat fehlt Farewell Resume-Befehl: %q", stdout.String())
+	}
+}
+
+func TestExecuteStreamLostRetryNoticeAndStateReset(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+
+	var reqCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		if reqCount.Add(1) == 1 {
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"abgebrochener-teil\"}}]}\n\n")
+			return
+		}
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"saubere-antwort\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	globalRoot := filepath.Join(home, "config", ".s0lite")
+	if err := os.MkdirAll(globalRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgJSON, err := json.Marshal(map[string]any{
+		"provider": "mock",
+		"model":    "mock-model",
+		"providers": map[string]any{
+			"mock": map[string]any{
+				"url": srv.URL,
+				"key": "",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalRoot, "config.json"), cfgJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		nil,
+		strings.NewReader("Hallo\n"),
+		&stdout,
+		&stderr,
+		nil,
+		hooks,
+		cmds,
+		plugins,
+	)
+	if code != 0 {
+		t.Fatalf("Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "Verbindung unterbrochen, neuer Versuch (1/3)") {
+		t.Fatalf("stdout fehlt Retry-Hinweis: %q", out)
+	}
+	if !strings.Contains(out, "saubere-antwort") {
+		t.Fatalf("stdout fehlt finale Antwort nach Retry: %q", out)
+	}
+}

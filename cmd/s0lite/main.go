@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,7 +22,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
-func parseLaunchArgs(argv []string) (isolated bool, rest []string) {
+func parseLaunchArgs(argv []string) (isolated bool, rest []string, err error) {
 	i := 0
 	for i < len(argv) {
 		if argv[i] == "--isolated" || argv[i] == "-isolated" {
@@ -30,10 +32,16 @@ func parseLaunchArgs(argv []string) (isolated bool, rest []string) {
 		}
 		break
 	}
-	if i == 0 {
-		return false, argv
+	rest = argv[i:]
+	for _, arg := range rest {
+		if arg == "--" {
+			break
+		}
+		if arg == "--isolated" || arg == "-isolated" {
+			return false, nil, fmt.Errorf("Startoption %q muss vor Befehlen angegeben werden", arg)
+		}
 	}
-	return isolated, argv[i:]
+	return isolated, rest, nil
 }
 
 func shouldEnterSessionAfterCLI(argv []string) bool {
@@ -148,9 +156,12 @@ func executeWithSignalStop(
 		}()
 	}
 
-	isolated, runArgv := parseLaunchArgs(argv)
-
 	ui := core.NewUI(stdin, stdout, stderr, nil)
+	isolated, runArgv, argErr := parseLaunchArgs(argv)
+	if argErr != nil {
+		ui.Fail(argErr)
+		return 1
+	}
 	if hooks == nil {
 		hooks = core.Hooks
 	}
@@ -208,7 +219,15 @@ func executeWithSignalStop(
 		if err := kernel.Configure(nil); err != nil {
 			return err
 		}
+		sessions := mgr.RunningSessions()
 		mgr.CloseAll()
+		if len(sessions) > 0 {
+			ids := make([]string, len(sessions))
+			for i, s := range sessions {
+				ids[i] = strconv.Itoa(s.Session)
+			}
+			ui.Write(fmt.Sprintf("Geschlossene Terminal-Sessions: %s\n", strings.Join(ids, ", ")), core.WriteOptions{Color: "muted"})
+		}
 		return nil
 	}
 
@@ -231,14 +250,59 @@ func executeWithSignalStop(
 
 	var streamMu sync.Mutex
 	var streamedInRound bool
+	var streamEndsWithNL bool
 
 	kernel.Hooks.After("agent.stream", 0, func(c *core.Call) error {
 		if c != nil && len(c.Args) > 0 {
 			if chunk, ok := c.Args[0].(string); ok && chunk != "" {
 				streamMu.Lock()
 				streamedInRound = true
+				streamEndsWithNL = strings.HasSuffix(chunk, "\n")
 				streamMu.Unlock()
 				ui.Write(chunk, core.WriteOptions{})
+			}
+		}
+		return nil
+	})
+
+	kernel.Hooks.After("agent.state", 0, func(c *core.Call) error {
+		if c == nil || len(c.Args) == 0 {
+			return nil
+		}
+		state, _ := c.Args[0].(string)
+		switch state {
+		case "retry":
+			streamMu.Lock()
+			wasStreamed := streamedInRound
+			endedNL := streamEndsWithNL
+			streamedInRound = false
+			streamEndsWithNL = false
+			streamMu.Unlock()
+
+			if wasStreamed && !endedNL {
+				ui.Write("\n", core.WriteOptions{})
+			}
+			var attempt, maxAttempts int
+			if len(c.Args) > 1 {
+				attempt, _ = c.Args[1].(int)
+			}
+			if len(c.Args) > 2 {
+				maxAttempts, _ = c.Args[2].(int)
+			}
+			if attempt > 0 && maxAttempts > 0 {
+				ui.Write(fmt.Sprintf("Verbindung unterbrochen, neuer Versuch (%d/%d)\n", attempt, maxAttempts), core.WriteOptions{Color: "warning"})
+			} else {
+				ui.Write("Verbindung unterbrochen, neuer Versuch\n", core.WriteOptions{Color: "warning"})
+			}
+		case "":
+			streamMu.Lock()
+			wasStreamed := streamedInRound
+			endedNL := streamEndsWithNL
+			streamedInRound = false
+			streamEndsWithNL = false
+			streamMu.Unlock()
+			if wasStreamed && !endedNL {
+				ui.Write("\n", core.WriteOptions{})
 			}
 		}
 		return nil
@@ -251,25 +315,31 @@ func executeWithSignalStop(
 		}
 		streamMu.Lock()
 		wasStreamed := streamedInRound
+		endedNL := streamEndsWithNL
 		streamedInRound = false
+		streamEndsWithNL = false
 		streamMu.Unlock()
 
 		if text != "" {
 			if wasStreamed {
-				if !strings.HasSuffix(text, "\n") {
+				if !endedNL && !strings.HasSuffix(text, "\n") {
 					ui.Write("\n", core.WriteOptions{})
 				}
 			} else {
 				ui.Write(strings.TrimRight(text, "\n")+"\n", core.WriteOptions{})
 			}
-			_ = store.AppendScrollback("out", strings.TrimRight(text, "\n")+"\n")
+			if err := store.AppendScrollback("out", strings.TrimRight(text, "\n")+"\n"); err != nil {
+				ui.Fail(err)
+			}
 		}
 		return nil
 	})
 
 	kernel.Hooks.After("agent.turn", 50, func(c *core.Call) error {
 		if c != nil && c.Err != nil && !errors.Is(c.Err, context.Canceled) {
-			_ = store.AppendScrollback("err", c.Err.Error())
+			if err := store.AppendScrollback("err", c.Err.Error()); err != nil {
+				ui.Fail(err)
+			}
 		}
 		return nil
 	})
@@ -284,6 +354,7 @@ func executeWithSignalStop(
 		}
 		streamMu.Lock()
 		streamedInRound = false
+		streamEndsWithNL = false
 		streamMu.Unlock()
 		return ag.Turn(c.Context, text)
 	})
@@ -322,6 +393,8 @@ func executeWithSignalStop(
 	}
 
 	if interrupted.Load() {
+		store.End()
+		store.Farewell()
 		return 130
 	}
 	if cleanExit.Load() {

@@ -3,6 +3,7 @@ package extensions
 import (
 	"bytes"
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -87,8 +88,92 @@ func TestWaitCommandReadyAndCancelZero(t *testing.T) {
 		t.Fatalf("UI-Ausgabe = %q, erwartet \"Waited 2 minutes\"", stdout.String())
 	}
 
-	// Ungültiges Argument schlägt fehl.
+	// Ungültiges Argument, Überlauf und Unterlauf schlagen fehl.
 	if code, err := cmds.Run(context.Background(), "/wait -1"); err == nil || code == 0 {
 		t.Fatal("/wait -1 hätte fehlschlagen müssen")
+	}
+	if code, err := cmds.Run(context.Background(), "/wait 99999999999999999999"); err == nil || code == 0 {
+		t.Fatal("/wait mit Überlauf hätte fehlschlagen müssen")
+	}
+	if code, err := cmds.Run(context.Background(), "/wait 1e-12"); err == nil || code == 0 {
+		t.Fatal("/wait mit zu kleiner Dauer hätte fehlschlagen müssen")
+	}
+
+	// Fehler aus triggerTurn wird über ui.Fail gemeldet (außer context.Canceled).
+	failDone := make(chan struct{})
+	waitExt.TriggerFunc = func(_ context.Context, _ string) error {
+		defer close(failDone)
+		return errors.New("provider ausgefallen")
+	}
+	stderr.Reset()
+	if code, err := cmds.Run(context.Background(), "/wait 1"); err != nil || code != 0 {
+		t.Fatalf("/wait 1 Fehler (%d, %v)", code, err)
+	}
+	select {
+	case <-failDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Timeout beim Warten auf fehlgeschlagenen /wait-Turn")
+	}
+	// Kurz warten bis goroutine ui.Fail geschrieben hat.
+	waitExt.Stop()
+	if !strings.Contains(stderr.String(), "provider ausgefallen") {
+		t.Fatalf("stderr = %q, erwartet Fehlermeldung aus triggerTurn", stderr.String())
+	}
+}
+
+func TestWaitUsesKernelHandleAndSupportsCancelTurn(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+	cfg, err := core.NewConfigWithHooks(base, "", hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
+	kernel := core.NewKernel(cfg, hooks, cmds, plugins, ui)
+
+	turnStarted := make(chan struct{})
+	turnCanceled := make(chan struct{})
+	var sawBusy atomic.Bool
+	hooks.After("kernel.message", 0, func(c *core.Call) error {
+		sawBusy.Store(kernel.Busy())
+		close(turnStarted)
+		<-c.Context.Done()
+		close(turnCanceled)
+		return c.Context.Err()
+	})
+
+	waitExt := NewWaitExtension(hooks, kernel, nil, ui)
+	waitExt.Unit = 15 * time.Millisecond
+	waitExt.Register(hooks, cmds)
+	defer waitExt.Stop()
+
+	if code, err := cmds.Run(context.Background(), "/wait 1"); err != nil || code != 0 {
+		t.Fatalf("/wait 1 Fehler (%d, %v)", code, err)
+	}
+
+	select {
+	case <-turnStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Timeout beim Start des /wait-Turns über Kernel.Handle")
+	}
+	if !sawBusy.Load() {
+		t.Fatal("kernel.Busy() muss während des durch /wait gestarteten Turns true sein")
+	}
+
+	kernel.CancelTurn()
+	select {
+	case <-turnCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Kernel.CancelTurn() konnte den durch /wait gestarteten Turn nicht abbrechen")
+	}
+	waitExt.Stop()
+	if strings.Contains(stderr.String(), "context canceled") {
+		t.Fatalf("context.Canceled darf nicht über ui.Fail gemeldet werden: %q", stderr.String())
 	}
 }

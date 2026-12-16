@@ -3,6 +3,7 @@ package extensions
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -65,7 +66,7 @@ func TestCommandsHelpInitCleanupReloadAndExit(t *testing.T) {
 		t.Fatalf("/? Fehler (%d, %v)", code, err)
 	}
 	helpOut := stdout.String()
-	for _, want := range []string{"--isolated", "resume <id>", "cleanup", "exit", "quit", "help", "init", "shared", "reload", "restart"} {
+	for _, want := range []string{"Startoptionen:", "Befehle:", "--isolated", "resume <id>", "cleanup", "unwiderruflich", "exit", "quit", "help", "init", "shared", "reload", "restart"} {
 		if !strings.Contains(helpOut, want) {
 			t.Fatalf("/? Hilfe fehlt %q:\n%s", want, helpOut)
 		}
@@ -198,5 +199,27 @@ func TestCommandsHelpInitCleanupReloadAndExit(t *testing.T) {
 	}
 	if shutdownArg != false || !exited.Load() {
 		t.Fatalf("shutdownArg=%v exited=%v, erwartet false und true", shutdownArg, exited.Load())
+	}
+
+	// 8. Fehlgeschlagenes /reload stellt den Chat-Lebenszyklus über Store.Reopen wieder her.
+	store.Reopen()
+	var endAfterReopen atomic.Int32
+	hooks.After("chat.end", 0, func(_ *core.Call) error {
+		endAfterReopen.Add(1)
+		return nil
+	})
+	cmdsExt.IsTurnActive = func() bool { return false }
+	cmdsExt.ExecFunc = func(_ string, _ []string, _ []string) error {
+		return errors.New("exec verweigert")
+	}
+	if code, err := cmds.Run(context.Background(), "/reload"); err == nil || code == 0 {
+		t.Fatal("fehlgeschlagenes /reload hätte einen Fehler liefern müssen")
+	}
+	if endAfterReopen.Load() != 1 {
+		t.Fatalf("chat.end Aufrufe vor fehlgeschlagenem Exec = %d, erwartet 1", endAfterReopen.Load())
+	}
+	store.End()
+	if endAfterReopen.Load() != 2 {
+		t.Fatalf("Nach Reopen muss ein weiteres Store.End() erneut chat.end auslösen (bekam %d)", endAfterReopen.Load())
 	}
 }
