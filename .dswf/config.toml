@@ -6,13 +6,15 @@ queue_label = "factory"
 done_label = ""
 
 [routing]
-primary_provider = "claude"
+primary_provider = "antigravity"
 review_provider = ""
 second_review_provider = ""
 fallback_provider = ""
+reviewer_pool = ["codex", "kimi", "claude"]
+reviewer_order = ["codex", "kimi", "claude"]
 
 [tiers.antigravity]
-fast = { model = "gemini-3.8-flash-medium", effort = "medium" }
+fast = { model = "gemini-4-hydrogen-medium", effort = "medium" }
 worker = { model = "gemini-4-hydrogen-high", effort = "high" }
 frontier = { model = "gemini-4-neon-high", effort = "high" }
 
