@@ -772,3 +772,38 @@ func TestUICutUnicodeDisplayWidth(t *testing.T) {
 		t.Fatalf("Cut kombinierend exakt passend = %q, erwartet \"e\\u0301a\"", got)
 	}
 }
+
+func TestUIEraseLinesTTYAndNonTTY(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+
+	var stdout, stderr bytes.Buffer
+	ttyUI := NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return true })
+	if !ttyUI.EraseLines(0) {
+		t.Fatal("EraseLines(0) im TTY-Modus muss true liefern")
+	}
+	if got := stdout.String(); got != "\r\x1b[J" {
+		t.Fatalf("EraseLines(0) = %q, erwartet %q", got, "\r\x1b[J")
+	}
+
+	stdout.Reset()
+	if !ttyUI.EraseLines(2) {
+		t.Fatal("EraseLines(2) im TTY-Modus muss true liefern")
+	}
+	if got := stdout.String(); got != "\x1b[2A\r\x1b[J" {
+		t.Fatalf("EraseLines(2) = %q, erwartet %q", got, "\x1b[2A\r\x1b[J")
+	}
+
+	stdout.Reset()
+	pipeUI := NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
+	if pipeUI.EraseLines(1) {
+		t.Fatal("EraseLines im Nicht-TTY-Modus muss false liefern")
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("EraseLines im Nicht-TTY-Modus darf nichts schreiben, erhielt %q", stdout.String())
+	}
+
+	t.Setenv("TERM", "dumb")
+	if ttyUI.EraseLines(1) {
+		t.Fatal("EraseLines bei TERM=dumb muss false liefern")
+	}
+}

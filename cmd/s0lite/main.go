@@ -2,16 +2,185 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 
+	"github.com/Sternrassler/s0lite/assets"
+	"github.com/Sternrassler/s0lite/internal/agent"
+	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/terminal"
+	"github.com/Sternrassler/s0lite/internal/tools"
 )
+
+func parseLaunchArgs(argv []string) (isolated bool, rest []string, err error) {
+	i := 0
+	for i < len(argv) {
+		if argv[i] == "--isolated" || argv[i] == "-isolated" {
+			isolated = true
+			i++
+			continue
+		}
+		break
+	}
+	rest = argv[i:]
+	for _, arg := range rest {
+		if arg == "--" {
+			break
+		}
+		if arg == "--isolated" || arg == "-isolated" {
+			return false, nil, fmt.Errorf("Startoption %q muss vor Befehlen angegeben werden", arg)
+		}
+	}
+	return isolated, rest, nil
+}
+
+func shouldEnterSessionAfterCLI(argv []string) bool {
+	if len(argv) < 2 {
+		return false
+	}
+	head := strings.ToLower(strings.TrimLeft(strings.TrimSpace(argv[0]), "-"))
+	if head != "resume" {
+		return false
+	}
+	if len(argv) == 2 {
+		return true
+	}
+	sub := strings.ToLower(strings.TrimLeft(strings.TrimSpace(argv[2]), "-/"))
+	return sub == "continue"
+}
+
+// streamedCursorUpLines berechnet anhand des bereinigten Anzeigetexts und der
+// Terminal-Spaltenbreite (inkl. Doppelbreiten- und Kombinationszeichen), wie viele
+// Zeilen der Cursor vor einem Retry im TTY-Modus nach oben bewegt werden muss.
+func streamedCursorUpLines(text string, cols int) int {
+	if cols <= 0 {
+		cols = 80
+	}
+	cleaned := core.SanitizeTerminalText(text)
+	lines := 0
+	col := 0
+	for _, r := range cleaned {
+		if r == '\n' {
+			lines++
+			col = 0
+			continue
+		}
+		if r == '\t' {
+			nextTab := ((col / 8) + 1) * 8
+			if nextTab > cols {
+				lines++
+				col = 0
+			} else {
+				col = nextTab
+			}
+			continue
+		}
+		rw := core.RuneDisplayWidth(r)
+		if rw == 0 {
+			continue
+		}
+		if col > 0 && col+rw > cols {
+			lines++
+			col = 0
+		}
+		col += rw
+	}
+	return lines
+}
+
+// resetStreamedOnRetry verwirft eine nach ErrStreamLost abgebrochene Teilantwort.
+// Im TTY-Modus werden die gestreamten Zeilen per EraseLines gelöscht (konstruktionsbedingt
+// maximal bis zum oberen Rand des sichtbaren Viewports).
+// Im Nicht-TTY-/Pipe-Modus können bereits geflushte Bytes nicht rückwirkend gelöscht
+// werden; die abgebrochene Teilantwort bleibt dort technisch bedingt in stdout stehen
+// und wird lediglich per Zeilenumbruch vom Retry-Hinweis getrennt (weiterhin auf stdout,
+// damit Pipe-Konsumenten den Ablauf im selben Ausgabestrom erhalten).
+func resetStreamedOnRetry(ui *core.UI, partial string, wasStreamed, endedNL bool) {
+	if ui == nil || !wasStreamed {
+		return
+	}
+	cleaned := core.SanitizeTerminalText(partial)
+	if cleaned == "" {
+		return
+	}
+	if ui.EraseLines(streamedCursorUpLines(cleaned, ui.Columns())) {
+		return
+	}
+	if !endedNL && !strings.HasSuffix(cleaned, "\n") {
+		ui.Write("\n", core.WriteOptions{})
+	}
+}
+
+func loadTerminalToolDescription(cfg *core.Config) string {
+	if cfg != nil {
+		if content, err := cfg.Prompt("terminal"); err == nil && strings.TrimSpace(content) != "" {
+			return strings.TrimSpace(content)
+		}
+	}
+	if content, err := core.Prompt("terminal"); err == nil && strings.TrimSpace(content) != "" {
+		return strings.TrimSpace(content)
+	}
+	if raw, err := assets.FS.ReadFile("prompts/terminal.md"); err == nil {
+		return strings.TrimSpace(string(raw))
+	}
+	return "persistent bash per session, starts in cwd"
+}
+
+func registerTerminalTool(toolsReg *tools.Registry, mgr *terminal.Manager, kernel *core.Kernel) {
+	if toolsReg == nil || mgr == nil {
+		return
+	}
+	var cfg *core.Config
+	if kernel != nil {
+		cfg = kernel.Config
+	}
+	toolsReg.Register(tools.Tool{
+		Name:        "terminal",
+		Description: loadTerminalToolDescription(cfg),
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"command": map[string]any{
+					"type":        "string",
+					"description": "Shell command to execute in the session",
+				},
+				"input": map[string]any{
+					"type":        "string",
+					"description": "Input to send to a running command",
+				},
+				"session": map[string]any{
+					"type":        "integer",
+					"description": "Session ID (default 0; distinct IDs for parallel calls)",
+				},
+				"background": map[string]any{
+					"type":        "boolean",
+					"description": "Run in background and notify on completion",
+				},
+				"reset": map[string]any{
+					"type":        "boolean",
+					"description": "Reset/kill the session",
+				},
+			},
+		},
+		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
+			res := mgr.Call(ctx, args)
+			return tools.Result{
+				Text: res.Output,
+				OK:   res.OK,
+			}, nil
+		},
+	})
+}
 
 func executeWithSignalStop(
 	ctx context.Context,
@@ -50,17 +219,80 @@ func executeWithSignalStop(
 	}
 
 	ui := core.NewUI(stdin, stdout, stderr, nil)
-	kernel := core.NewKernel(nil, hooks, cmds, plugins, ui)
-	if kernel.Hooks != core.Hooks {
-		llm.Presets.RegisterHooks(kernel.Hooks)
+	isolated, runArgv, argErr := parseLaunchArgs(argv)
+	if argErr != nil {
+		ui.Fail(argErr)
+		return 1
 	}
-	llmClient := llm.NewClient(nil, kernel.Hooks, nil)
+	if hooks == nil {
+		hooks = core.Hooks
+	}
+	if cmds == nil {
+		cmds = core.Commands
+	}
+	if plugins == nil {
+		plugins = core.Plugins
+	}
+
+	if hooks != core.Hooks {
+		llm.Presets.RegisterHooks(hooks)
+	}
+
+	store := chat.NewStore(nil, hooks, cmds, ui)
+	var initialCfg *core.Config
+	if isolated {
+		if err := store.SetIsolated(true); err != nil {
+			ui.Fail(err)
+			return 1
+		}
+		var cfgErr error
+		initialCfg, cfgErr = core.NewConfigWithHooks("", store.Dir(), hooks)
+		if cfgErr != nil {
+			ui.Fail(cfgErr)
+			return 1
+		}
+		store.Config = initialCfg
+	}
+
+	kernel := core.NewKernel(initialCfg, hooks, cmds, plugins, ui)
+	llmClient := llm.NewClient(initialCfg, kernel.Hooks, nil)
 	mgr := terminal.NewManager(kernel.Hooks, ui)
+	toolsReg := tools.NewRegistry(kernel.Hooks)
+	registerTerminalTool(toolsReg, mgr, kernel)
+
+	ag := agent.NewAgent(store, llmClient, toolsReg, kernel.Hooks, kernel.Commands, initialCfg)
 	bg := extensions.NewBackgroundExtension(mgr, kernel.Hooks, kernel, ui)
-	paramsExt := extensions.NewParamsExtension(nil, kernel.Hooks, ui)
-	reasoningExt := extensions.NewReasoningExtension(nil, kernel.Hooks, ui)
-	cacheExt := extensions.NewCacheExtension(nil, kernel.Hooks)
-	modelExt := extensions.NewModelExtension(nil, kernel.Hooks, llmClient, ui)
+	paramsExt := extensions.NewParamsExtension(initialCfg, kernel.Hooks, ui)
+	reasoningExt := extensions.NewReasoningExtension(initialCfg, kernel.Hooks, ui)
+	cacheExt := extensions.NewCacheExtension(initialCfg, kernel.Hooks)
+	modelExt := extensions.NewModelExtension(initialCfg, kernel.Hooks, llmClient, ui)
+	cwdExt := extensions.NewCwdExtension(initialCfg, kernel.Hooks, kernel, store, ui)
+	todayExt := extensions.NewTodayExtension(initialCfg, kernel.Hooks)
+	titleExt := extensions.NewTitleExtension(store, ui)
+	waitExt := extensions.NewWaitExtension(kernel.Hooks, kernel, ag, ui)
+	cmdsExt := extensions.NewCommandsExtension(initialCfg, kernel.Hooks, kernel.Commands, kernel, store, ag, ui)
+
+	var cleanExit atomic.Bool
+	cmdsExt.ExitFunc = func() {
+		cleanExit.Store(true)
+		cancel()
+	}
+	cwdExt.ReloadFunc = func(_ context.Context) error {
+		if err := kernel.Configure(nil); err != nil {
+			return err
+		}
+		sessions := mgr.RunningSessions()
+		mgr.CloseAll()
+		if len(sessions) > 0 {
+			ids := make([]string, len(sessions))
+			for i, s := range sessions {
+				ids[i] = strconv.Itoa(s.Session)
+			}
+			ui.Write(fmt.Sprintf("Geschlossene Terminal-Sessions: %s\n", strings.Join(ids, ", ")), core.WriteOptions{Color: "muted"})
+		}
+		return nil
+	}
+
 	kernel.Hooks.After("kernel.configure", -50, func(_ *core.Call) error {
 		if kernel.Config != nil {
 			llmClient.Config = kernel.Config
@@ -68,25 +300,176 @@ func executeWithSignalStop(
 			reasoningExt.Config = kernel.Config
 			cacheExt.Config = kernel.Config
 			modelExt.Config = kernel.Config
+			store.Config = kernel.Config
+			ag.Config = kernel.Config
+			cwdExt.Config = kernel.Config
+			todayExt.Config = kernel.Config
+			cmdsExt.Config = kernel.Config
+			mgr.SetDir(kernel.Config.Cwd)
 		}
 		return nil
 	})
+
+	var streamMu sync.Mutex
+	var streamedInRound bool
+	var streamEndsWithNL bool
+	var streamedBuf strings.Builder
+
+	kernel.Hooks.After("agent.stream", 0, func(c *core.Call) error {
+		if c != nil && len(c.Args) > 0 {
+			if chunk, ok := c.Args[0].(string); ok && chunk != "" {
+				if cleaned := core.SanitizeTerminalText(chunk); cleaned != "" {
+					streamMu.Lock()
+					streamedInRound = true
+					streamEndsWithNL = strings.HasSuffix(cleaned, "\n")
+					streamedBuf.WriteString(cleaned)
+					streamMu.Unlock()
+				}
+				ui.Write(chunk, core.WriteOptions{})
+			}
+		}
+		return nil
+	})
+
+	kernel.Hooks.After("agent.state", 0, func(c *core.Call) error {
+		if c == nil || len(c.Args) == 0 {
+			return nil
+		}
+		state, _ := c.Args[0].(string)
+		switch state {
+		case "retry":
+			streamMu.Lock()
+			wasStreamed := streamedInRound
+			endedNL := streamEndsWithNL
+			partialText := streamedBuf.String()
+			streamedInRound = false
+			streamEndsWithNL = false
+			streamedBuf.Reset()
+			streamMu.Unlock()
+
+			resetStreamedOnRetry(ui, partialText, wasStreamed, endedNL)
+			var attempt, maxAttempts int
+			if len(c.Args) > 1 {
+				attempt, _ = c.Args[1].(int)
+			}
+			if len(c.Args) > 2 {
+				maxAttempts, _ = c.Args[2].(int)
+			}
+			if attempt > 0 && maxAttempts > 0 {
+				ui.Write(fmt.Sprintf("Verbindung unterbrochen, neuer Versuch (%d/%d)\n", attempt, maxAttempts), core.WriteOptions{Color: "warning"})
+			} else {
+				ui.Write("Verbindung unterbrochen, neuer Versuch\n", core.WriteOptions{Color: "warning"})
+			}
+		case "":
+			streamMu.Lock()
+			wasStreamed := streamedInRound
+			endedNL := streamEndsWithNL
+			streamedInRound = false
+			streamEndsWithNL = false
+			streamedBuf.Reset()
+			streamMu.Unlock()
+			if wasStreamed && !endedNL {
+				ui.Write("\n", core.WriteOptions{})
+			}
+		}
+		return nil
+	})
+
+	kernel.Hooks.After("agent.say", 0, func(c *core.Call) error {
+		var text string
+		if c != nil && len(c.Args) > 0 {
+			text, _ = c.Args[0].(string)
+		}
+		streamMu.Lock()
+		wasStreamed := streamedInRound
+		endedNL := streamEndsWithNL
+		streamedInRound = false
+		streamEndsWithNL = false
+		streamedBuf.Reset()
+		streamMu.Unlock()
+
+		if text != "" {
+			if wasStreamed {
+				if !endedNL && !strings.HasSuffix(text, "\n") {
+					ui.Write("\n", core.WriteOptions{})
+				}
+			} else {
+				ui.Write(strings.TrimRight(text, "\n")+"\n", core.WriteOptions{})
+			}
+			if err := store.AppendScrollback("out", strings.TrimRight(text, "\n")+"\n"); err != nil {
+				ui.Fail(err)
+			}
+		}
+		return nil
+	})
+
+	kernel.Hooks.After("agent.turn", 50, func(c *core.Call) error {
+		if c != nil && c.Err != nil && !errors.Is(c.Err, context.Canceled) {
+			if err := store.AppendScrollback("err", c.Err.Error()); err != nil {
+				ui.Fail(err)
+			}
+		}
+		return nil
+	})
+
+	kernel.Hooks.After("kernel.message", 0, func(c *core.Call) error {
+		if c == nil || len(c.Args) == 0 {
+			return nil
+		}
+		text, _ := c.Args[0].(string)
+		if strings.TrimSpace(text) == "" {
+			return nil
+		}
+		streamMu.Lock()
+		streamedInRound = false
+		streamEndsWithNL = false
+		streamedBuf.Reset()
+		streamMu.Unlock()
+		return ag.Turn(c.Context, text)
+	})
+
 	kernel.Plugins.RegisterBundled(terminal.Plugin(mgr, ui))
 	kernel.Plugins.RegisterBundled(bg.Plugin())
 	kernel.Plugins.RegisterBundled(paramsExt.Plugin())
 	kernel.Plugins.RegisterBundled(reasoningExt.Plugin())
 	kernel.Plugins.RegisterBundled(cacheExt.Plugin())
 	kernel.Plugins.RegisterBundled(modelExt.Plugin())
+	kernel.Plugins.RegisterBundled(store.Plugin())
+	kernel.Plugins.RegisterBundled(ag.Plugin())
+	kernel.Plugins.RegisterBundled(cwdExt.Plugin())
+	kernel.Plugins.RegisterBundled(todayExt.Plugin())
+	kernel.Plugins.RegisterBundled(titleExt.Plugin())
+	kernel.Plugins.RegisterBundled(waitExt.Plugin())
+	kernel.Plugins.RegisterBundled(cmdsExt.Plugin())
+
 	defer func() {
-		if kernel.Hooks != nil {
-			_, _ = kernel.Hooks.Invoke("chat.end", nil)
-		}
+		waitExt.Stop()
+		store.End()
 		bg.Stop()
 		mgr.CloseAll()
 	}()
-	code, err := kernel.Run(runCtx, argv)
+
+	code, err := kernel.Run(runCtx, runArgv)
+	if err == nil && code == 0 && !interrupted.Load() && !cleanExit.Load() && shouldEnterSessionAfterCLI(runArgv) {
+		if sessErr := kernel.Session(runCtx); sessErr != nil {
+			if errors.Is(sessErr, context.Canceled) {
+				code = 130
+			} else {
+				code = 1
+			}
+			err = sessErr
+		}
+	}
+
 	if interrupted.Load() {
+		store.End()
+		store.Farewell()
 		return 130
+	}
+	if cleanExit.Load() {
+		store.End()
+		store.Farewell()
+		return 0
 	}
 	if err != nil {
 		ui.Fail(err)
@@ -94,6 +477,10 @@ func executeWithSignalStop(
 			return 1
 		}
 		return code
+	}
+	if code == 0 {
+		store.End()
+		store.Farewell()
 	}
 	return code
 }

@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -325,5 +328,455 @@ func TestExecuteNonGlobalHooksRunConfigLoadAndPresetsMerge(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), presetName) {
 		t.Fatalf("--provider Ausgabe enthält Preset %q nicht: %q", presetName, stdout.String())
+	}
+}
+
+func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		[]string{"--help"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		hooks,
+		cmds,
+		plugins,
+	)
+	if code != 0 {
+		t.Fatalf("--help Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+
+	loadedNames := make(map[string]bool)
+	for _, p := range plugins.Loaded() {
+		loadedNames[p.Name] = true
+	}
+	for _, wantPlugin := range []string{
+		"terminal", "background", "params", "reasoning", "cache", "model",
+		"chat", "agent", "cwd", "today", "title", "wait", "commands",
+	} {
+		if !loadedNames[wantPlugin] {
+			t.Errorf("Plugin %q wurde nicht geladen: %v", wantPlugin, plugins.Loaded())
+		}
+	}
+
+	out := stdout.String()
+	for _, wantCmd := range []string{
+		"cleanup", "clear", "continue", "cwd", "exit", "help", "init",
+		"model", "params", "provider", "reasoning", "redraw", "reload",
+		"resume", "terminals", "title", "version", "wait",
+	} {
+		if !strings.Contains(out, wantCmd) {
+			t.Errorf("--help Ausgabe fehlt Befehl %q:\n%s", wantCmd, out)
+		}
+	}
+}
+
+func TestExecuteIsolatedFlagCreatesChatConfigAndEnv(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		[]string{"--isolated"},
+		strings.NewReader("/exit\n"),
+		&stdout,
+		&stderr,
+		nil,
+		hooks,
+		cmds,
+		plugins,
+	)
+	if code != 0 {
+		t.Fatalf("--isolated Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+
+	entries, err := os.ReadDir(filepath.Join(home, "chats"))
+	if err != nil {
+		t.Fatalf("chats-Verzeichnis fehlt: %v", err)
+	}
+	if len(entries) != 1 || !entries[0].IsDir() {
+		t.Fatalf("Erwartete genau 1 isolierten Chat-Ordner, bekam %d", len(entries))
+	}
+	chatDir := filepath.Join(home, "chats", entries[0].Name())
+	cfgRaw, err := os.ReadFile(filepath.Join(chatDir, "config.json"))
+	if err != nil {
+		t.Fatalf("isolierte config.json fehlt: %v", err)
+	}
+	if !strings.Contains(string(cfgRaw), `"isolated": true`) {
+		t.Fatalf("isolierte config.json enthält keinen isolated-Marker: %s", string(cfgRaw))
+	}
+	if _, err := os.Stat(filepath.Join(chatDir, ".env")); err != nil {
+		t.Fatalf("isolierte .env fehlt: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(chatDir, "meta.json")); err != nil {
+		t.Fatalf("isolierte meta.json fehlt: %v", err)
+	}
+}
+
+func TestExecutePipeTurnWithTerminalToolAndPersistence(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+
+	var reqCount atomic.Int32
+	var sawTerminalTool atomic.Bool
+	var sawSections atomic.Bool
+	var sawToolResult atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		var payload struct {
+			Messages []llm.Message `json:"messages"`
+			Tools    []llm.ToolDef `json:"tools"`
+		}
+		_ = json.Unmarshal(raw, &payload)
+
+		for _, td := range payload.Tools {
+			if td.Function.Name == "terminal" {
+				sawTerminalTool.Store(true)
+			}
+		}
+		if len(payload.Messages) > 0 && payload.Messages[0].Role == "system" {
+			sys := payload.Messages[0].Text()
+			if strings.Contains(sys, "<cwd>") && strings.Contains(sys, "<date>") {
+				sawSections.Store(true)
+			}
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		if reqCount.Add(1) == 1 {
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_term_1\",\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"arguments\":\"{\\\"command\\\":\\\"printf 'from-terminal'\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+
+		for _, m := range payload.Messages {
+			if m.Role == "tool" && strings.Contains(m.Text(), "from-terminal") {
+				sawToolResult.Store(true)
+			}
+		}
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Ergebnis: from-terminal\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	globalRoot := filepath.Join(home, "config", ".s0lite")
+	if err := os.MkdirAll(globalRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgJSON, err := json.Marshal(map[string]any{
+		"provider": "mock",
+		"model":    "mock-model",
+		"providers": map[string]any{
+			"mock": map[string]any{
+				"url": srv.URL,
+				"key": "",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalRoot, "config.json"), cfgJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		nil,
+		strings.NewReader("Bitte Terminal ausführen\n"),
+		&stdout,
+		&stderr,
+		nil,
+		hooks,
+		cmds,
+		plugins,
+	)
+	if code != 0 {
+		t.Fatalf("Pipe-Turn Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	if !sawTerminalTool.Load() {
+		t.Fatal("terminal-Tool wurde nicht an llm.Client.Complete übergeben")
+	}
+	if !sawSections.Load() {
+		t.Fatal("System-Prompt enthielt keine cwd/date Sections")
+	}
+	if !sawToolResult.Load() {
+		t.Fatal("Tool-Ergebnis 'from-terminal' wurde nicht an die 2. LLM-Runde übergeben")
+	}
+	if !strings.Contains(stdout.String(), "Ergebnis: from-terminal") {
+		t.Fatalf("stdout fehlt Modellantwort: %q", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "resume ") {
+		t.Fatalf("stdout fehlt Farewell Resume-Befehl: %q", stdout.String())
+	}
+
+	entries, err := os.ReadDir(filepath.Join(home, "chats"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("Erwartete 1 persistierten Chat nach Pipe-Turn: entries=%v err=%v", entries, err)
+	}
+	chatDir := filepath.Join(home, "chats", entries[0].Name())
+	for _, f := range []string{"meta.json", "messages.jsonl", "scrollback.jsonl", "inputs.json"} {
+		if _, err := os.Stat(filepath.Join(chatDir, f)); err != nil {
+			t.Errorf("Persistierte Chat-Datei %s fehlt: %v", f, err)
+		}
+	}
+}
+
+func TestExecuteMisplacedIsolatedFlagReturnsError(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("S0LITE_HOME", home)
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		[]string{"--version", "--isolated"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		hooks,
+		cmds,
+		plugins,
+	)
+	if code == 0 {
+		t.Fatalf("nachgestelltes --isolated lieferte Exit-Code 0, erwartet != 0")
+	}
+	if !strings.Contains(stderr.String(), "--isolated") {
+		t.Fatalf("stderr = %q, erwartet Hinweis auf --isolated", stderr.String())
+	}
+}
+
+func TestExecuteSIGINTPersistedChatPrintsFarewell(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+
+	pr, pw := io.Pipe()
+	defer pw.Close()
+
+	sigCh := make(chan os.Signal, 1)
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+
+	started := make(chan struct{})
+	hooks.After("kernel.start", 1, func(_ *core.Call) error {
+		close(started)
+		return nil
+	})
+
+	done := make(chan int, 1)
+	var stdout, stderr bytes.Buffer
+	go func() {
+		done <- executeWithRegistries(
+			context.Background(),
+			[]string{"--isolated"},
+			pr,
+			&stdout,
+			&stderr,
+			sigCh,
+			hooks,
+			cmds,
+			plugins,
+		)
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Kernel-Start hat nicht rechtzeitig ausgelöst")
+	}
+
+	sigCh <- syscall.SIGINT
+
+	select {
+	case code := <-done:
+		if code != 130 {
+			t.Fatalf("Exit-Code = %d, erwartet 130", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("execute hat auf SIGINT nicht rechtzeitig reagiert")
+	}
+	if !strings.Contains(stdout.String(), "resume ") {
+		t.Fatalf("Bei SIGINT für persistierten Chat fehlt Farewell Resume-Befehl: %q", stdout.String())
+	}
+}
+
+func TestExecuteStreamLostRetryNoticeAndStateReset(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+
+	var reqCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		if reqCount.Add(1) == 1 {
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"abgebrochener-teil\"}}]}\n\n")
+			return
+		}
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"saubere-antwort\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	globalRoot := filepath.Join(home, "config", ".s0lite")
+	if err := os.MkdirAll(globalRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgJSON, err := json.Marshal(map[string]any{
+		"provider": "mock",
+		"model":    "mock-model",
+		"providers": map[string]any{
+			"mock": map[string]any{
+				"url": srv.URL,
+				"key": "",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalRoot, "config.json"), cfgJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		nil,
+		strings.NewReader("Hallo\n"),
+		&stdout,
+		&stderr,
+		nil,
+		hooks,
+		cmds,
+		plugins,
+	)
+	if code != 0 {
+		t.Fatalf("Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "Verbindung unterbrochen, neuer Versuch (1/3)") {
+		t.Fatalf("stdout fehlt Retry-Hinweis: %q", out)
+	}
+	if !strings.Contains(out, "saubere-antwort") {
+		t.Fatalf("stdout fehlt finale Antwort nach Retry: %q", out)
+	}
+}
+
+func TestResetStreamedOnRetryTTYAndPipe(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("COLUMNS", "20")
+
+	if got := streamedCursorUpLines("kurz", 20); got != 0 {
+		t.Fatalf("streamedCursorUpLines(einzeilig) = %d, erwartet 0", got)
+	}
+	if got := streamedCursorUpLines("zeile1\nzeile2", 20); got != 1 {
+		t.Fatalf("streamedCursorUpLines(zweizeilig) = %d, erwartet 1", got)
+	}
+	if got := streamedCursorUpLines(strings.Repeat("a", 25), 20); got != 1 {
+		t.Fatalf("streamedCursorUpLines(Soft-Wrap) = %d, erwartet 1", got)
+	}
+
+	var ttyOut, ttyErr bytes.Buffer
+	ttyUI := core.NewUI(strings.NewReader(""), &ttyOut, &ttyErr, func() bool { return true })
+	resetStreamedOnRetry(ttyUI, "abgebrochen", true, false)
+	if got := ttyOut.String(); got != "\r\x1b[J" {
+		t.Fatalf("TTY-Reset einzeilig = %q, erwartet %q", got, "\r\x1b[J")
+	}
+
+	ttyOut.Reset()
+	resetStreamedOnRetry(ttyUI, "teil1\nteil2", true, false)
+	if got := ttyOut.String(); got != "\x1b[1A\r\x1b[J" {
+		t.Fatalf("TTY-Reset mehrzeilig = %q, erwartet %q", got, "\x1b[1A\r\x1b[J")
+	}
+
+	var pipeOut, pipeErr bytes.Buffer
+	pipeUI := core.NewUI(strings.NewReader(""), &pipeOut, &pipeErr, func() bool { return false })
+	resetStreamedOnRetry(pipeUI, "abgebrochen", true, false)
+	if got := pipeOut.String(); got != "\n" {
+		t.Fatalf("Pipe-Reset = %q, erwartet %q", got, "\n")
+	}
+}
+
+func TestStreamedCursorUpLinesSanitizesANSIAndMeasuresDisplayWidth(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("COLUMNS", "5")
+
+	// ANSI-CSI/OSC/C1/CR dürfen nicht als sichtbare Spalten gezählt werden (keine falschen Soft-Wraps).
+	ansiSample := "\x1b[31mrot\x1b[0m\x1b]52;c;YWJj\x07\x1b]8;;https://example.org\x1b\\ab\x1b]8;;\x1b\\\u009b32m\r"
+	if got := streamedCursorUpLines(ansiSample, 5); got != 0 {
+		t.Fatalf("streamedCursorUpLines(ANSI+OSC, 5) = %d, erwartet 0", got)
+	}
+	if got := streamedCursorUpLines("\x1b[31m123456\x1b[0m", 5); got != 1 {
+		t.Fatalf("streamedCursorUpLines(ANSI Soft-Wrap, 5) = %d, erwartet 1", got)
+	}
+
+	// Breite CJK-Zeichen und Emoji belegen 2 Spalten; bei Restbreite 1 erfolgt Umbruch vor dem Zeichen.
+	// "ab" (2) + "🚀" (2) = 4 <= 5 (Zeile 0); "日" (2): 4+2 > 5 -> Umbruch auf Zeile 1 (col=2);
+	// "本" (2): col=4; "語" (2): 4+2 > 5 -> Umbruch auf Zeile 2 (col=2).
+	if got := streamedCursorUpLines("ab🚀日本語", 5); got != 2 {
+		t.Fatalf("streamedCursorUpLines(ab🚀日本語, 5) = %d, erwartet 2", got)
+	}
+
+	// Kombinierende Zeichen haben Breite 0 und erzeugen keinen Überlauf.
+	if got := streamedCursorUpLines(strings.Repeat("e\u0301", 5), 5); got != 0 {
+		t.Fatalf("streamedCursorUpLines(5x e\\u0301, 5) = %d, erwartet 0", got)
+	}
+
+	var ttyOut, ttyErr bytes.Buffer
+	ttyUI := core.NewUI(strings.NewReader(""), &ttyOut, &ttyErr, func() bool { return true })
+	// Mit Sanitizing hat "\x1b[31mabcd\x1b[0m" Breite 4 -> 0 Zeilen hoch (kein Überschreiben oberer Zeilen).
+	resetStreamedOnRetry(ttyUI, "\x1b[31mabcd\x1b[0m", true, false)
+	if got := ttyOut.String(); got != "\r\x1b[J" {
+		t.Fatalf("TTY-Reset mit ANSI = %q, erwartet %q", got, "\r\x1b[J")
+	}
+
+	// Breite Zeichen im TTY: "日本語" bei cols=5 -> "日本" (4) + Wrap + "語" (2) -> 1 Zeile hoch.
+	ttyOut.Reset()
+	resetStreamedOnRetry(ttyUI, "日本語", true, false)
+	if got := ttyOut.String(); got != "\x1b[1A\r\x1b[J" {
+		t.Fatalf("TTY-Reset mit CJK = %q, erwartet %q", got, "\x1b[1A\r\x1b[J")
 	}
 }

@@ -213,6 +213,12 @@ func sanitizeTerminalText(s string) string {
 	return stripControlSequences(s)
 }
 
+// SanitizeTerminalText entfernt Terminal-Steuersequenzen (CSI, OSC, DCS, PM, SOS,
+// APC, ESC-Sequenzen, C1- sowie unsichere C0-Steuerzeichen außer \n und \t).
+func SanitizeTerminalText(s string) string {
+	return sanitizeTerminalText(s)
+}
+
 func sanitizeRawTerminalText(s string) string {
 	return stripControlSequencesWithOptions(s, true)
 }
@@ -494,6 +500,11 @@ func skipEscapeSequence(s string, start int) (end int, isSGR bool, isResetSGR bo
 	}
 }
 
+// RuneDisplayWidth liefert die Terminal-Spaltenbreite eines Runes (0, 1 oder 2).
+func RuneDisplayWidth(r rune) int {
+	return runeDisplayWidth(r)
+}
+
 func runeDisplayWidth(r rune) int {
 	if r < 0x20 || (r >= 0x7f && r < 0xa0) {
 		return 0
@@ -714,6 +725,22 @@ func (u *UI) Clear() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	_, _ = io.WriteString(u.Stdout, "\x1b[2J\x1b[H")
+}
+
+// EraseLines setzt im TTY-Modus (außer bei TERM=dumb) den Cursor um upLines Zeilen nach oben
+// an den Zeilenanfang und löscht bis zum Bildschirmende. Gibt true zurück, wenn gelöscht wurde.
+func (u *UI) EraseLines(upLines int) bool {
+	if !u.tty() || strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") {
+		return false
+	}
+	seq := "\r\x1b[J"
+	if upLines > 0 {
+		seq = fmt.Sprintf("\x1b[%dA\r\x1b[J", upLines)
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	_, _ = io.WriteString(u.Stdout, seq)
+	return true
 }
 
 func (u *UI) resolveStdinLocked() io.Reader {
