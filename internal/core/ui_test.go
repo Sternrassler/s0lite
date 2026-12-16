@@ -693,3 +693,82 @@ func TestUIWriteRawPreservesPaintAndCarriageReturn(t *testing.T) {
 		t.Fatalf("Write Raw=true Marked=true = %q, erwartet %q", got, wantRawMarked)
 	}
 }
+
+func TestUICutPreservesANSIAndHandlesWidth(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("COLUMNS", "10")
+
+	var stdout, stderr bytes.Buffer
+	ui := NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return true })
+
+	if got := ui.Cut("hello", 5); got != "hello" {
+		t.Fatalf("Cut exakt passend = %q, erwartet \"hello\"", got)
+	}
+	if got := ui.Cut("hello world", 5); got != "hell…" {
+		t.Fatalf("Cut auf 5 = %q, erwartet \"hell…\"", got)
+	}
+	if got := ui.Cut("hello", 1); got != "…" {
+		t.Fatalf("Cut auf 1 = %q, erwartet \"…\"", got)
+	}
+	if got := ui.Cut("äöüabcdef", 4); got != "äöü…" {
+		t.Fatalf("Cut UTF-8 = %q, erwartet \"äöü…\"", got)
+	}
+
+	colored := ui.Paint("git", "blue", false) + " " + ui.Paint("status --long", "muted", false)
+	gotColored := ui.Cut(colored, 10)
+	wantColored := "\x1b[" + Colors["blue"] + "mgit\x1b[0m \x1b[" + Colors["muted"] + "mstatu…\x1b[0m"
+	if gotColored != wantColored {
+		t.Fatalf("Cut mit ANSI = %q, erwartet %q", gotColored, wantColored)
+	}
+
+	// width <= 0 nutzt COLUMNS-Umgebungsvariable
+	if got := ui.Cut("1234567890abc", 0); got != "123456789…" {
+		t.Fatalf("Cut mit width=0 (COLUMNS=10) = %q, erwartet \"123456789…\"", got)
+	}
+
+	// Mehrzeilige Kürzung
+	if got := ui.Cut("abcdef\n123", 4); got != "abc…\n123" {
+		t.Fatalf("Cut mehrzeilig = %q, erwartet \"abc…\\n123\"", got)
+	}
+
+	// Paketfunktion Cut delegiert an DefaultUI
+	if got := Cut("abcdef", 4); got != "abc…" {
+		t.Fatalf("Cut() = %q, erwartet \"abc…\"", got)
+	}
+}
+
+func TestUICutUnicodeDisplayWidth(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	ui := NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return true })
+
+	// CJK-Zeichen belegen 2 Spalten.
+	if got := ui.Cut("日本語test", 5); got != "日本…" {
+		t.Fatalf("Cut CJK Breite 5 = %q, erwartet \"日本…\"", got)
+	}
+	if got := ui.Cut("日本語", 4); got != "日…" {
+		t.Fatalf("Cut CJK Breite 4 = %q, erwartet \"日…\"", got)
+	}
+	if got := ui.Cut("日本", 4); got != "日本" {
+		t.Fatalf("Cut CJK exakt passend = %q, erwartet \"日本\"", got)
+	}
+
+	// Emoji belegt 2 Spalten.
+	if got := ui.Cut("🚀abc", 4); got != "🚀a…" {
+		t.Fatalf("Cut Emoji Breite 4 = %q, erwartet \"🚀a…\"", got)
+	}
+	if got := ui.Cut("🚀a", 2); got != "…" {
+		t.Fatalf("Cut Emoji Breite 2 = %q, erwartet \"…\"", got)
+	}
+
+	// Kombinierende Zeichen belegen 0 Spalten und bleiben am Basiszeichen erhalten.
+	if got := ui.Cut("e\u0301abcd", 3); got != "e\u0301a…" {
+		t.Fatalf("Cut kombinierend Breite 3 = %q, erwartet \"e\\u0301a…\"", got)
+	}
+	if got := ui.Cut("e\u0301abcd", 2); got != "e\u0301…" {
+		t.Fatalf("Cut kombinierend Breite 2 = %q, erwartet \"e\\u0301…\"", got)
+	}
+	if got := ui.Cut("e\u0301a", 2); got != "e\u0301a" {
+		t.Fatalf("Cut kombinierend exakt passend = %q, erwartet \"e\\u0301a\"", got)
+	}
+}

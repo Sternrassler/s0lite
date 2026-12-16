@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/terminal"
 )
 
 func executeWithSignalStop(
@@ -48,6 +50,17 @@ func executeWithSignalStop(
 
 	ui := core.NewUI(stdin, stdout, stderr, nil)
 	kernel := core.NewKernel(nil, hooks, cmds, plugins, ui)
+	mgr := terminal.NewManager(kernel.Hooks, ui)
+	bg := extensions.NewBackgroundExtension(mgr, kernel.Hooks, kernel, ui)
+	kernel.Plugins.RegisterBundled(terminal.Plugin(mgr, ui))
+	kernel.Plugins.RegisterBundled(bg.Plugin())
+	defer func() {
+		if kernel.Hooks != nil {
+			_, _ = kernel.Hooks.Invoke("chat.end", nil)
+		}
+		bg.Stop()
+		mgr.CloseAll()
+	}()
 	code, err := kernel.Run(runCtx, argv)
 	if interrupted.Load() {
 		return 130
