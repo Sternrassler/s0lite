@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -164,14 +165,93 @@ func trustFilePath() string {
 	return filepath.Join(Home(), "trust.json")
 }
 
-func readTrustMapUnlocked(path string) (map[string]*bool, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return map[string]*bool{}, nil
-		}
-		return nil, err
+// withTrustWriteLock schützt Schreibvorgänge auf <HOME>/trust.json mit einem
+// In-Process-Mutex, einem exklusiven flock auf <HOME> sowie (falls vorhanden)
+// einem exklusiven flock auf <HOME>/trust.json.
+func withTrustWriteLock(home string, fn func() error) error {
+	cleanHome := absClean(home)
+	m := getDirMutex(cleanHome)
+	m.Lock()
+	defer m.Unlock()
+
+	if err := os.MkdirAll(cleanHome, 0o700); err != nil {
+		return err
 	}
+	dirFile, err := os.Open(cleanHome)
+	if err != nil {
+		return err
+	}
+	defer dirFile.Close()
+
+	if err := syscall.Flock(int(dirFile.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer func() {
+		_ = syscall.Flock(int(dirFile.Fd()), syscall.LOCK_UN)
+	}()
+
+	trustPath := filepath.Join(cleanHome, "trust.json")
+	if tf, err := os.Open(trustPath); err == nil {
+		defer tf.Close()
+		if err := syscall.Flock(int(tf.Fd()), syscall.LOCK_EX); err != nil {
+			return err
+		}
+		defer func() {
+			_ = syscall.Flock(int(tf.Fd()), syscall.LOCK_UN)
+		}()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	return fn()
+}
+
+// loadTrustMap liest <HOME>/trust.json unter shared flock direkt auf <HOME>/trust.json,
+// ohne das Verzeichnis oder die Datei bei fehlendem Bestand anzulegen.
+func loadTrustMap() (map[string]*bool, error) {
+	cleanHome := absClean(Home())
+	trustPath := filepath.Join(cleanHome, "trust.json")
+
+	m := getDirMutex(cleanHome)
+	m.Lock()
+	defer m.Unlock()
+
+	for {
+		f, err := os.Open(trustPath)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return map[string]*bool{}, nil
+			}
+			return nil, err
+		}
+
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+
+		fdInfo, statErr := f.Stat()
+		pathInfo, pathStatErr := os.Stat(trustPath)
+		if statErr != nil || pathStatErr != nil || !os.SameFile(fdInfo, pathInfo) {
+			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			_ = f.Close()
+			if errors.Is(pathStatErr, os.ErrNotExist) {
+				return map[string]*bool{}, nil
+			}
+			continue
+		}
+
+		data, readErr := io.ReadAll(f)
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+		if readErr != nil {
+			return nil, readErr
+		}
+		return parseTrustMap(data)
+	}
+}
+
+func parseTrustMap(data []byte) (map[string]*bool, error) {
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return map[string]*bool{}, nil
 	}
@@ -185,28 +265,30 @@ func readTrustMapUnlocked(path string) (map[string]*bool, error) {
 	return out, nil
 }
 
-// Trust liest den Vertrauensstatus für project aus <HOME>/trust.json unter flock.
-// nil bedeutet ungefragt.
+func readTrustMapUnlocked(path string) (map[string]*bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return map[string]*bool{}, nil
+		}
+		return nil, err
+	}
+	return parseTrustMap(data)
+}
+
+// Trust liest den Vertrauensstatus für project aus <HOME>/trust.json unter flock,
+// ohne das HOME-Verzeichnis bei reinem Lesen anzulegen. nil bedeutet ungefragt.
 func Trust(project string) (*bool, error) {
 	key := absClean(project)
-	home := Home()
-	var res *bool
-
-	err := withDirLock(home, func() error {
-		m, err := readTrustMapUnlocked(trustFilePath())
-		if err != nil {
-			return err
-		}
-		if v, ok := m[key]; ok && v != nil {
-			val := *v
-			res = &val
-		}
-		return nil
-	})
+	m, err := loadTrustMap()
 	if err != nil {
 		return nil, err
 	}
-	return res, nil
+	if v, ok := m[key]; ok && v != nil {
+		val := *v
+		return &val, nil
+	}
+	return nil, nil
 }
 
 // SetTrust speichert den Vertrauensstatus für project atomar in <HOME>/trust.json unter flock.
@@ -214,7 +296,7 @@ func SetTrust(project string, trusted bool) error {
 	key := absClean(project)
 	home := Home()
 
-	return withDirLock(home, func() error {
+	return withTrustWriteLock(home, func() error {
 		path := trustFilePath()
 		m, err := readTrustMapUnlocked(path)
 		if err != nil {
@@ -231,9 +313,27 @@ func SetTrust(project string, trusted bool) error {
 	})
 }
 
-func isTrustedProject(dir string) bool {
-	v, err := Trust(dir)
-	return err == nil && v != nil && *v
+func isTrustedInMap(trustMap map[string]*bool, dir string) bool {
+	if trustMap == nil {
+		return false
+	}
+	v, ok := trustMap[absClean(dir)]
+	return ok && v != nil && *v
+}
+
+func newLazyTrustChecker() func(dir string) bool {
+	loaded := false
+	var trustMap map[string]*bool
+	return func(dir string) bool {
+		if !loaded {
+			loaded = true
+			m, err := loadTrustMap()
+			if err == nil {
+				trustMap = m
+			}
+		}
+		return isTrustedInMap(trustMap, dir)
+	}
 }
 
 // Roots liefert existierende Konfigurations- und optional Skill-Roots von cwd
@@ -256,17 +356,18 @@ func Roots(cwd string, includeSkills bool) []string {
 		}
 	}
 
+	isTrusted := newLazyTrustChecker()
 	for {
 		addIfDir(Personal(dir))
 
 		dotS0lite := filepath.Join(dir, ".s0lite")
-		if !samePath(dotS0lite, home) && isDir(dotS0lite) && isTrustedProject(dir) {
+		if !samePath(dotS0lite, home) && isDir(dotS0lite) && isTrusted(dir) {
 			addIfDir(dotS0lite)
 		}
 
 		if includeSkills {
 			dotAgents := filepath.Join(dir, ".agents")
-			if !samePath(dotAgents, userAgents) && isDir(dotAgents) && isTrustedProject(dir) {
+			if !samePath(dotAgents, userAgents) && isDir(dotAgents) && isTrusted(dir) {
 				addIfDir(dotAgents)
 			}
 		}
@@ -287,8 +388,12 @@ func Roots(cwd string, includeSkills bool) []string {
 
 // CommandPath ermittelt den Shell-Aufruf (s0 oder s0lite im PATH, falls auf das
 // aktuelle Binary zeigend, sonst os.Executable).
-// Hinweis: Im Paket core heißt die Funktion CommandPath, um Namenskonflikte
-// mit dem Typ Command zu vermeiden.
+//
+// Dokumentierte Abweichung von der Spezifikation: Die Spezifikation benennt diese
+// Funktion "Command()", fordert jedoch im selben Go-Paket internal/core auch den
+// Strukturtyp "Command" (internal/core/commands.go). Da Go keine Typ- und
+// Funktionsdeklaration desselben Namens im selben Paket erlaubt, lautet der
+// Funktionsname unvermeidbar CommandPath.
 func CommandPath() string {
 	exe, err := os.Executable()
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -77,8 +78,31 @@ func (k *Kernel) registerBuiltinCommands() {
 			Description: "Listet verfügbare Befehle auf",
 			Aliases:     []string{"h", "?"},
 			Run: func(_ context.Context, _ string) (int, error) {
-				for _, cmd := range k.Commands.ListCommands() {
-					k.UI.Write(fmt.Sprintf("%s\t%s\n", cmd.Name, cmd.Description), WriteOptions{})
+				cmds := k.Commands.ListCommands()
+				nameWidth := 0
+				for _, cmd := range cmds {
+					if l := len([]rune(cmd.Name)); l > nameWidth {
+						nameWidth = l
+					}
+				}
+				for _, cmd := range cmds {
+					padding := strings.Repeat(" ", nameWidth-len([]rune(cmd.Name)))
+					k.UI.Write(fmt.Sprintf("%s%s  %s\n", cmd.Name, padding, cmd.Description), WriteOptions{})
+					if len(cmd.Options) > 0 {
+						optNames := make([]string, 0, len(cmd.Options))
+						optWidth := 0
+						for opt := range cmd.Options {
+							optNames = append(optNames, opt)
+							if l := len([]rune(opt)); l > optWidth {
+								optWidth = l
+							}
+						}
+						slices.Sort(optNames)
+						for _, opt := range optNames {
+							optPad := strings.Repeat(" ", optWidth-len([]rune(opt)))
+							k.UI.Write(fmt.Sprintf("  %s%s  %s\n", opt, optPad, cmd.Options[opt]), WriteOptions{})
+						}
+					}
 				}
 				return 0, nil
 			},
@@ -264,8 +288,7 @@ func (k *Kernel) Run(ctx context.Context, argv []string) (int, error) {
 			return 1, err
 		}
 		if len(args) > 0 {
-			joined := strings.Join(args, " ")
-			code, runErr := k.Commands.Run(callCtx, joined)
+			code, runErr := k.Commands.RunArgv(callCtx, args)
 			return code, runErr
 		}
 		if err := k.Session(callCtx); err != nil {
@@ -298,13 +321,23 @@ func (k *Kernel) Session(ctx context.Context) error {
 		if err := k.Start(callCtx); err != nil {
 			return nil, err
 		}
+		interactive := k.UI != nil && k.UI.tty()
+		if interactive {
+			k.UI.Write(fmt.Sprintf("s0lite %s (/help für Befehle, Ctrl+D oder Ctrl+C zum Beenden)\n", Version), WriteOptions{Color: "muted"})
+		}
 		for {
 			if err := callCtx.Err(); err != nil {
 				return nil, err
 			}
+			if interactive {
+				k.UI.Write("> ", WriteOptions{Color: "highlight"})
+			}
 			line, readErr := k.UI.Read(callCtx)
 			if readErr != nil {
 				if errors.Is(readErr, io.EOF) {
+					if interactive {
+						k.UI.Write("\n", WriteOptions{})
+					}
 					return nil, nil
 				}
 				return nil, readErr
@@ -313,8 +346,11 @@ func (k *Kernel) Session(ctx context.Context) error {
 				continue
 			}
 			if err := k.Handle(callCtx, line); err != nil {
+				if callCtx.Err() != nil {
+					return nil, callCtx.Err()
+				}
 				if errors.Is(err, context.Canceled) {
-					return nil, err
+					continue
 				}
 				k.UI.Fail(err)
 			}
@@ -421,14 +457,25 @@ func (k *Kernel) Attempt(ctx context.Context, text string) (bool, error) {
 			}
 		}
 		trimmed := strings.TrimSpace(input)
-		if _, ok := k.Commands.Find(input); !ok {
-			if strings.HasPrefix(trimmed, "/") {
-				_, runErr := k.Commands.Run(callCtx, input)
-				return true, runErr
-			}
+		if !strings.HasPrefix(trimmed, "/") {
 			return false, nil
 		}
-		code, runErr := k.Commands.Run(callCtx, input)
+		head := trimmed
+		if idx := strings.IndexAny(trimmed, " \t\n\r"); idx >= 0 {
+			head = trimmed[:idx]
+		}
+		candidate := head[1:]
+		if candidate == "" {
+			return false, nil
+		}
+		if _, ok := k.Commands.Find(head); !ok {
+			if strings.Contains(candidate, "/") {
+				return false, nil
+			}
+			_, runErr := k.Commands.Run(callCtx, trimmed)
+			return true, runErr
+		}
+		code, runErr := k.Commands.Run(callCtx, trimmed)
 		if runErr != nil {
 			return true, runErr
 		}

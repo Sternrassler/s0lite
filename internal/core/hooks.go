@@ -51,7 +51,6 @@ type HookRegistry struct {
 	before          map[string][]hookEntry[BeforeFunc]
 	after           map[string][]hookEntry[AfterFunc]
 	wrap            map[string][]hookEntry[WrapFunc]
-	activePlugin    string
 	disabledPlugins map[string]bool
 }
 
@@ -66,12 +65,6 @@ func NewHookRegistry() *HookRegistry {
 
 // Hooks ist die globale Standard-Hook-Registry.
 var Hooks = NewHookRegistry()
-
-func (r *HookRegistry) setActivePlugin(name string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.activePlugin = name
-}
 
 func (r *HookRegistry) setDisabledPlugins(disabled map[string]bool) {
 	cp := make(map[string]bool, len(disabled))
@@ -113,19 +106,7 @@ func (r *HookRegistry) purgePlugin(name string) {
 }
 
 func (r *HookRegistry) resolveActivePlugin() string {
-	r.mu.RLock()
-	name := r.activePlugin
-	r.mu.RUnlock()
-	if name != "" {
-		return name
-	}
-	if reg, pName := currentActivePluginScope(); pName != "" {
-		if reg != nil {
-			reg.bindHookRegistry(r)
-		}
-		return pName
-	}
-	return ""
+	return currentActivePluginForHookRegistry(r)
 }
 
 // Before registriert einen Before-Hook für name mit Sortiergewicht order.

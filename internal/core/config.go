@@ -314,13 +314,14 @@ func (c *Config) Closest() string {
 	}
 	dir := absClean(c.Cwd)
 	home := Home()
+	isTrusted := newLazyTrustChecker()
 	for {
 		personal := Personal(dir)
 		if isDir(personal) {
 			return personal
 		}
 		dotS0lite := filepath.Join(dir, ".s0lite")
-		if !samePath(dotS0lite, home) && isDir(dotS0lite) && isTrustedProject(dir) {
+		if !samePath(dotS0lite, home) && isDir(dotS0lite) && isTrusted(dir) {
 			return personal
 		}
 		parent := filepath.Dir(dir)
@@ -414,6 +415,9 @@ func (c *Config) Forget(keys ...string) error {
 
 	targetDir := c.Closest()
 	targetFile := filepath.Join(targetDir, "config.json")
+	if !isFile(targetFile) {
+		return nil
+	}
 	return withDirLock(targetDir, func() error {
 		if !isFile(targetFile) {
 			return nil
@@ -513,22 +517,63 @@ func parseEnvValue(s string) string {
 	return strings.TrimSpace(s)
 }
 
+func isPersonalRoot(root, home string) bool {
+	personalBase := filepath.Join(absClean(home), "config")
+	cleanRoot := absClean(root)
+	if samePath(cleanRoot, personalBase) {
+		return true
+	}
+	rel, err := filepath.Rel(personalBase, cleanRoot)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func isBlockedEnvKey(name string, fromProject bool) bool {
+	upper := strings.ToUpper(strings.TrimSpace(name))
+	if upper == "" {
+		return true
+	}
+	switch upper {
+	case "HOME", "USERPROFILE", "XDG_CONFIG_HOME", "S0LITE", "S0LITE_HOME", "S0LITE_SESSION":
+		return true
+	}
+	if strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "DYLD_") {
+		return true
+	}
+	if fromProject && strings.HasPrefix(upper, "S0LITE_") {
+		return true
+	}
+	return false
+}
+
 // Env merged .env-Dateien über alle Roots (fernster bis nächster) und LocalDir.
+// Kontrollvariablen (HOME, S0LITE_HOME, S0LITE_SESSION, S0LITE, LD_*, DYLD_*) sowie
+// alle S0LITE_*-Variablen aus Projekt-Roots werden aus Sicherheitsgründen ignoriert.
 func (c *Config) Env() map[string]string {
 	merged := make(map[string]string)
+	home := Home()
 	roots := Roots(c.Cwd, false)
 	for i := len(roots) - 1; i >= 0; i-- {
 		raw, err := os.ReadFile(filepath.Join(roots[i], ".env"))
 		if err != nil {
 			continue
 		}
+		fromProject := !isPersonalRoot(roots[i], home)
 		for k, v := range ParseEnv(string(raw)) {
+			if isBlockedEnvKey(k, fromProject) {
+				continue
+			}
 			merged[k] = v
 		}
 	}
 	if c.LocalDir != "" {
 		if raw, err := os.ReadFile(filepath.Join(c.LocalDir, ".env")); err == nil {
 			for k, v := range ParseEnv(string(raw)) {
+				if isBlockedEnvKey(k, false) {
+					continue
+				}
 				merged[k] = v
 			}
 		}
@@ -561,6 +606,9 @@ func (c *Config) ApplyEnv() error {
 	}
 
 	for k, v := range envMap {
+		if isBlockedEnvKey(k, false) {
+			continue
+		}
 		if _, inStarted := c.StartedEnv[k]; inStarted {
 			continue
 		}

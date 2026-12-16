@@ -34,17 +34,77 @@ var Colors = map[string]string{
 	"bar":       "48;5;243",
 }
 
-// stripAPC entfernt sämtliche APC-Sequenzen (\x1b_ ... \x1b\\), einschließlich
-// verschachtelter, unvollständiger (nicht terminierter) Sequenzen sowie verwaister
-// String-Terminatoren (\x1b\\).
-func stripAPC(s string) string {
-	if !strings.Contains(s, "\x1b") {
+// stripControlSequences entfernt Terminal-Steuersequenzen (CSI, OSC, DCS, PM, SOS,
+// verschachtelte/unvollständige APC, 2-Byte-/nF-ESC-Sequenzen sowie 8-Bit-C1-Steuerzeichen
+// in UTF-8), um Escape-Injection in der Terminal-Ausgabe zu verhindern.
+func stripControlSequences(s string) string {
+	if !strings.ContainsAny(s, "\x1b\xc2") {
 		return s
 	}
 	var b strings.Builder
 	b.Grow(len(s))
-	depth := 0
 	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			if i+1 >= len(s) {
+				break
+			}
+			next := s[i+1]
+			switch next {
+			case '[':
+				// CSI: ESC [ <params 0x30-0x3f>* <intermediates 0x20-0x2f>* <final 0x40-0x7e>
+				i = skipCSIPayload(s, i+2)
+				continue
+			case ']':
+				// OSC: ESC ] ... (BEL | ST | 8-Bit ST)
+				i = skipStringTerminated(s, i+2, true)
+				continue
+			case '_':
+				// APC inkl. verschachtelter/unvollständiger Sequenzen: ESC _ ... ST
+				i = skipNestedAPC(s, i+2)
+				continue
+			case 'P', 'X', '^':
+				// DCS, SOS, PM: ESC <ch> ... (ST | 8-Bit ST)
+				i = skipStringTerminated(s, i+2, false)
+				continue
+			default:
+				// nF- oder 2-Byte-ESC-Sequenz (inkl. verwaistem ST ESC \): ESC (0x20-0x2f)* (0x30-0x7e)
+				j := i + 1
+				for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2f {
+					j++
+				}
+				if j < len(s) && s[j] >= 0x30 && s[j] <= 0x7e {
+					i = j + 1
+				} else {
+					i += 2
+				}
+				continue
+			}
+		}
+		// 8-Bit C1-Steuerzeichen in UTF-8: U+0080..U+009F -> 0xC2 0x80..0x9F
+		if s[i] == 0xc2 && i+1 < len(s) && s[i+1] >= 0x80 && s[i+1] <= 0x9f {
+			switch s[i+1] {
+			case 0x9b:
+				i = skipCSIPayload(s, i+2)
+			case 0x9d:
+				i = skipStringTerminated(s, i+2, true)
+			case 0x9f:
+				i = skipNestedAPC(s, i+2)
+			case 0x90, 0x98, 0x9e:
+				i = skipStringTerminated(s, i+2, false)
+			default:
+				i += 2
+			}
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func skipNestedAPC(s string, start int) int {
+	depth := 1
+	for i := start; i < len(s); {
 		if s[i] == 0x1b && i+1 < len(s) {
 			switch s[i+1] {
 			case '_':
@@ -52,17 +112,77 @@ func stripAPC(s string) string {
 				i += 2
 				continue
 			case '\\':
-				if depth > 0 {
-					depth--
-				}
+				depth--
 				i += 2
+				if depth == 0 {
+					return i
+				}
 				continue
 			}
 		}
-		if depth == 0 {
-			b.WriteByte(s[i])
+		if s[i] == 0xc2 && i+1 < len(s) {
+			switch s[i+1] {
+			case 0x9f:
+				depth++
+				i += 2
+				continue
+			case 0x9c:
+				depth--
+				i += 2
+				if depth == 0 {
+					return i
+				}
+				continue
+			}
 		}
 		i++
+	}
+	return len(s)
+}
+
+func skipCSIPayload(s string, start int) int {
+	i := start
+	for i < len(s) && s[i] >= 0x30 && s[i] <= 0x3f {
+		i++
+	}
+	for i < len(s) && s[i] >= 0x20 && s[i] <= 0x2f {
+		i++
+	}
+	if i < len(s) && s[i] >= 0x40 && s[i] <= 0x7e {
+		return i + 1
+	}
+	return i
+}
+
+func skipStringTerminated(s string, start int, allowBEL bool) int {
+	for i := start; i < len(s); i++ {
+		if allowBEL && s[i] == 0x07 {
+			return i + 1
+		}
+		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
+			return i + 2
+		}
+		if s[i] == 0xc2 && i+1 < len(s) && s[i+1] == 0x9c {
+			return i + 2
+		}
+	}
+	return len(s)
+}
+
+func sanitizeTerminalText(s string) string {
+	return stripControlSequences(s)
+}
+
+func sanitizeMark(mark string) string {
+	cleaned := sanitizeTerminalText(mark)
+	var b strings.Builder
+	b.Grow(len(cleaned))
+	for i := 0; i < len(cleaned); i++ {
+		ch := cleaned[i]
+		if ch < 0x20 || ch == 0x7f {
+			continue
+		}
+		b.WriteByte(ch)
 	}
 	return b.String()
 }
@@ -103,6 +223,9 @@ func (t *trackedDeadlineReader) SetReadDeadline(dl time.Time) error {
 }
 
 func wrapTrackedReader(r io.Reader) io.Reader {
+	if r == nil || isTrackedReader(r) {
+		return r
+	}
 	id := nextTrackedReaderID.Add(1)
 	if dr, ok := r.(deadlineReader); ok {
 		return &trackedDeadlineReader{
@@ -111,6 +234,15 @@ func wrapTrackedReader(r io.Reader) io.Reader {
 		}
 	}
 	return &trackedReader{id: id, r: r}
+}
+
+func isTrackedReader(r io.Reader) bool {
+	switch r.(type) {
+	case *trackedReader, *trackedDeadlineReader:
+		return true
+	default:
+		return false
+	}
 }
 
 func unwrapReader(r io.Reader) io.Reader {
@@ -124,94 +256,50 @@ func unwrapReader(r io.Reader) io.Reader {
 	}
 }
 
-func hasFuncValue(v reflect.Value) bool {
-	if !v.IsValid() {
+func sameRawReader(a, b io.Reader) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb {
 		return false
 	}
-	switch v.Kind() {
-	case reflect.Func:
-		return !v.IsNil()
-	case reflect.Interface:
-		if v.IsNil() {
-			return false
-		}
-		return hasFuncValue(v.Elem())
-	case reflect.Array:
-		for i := 0; i < v.Len(); i++ {
-			if hasFuncValue(v.Index(i)) {
-				return true
-			}
-		}
-	case reflect.Struct:
-		for i := 0; i < v.NumField(); i++ {
-			if hasFuncValue(v.Field(i)) {
-				return true
-			}
-		}
+	if ta.Comparable() {
+		return a == b
 	}
-	return false
+	return sameNonComparableValue(reflect.ValueOf(a), reflect.ValueOf(b))
 }
 
-func sameReflectValue(va, vb reflect.Value) bool {
+func sameNonComparableValue(va, vb reflect.Value) bool {
 	if !va.IsValid() || !vb.IsValid() {
 		return va.IsValid() == vb.IsValid()
 	}
 	if va.Type() != vb.Type() {
 		return false
 	}
-	if va.Comparable() && vb.Comparable() && va.CanInterface() && vb.CanInterface() {
+	if va.Comparable() && va.CanInterface() && vb.CanInterface() {
 		return va.Interface() == vb.Interface()
 	}
 	switch va.Kind() {
-	case reflect.Bool:
-		return va.Bool() == vb.Bool()
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		return va.Int() == vb.Int()
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		return va.Uint() == vb.Uint()
-	case reflect.Float32, reflect.Float64:
-		return va.Float() == vb.Float()
-	case reflect.Complex64, reflect.Complex128:
-		return va.Complex() == vb.Complex()
-	case reflect.String:
-		return va.String() == vb.String()
-	case reflect.Pointer, reflect.UnsafePointer, reflect.Chan:
-		return va.Pointer() == vb.Pointer()
 	case reflect.Slice:
 		return va.IsNil() == vb.IsNil() && va.Len() == vb.Len() && va.Cap() == vb.Cap() && va.Pointer() == vb.Pointer()
-	case reflect.Map:
-		return va.IsNil() == vb.IsNil() && va.Pointer() == vb.Pointer()
-	case reflect.Func:
-		return va.IsNil() && vb.IsNil()
 	case reflect.Interface:
 		if va.IsNil() || vb.IsNil() {
 			return va.IsNil() == vb.IsNil()
 		}
-		return sameReflectValue(va.Elem(), vb.Elem())
-	case reflect.Array:
-		for i := 0; i < va.Len(); i++ {
-			if !sameReflectValue(va.Index(i), vb.Index(i)) {
-				return false
-			}
-		}
-		return true
+		return sameNonComparableValue(va.Elem(), vb.Elem())
 	case reflect.Struct:
 		for i := 0; i < va.NumField(); i++ {
-			if !sameReflectValue(va.Field(i), vb.Field(i)) {
+			if !sameNonComparableValue(va.Field(i), vb.Field(i)) {
 				return false
 			}
 		}
 		return true
+	case reflect.Func:
+		return va.IsNil() && vb.IsNil()
 	default:
 		return false
 	}
-}
-
-func sameReader(a, b io.Reader) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	return sameReflectValue(reflect.ValueOf(a), reflect.ValueOf(b))
 }
 
 // WriteOptions steuert Farben, Fettschrift und Mark/Cut-Sequenzen bei UI.Write.
@@ -240,9 +328,8 @@ var DefaultUI = NewUI(os.Stdin, os.Stdout, os.Stderr, nil)
 func NewUI(stdin io.Reader, stdout, stderr io.Writer, isTTY func() bool) *UI {
 	if stdin == nil {
 		stdin = os.Stdin
-	} else if hasFuncValue(reflect.ValueOf(stdin)) {
-		stdin = wrapTrackedReader(stdin)
 	}
+	stdin = wrapTrackedReader(stdin)
 	if stdout == nil {
 		stdout = os.Stdout
 	}
@@ -271,6 +358,16 @@ func NewUI(stdin io.Reader, stdout, stderr io.Writer, isTTY func() bool) *UI {
 	return u
 }
 
+// SetStdin ersetzt den Eingabe-Stream threadsicher und verpackt ihn mit stabiler Pointer-Identität.
+func (u *UI) SetStdin(r io.Reader) {
+	if r == nil {
+		r = os.Stdin
+	}
+	u.readMu.Lock()
+	u.Stdin = wrapTrackedReader(r)
+	u.readMu.Unlock()
+}
+
 func (u *UI) tty() bool {
 	if u != nil && u.IsTTY != nil {
 		return u.IsTTY()
@@ -278,9 +375,23 @@ func (u *UI) tty() bool {
 	return false
 }
 
-// Paint formatiert text mit der angegebenen Farbe und optional Fett, jedoch nur bei TTY-Stdout.
-func (u *UI) Paint(text, color string, bold bool) string {
+func (u *UI) colorEnabled() bool {
 	if !u.tty() {
+		return false
+	}
+	if noColor, ok := os.LookupEnv("NO_COLOR"); ok && noColor != "" {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") {
+		return false
+	}
+	return true
+}
+
+// Paint formatiert text mit der angegebenen Farbe und optional Fett, jedoch nur bei
+// aktivem TTY-Stdout und ohne NO_COLOR bzw. TERM=dumb.
+func (u *UI) Paint(text, color string, bold bool) string {
+	if !u.colorEnabled() {
 		return text
 	}
 	var codes []string
@@ -298,15 +409,16 @@ func (u *UI) Paint(text, color string, bold bool) string {
 	return "\x1b[" + strings.Join(codes, ";") + "m" + text + "\x1b[0m"
 }
 
-// Write schreibt text gemäß opts auf Stdout. Mark-/Cut-Sequenzen werden bei Marked == false entfernt.
+// Write schreibt text gemäß opts auf Stdout. Bei Marked == false werden Terminal-Steuersequenzen
+// inkl. Mark-/Cut-Sequenzen entfernt; bei Marked == true wird opts.Mark gegen Framing-Ausbruch bereinigt.
 func (u *UI) Write(text string, opts WriteOptions) {
 	out := text
 	if opts.Marked {
-		if opts.Mark != "" {
-			out = "\x1b_" + opts.Mark + "\x1b\\" + out + "\x1b_\x1b\\"
+		if cleanMark := sanitizeMark(opts.Mark); cleanMark != "" {
+			out = "\x1b_" + cleanMark + "\x1b\\" + out + "\x1b_\x1b\\"
 		}
 	} else {
-		out = stripAPC(out)
+		out = sanitizeTerminalText(out)
 	}
 
 	if opts.Color != "" || opts.Bold {
@@ -318,19 +430,20 @@ func (u *UI) Write(text string, opts WriteOptions) {
 	_, _ = io.WriteString(u.Stdout, out)
 }
 
-// Fail gibt err als "Error: <msg>\n" auf Stderr aus.
+// Fail gibt err bereinigt als "Error: <msg>\n" auf Stderr aus.
 func (u *UI) Fail(err error) {
 	if err == nil {
 		return
 	}
+	msg := sanitizeTerminalText(err.Error())
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	_, _ = fmt.Fprintf(u.Stderr, "Error: %s\n", err.Error())
+	_, _ = fmt.Fprintf(u.Stderr, "Error: %s\n", msg)
 }
 
-// Clear leert die Terminal-Anzeige über ANSI-Steuersequenzen (nur im TTY-Modus).
+// Clear leert die Terminal-Anzeige über ANSI-Steuersequenzen (nur im TTY-Modus und nicht bei TERM=dumb).
 func (u *UI) Clear() {
-	if !u.tty() {
+	if !u.tty() || strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") {
 		return
 	}
 	u.mu.Lock()
@@ -338,10 +451,18 @@ func (u *UI) Clear() {
 	_, _ = io.WriteString(u.Stdout, "\x1b[2J\x1b[H")
 }
 
-func (u *UI) ensureStdinIdentityLocked() io.Reader {
-	if u.Stdin != nil && hasFuncValue(reflect.ValueOf(u.Stdin)) {
-		u.Stdin = wrapTrackedReader(u.Stdin)
+func (u *UI) resolveStdinLocked() io.Reader {
+	if u.Stdin == nil {
+		return nil
 	}
+	if isTrackedReader(u.Stdin) {
+		return u.Stdin
+	}
+	if u.pending != nil && sameRawReader(unwrapReader(u.pending.reader), u.Stdin) {
+		u.Stdin = u.pending.reader
+		return u.Stdin
+	}
+	u.Stdin = wrapTrackedReader(u.Stdin)
 	return u.Stdin
 }
 
@@ -355,8 +476,8 @@ func (u *UI) Read(ctx context.Context) (string, error) {
 	}
 
 	u.readMu.Lock()
-	stdin := u.ensureStdinIdentityLocked()
-	hasPending := u.pending != nil && sameReader(u.pending.reader, stdin)
+	stdin := u.resolveStdinLocked()
+	hasPending := u.pending != nil && u.pending.reader == stdin
 	u.readMu.Unlock()
 
 	if !hasPending {
@@ -374,9 +495,9 @@ func (u *UI) Read(ctx context.Context) (string, error) {
 		}
 
 		u.readMu.Lock()
-		stdin = u.ensureStdinIdentityLocked()
+		stdin = u.resolveStdinLocked()
 		p := u.pending
-		if p == nil || !sameReader(p.reader, stdin) {
+		if p == nil || p.reader != stdin {
 			ch := make(chan readResult, 1)
 			r := unwrapReader(stdin)
 			p = &pendingRead{reader: stdin, ch: ch}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -72,5 +73,67 @@ func TestCommandsRegistryFindListAndRun(t *testing.T) {
 	code, err := reg.Run(context.Background(), "/unbekannt")
 	if !errors.Is(err, ErrCommandNotFound) || code == 0 {
 		t.Fatalf("Run unbekannter Befehl = (%d, %v), erwartet ErrCommandNotFound", code, err)
+	}
+}
+
+func TestCommandsShortFlagsRunArgvAndNotFoundSuggestions(t *testing.T) {
+	reg := NewCommandRegistry()
+
+	var capturedStr string
+	var capturedSlice []string
+	reg.Register(Command{
+		Name:        "version",
+		Description: "Zeigt die Version",
+		Aliases:     []string{"v"},
+		Run: func(_ context.Context, _ string) (int, error) {
+			return 0, nil
+		},
+	})
+	reg.Register(Command{
+		Name:        "echo",
+		Description: "Gibt Argumente aus",
+		Aliases:     []string{"e"},
+		Run: func(ctx context.Context, args string) (int, error) {
+			capturedStr = args
+			if raw, ok := CommandArgsFromContext(ctx); ok {
+				capturedSlice = raw
+			}
+			return 0, nil
+		},
+	})
+
+	// Kurzformen -v und -e
+	if cmd, ok := reg.Find("-v"); !ok || cmd.Name != "version" {
+		t.Fatalf("Find(-v) = (%v, %v), erwartet version", cmd, ok)
+	}
+	if code, err := reg.RunArgv(context.Background(), []string{"-v"}); err != nil || code != 0 {
+		t.Fatalf("RunArgv(-v) = (%d, %v), erwartet (0, nil)", code, err)
+	}
+
+	// RunArgv bewahrt Leerzeichen und Anführungszeichen
+	code, err := reg.RunArgv(context.Background(), []string{"--echo", "a b", `say "hi"`, "plain"})
+	if err != nil || code != 0 {
+		t.Fatalf("RunArgv(--echo ...) = (%d, %v), erwartet (0, nil)", code, err)
+	}
+	wantSlice := []string{"a b", `say "hi"`, "plain"}
+	if !slices.Equal(capturedSlice, wantSlice) {
+		t.Fatalf("CommandArgsFromContext = %#v, erwartet %#v", capturedSlice, wantSlice)
+	}
+	wantStr := `"a b" "say \"hi\"" plain`
+	if capturedStr != wantStr {
+		t.Fatalf("formatierte Args = %q, erwartet %q", capturedStr, wantStr)
+	}
+
+	// Unbekannter Befehl mit Tippfehler liefert Vorschlag und Hilfe-Hinweis
+	code, err = reg.RunArgv(context.Background(), []string{"--versoin"})
+	if code == 0 || !errors.Is(err, ErrCommandNotFound) {
+		t.Fatalf("RunArgv(--versoin) = (%d, %v), erwartet (!=0, ErrCommandNotFound)", code, err)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, `"version"`) {
+		t.Fatalf("Fehlermeldung %q sollte Vorschlag \"version\" enthalten", msg)
+	}
+	if !strings.Contains(msg, "--help") || !strings.Contains(msg, "help") {
+		t.Fatalf("Fehlermeldung %q sollte Hinweis auf help/--help enthalten", msg)
 	}
 }

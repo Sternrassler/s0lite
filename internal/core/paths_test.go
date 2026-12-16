@@ -5,7 +5,9 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestHomeAndPersonal(t *testing.T) {
@@ -221,5 +223,91 @@ func TestTrustNullJSONReturnsError(t *testing.T) {
 	}
 	if err := SetTrust(proj, true); err == nil {
 		t.Fatal("SetTrust mit null in trust.json muss einen Fehler liefern statt zu paniken")
+	}
+}
+
+func TestReadPathsDoNotCreateHomeDirectory(t *testing.T) {
+	base := t.TempDir()
+	s0Home := filepath.Join(base, "nonexistent-s0home")
+	proj := filepath.Join(base, "proj")
+	if err := os.MkdirAll(filepath.Join(proj, ".s0lite"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", s0Home)
+
+	v, err := Trust(proj)
+	if err != nil || v != nil {
+		t.Fatalf("Trust(proj) = (%v, %v), erwartet (nil, nil)", v, err)
+	}
+	_ = Roots(proj, true)
+
+	cfg, err := NewConfig(proj, "")
+	if err != nil {
+		t.Fatalf("NewConfig fehlgeschlagen: %v", err)
+	}
+	if err := cfg.Reload(); err != nil {
+		t.Fatalf("Reload fehlgeschlagen: %v", err)
+	}
+	_ = cfg.Closest()
+	if err := cfg.Forget("nicht.vorhanden"); err != nil {
+		t.Fatalf("Forget fehlgeschlagen: %v", err)
+	}
+
+	if _, err := os.Stat(s0Home); !os.IsNotExist(err) {
+		t.Fatalf("reine Lesepfade/No-Op-Forget dürfen S0LITE_HOME %q nicht anlegen (err=%v)", s0Home, err)
+	}
+}
+
+func TestTrustUsesFlockOnTrustJSON(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("S0LITE_HOME", home)
+	proj := filepath.Join(t.TempDir(), "proj")
+
+	if err := SetTrust(proj, true); err != nil {
+		t.Fatalf("SetTrust fehlgeschlagen: %v", err)
+	}
+
+	trustFile, err := os.Open(filepath.Join(home, "trust.json"))
+	if err != nil {
+		t.Fatalf("trust.json öffnen fehlgeschlagen: %v", err)
+	}
+	defer trustFile.Close()
+
+	if err := syscall.Flock(int(trustFile.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatalf("Flock auf trust.json fehlgeschlagen: %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		v, err := Trust(proj)
+		if err != nil {
+			done <- err
+			return
+		}
+		if v == nil || !*v {
+			done <- os.ErrInvalid
+			return
+		}
+		done <- nil
+	}()
+
+	select {
+	case err := <-done:
+		t.Fatalf("Trust hätte auf exklusives flock auf trust.json warten müssen (err=%v)", err)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	if err := syscall.Flock(int(trustFile.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatalf("Flock freigeben fehlgeschlagen: %v", err)
+	}
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Trust nach Lock-Freigabe fehlgeschlagen: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Trust kehrte nach Lock-Freigabe nicht zurück")
 	}
 }

@@ -6,7 +6,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -166,5 +168,114 @@ func TestExecuteUnknownCLICommandFails(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), core.ErrCommandNotFound.Error()) {
 		t.Fatalf("stderr = %q, erwartet Fehlermeldung mit %q", stderr.String(), core.ErrCommandNotFound.Error())
+	}
+}
+
+func TestExecuteSIGINTCallsStopSignal(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("S0LITE_HOME", home)
+
+	pr, pw := io.Pipe()
+	defer pw.Close()
+
+	sigCh := make(chan os.Signal, 1)
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+
+	started := make(chan struct{})
+	hooks.After("kernel.start", 1, func(_ *core.Call) error {
+		close(started)
+		return nil
+	})
+
+	var stopCalls atomic.Int32
+	done := make(chan int, 1)
+	var stdout, stderr bytes.Buffer
+	go func() {
+		done <- executeWithSignalStop(
+			context.Background(),
+			nil,
+			pr,
+			&stdout,
+			&stderr,
+			sigCh,
+			func() { stopCalls.Add(1) },
+			hooks,
+			cmds,
+			plugins,
+		)
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Kernel-Start hat nicht rechtzeitig ausgelöst")
+	}
+
+	sigCh <- syscall.SIGINT
+
+	select {
+	case code := <-done:
+		if code != 130 {
+			t.Fatalf("Exit-Code = %d, erwartet 130", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("executeWithSignalStop hat auf SIGINT nicht rechtzeitig reagiert")
+	}
+	if stopCalls.Load() != 1 {
+		t.Fatalf("stopSignal Aufrufe = %d, erwartet 1 (zweites SIGINT muss OS-Standard auslösen)", stopCalls.Load())
+	}
+}
+
+func TestExecuteShortFlagsAndArgvPreservation(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("S0LITE_HOME", home)
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+
+	var gotRaw []string
+	var gotStr string
+	cmds.Register(core.Command{
+		Name:        "echo",
+		Description: "Test-Echo",
+		Run: func(ctx context.Context, args string) (int, error) {
+			gotStr = args
+			if raw, ok := core.CommandArgsFromContext(ctx); ok {
+				gotRaw = raw
+			}
+			return 0, nil
+		},
+	})
+
+	var stdout, stderr bytes.Buffer
+	if code := executeWithRegistries(context.Background(), []string{"-v"}, strings.NewReader(""), &stdout, &stderr, nil, hooks, cmds, plugins); code != 0 {
+		t.Fatalf("-v Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), core.Version) {
+		t.Fatalf("-v Ausgabe = %q, erwartet Version %q", stdout.String(), core.Version)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := executeWithRegistries(context.Background(), []string{"-h"}, strings.NewReader(""), &stdout, &stderr, nil, hooks, cmds, plugins); code != 0 {
+		t.Fatalf("-h Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "version") || !strings.Contains(stdout.String(), "help") {
+		t.Fatalf("-h Ausgabe = %q, erwartet Befehlsliste", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := executeWithRegistries(context.Background(), []string{"--echo", "a b", "c"}, strings.NewReader(""), &stdout, &stderr, nil, hooks, cmds, plugins); code != 0 {
+		t.Fatalf("--echo Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	if !slices.Equal(gotRaw, []string{"a b", "c"}) {
+		t.Fatalf("argv-Grenzen gingen verloren: %#v", gotRaw)
+	}
+	if gotStr != `"a b" c` {
+		t.Fatalf("formatierte Args = %q, erwartet %q", gotStr, `"a b" c`)
 	}
 }

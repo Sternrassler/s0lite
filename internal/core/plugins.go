@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // PluginMeta enthält die Metadaten aus plugin.json.
@@ -61,8 +63,9 @@ func init() {
 }
 
 var (
-	activePluginScopeMu sync.Mutex
-	activePluginScope   *pluginInitScope
+	activePluginInitCount atomic.Int32
+	activePluginScopesMu  sync.RWMutex
+	activePluginScopes    = make(map[uint64]pluginInitScope)
 )
 
 type pluginInitScope struct {
@@ -70,13 +73,140 @@ type pluginInitScope struct {
 	name string
 }
 
-func currentActivePluginScope() (*PluginRegistry, string) {
-	activePluginScopeMu.Lock()
-	defer activePluginScopeMu.Unlock()
-	if activePluginScope == nil {
-		return nil, ""
+func currentGoroutineID() (uint64, bool) {
+	var buf [64]byte
+	n := runtime.Stack(buf[:], false)
+	const prefix = "goroutine "
+	if n <= len(prefix) || string(buf[:len(prefix)]) != prefix {
+		return 0, false
 	}
-	return activePluginScope.reg, activePluginScope.name
+	var id uint64
+	digits := 0
+	for i := len(prefix); i < n; i++ {
+		c := buf[i]
+		if c < '0' || c > '9' {
+			break
+		}
+		id = id*10 + uint64(c-'0')
+		digits++
+	}
+	return id, digits > 0
+}
+
+func currentActivePluginForHookRegistry(h *HookRegistry) string {
+	if activePluginInitCount.Load() == 0 {
+		return ""
+	}
+	gid, ok := currentGoroutineID()
+	if !ok {
+		return ""
+	}
+	activePluginScopesMu.RLock()
+	scope, exists := activePluginScopes[gid]
+	activePluginScopesMu.RUnlock()
+	if !exists || scope.reg == nil || scope.name == "" {
+		return ""
+	}
+	if scope.reg.hasHookRegistry(h) || scope.reg.tryBindHookRegistryIfUnbound(h) {
+		return scope.name
+	}
+	return ""
+}
+
+func currentActivePluginForCommandRegistry(c *CommandRegistry) string {
+	if activePluginInitCount.Load() == 0 {
+		return ""
+	}
+	gid, ok := currentGoroutineID()
+	if !ok {
+		return ""
+	}
+	activePluginScopesMu.RLock()
+	scope, exists := activePluginScopes[gid]
+	activePluginScopesMu.RUnlock()
+	if !exists || scope.reg == nil || scope.name == "" {
+		return ""
+	}
+	if scope.reg.hasCommandRegistry(c) || scope.reg.tryBindCommandRegistryIfUnbound(c) {
+		return scope.name
+	}
+	return ""
+}
+
+func (r *PluginRegistry) hasHookRegistry(h *HookRegistry) bool {
+	if r == nil || h == nil {
+		return false
+	}
+	r.mu.RLock()
+	_, ok := r.hookRegs[h]
+	r.mu.RUnlock()
+	return ok
+}
+
+func (r *PluginRegistry) tryBindHookRegistryIfUnbound(h *HookRegistry) bool {
+	if r == nil || h == nil {
+		return false
+	}
+	r.mu.Lock()
+	if len(r.hookRegs) > 0 {
+		_, ok := r.hookRegs[h]
+		r.mu.Unlock()
+		return ok
+	}
+	if r.hookRegs == nil {
+		r.hookRegs = make(map[*HookRegistry]struct{})
+	}
+	r.hookRegs[h] = struct{}{}
+	var disabledCopy map[string]bool
+	if len(r.disabled) > 0 {
+		disabledCopy = make(map[string]bool, len(r.disabled))
+		for k, v := range r.disabled {
+			disabledCopy[k] = v
+		}
+	}
+	r.mu.Unlock()
+	if disabledCopy != nil {
+		h.setDisabledPlugins(disabledCopy)
+	}
+	return true
+}
+
+func (r *PluginRegistry) hasCommandRegistry(c *CommandRegistry) bool {
+	if r == nil || c == nil {
+		return false
+	}
+	r.mu.RLock()
+	_, ok := r.cmdRegs[c]
+	r.mu.RUnlock()
+	return ok
+}
+
+func (r *PluginRegistry) tryBindCommandRegistryIfUnbound(c *CommandRegistry) bool {
+	if r == nil || c == nil {
+		return false
+	}
+	r.mu.Lock()
+	if len(r.cmdRegs) > 0 {
+		_, ok := r.cmdRegs[c]
+		r.mu.Unlock()
+		return ok
+	}
+	if r.cmdRegs == nil {
+		r.cmdRegs = make(map[*CommandRegistry]struct{})
+	}
+	r.cmdRegs[c] = struct{}{}
+	var disabledCopy map[string]bool
+	if len(r.disabled) > 0 {
+		disabledCopy = make(map[string]bool, len(r.disabled))
+		for k, v := range r.disabled {
+			disabledCopy[k] = v
+		}
+	}
+	r.mu.Unlock()
+	if disabledCopy != nil {
+		c.setDisabledPlugins(disabledCopy)
+	}
+	return true
 }
 
 func (r *PluginRegistry) bindHookRegistry(h *HookRegistry) {
@@ -166,7 +296,10 @@ func (r *PluginRegistry) RegisterBundled(p Plugin) {
 }
 
 // Found ermittelt alle verfügbaren Plugins (Bundled + Disk plugins/<author>/<repo>/plugin.json).
-// Bei gleichen Namen gewinnt der nächstgelegene Root; das Ergebnis ist alphabetisch sortiert.
+// Bei gleichen Namen gewinnt der nächstgelegene Root; ein Disk-Plugin aus einem
+// vertrauten oder persönlichen Root hat dabei bewusst Vorrang vor einem gebündelten
+// Plugin gleichen Namens und ersetzt dieses vollständig (Bundled=false, Init=nil).
+// Das Ergebnis ist alphabetisch sortiert.
 func (r *PluginRegistry) Found(cwd string) []Plugin {
 	byName := make(map[string]Plugin)
 
@@ -256,13 +389,18 @@ func (r *PluginRegistry) Enabled(p Plugin, cfg *Config) bool {
 func (r *PluginRegistry) updateDisabledState(found []Plugin, enabledSet map[string]bool) {
 	r.mu.Lock()
 	disabled := make(map[string]bool)
+	activeBundled := make(map[string]bool, len(found))
 	for _, p := range found {
 		if !enabledSet[p.Name] {
 			disabled[p.Name] = true
+			continue
+		}
+		if p.Bundled {
+			activeBundled[p.Name] = true
 		}
 	}
 	for name := range r.initialized {
-		if !enabledSet[name] {
+		if !activeBundled[name] {
 			disabled[name] = true
 		}
 	}
@@ -289,59 +427,23 @@ func (r *PluginRegistry) runPluginInit(p Plugin) {
 	r.initMu.Lock()
 	defer r.initMu.Unlock()
 
-	r.mu.RLock()
-	hookRegs := make([]*HookRegistry, 0, len(r.hookRegs))
-	for h := range r.hookRegs {
-		hookRegs = append(hookRegs, h)
-	}
-	cmdRegs := make([]*CommandRegistry, 0, len(r.cmdRegs))
-	for c := range r.cmdRegs {
-		cmdRegs = append(cmdRegs, c)
-	}
-	r.mu.RUnlock()
-
-	for _, h := range hookRegs {
-		h.setActivePlugin(p.Name)
-	}
-	for _, c := range cmdRegs {
-		c.setActivePlugin(p.Name)
-	}
-
-	setFallback := false
-	if len(hookRegs) == 0 && len(cmdRegs) == 0 {
-		activePluginScopeMu.Lock()
-		if activePluginScope == nil {
-			activePluginScope = &pluginInitScope{reg: r, name: p.Name}
-			setFallback = true
-		}
-		activePluginScopeMu.Unlock()
-	}
-
-	defer func() {
-		if setFallback {
-			activePluginScopeMu.Lock()
-			if activePluginScope != nil && activePluginScope.reg == r && activePluginScope.name == p.Name {
-				activePluginScope = nil
+	if gid, ok := currentGoroutineID(); ok {
+		activePluginScopesMu.Lock()
+		prev, hadPrev := activePluginScopes[gid]
+		activePluginScopes[gid] = pluginInitScope{reg: r, name: p.Name}
+		activePluginScopesMu.Unlock()
+		activePluginInitCount.Add(1)
+		defer func() {
+			activePluginInitCount.Add(-1)
+			activePluginScopesMu.Lock()
+			if hadPrev {
+				activePluginScopes[gid] = prev
+			} else {
+				delete(activePluginScopes, gid)
 			}
-			activePluginScopeMu.Unlock()
-		}
-		r.mu.RLock()
-		curHooks := make([]*HookRegistry, 0, len(r.hookRegs))
-		for h := range r.hookRegs {
-			curHooks = append(curHooks, h)
-		}
-		curCmds := make([]*CommandRegistry, 0, len(r.cmdRegs))
-		for c := range r.cmdRegs {
-			curCmds = append(curCmds, c)
-		}
-		r.mu.RUnlock()
-		for _, h := range curHooks {
-			h.setActivePlugin("")
-		}
-		for _, c := range curCmds {
-			c.setActivePlugin("")
-		}
-	}()
+			activePluginScopesMu.Unlock()
+		}()
+	}
 
 	p.Init()
 }

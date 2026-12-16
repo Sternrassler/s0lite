@@ -94,6 +94,9 @@ func TestNumberFormattingAndPromotion(t *testing.T) {
 }
 
 func TestUIPaintWriteFailAndClear(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+
 	var stdout, stderr bytes.Buffer
 	tty := false
 	ui := NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return tty })
@@ -445,5 +448,89 @@ func TestUIReadSliceReaderReboxedDoesNotSpawnSecondWorker(t *testing.T) {
 	// Es darf nur der eine gestartete Worker byteweise gelesen haben ("eine\n" = 5 Bytes -> <= 6 Reads inkl. initialem Block).
 	if n := cr.calls.Load(); n > 6 {
 		t.Fatalf("unerwartet viele Read-Aufrufe (%d), Hinweis auf doppelten Worker", n)
+	}
+}
+
+func TestUIPaintAndClearRespectNoColorAndDumbTerm(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	ui := NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return true })
+
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("TERM", "xterm-256color")
+	if got := ui.Paint("warnung", "yellow", true); got != "warnung" {
+		t.Fatalf("Paint mit NO_COLOR=1 = %q, erwartet \"warnung\"", got)
+	}
+
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "dumb")
+	if got := ui.Paint("warnung", "yellow", true); got != "warnung" {
+		t.Fatalf("Paint mit TERM=dumb = %q, erwartet \"warnung\"", got)
+	}
+	stdout.Reset()
+	ui.Clear()
+	if stdout.Len() != 0 {
+		t.Fatalf("Clear mit TERM=dumb darf nichts schreiben, erhielt %q", stdout.String())
+	}
+
+	t.Setenv("TERM", "xterm-256color")
+	if got := ui.Paint("ok", "green", false); !strings.HasPrefix(got, "\x1b[") {
+		t.Fatalf("Paint ohne NO_COLOR und mit xterm-256color sollte ANSI-Farbe liefern: %q", got)
+	}
+}
+
+func TestUIWriteAndFailSanitizeEscapeSequencesAndMark(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	ui := NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
+
+	// OSC 52, OSC 8, CSI, RIS, 8-Bit C1-CSI sowie deutsche Umlaute
+	payload := "äöüß\x1b]52;c;YWJj\x07-\x1b]8;;https://example.org\x1b\\link\x1b]8;;\x1b\\-\x1b[31mrot\x1b[0m-\x1bc-\u009b31mX"
+	ui.Write(payload, WriteOptions{Marked: false})
+	want := "äöüß-link-rot--X"
+	if got := stdout.String(); got != want {
+		t.Fatalf("Write sanitized = %q, erwartet %q", got, want)
+	}
+	if strings.Contains(stdout.String(), "\x1b") {
+		t.Fatalf("Write Ausgabe enthält verbleibendes ESC: %q", stdout.String())
+	}
+
+	ui.Fail(errors.New("kaputt\x1b]52;c;YWJj\x07 \x1b[31mrot\x1b[0m"))
+	if got, wantErr := stderr.String(), "Error: kaputt rot\n"; got != wantErr {
+		t.Fatalf("Fail sanitized = %q, erwartet %q", got, wantErr)
+	}
+
+	// Mark mit eingebettetem ESC \ und Steuerzeichen darf APC-Framing nicht aufbrechen
+	stdout.Reset()
+	ui.Write("inhalt", WriteOptions{Marked: true, Mark: "ok\x1b\\evil\n\x07"})
+	wantMarked := "\x1b_okevil\x1b\\inhalt\x1b_\x1b\\"
+	if got := stdout.String(); got != wantMarked {
+		t.Fatalf("Write Marked mit bösem Mark = %q, erwartet %q", got, wantMarked)
+	}
+}
+
+func TestUISetStdinPointerIdentity(t *testing.T) {
+	pr1, pw1 := io.Pipe()
+	defer pr1.Close()
+	defer pw1.Close()
+
+	ui := NewUI(readerFunc(pr1.Read), io.Discard, io.Discard, func() bool { return false })
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel1()
+	if _, err := ui.Read(ctx1); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("erstes Read = %v, erwartet context.DeadlineExceeded", err)
+	}
+
+	pr2, pw2 := io.Pipe()
+	defer pr2.Close()
+	defer pw2.Close()
+	ui.SetStdin(readerFunc(pr2.Read))
+
+	go func() {
+		_, _ = io.WriteString(pw2, "via-setter\n")
+	}()
+	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second)
+	defer cancel2()
+	got, err := ui.Read(ctx2)
+	if err != nil || got != "via-setter" {
+		t.Fatalf("Read nach SetStdin = (%q, %v), erwartet (\"via-setter\", nil)", got, err)
 	}
 }

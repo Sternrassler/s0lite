@@ -728,3 +728,129 @@ func TestKernelConcurrentRunWaitsForBlockingPluginInit(t *testing.T) {
 		t.Fatalf("kernel.configure Hook-Aufrufe = %d, erwartet 2", configureHookCount.Load())
 	}
 }
+
+func TestKernelAttemptInteractiveOnlySlashAndAllowsPaths(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("S0LITE_HOME", home)
+
+	hooks := NewHookRegistry()
+	cmds := NewCommandRegistry()
+	plugins := NewPluginRegistry()
+	var stdout, stderr bytes.Buffer
+	ui := NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
+
+	k := NewKernel(nil, hooks, cmds, plugins, ui)
+	if err := k.Configure(nil); err != nil {
+		t.Fatal(err)
+	}
+
+	freeTexts := []string{
+		"help me refactor X",
+		"? wie geht das",
+		"v 1.2.3",
+		"version bump bitte",
+		"h",
+		"/tmp/foo.log zeigt Fehler",
+		"/",
+	}
+	for _, msg := range freeTexts {
+		if err := k.Handle(context.Background(), msg); err != nil {
+			t.Fatalf("Handle(%q) unerwarteter Fehler: %v", msg, err)
+		}
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("Freitext darf keine Befehlsausgabe auslösen, erhielt %q", stdout.String())
+	}
+	if got := k.MessagesSnapshot(); !slices.Equal(got, freeTexts) {
+		t.Fatalf("MessagesSnapshot = %#v, erwartet %#v", got, freeTexts)
+	}
+
+	// Expliziter Slash-Befehl wird weiterhin ausgeführt
+	if err := k.Handle(context.Background(), "/version"); err != nil {
+		t.Fatalf("Handle(/version) Fehler: %v", err)
+	}
+	if !strings.Contains(stdout.String(), Version) {
+		t.Fatalf("Ausgabe nach /version = %q, erwartet Version %q", stdout.String(), Version)
+	}
+
+	// Unbekannter Slash-Befehl ohne Pfadcharakter meldet ErrCommandNotFound mit Vorschlag
+	err := k.Handle(context.Background(), "/versoin")
+	if !errors.Is(err, ErrCommandNotFound) {
+		t.Fatalf("Handle(/versoin) Fehler = %v, erwartet ErrCommandNotFound", err)
+	}
+	if !strings.Contains(err.Error(), `"version"`) {
+		t.Fatalf("Fehlermeldung %q sollte Vorschlag \"version\" enthalten", err.Error())
+	}
+}
+
+func TestKernelSessionCancelTurnDoesNotTerminateSession(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("S0LITE_HOME", home)
+
+	hooks := NewHookRegistry()
+	cmds := NewCommandRegistry()
+	plugins := NewPluginRegistry()
+	var stdout, stderr bytes.Buffer
+	ui := NewUI(strings.NewReader("abbrechen\nweiter\n"), &stdout, &stderr, func() bool { return false })
+
+	k := NewKernel(nil, hooks, cmds, plugins, ui)
+
+	hooks.Before("kernel.message", 1, func(c *Call) error {
+		if len(c.Args) > 0 && c.Args[0] == "abbrechen" {
+			k.CancelTurn()
+			return c.Context.Err()
+		}
+		return nil
+	})
+
+	code, err := k.Run(context.Background(), nil)
+	if err != nil || code != 0 {
+		t.Fatalf("Run nach CancelTurn = (%d, %v), erwartet (0, nil)", code, err)
+	}
+	if got := k.MessagesSnapshot(); !slices.Equal(got, []string{"weiter"}) {
+		t.Fatalf("MessagesSnapshot = %v, erwartet [\"weiter\"]", got)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("abgebrochener Turn darf keine Fehlermeldung ausgeben: %q", stderr.String())
+	}
+}
+
+func TestKernelInteractiveSessionPromptAndHelpFormatting(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+
+	hooks := NewHookRegistry()
+	cmds := NewCommandRegistry()
+	plugins := NewPluginRegistry()
+	cmds.Register(Command{
+		Name:        "very-long-command",
+		Description: "Langer Beispielbefehl",
+		Options: map[string]string{
+			"--verbose": "Ausführliche Ausgabe",
+			"-q":        "Leise",
+		},
+		Run: func(_ context.Context, _ string) (int, error) {
+			return 0, nil
+		},
+	})
+
+	var stdout, stderr bytes.Buffer
+	ui := NewUI(strings.NewReader("/help\n"), &stdout, &stderr, func() bool { return true })
+	k := NewKernel(nil, hooks, cmds, plugins, ui)
+
+	code, err := k.Run(context.Background(), nil)
+	if err != nil || code != 0 {
+		t.Fatalf("Run interaktiv = (%d, %v), erwartet (0, nil)", code, err)
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "/help") || !strings.Contains(out, "Ctrl+D") || !strings.Contains(out, "> ") {
+		t.Fatalf("interaktive Sitzung sollte Hinweiszeile und Prompt ausgeben, erhielt:\n%q", out)
+	}
+	if strings.Contains(out, "\t") {
+		t.Fatalf("help-Ausgabe darf keine Tabs zur Ausrichtung verwenden:\n%q", out)
+	}
+	if !strings.Contains(out, "--verbose") || !strings.Contains(out, "Ausführliche Ausgabe") || !strings.Contains(out, "-q") {
+		t.Fatalf("help-Ausgabe muss Command.Options anzeigen, erhielt:\n%q", out)
+	}
+}

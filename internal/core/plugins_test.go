@@ -297,3 +297,178 @@ func TestPluginsLoadWaitsForConcurrentInit(t *testing.T) {
 		t.Fatal("Command slow-ready fehlt nach parallelem Load")
 	}
 }
+
+func TestPluginsConcurrentRegistrationNotMisattributed(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+
+	reg := NewPluginRegistry()
+	hooks := NewHookRegistry()
+	cmds := NewCommandRegistry()
+	foreignHooks := NewHookRegistry()
+	reg.bindHookRegistry(hooks)
+	reg.bindCommandRegistry(cmds)
+
+	initEntered := make(chan struct{})
+	releaseInit := make(chan struct{})
+	var pluginHookCalls atomic.Int32
+	var unrelatedHookCalls atomic.Int32
+	var foreignHookCalls atomic.Int32
+	var unrelatedCmdCalls atomic.Int32
+
+	reg.RegisterBundled(Plugin{
+		Name: "acme/slow-attr",
+		Init: func() {
+			hooks.Before("kernel.message", 1, func(_ *Call) error {
+				pluginHookCalls.Add(1)
+				return nil
+			})
+			close(initEntered)
+			<-releaseInit
+		},
+	})
+
+	cfg, err := NewConfig(base, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	loadDone := make(chan struct{})
+	go func() {
+		reg.Load(base, cfg)
+		close(loadDone)
+	}()
+
+	<-initEntered
+
+	// Eine andere Goroutine registriert gleichzeitig Hooks und Commands.
+	regDone := make(chan struct{})
+	go func() {
+		hooks.Before("kernel.message", 2, func(_ *Call) error {
+			unrelatedHookCalls.Add(1)
+			return nil
+		})
+		foreignHooks.Before("kernel.message", 1, func(_ *Call) error {
+			foreignHookCalls.Add(1)
+			return nil
+		})
+		cmds.Register(Command{
+			Name: "core-concurrent",
+			Run: func(_ context.Context, _ string) (int, error) {
+				unrelatedCmdCalls.Add(1)
+				return 0, nil
+			},
+		})
+		close(regDone)
+	}()
+	<-regDone
+
+	close(releaseInit)
+	<-loadDone
+
+	// Plugin deaktivieren: nur der Plugin-Hook darf verstummen, fremde Registrierungen bleiben aktiv.
+	if err := cfg.Save(map[string]any{"plugins": map[string]any{"acme/slow-attr": false}}, false); err != nil {
+		t.Fatal(err)
+	}
+	reg.Load(base, cfg)
+
+	if _, err := hooks.Invoke("kernel.message", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := foreignHooks.Invoke("kernel.message", nil); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := cmds.Run(context.Background(), "core-concurrent"); err != nil || code != 0 {
+		t.Fatalf("core-concurrent nach Plugin-Deaktivierung = (%d, %v), erwartet (0, nil)", code, err)
+	}
+
+	if pluginHookCalls.Load() != 0 {
+		t.Fatalf("deaktivierter Plugin-Hook lief: %d", pluginHookCalls.Load())
+	}
+	if unrelatedHookCalls.Load() != 1 {
+		t.Fatalf("paralleler Nicht-Plugin-Hook wurde fälschlich deaktiviert: %d", unrelatedHookCalls.Load())
+	}
+	if foreignHookCalls.Load() != 1 {
+		t.Fatalf("fremde HookRegistry wurde fälschlich gebunden/deaktiviert: %d", foreignHookCalls.Load())
+	}
+	if unrelatedCmdCalls.Load() != 1 {
+		t.Fatalf("paralleler Nicht-Plugin-Command wurde fälschlich deaktiviert: %d", unrelatedCmdCalls.Load())
+	}
+
+	// Auch erneutes RegisterBundled darf fremde Hooks/Commands nicht purgen.
+	reg.RegisterBundled(Plugin{Name: "acme/slow-attr"})
+	if _, err := hooks.Invoke("kernel.message", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cmds.Find("core-concurrent"); !ok {
+		t.Fatal("paralleler Nicht-Plugin-Command wurde durch RegisterBundled gelöscht")
+	}
+	if unrelatedHookCalls.Load() != 2 {
+		t.Fatalf("paralleler Nicht-Plugin-Hook wurde durch RegisterBundled gelöscht: %d", unrelatedHookCalls.Load())
+	}
+}
+
+func TestPluginsDiskOverrideReplacesBundledAndDisablesPriorHooks(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+
+	proj := filepath.Join(base, "proj")
+	diskPlug := filepath.Join(proj, ".s0lite", "plugins", "acme", "override")
+	if err := os.MkdirAll(diskPlug, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(diskPlug, "plugin.json"), []byte(`{"version":"2.0.0"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := NewPluginRegistry()
+	hooks := NewHookRegistry()
+	reg.bindHookRegistry(hooks)
+
+	var initCalls atomic.Int32
+	var hookCalls atomic.Int32
+	reg.RegisterBundled(Plugin{
+		Name: "acme/override",
+		Init: func() {
+			initCalls.Add(1)
+			hooks.Before("kernel.message", 1, func(_ *Call) error {
+				hookCalls.Add(1)
+				return nil
+			})
+		},
+	})
+
+	cfg, err := NewConfig(proj, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Solange das Projekt unvertraut ist, greift das gebündelte Plugin.
+	loaded := reg.Load(proj, cfg)
+	if len(loaded) != 1 || !loaded[0].Bundled || initCalls.Load() != 1 {
+		t.Fatalf("erwartet gebündeltes Plugin vor Trust: loaded=%+v init=%d", loaded, initCalls.Load())
+	}
+	if _, err := hooks.Invoke("kernel.message", nil); err != nil {
+		t.Fatal(err)
+	}
+	if hookCalls.Load() != 1 {
+		t.Fatalf("Bundled-Hook lief nicht: %d", hookCalls.Load())
+	}
+
+	// Nach Trust überdeckt das Disk-Plugin das gebündelte Plugin vollständig; dessen Hooks werden deaktiviert.
+	if err := SetTrust(proj, true); err != nil {
+		t.Fatal(err)
+	}
+	loaded = reg.Load(proj, cfg)
+	if len(loaded) != 1 || loaded[0].Bundled || loaded[0].Path != diskPlug || loaded[0].Init != nil {
+		t.Fatalf("erwartet Disk-Override nach Trust: %+v", loaded)
+	}
+	if _, err := hooks.Invoke("kernel.message", nil); err != nil {
+		t.Fatal(err)
+	}
+	if hookCalls.Load() != 1 {
+		t.Fatalf("verdrängter Bundled-Hook lief trotz Disk-Override weiter: %d", hookCalls.Load())
+	}
+}

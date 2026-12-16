@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -33,7 +34,6 @@ type CommandRegistry struct {
 	mu              sync.RWMutex
 	commands        map[string]*commandEntry
 	aliases         map[string]string
-	activePlugin    string
 	disabledPlugins map[string]bool
 }
 
@@ -47,12 +47,6 @@ func NewCommandRegistry() *CommandRegistry {
 
 // Commands ist die globale Standard-Command-Registry.
 var Commands = NewCommandRegistry()
-
-func (r *CommandRegistry) setActivePlugin(name string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.activePlugin = name
-}
 
 func (r *CommandRegistry) setDisabledPlugins(disabled map[string]bool) {
 	cp := make(map[string]bool, len(disabled))
@@ -87,19 +81,7 @@ func (r *CommandRegistry) purgePlugin(name string) {
 }
 
 func (r *CommandRegistry) resolveActivePlugin() string {
-	r.mu.RLock()
-	name := r.activePlugin
-	r.mu.RUnlock()
-	if name != "" {
-		return name
-	}
-	if reg, pName := currentActivePluginScope(); pName != "" {
-		if reg != nil {
-			reg.bindCommandRegistry(r)
-		}
-		return pName
-	}
-	return ""
+	return currentActivePluginForCommandRegistry(r)
 }
 
 func (r *CommandRegistry) isEntryEnabledLocked(entry *commandEntry) bool {
@@ -176,6 +158,36 @@ func (r *CommandRegistry) ListCommands() []*Command {
 	return out
 }
 
+type commandArgsContextKey struct{}
+
+// CommandArgsFromContext liefert die ursprünglichen CLI-Argumente ohne Neuparsing,
+// sofern der Befehl über RunArgv ausgeführt wurde.
+func CommandArgsFromContext(ctx context.Context) ([]string, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	args, ok := ctx.Value(commandArgsContextKey{}).([]string)
+	if !ok {
+		return nil, false
+	}
+	return append([]string(nil), args...), true
+}
+
+func parseCommandToken(token string) string {
+	head := strings.TrimSpace(token)
+	if head == "" {
+		return ""
+	}
+	if strings.HasPrefix(head, "/") {
+		head = strings.TrimPrefix(head, "/")
+	} else if strings.HasPrefix(head, "--") {
+		head = strings.TrimPrefix(head, "--")
+	} else if strings.HasPrefix(head, "-") && len(head) > 1 {
+		head = strings.TrimPrefix(head, "-")
+	}
+	return strings.ToLower(strings.TrimSpace(head))
+}
+
 func parseCommandInput(input string) (name string, args string) {
 	s := strings.TrimSpace(input)
 	if s == "" {
@@ -190,17 +202,130 @@ func parseCommandInput(input string) (name string, args string) {
 			break
 		}
 	}
-	if strings.HasPrefix(head, "/") {
-		head = strings.TrimPrefix(head, "/")
-	} else if strings.HasPrefix(head, "--") {
-		head = strings.TrimPrefix(head, "--")
-	}
-	return strings.ToLower(strings.TrimSpace(head)), rest
+	return parseCommandToken(head), rest
 }
 
-// Find sucht einen Befehl anhand von Name, Alias, "/name" oder "--name".
-func (r *CommandRegistry) Find(input string) (*Command, bool) {
-	name, _ := parseCommandInput(input)
+func formatCLIArgs(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	parts := make([]string, len(args))
+	for i, arg := range args {
+		if arg == "" || strings.ContainsAny(arg, " \t\n\r\"'\\") {
+			parts[i] = strconv.Quote(arg)
+		} else {
+			parts[i] = arg
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func levenshteinDistance(a, b string) int {
+	ra := []rune(a)
+	rb := []rune(b)
+	if len(ra) == 0 {
+		return len(rb)
+	}
+	if len(rb) == 0 {
+		return len(ra)
+	}
+	prev := make([]int, len(rb)+1)
+	curr := make([]int, len(rb)+1)
+	for j := 0; j <= len(rb); j++ {
+		prev[j] = j
+	}
+	for i := 1; i <= len(ra); i++ {
+		curr[0] = i
+		for j := 1; j <= len(rb); j++ {
+			cost := 0
+			if ra[i-1] != rb[j-1] {
+				cost = 1
+			}
+			del := prev[j] + 1
+			ins := curr[j-1] + 1
+			sub := prev[j-1] + cost
+			curr[j] = min(del, min(ins, sub))
+		}
+		prev, curr = curr, prev
+	}
+	return prev[len(rb)]
+}
+
+func (r *CommandRegistry) suggestCommands(name string) []string {
+	query := strings.ToLower(strings.TrimSpace(name))
+	if query == "" {
+		return nil
+	}
+	maxDist := 2
+	if len([]rune(query)) <= 3 {
+		maxDist = 1
+	}
+
+	type suggestion struct {
+		name string
+		dist int
+	}
+
+	r.mu.RLock()
+	bestByName := make(map[string]int)
+	consider := func(cmdName, candidate string) {
+		cand := strings.ToLower(strings.TrimSpace(candidate))
+		if cand == "" {
+			return
+		}
+		d := levenshteinDistance(query, cand)
+		if d > maxDist && !strings.HasPrefix(cand, query) {
+			return
+		}
+		if prev, exists := bestByName[cmdName]; !exists || d < prev {
+			bestByName[cmdName] = d
+		}
+	}
+	for _, entry := range r.commands {
+		if !r.isEntryEnabledLocked(entry) {
+			continue
+		}
+		consider(entry.cmd.Name, entry.cmd.Name)
+		for _, alias := range entry.cmd.Aliases {
+			consider(entry.cmd.Name, alias)
+		}
+	}
+	r.mu.RUnlock()
+
+	if len(bestByName) == 0 {
+		return nil
+	}
+	ranked := make([]suggestion, 0, len(bestByName))
+	for cmdName, d := range bestByName {
+		ranked = append(ranked, suggestion{name: cmdName, dist: d})
+	}
+	slices.SortFunc(ranked, func(a, b suggestion) int {
+		if c := cmp.Compare(a.dist, b.dist); c != 0 {
+			return c
+		}
+		return cmp.Compare(strings.ToLower(a.name), strings.ToLower(b.name))
+	})
+	limit := min(len(ranked), 3)
+	out := make([]string, limit)
+	for i := 0; i < limit; i++ {
+		out[i] = ranked[i].name
+	}
+	return out
+}
+
+func (r *CommandRegistry) commandNotFoundError(name string) error {
+	suggestions := r.suggestCommands(name)
+	if len(suggestions) > 0 {
+		quoted := make([]string, len(suggestions))
+		for i, s := range suggestions {
+			quoted[i] = strconv.Quote(s)
+		}
+		return fmt.Errorf("%w: %s — Meinten Sie %s? (Nutze \"help\" oder \"--help\" für alle Befehle)", ErrCommandNotFound, name, strings.Join(quoted, ", "))
+	}
+	return fmt.Errorf("%w: %s (Nutze \"help\" oder \"--help\" für alle Befehle)", ErrCommandNotFound, name)
+}
+
+func (r *CommandRegistry) findByName(name string) (*Command, bool) {
 	if name == "" {
 		return nil, false
 	}
@@ -224,24 +349,57 @@ func (r *CommandRegistry) Find(input string) (*Command, bool) {
 	return nil, false
 }
 
-// Run parst "name args", "/name args" oder "--name" und führt den zugehörigen Befehl aus.
+// Find sucht einen Befehl anhand von Name, Alias, "/name", "--name" oder "-name".
+func (r *CommandRegistry) Find(input string) (*Command, bool) {
+	name, _ := parseCommandInput(input)
+	return r.findByName(name)
+}
+
+// Run parst "name args", "/name args", "--name" oder "-name" und führt den zugehörigen Befehl aus.
 func (r *CommandRegistry) Run(ctx context.Context, input string) (int, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	name, args := parseCommandInput(input)
 	if name == "" {
-		return 1, fmt.Errorf("%w: (leer)", ErrCommandNotFound)
+		return 1, fmt.Errorf("%w: (leer) (Nutze \"help\" oder \"--help\" für alle Befehle)", ErrCommandNotFound)
 	}
 
-	cmd, ok := r.Find(name)
+	cmd, ok := r.findByName(name)
 	if !ok {
-		return 1, fmt.Errorf("%w: %s", ErrCommandNotFound, name)
+		return 1, r.commandNotFoundError(name)
 	}
 	if cmd.Run == nil {
 		return 1, fmt.Errorf("Befehl %q hat keinen Handler", cmd.Name)
 	}
 	return cmd.Run(ctx, args)
+}
+
+// RunArgv führt einen CLI-Befehl direkt aus argv aus, ohne Argumentgrenzen
+// durch strings.Join und anschließendes Neuparsing zu verlieren.
+func (r *CommandRegistry) RunArgv(ctx context.Context, argv []string) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(argv) == 0 {
+		return 1, fmt.Errorf("%w: (leer) (Nutze \"help\" oder \"--help\" für alle Befehle)", ErrCommandNotFound)
+	}
+	name := parseCommandToken(argv[0])
+	if name == "" {
+		return 1, fmt.Errorf("%w: (leer) (Nutze \"help\" oder \"--help\" für alle Befehle)", ErrCommandNotFound)
+	}
+
+	cmd, ok := r.findByName(name)
+	if !ok {
+		return 1, r.commandNotFoundError(name)
+	}
+	if cmd.Run == nil {
+		return 1, fmt.Errorf("Befehl %q hat keinen Handler", cmd.Name)
+	}
+
+	rawArgs := append([]string(nil), argv[1:]...)
+	runCtx := context.WithValue(ctx, commandArgsContextKey{}, rawArgs)
+	return cmd.Run(runCtx, formatCLIArgs(rawArgs))
 }
 
 // RegisterCommand registriert einen Befehl in der globalen Command-Registry.
