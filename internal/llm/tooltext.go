@@ -17,6 +17,87 @@ const (
 	toolResponseCloseTag = "</tool_response>"
 )
 
+var toolFramingTags = []string{
+	"tool_response",
+	"tool_call",
+}
+
+func asciiHasPrefixFold(s, prefix string) bool {
+	if len(s) < len(prefix) {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != prefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func matchToolFramingTag(s string) int {
+	if len(s) < 3 || s[0] != '<' {
+		return 0
+	}
+	i := 1
+	if i < len(s) && s[i] == '/' {
+		i++
+	}
+	for _, tag := range toolFramingTags {
+		if asciiHasPrefixFold(s[i:], tag) {
+			j := i + len(tag)
+			for j < len(s) && (s[j] == ' ' || s[j] == '\t' || s[j] == '\r' || s[j] == '\n') {
+				j++
+			}
+			if j < len(s) && s[j] == '>' {
+				return j + 1
+			}
+		}
+	}
+	return 0
+}
+
+// escapeToolResponseText neutralisiert eingebettete Framing-Tags (<tool_response>,
+// </tool_response>, <tool_call>, </tool_call>) in Tool-Ausgaben, damit untrusted
+// Inhalte nicht aus dem <tool_response>-Block ausbrechen können.
+func escapeToolResponseText(text string) string {
+	if !strings.Contains(text, "<") {
+		return text
+	}
+	var b strings.Builder
+	writtenPos := 0
+	scanPos := 0
+	for scanPos < len(text) {
+		rel := strings.IndexByte(text[scanPos:], '<')
+		if rel < 0 {
+			break
+		}
+		idx := scanPos + rel
+		matchedLen := matchToolFramingTag(text[idx:])
+		if matchedLen > 0 {
+			if writtenPos == 0 {
+				b.Grow(len(text) + 16)
+			}
+			b.WriteString(text[writtenPos:idx])
+			b.WriteString("&lt;")
+			b.WriteString(text[idx+1 : idx+matchedLen-1])
+			b.WriteString("&gt;")
+			writtenPos = idx + matchedLen
+			scanPos = writtenPos
+			continue
+		}
+		scanPos = idx + 1
+	}
+	if writtenPos == 0 {
+		return text
+	}
+	b.WriteString(text[writtenPos:])
+	return b.String()
+}
+
 var toolCallIDSeq atomic.Uint64
 
 func generateToolCallID() string {
@@ -119,7 +200,7 @@ func WriteWithConfig(cfg *core.Config, messages []Message, tools []ToolDef) []Me
 	for _, msg := range copied {
 		switch {
 		case msg.Role == "tool":
-			text := msg.Text()
+			text := escapeToolResponseText(msg.Text())
 			out = append(out, Message{
 				Role:    "user",
 				Content: toolResponseOpenTag + "\n" + text + "\n" + toolResponseCloseTag,

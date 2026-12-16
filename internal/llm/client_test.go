@@ -3,12 +3,14 @@ package llm
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -552,6 +554,9 @@ func TestTextToolFallbackWithoutToolsAndConfigToolsText(t *testing.T) {
 	if len(resp.Message.ToolCalls) != 1 || resp.Message.ToolCalls[0].Function.Arguments != `{"command":"pwd"}` {
 		t.Fatalf("Fallback ToolCalls unerwartet: %#v", resp.Message.ToolCalls)
 	}
+	if called[0].ID == "" || called[0].ID != resp.Message.ToolCalls[0].ID {
+		t.Fatalf("OnCall ID (%q) stimmt nicht mit resp.Message.ToolCalls[0].ID (%q) überein", called[0].ID, resp.Message.ToolCalls[0].ID)
+	}
 	if strings.Contains(streamed.String(), "<tool_call>") {
 		t.Fatalf("StreamFilter hätte <tool_call> unterdrücken müssen: %q", streamed.String())
 	}
@@ -605,5 +610,427 @@ func TestTextToolFallbackWithoutToolsAndConfigToolsText(t *testing.T) {
 	}
 	if len(cfgPayloads) != 1 || strings.Contains(cfgPayloads[0].String(), `"tools":`) {
 		t.Fatalf("config.tools=text darf kein natives tools-Feld senden: %v", cfgPayloads)
+	}
+}
+
+func TestHTTP501TriggersToolTextFallbackImmediately(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		if n == 1 {
+			http.Error(w, `{"error":"tools not supported on this endpoint"}`, http.StatusNotImplemented)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		reply := `<tool_call>{"name":"ping","arguments":{"a":1}}</tool_call><tool_call>{"name":"pong","arguments":{"b":2}}</tool_call>`
+		chunk, _ := json.Marshal(map[string]any{
+			"choices": []map[string]any{
+				{"delta": map[string]any{"content": reply}, "finish_reason": "stop"},
+			},
+		})
+		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
+	}))
+	defer srv.Close()
+
+	client := NewClient(nil, core.NewHookRegistry(), srv.Client())
+	client.Sleep = func(_ context.Context, _ time.Duration) error {
+		t.Fatal("HTTP 501 darf keinen Retry-Sleep auslösen")
+		return nil
+	}
+
+	var streamedCalls []ToolCall
+	prov := Provider{Name: "p501", URL: srv.URL, Key: "", HasKey: true}
+	resp, err := client.Complete(context.Background(), Request{
+		Provider: prov,
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "test"}},
+		Tools:    []ToolDef{{Type: "function", Function: ToolDefFunction{Name: "ping"}}},
+		OnCall:   func(tc ToolCall) { streamedCalls = append(streamedCalls, tc) },
+	})
+	if err != nil {
+		t.Fatalf("501 Fallback fehlgeschlagen: %v", err)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("HTTP-Anfragen = %d, erwartet 2 (1x 501 + 1x tooltext)", hits.Load())
+	}
+	if !client.WithoutTools(prov) {
+		t.Fatal("Provider muss nach 501-Tool-Fehler in withoutTools gespeichert sein")
+	}
+	if len(streamedCalls) != 2 || len(resp.Message.ToolCalls) != 2 {
+		t.Fatalf("ToolCalls Anzahl unerwartet: onCall=%d resp=%d", len(streamedCalls), len(resp.Message.ToolCalls))
+	}
+	for i := range streamedCalls {
+		if streamedCalls[i].ID == "" || streamedCalls[i].ID != resp.Message.ToolCalls[i].ID {
+			t.Fatalf("ToolCall[%d] ID-Mismatch: onCall=%q resp=%q", i, streamedCalls[i].ID, resp.Message.ToolCalls[i].ID)
+		}
+	}
+
+	// HTTP 501 ohne Tool-Bezug muss sofort fehlschlagen (nicht Unavailable).
+	if IsUnavailable(&HTTPError{StatusCode: http.StatusNotImplemented, Body: "not implemented"}) {
+		t.Fatal("HTTP 501 darf nicht als Unavailable eingestuft werden")
+	}
+}
+
+func TestFetchBlocksCrossHostRedirectAndLeaksNoHeaders(t *testing.T) {
+	var targetHits atomic.Int32
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer targetSrv.Close()
+
+	redirectSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/same" {
+			http.Redirect(w, r, "/final", http.StatusFound)
+			return
+		}
+		if r.URL.Path == "/final" {
+			_, _ = io.WriteString(w, `{"data":[{"id":"ok-model"}]}`)
+			return
+		}
+		http.Redirect(w, r, targetSrv.URL+"/steal", http.StatusFound)
+	}))
+	defer redirectSrv.Close()
+
+	client := NewClient(nil, core.NewHookRegistry(), redirectSrv.Client())
+	prov := Provider{
+		Name:    "redir",
+		URL:     redirectSrv.URL,
+		Key:     "",
+		HasKey:  true,
+		Headers: map[string]string{"x-api-key": "super-secret"},
+	}
+
+	_, err := client.Fetch(context.Background(), prov, http.MethodGet, "models", nil, nil)
+	if err == nil {
+		t.Fatal("Cross-Host-Redirect hätte blockiert werden müssen")
+	}
+	if !errors.Is(err, ErrCrossHostRedirect) {
+		t.Fatalf("Erwartete ErrCrossHostRedirect, bekam %v", err)
+	}
+	if IsUnavailable(err) {
+		t.Fatalf("Blockierter Cross-Host-Redirect darf nicht retryable sein: %v", err)
+	}
+	if targetHits.Load() != 0 {
+		t.Fatalf("Ziel-Host erhielt %d Requests, erwartet 0", targetHits.Load())
+	}
+
+	// Same-Host-Redirect bleibt erlaubt.
+	resp, err := client.Fetch(context.Background(), prov, http.MethodGet, "same", nil, nil)
+	if err != nil {
+		t.Fatalf("Same-Host-Redirect hätte funktionieren müssen: %v", err)
+	}
+	_ = resp.Body.Close()
+}
+
+func TestPermanentTransportErrorsNotRetryable(t *testing.T) {
+	client := NewClient(nil, core.NewHookRegistry(), &http.Client{})
+
+	// 1. Ungültiges Protokollschema -> sofortiger Fehler ohne Retry.
+	_, err := client.Fetch(context.Background(), Provider{
+		Name:   "typo",
+		URL:    "htp://example.invalid/v1",
+		Key:    "",
+		HasKey: true,
+	}, http.MethodGet, "models", nil, nil)
+	if err == nil {
+		t.Fatal("Ungültiges Protokollschema hätte fehlschlagen müssen")
+	}
+	if IsUnavailable(err) {
+		t.Fatalf("Ungültiges Protokollschema darf nicht als Unavailable gelten: %v", err)
+	}
+
+	// 2. TLS-Zertifikatsfehler gegen selbstsignierten httptest.NewTLSServer -> nicht retryable.
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer tlsSrv.Close()
+
+	_, err = client.Fetch(context.Background(), Provider{
+		Name:   "badtls",
+		URL:    tlsSrv.URL,
+		Key:    "",
+		HasKey: true,
+	}, http.MethodGet, "models", nil, nil)
+	if err == nil {
+		t.Fatal("Nicht vertrauenswürdiges TLS-Zertifikat hätte fehlschlagen müssen")
+	}
+	if IsUnavailable(err) {
+		t.Fatalf("TLS-Zertifikatsfehler darf nicht als Unavailable gelten: %v", err)
+	}
+
+	// 3. Direkte Prüfung von URL-Parse- und x509-Fehlern in IsUnavailable.
+	_, parseErr := url.Parse("://bad")
+	if IsUnavailable(parseErr) {
+		t.Fatalf("URL-Parse-Fehler darf nicht retryable sein: %v", parseErr)
+	}
+	if IsUnavailable(&url.Error{Op: "Get", URL: "https://example.invalid", Err: x509.UnknownAuthorityError{}}) {
+		t.Fatal("x509.UnknownAuthorityError darf nicht retryable sein")
+	}
+}
+
+func TestPatientCapsRetryAfterAtMaxWait(t *testing.T) {
+	hooks := core.NewHookRegistry()
+	client := NewClient(nil, hooks, nil)
+
+	fakeNow := time.Unix(1_700_000_000, 0)
+	var slept []time.Duration
+	client.Now = func() time.Time { return fakeNow }
+	client.Sleep = func(_ context.Context, d time.Duration) error {
+		slept = append(slept, d)
+		fakeNow = fakeNow.Add(d)
+		return nil
+	}
+
+	attempts := 0
+	_, err := client.Patient(context.Background(), func(_ context.Context) (Response, error) {
+		attempts++
+		switch attempts {
+		case 1:
+			return Response{}, &HTTPError{StatusCode: 429, RetryAfter: 999999 * time.Second}
+		case 2:
+			return Response{}, &HTTPError{StatusCode: 429, RetryAfter: 999999 * time.Second}
+		default:
+			return Response{Message: Message{Role: "assistant", Content: "ok"}}, nil
+		}
+	})
+	if err != nil {
+		t.Fatalf("Patient Fehler: %v", err)
+	}
+	want := []time.Duration{900 * time.Second}
+	if !slices.Equal(slept, want) {
+		t.Fatalf("Retry-After wurde nicht auf max WAITS (900s) gedeckelt: %v", slept)
+	}
+
+	// Auch HTTP-Header Retry-After: 999999999 wird in readHTTPError gedeckelt.
+	hdrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "999999999")
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	}))
+	defer hdrSrv.Close()
+
+	httpClient := NewClient(nil, core.NewHookRegistry(), hdrSrv.Client())
+	_, err = ChatAPI(context.Background(), httpClient, Request{
+		Provider: Provider{Name: "ra", URL: hdrSrv.URL, Key: "", HasKey: true},
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) {
+		t.Fatalf("Erwartete HTTPError, bekam %v", err)
+	}
+	if httpErr.RetryAfter != 900*time.Second {
+		t.Fatalf("HTTPError.RetryAfter = %v, erwartet 900s", httpErr.RetryAfter)
+	}
+}
+
+func TestChatAPISSEErrorClassificationAndToolFallback(t *testing.T) {
+	// 1. Permanenter SSE-Fehler (400 / invalid_request_error) -> sofortiger Fehler ohne Retry.
+	permSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"error\":{\"code\":400,\"type\":\"invalid_request_error\",\"message\":\"context_length_exceeded\"}}\n\n")
+	}))
+	defer permSrv.Close()
+
+	client := NewClient(nil, core.NewHookRegistry(), permSrv.Client())
+	client.Sleep = func(_ context.Context, _ time.Duration) error {
+		t.Fatal("Permanenter SSE-400-Fehler darf keinen Retry auslösen")
+		return nil
+	}
+	_, err := client.Complete(context.Background(), Request{
+		Provider: Provider{Name: "sse400", URL: permSrv.URL, Key: "", HasKey: true},
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if err == nil {
+		t.Fatal("Erwartete Fehler bei SSE-400")
+	}
+	if IsUnavailable(err) {
+		t.Fatalf("SSE-400 darf nicht Unavailable sein: %v", err)
+	}
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusBadRequest {
+		t.Fatalf("Erwartete HTTPError 400, bekam %v", err)
+	}
+
+	// 2. SSE-Fehler "tools not supported" (code 400) -> löst tooltext-Fallback aus.
+	var sseHits atomic.Int32
+	fallbackSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if sseHits.Add(1) == 1 {
+			_, _ = io.WriteString(w, "data: {\"error\":{\"code\":400,\"message\":\"This model does not support tools\"}}\n\n")
+			return
+		}
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer fallbackSrv.Close()
+
+	fbClient := NewClient(nil, core.NewHookRegistry(), fallbackSrv.Client())
+	fbProv := Provider{Name: "sse-fb", URL: fallbackSrv.URL, Key: "", HasKey: true}
+	resp, err := fbClient.Complete(context.Background(), Request{
+		Provider: fbProv,
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+		Tools:    []ToolDef{{Type: "function", Function: ToolDefFunction{Name: "ping"}}},
+	})
+	if err != nil {
+		t.Fatalf("SSE tooltext-Fallback fehlgeschlagen: %v", err)
+	}
+	if resp.Message.Text() != "ok" || !fbClient.WithoutTools(fbProv) {
+		t.Fatalf("SSE tooltext-Fallback unerwartet: resp=%#v withoutTools=%v", resp, fbClient.WithoutTools(fbProv))
+	}
+
+	// 3. Vorübergehender SSE-Fehler (429) vor erstem Token -> Unavailable + Retry.
+	var retryHits atomic.Int32
+	retrySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if retryHits.Add(1) == 1 {
+			_, _ = io.WriteString(w, "data: {\"error\":{\"code\":429,\"message\":\"Rate limit exceeded\"}}\n\n")
+			return
+		}
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer retrySrv.Close()
+
+	retryClient := NewClient(nil, core.NewHookRegistry(), retrySrv.Client())
+	retryClient.Sleep = func(_ context.Context, _ time.Duration) error { return nil }
+	resp, err = retryClient.Complete(context.Background(), Request{
+		Provider: Provider{Name: "sse429", URL: retrySrv.URL, Key: "", HasKey: true},
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil || resp.Message.Text() != "recovered" || retryHits.Load() != 2 {
+		t.Fatalf("SSE-429 Retry unerwartet: err=%v text=%q hits=%d", err, resp.Message.Text(), retryHits.Load())
+	}
+}
+
+func TestChatAPIDropAfterRoleWhitespaceOrUsageIsUnavailable(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want error
+	}{
+		{
+			name: "role-only",
+			body: "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
+			want: ErrUnavailable,
+		},
+		{
+			name: "whitespace-only",
+			body: "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"  \\n\\t\"}}]}\n\n",
+			want: ErrUnavailable,
+		},
+		{
+			name: "usage-only",
+			body: "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10}}\n\n",
+			want: ErrUnavailable,
+		},
+		{
+			name: "after-reasoning-token",
+			body: "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hmm\"}}]}\n\n",
+			want: ErrStreamLost,
+		},
+		{
+			name: "after-tool-call-delta",
+			body: "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"ping\"}}]}}]}\n\n",
+			want: ErrStreamLost,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+
+			client := NewClient(nil, core.NewHookRegistry(), srv.Client())
+			_, err := ChatAPI(context.Background(), client, Request{
+				Provider: Provider{Name: tc.name, URL: srv.URL, Key: "", HasKey: true},
+				Model:    "m",
+				Messages: []Message{{Role: "user", Content: "hi"}},
+			})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("%s: Fehler = %v, erwartet %v", tc.name, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestChatAPISSELineStreamAndBufferLimits(t *testing.T) {
+	origLine := maxSSELineBytes
+	origStream := maxSSEStreamBytes
+	origBuf := maxResponseBufferBytes
+	t.Cleanup(func() {
+		maxSSELineBytes = origLine
+		maxSSEStreamBytes = origStream
+		maxResponseBufferBytes = origBuf
+	})
+
+	// 1. Übergroße SSE-Zeile -> ErrResponseTooLarge (nicht Unavailable).
+	maxSSELineBytes = 128
+	maxSSEStreamBytes = 1024 * 1024
+	maxResponseBufferBytes = 1024 * 1024
+
+	bigLineSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", strings.Repeat("x", 512))
+	}))
+	defer bigLineSrv.Close()
+
+	client := NewClient(nil, core.NewHookRegistry(), bigLineSrv.Client())
+	_, err := ChatAPI(context.Background(), client, Request{
+		Provider: Provider{Name: "bigline", URL: bigLineSrv.URL, Key: "", HasKey: true},
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if !errors.Is(err, ErrResponseTooLarge) || IsUnavailable(err) {
+		t.Fatalf("Übergroße SSE-Zeile: err=%v, erwartet nicht-retryables ErrResponseTooLarge", err)
+	}
+
+	// 2. Übergroßer Antwortpuffer über viele kleine Chunks -> ErrResponseTooLarge.
+	maxSSELineBytes = 4096
+	maxSSEStreamBytes = 1024 * 1024
+	maxResponseBufferBytes = 64
+
+	bigBufSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for i := 0; i < 10; i++ {
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"1234567890\"}}]}\n\n")
+		}
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer bigBufSrv.Close()
+
+	_, err = ChatAPI(context.Background(), client, Request{
+		Provider: Provider{Name: "bigbuf", URL: bigBufSrv.URL, Key: "", HasKey: true},
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if !errors.Is(err, ErrResponseTooLarge) || IsUnavailable(err) {
+		t.Fatalf("Übergroßer Puffer: err=%v, erwartet nicht-retryables ErrResponseTooLarge", err)
+	}
+
+	// 3. Übergroßer Gesamt-Stream -> ErrResponseTooLarge.
+	maxSSELineBytes = 4096
+	maxSSEStreamBytes = 128
+	maxResponseBufferBytes = 4096
+
+	bigStreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for i := 0; i < 20; i++ {
+			_, _ = io.WriteString(w, ": keep-alive-padding-1234567890\n\n")
+		}
+	}))
+	defer bigStreamSrv.Close()
+
+	_, err = ChatAPI(context.Background(), client, Request{
+		Provider: Provider{Name: "bigstream", URL: bigStreamSrv.URL, Key: "", HasKey: true},
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if !errors.Is(err, ErrResponseTooLarge) || IsUnavailable(err) {
+		t.Fatalf("Übergroßer Stream: err=%v, erwartet nicht-retryables ErrResponseTooLarge", err)
 	}
 }

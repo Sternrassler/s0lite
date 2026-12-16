@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +32,19 @@ var ErrUnavailable = errors.New("LLM-Dienst vorübergehend nicht verfügbar")
 
 // ErrStreamLost kennzeichnet einen Verbindungsabbruch nach bereits empfangenen Stream-Chunks.
 var ErrStreamLost = errors.New("Stream-Verbindung nach erstem Chunk unterbrochen")
+
+// ErrCrossHostRedirect kennzeichnet eine abgelehnte HTTP-Weiterleitung auf einen anderen Host oder ein unsichereres Schema.
+var ErrCrossHostRedirect = errors.New("HTTP-Weiterleitung auf anderen Host oder unsichereres Schema blockiert")
+
+// ErrResponseTooLarge kennzeichnet eine SSE-Zeile oder Antwort oberhalb der zulässigen Größenlimits.
+var ErrResponseTooLarge = errors.New("LLM-Antwort überschreitet zulässige Maximalgröße")
+
+var (
+	maxSSELineBytes        = 4 * 1024 * 1024
+	maxSSEStreamBytes      = 64 * 1024 * 1024
+	maxResponseBufferBytes = 32 * 1024 * 1024
+	maxToolCallIndex       = 1024
+)
 
 // WaitTier beschreibt eine Zeitstufe des gestuften Retry-Plans WAITS.
 type WaitTier struct {
@@ -60,6 +75,16 @@ func WaitForAttempt(attempt int, elapsed time.Duration) time.Duration {
 	return WAITS[len(WAITS)-1].Wait
 }
 
+func maxWaitDuration() time.Duration {
+	var maxWait time.Duration
+	for _, tier := range WAITS {
+		if tier.Wait > maxWait {
+			maxWait = tier.Wait
+		}
+	}
+	return maxWait
+}
+
 // HTTPError repräsentiert eine fehlerhafte HTTP-Antwort eines Providers.
 type HTTPError struct {
 	StatusCode int
@@ -78,10 +103,13 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("HTTP %d: %s", e.StatusCode, msg)
 }
 
-// Unwrap ordnet 408, 429 und 5xx-Statuscodes als ErrUnavailable ein;
-// 400, 401, 404 und sonstige 4xx bleiben sofortige Fehler.
+// Unwrap ordnet 408, 429 und 5xx-Statuscodes (außer 501 Not Implemented) als
+// ErrUnavailable ein; 400, 401, 404, 501 und sonstige 4xx bleiben sofortige Fehler.
 func (e *HTTPError) Unwrap() error {
 	if e == nil {
+		return nil
+	}
+	if e.StatusCode == http.StatusNotImplemented {
 		return nil
 	}
 	if e.StatusCode == http.StatusRequestTimeout || e.StatusCode == http.StatusTooManyRequests || (e.StatusCode >= 500 && e.StatusCode <= 599) {
@@ -90,15 +118,71 @@ func (e *HTTPError) Unwrap() error {
 	return nil
 }
 
+func isPermanentTransportError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrCrossHostRedirect) || errors.Is(err, ErrResponseTooLarge) {
+		return true
+	}
+	var (
+		certVerifyErr *tls.CertificateVerificationError
+		recordHdrErr  tls.RecordHeaderError
+		unknownAuth   x509.UnknownAuthorityError
+		hostErr       x509.HostnameError
+		certInvalid   x509.CertificateInvalidError
+		sysRootsErr   x509.SystemRootsError
+		unhandledExt  x509.UnhandledCriticalExtension
+		constraintErr x509.ConstraintViolationError
+		insecureAlg   x509.InsecureAlgorithmError
+		invalidHost   url.InvalidHostError
+		escapeErr     url.EscapeError
+	)
+	if errors.As(err, &certVerifyErr) ||
+		errors.As(err, &recordHdrErr) ||
+		errors.As(err, &unknownAuth) ||
+		errors.As(err, &hostErr) ||
+		errors.As(err, &certInvalid) ||
+		errors.As(err, &sysRootsErr) ||
+		errors.As(err, &unhandledExt) ||
+		errors.As(err, &constraintErr) ||
+		errors.As(err, &insecureAlg) ||
+		errors.As(err, &invalidHost) ||
+		errors.As(err, &escapeErr) {
+		return true
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		if urlErr.Op == "parse" {
+			return true
+		}
+		if urlErr.Err != nil {
+			msg := strings.ToLower(urlErr.Err.Error())
+			if strings.Contains(msg, "unsupported protocol scheme") ||
+				strings.Contains(msg, "missing protocol scheme") ||
+				strings.Contains(msg, "no host in request url") ||
+				strings.Contains(msg, "invalid url") ||
+				strings.Contains(msg, "stopped after") ||
+				strings.Contains(msg, "zu viele http-weiterleitungen") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // IsUnavailable prüft, ob err einen wiederholbaren Verfügbarkeitsfehler darstellt.
 func IsUnavailable(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, ErrStreamLost) {
+	if errors.Is(err, ErrStreamLost) || errors.Is(err, ErrResponseTooLarge) {
 		return false
 	}
 	if errors.Is(err, context.Canceled) {
+		return false
+	}
+	if isPermanentTransportError(err) {
 		return false
 	}
 	if errors.Is(err, ErrUnavailable) {
@@ -114,7 +198,7 @@ func IsUnavailable(err error) bool {
 	}
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
-		if errors.Is(urlErr.Err, context.Canceled) {
+		if errors.Is(urlErr.Err, context.Canceled) || isPermanentTransportError(urlErr.Err) {
 			return false
 		}
 		return true
@@ -175,11 +259,41 @@ func (c *Client) config() *core.Config {
 	return cfg
 }
 
+func checkSafeRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("zu viele HTTP-Weiterleitungen")
+	}
+	if len(via) == 0 {
+		return nil
+	}
+	orig := via[0].URL
+	next := req.URL
+	if orig == nil || next == nil {
+		return ErrCrossHostRedirect
+	}
+	if !strings.EqualFold(orig.Host, next.Host) {
+		return fmt.Errorf("%w: %s -> %s", ErrCrossHostRedirect, orig.Host, next.Host)
+	}
+	if strings.EqualFold(orig.Scheme, "https") && !strings.EqualFold(next.Scheme, "https") {
+		return fmt.Errorf("%w: %s -> %s", ErrCrossHostRedirect, orig.Scheme, next.Scheme)
+	}
+	return nil
+}
+
+var defaultHTTPClient = &http.Client{
+	CheckRedirect: checkSafeRedirect,
+}
+
 func (c *Client) httpClient() *http.Client {
 	if c != nil && c.HTTPClient != nil {
-		return c.HTTPClient
+		if c.HTTPClient.CheckRedirect != nil {
+			return c.HTTPClient
+		}
+		cloned := *c.HTTPClient
+		cloned.CheckRedirect = checkSafeRedirect
+		return &cloned
 	}
-	return http.DefaultClient
+	return defaultHTTPClient
 }
 
 func (c *Client) now() time.Time {
@@ -360,7 +474,10 @@ func (c *Client) Fetch(
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		if isPermanentTransportError(err) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	return resp, nil
 }
@@ -382,7 +499,16 @@ func readHTTPError(resp *http.Response) error {
 	raw, _ := io.ReadAll(limited)
 	var retryAfter time.Duration
 	if ra := strings.TrimSpace(resp.Header.Get("Retry-After")); ra != "" {
-		if secs, err := strconv.Atoi(ra); err == nil && secs > 0 {
+		if secs, err := strconv.ParseInt(ra, 10, 64); err == nil && secs > 0 {
+			maxSecs := int64(math.MaxInt64 / time.Second)
+			if maxWait := maxWaitDuration(); maxWait > 0 {
+				if capSecs := int64(maxWait / time.Second); capSecs > 0 && capSecs < maxSecs {
+					maxSecs = capSecs
+				}
+			}
+			if secs > maxSecs {
+				secs = maxSecs
+			}
 			retryAfter = time.Duration(secs) * time.Second
 		}
 	}
@@ -481,7 +607,13 @@ func (c *Client) Patient(ctx context.Context, fn func(context.Context) (Response
 		wait := WaitForAttempt(attempt, elapsed)
 		var httpErr *HTTPError
 		if errors.As(err, &httpErr) && httpErr.RetryAfter > wait && attempt >= 1 {
-			wait = httpErr.RetryAfter
+			retryAfter := httpErr.RetryAfter
+			if maxWait := maxWaitDuration(); maxWait > 0 && retryAfter > maxWait {
+				retryAfter = maxWait
+			}
+			if retryAfter > wait {
+				wait = retryAfter
+			}
 		}
 
 		paceRes, paceErr := c.hooks().InvokeContext(ctx, "llm.pace", func(_ context.Context, _ *core.Call) (any, error) {
@@ -549,6 +681,141 @@ type sseErrorPayload struct {
 	Message string `json:"message"`
 	Type    string `json:"type"`
 	Code    any    `json:"code"`
+	Status  int    `json:"status"`
+}
+
+func sseErrorToHTTPError(e *sseErrorPayload) *HTTPError {
+	body := strings.TrimSpace(e.Message)
+	var codeStr string
+	status := 0
+
+	switch v := e.Code.(type) {
+	case float64:
+		if v == math.Trunc(v) && v >= 400 && v <= 599 {
+			status = int(v)
+		}
+	case string:
+		codeStr = strings.TrimSpace(v)
+		if parsed, err := strconv.Atoi(codeStr); err == nil && parsed >= 400 && parsed <= 599 {
+			status = parsed
+		}
+	}
+	if status == 0 && e.Status >= 400 && e.Status <= 599 {
+		status = e.Status
+	}
+
+	if status == 0 {
+		meta := strings.ToLower(strings.TrimSpace(codeStr + " " + e.Type))
+		switch {
+		case strings.Contains(meta, "rate_limit") || strings.Contains(meta, "too_many_requests"):
+			status = http.StatusTooManyRequests
+		case strings.Contains(meta, "timeout") || strings.Contains(meta, "timed_out"):
+			status = http.StatusRequestTimeout
+		case strings.Contains(meta, "overloaded") || strings.Contains(meta, "service_unavailable") || strings.Contains(meta, "server_error") || strings.Contains(meta, "internal_error") || strings.Contains(meta, "bad_gateway") || strings.Contains(meta, "upstream"):
+			status = http.StatusServiceUnavailable
+		case strings.Contains(meta, "authentication") || strings.Contains(meta, "invalid_api_key") || strings.Contains(meta, "unauthorized"):
+			status = http.StatusUnauthorized
+		case strings.Contains(meta, "permission") || strings.Contains(meta, "forbidden"):
+			status = http.StatusForbidden
+		case strings.Contains(meta, "not_found") || strings.Contains(meta, "model_not_found"):
+			status = http.StatusNotFound
+		case strings.Contains(meta, "invalid") || strings.Contains(meta, "context_length") || strings.Contains(meta, "bad_request") || strings.Contains(meta, "unsupported") || strings.Contains(meta, "quota") || strings.Contains(meta, "billing") || strings.Contains(meta, "content_filter"):
+			status = http.StatusBadRequest
+		}
+	}
+
+	if status == 0 {
+		lowerBody := strings.ToLower(body)
+		switch {
+		case strings.Contains(lowerBody, "rate limit") || strings.Contains(lowerBody, "too many requests"):
+			status = http.StatusTooManyRequests
+		case strings.Contains(lowerBody, "timeout") || strings.Contains(lowerBody, "timed out"):
+			status = http.StatusRequestTimeout
+		case strings.Contains(lowerBody, "overloaded") || strings.Contains(lowerBody, "temporarily unavailable") || strings.Contains(lowerBody, "service unavailable") || strings.Contains(lowerBody, "internal server error") || strings.Contains(lowerBody, "bad gateway"):
+			status = http.StatusServiceUnavailable
+		case strings.Contains(lowerBody, "unauthorized") || strings.Contains(lowerBody, "invalid api key"):
+			status = http.StatusUnauthorized
+		case strings.Contains(lowerBody, "not found"):
+			status = http.StatusNotFound
+		default:
+			status = http.StatusBadRequest
+		}
+	}
+
+	if body == "" {
+		parts := make([]string, 0, 2)
+		if e.Type != "" {
+			parts = append(parts, e.Type)
+		}
+		if codeStr != "" {
+			parts = append(parts, codeStr)
+		} else if e.Code != nil {
+			parts = append(parts, fmt.Sprint(e.Code))
+		}
+		body = strings.Join(parts, ": ")
+	}
+
+	return &HTTPError{
+		StatusCode: status,
+		Body:       body,
+	}
+}
+
+type limitedStreamReader struct {
+	r         io.Reader
+	remaining int64
+}
+
+func (l *limitedStreamReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if l.remaining <= 0 {
+		var probe [1]byte
+		n, err := l.r.Read(probe[:])
+		if n > 0 {
+			return 0, fmt.Errorf("%w: SSE-Stream überschreitet Limit", ErrResponseTooLarge)
+		}
+		if err != nil {
+			return 0, err
+		}
+		return 0, nil
+	}
+	if int64(len(p)) > l.remaining {
+		p = p[:l.remaining]
+	}
+	n, err := l.r.Read(p)
+	l.remaining -= int64(n)
+	return n, err
+}
+
+func readBoundedLine(r *bufio.Reader, maxBytes int) (string, error) {
+	var buf []byte
+	for {
+		frag, err := r.ReadSlice('\n')
+		if maxBytes > 0 && len(buf)+len(frag) > maxBytes {
+			return "", fmt.Errorf("%w: SSE-Zeile größer als %d Bytes", ErrResponseTooLarge, maxBytes)
+		}
+		if err == nil {
+			if len(buf) == 0 {
+				return string(frag), nil
+			}
+			buf = append(buf, frag...)
+			return string(buf), nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			buf = append(buf, frag...)
+			continue
+		}
+		if errors.Is(err, ErrResponseTooLarge) {
+			return "", err
+		}
+		if len(buf) == 0 {
+			return string(frag), err
+		}
+		buf = append(buf, frag...)
+		return string(buf), err
+	}
 }
 
 type sseToolCallDelta struct {
@@ -619,7 +886,14 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 		return Response{}, readHTTPError(resp)
 	}
 
-	reader := bufio.NewReader(resp.Body)
+	var bodyReader io.Reader = resp.Body
+	if maxSSEStreamBytes > 0 {
+		bodyReader = &limitedStreamReader{
+			r:         resp.Body,
+			remaining: int64(maxSSEStreamBytes),
+		}
+	}
+	reader := bufio.NewReaderSize(bodyReader, 64*1024)
 	var (
 		role                  string
 		model                 = req.Model
@@ -630,11 +904,21 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 		toolCalls             []ToolCall
 		hasToolCall           []bool
 		usage                 Usage
-		receivedChunk         bool
+		receivedToken         bool
 		sawFinish             bool
 		sawDone               bool
 		eventData             []string
+		eventDataBytes        int
+		bufferedBytes         int
 	)
+
+	addBuffered := func(n int) error {
+		bufferedBytes += n
+		if maxResponseBufferBytes > 0 && bufferedBytes > maxResponseBufferBytes {
+			return fmt.Errorf("%w: Antwortpuffer überschreitet %d Bytes", ErrResponseTooLarge, maxResponseBufferBytes)
+		}
+		return nil
+	}
 
 	flushText := func(s string) {
 		if s == "" {
@@ -660,19 +944,18 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 		if err := json.Unmarshal([]byte(trimmed), &chunk); err != nil {
 			return fmt.Errorf("ungültiger SSE-Chunk: %w", err)
 		}
-		if chunk.Error != nil && chunk.Error.Message != "" {
-			httpErr := &HTTPError{StatusCode: http.StatusBadGateway, Body: chunk.Error.Message}
-			if receivedChunk {
-				return fmt.Errorf("%w: %v", ErrStreamLost, httpErr)
+		if chunk.Error != nil && (chunk.Error.Message != "" || chunk.Error.Type != "" || chunk.Error.Code != nil || chunk.Error.Status != 0) {
+			httpErr := sseErrorToHTTPError(chunk.Error)
+			if receivedToken {
+				return fmt.Errorf("%w: %w", ErrStreamLost, httpErr)
 			}
-			return fmt.Errorf("%w: %v", ErrUnavailable, httpErr)
+			return httpErr
 		}
 
 		if chunk.Model != "" {
 			model = chunk.Model
 		}
 		if chunk.Usage != nil {
-			receivedChunk = true
 			usage.PromptTokens = chunk.Usage.PromptTokens
 			usage.CompletionTokens = chunk.Usage.CompletionTokens
 			usage.TotalTokens = chunk.Usage.TotalTokens
@@ -685,7 +968,6 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 
 		for _, choice := range chunk.Choices {
 			if choice.FinishReason != nil && *choice.FinishReason != "" {
-				receivedChunk = true
 				sawFinish = true
 			}
 			delta := choice.Delta
@@ -693,7 +975,6 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 				delta = *choice.Message
 			}
 			if delta.Role != "" {
-				receivedChunk = true
 				role = delta.Role
 			}
 
@@ -702,7 +983,10 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 				reasoning = delta.Reasoning
 			}
 			if reasoning != "" {
-				receivedChunk = true
+				if err := addBuffered(len(reasoning)); err != nil {
+					return err
+				}
+				receivedToken = true
 				reasoningBuf.WriteString(reasoning)
 				if req.OnThink != nil {
 					req.OnThink(reasoning)
@@ -710,7 +994,7 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 			}
 
 			if len(delta.ToolCalls) > 0 {
-				receivedChunk = true
+				receivedToken = true
 				if !leadingWhitespaceDone {
 					pendingLeadingSpace.Reset()
 					leadingWhitespaceDone = true
@@ -721,6 +1005,12 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 						idx = *tcDelta.Index
 					} else if len(toolCalls) > 0 {
 						idx = len(toolCalls) - 1
+					}
+					if maxToolCallIndex > 0 && idx >= maxToolCallIndex {
+						return fmt.Errorf("%w: Tool-Call-Index %d überschreitet Limit", ErrResponseTooLarge, idx)
+					}
+					if err := addBuffered(len(tcDelta.ID) + len(tcDelta.Type) + len(tcDelta.Function.Name) + len(tcDelta.Function.Arguments)); err != nil {
+						return err
 					}
 					for len(toolCalls) <= idx {
 						toolCalls = append(toolCalls, ToolCall{})
@@ -743,14 +1033,18 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 			}
 
 			if delta.Content != "" {
-				receivedChunk = true
+				if err := addBuffered(len(delta.Content)); err != nil {
+					return err
+				}
 				if leadingWhitespaceDone {
+					receivedToken = true
 					flushText(delta.Content)
 				} else {
 					combined := pendingLeadingSpace.String() + delta.Content
 					if hasNonSpaceRune(combined) {
 						pendingLeadingSpace.Reset()
 						leadingWhitespaceDone = true
+						receivedToken = true
 						flushText(combined)
 					} else {
 						pendingLeadingSpace.WriteString(delta.Content)
@@ -767,11 +1061,12 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 		}
 		joined := strings.Join(eventData, "\n")
 		eventData = eventData[:0]
+		eventDataBytes = 0
 		return processPayload(joined)
 	}
 
 	for {
-		line, readErr := reader.ReadString('\n')
+		line, readErr := readBoundedLine(reader, maxSSELineBytes)
 		if len(line) > 0 {
 			trimmedLine := strings.TrimRight(line, "\r\n")
 			switch {
@@ -791,11 +1086,18 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 					sawDone = true
 					goto done
 				}
+				eventDataBytes += len(dataPart)
+				if maxSSELineBytes > 0 && eventDataBytes > maxSSELineBytes {
+					return Response{}, fmt.Errorf("%w: SSE-Event überschreitet %d Bytes", ErrResponseTooLarge, maxSSELineBytes)
+				}
 				eventData = append(eventData, dataPart)
 			}
 		}
 
 		if readErr != nil {
+			if errors.Is(readErr, ErrResponseTooLarge) {
+				return Response{}, readErr
+			}
 			if err := flushEvent(); err != nil {
 				return Response{}, err
 			}
@@ -803,7 +1105,7 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 				break
 			}
 			if readErr == io.EOF {
-				if !receivedChunk {
+				if !receivedToken && !sawFinish {
 					return Response{}, fmt.Errorf("%w: leerer SSE-Stream ohne Antwort", ErrUnavailable)
 				}
 				if !sawFinish {
@@ -814,7 +1116,7 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 			if ctx.Err() != nil {
 				return Response{}, ctx.Err()
 			}
-			if receivedChunk {
+			if receivedToken {
 				return Response{}, fmt.Errorf("%w: %v", ErrStreamLost, readErr)
 			}
 			return Response{}, fmt.Errorf("%w: %v", ErrUnavailable, readErr)
@@ -985,19 +1287,25 @@ func (c *Client) invokeToolText(ctx context.Context, apiFn APIFunc, req Request)
 	if err != nil {
 		return Response{}, err
 	}
+
+	var calls []ToolCall
 	if streamFilter != nil {
 		streamFilter.Flush()
+		calls = streamFilter.Calls()
 	}
 
-	visible, calls := Read(resp.Message.Text())
+	visible, parsedCalls := Read(resp.Message.Text())
 	resp.Message.Content = visible
-	if len(calls) > 0 {
-		resp.Message.ToolCalls = calls
-		if streamFilter == nil && origOnCall != nil {
+	if len(calls) == 0 && len(parsedCalls) > 0 {
+		calls = parsedCalls
+		if origOnCall != nil {
 			for _, tc := range calls {
 				origOnCall(tc)
 			}
 		}
+	}
+	if len(calls) > 0 {
+		resp.Message.ToolCalls = calls
 	}
 	return resp, nil
 }

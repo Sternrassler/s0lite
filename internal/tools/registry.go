@@ -274,7 +274,12 @@ func formatErrorResult(res Result, err error) Result {
 // Run führt call innerhalb eines Step-Lifecycles über die Hooks tools.run,
 // tools.list, tools.title, tools.group, tools.start, tools.invoke und tools.finish aus.
 // Unbehandelte Go-Fehler werden niemals nach außen bzw. ans Modell weitergereicht.
-func (r *Registry) Run(ctx context.Context, call llm.ToolCall) Result {
+func (r *Registry) Run(ctx context.Context, call llm.ToolCall) (out Result) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			out = formatErrorResult(out, fmt.Errorf("panic: %v", rec))
+		}
+	}()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -353,13 +358,19 @@ func (r *Registry) Run(ctx context.Context, call llm.ToolCall) Result {
 		}, step, *matched, args)
 
 		startedAt := time.Now()
-		invokeRes, invokeErr := hooks.InvokeContext(runCtx, "tools.invoke", func(invokeCtx context.Context, _ *core.Call) (any, error) {
+		invokeRes, invokeErr := hooks.InvokeContext(runCtx, "tools.invoke", func(invokeCtx context.Context, _ *core.Call) (res any, err error) {
 			if matched.Run == nil {
 				return Result{
 					Text: fmt.Sprintf("Error: tool %q has no handler", matched.Name),
 					OK:   BoolPtr(false),
 				}, nil
 			}
+			defer func() {
+				if rec := recover(); rec != nil {
+					res = Result{}
+					err = fmt.Errorf("panic: %v", rec)
+				}
+			}()
 			return matched.Run(invokeCtx, args)
 		}, *matched, args, step)
 		step.Duration = time.Since(startedAt)
@@ -393,7 +404,6 @@ func (r *Registry) Run(ctx context.Context, call llm.ToolCall) Result {
 		return result, nil
 	}, call)
 
-	var out Result
 	if res, ok := hookRes.(Result); ok {
 		out = res
 	}

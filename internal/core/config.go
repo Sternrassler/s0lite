@@ -102,6 +102,12 @@ func cloneStringMap(src map[string]string) map[string]string {
 
 // NewConfig lädt die hierarchische Konfiguration für cwd und optional localDir.
 func NewConfig(cwd, localDir string) (*Config, error) {
+	return NewConfigWithHooks(cwd, localDir, nil)
+}
+
+// NewConfigWithHooks lädt die hierarchische Konfiguration für cwd und optional
+// localDir und bindet vor dem ersten Laden die angegebene Hook-Registry.
+func NewConfigWithHooks(cwd, localDir string, hooks *HookRegistry) (*Config, error) {
 	snap := snapshotStartedEnv()
 	cleanLocal := ""
 	if strings.TrimSpace(localDir) != "" {
@@ -114,6 +120,7 @@ func NewConfig(cwd, localDir string) (*Config, error) {
 		data:       make(map[string]any),
 		appliedEnv: make(map[string]struct{}),
 		plugins:    Plugins,
+		hooks:      hooks,
 	}
 	if err := c.Reload(); err != nil {
 		return nil, err
@@ -161,6 +168,17 @@ func (c *Config) SetHookRegistry(reg *HookRegistry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.hooks = reg
+}
+
+func (c *Config) bindHookRegistryIfUnset(reg *HookRegistry) {
+	if c == nil || reg == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.hooks == nil {
+		c.hooks = reg
+	}
 }
 
 func (c *Config) hookRegistry() *HookRegistry {

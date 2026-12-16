@@ -203,3 +203,63 @@ func TestRegistryLifecycleHooksStepAndRunCases(t *testing.T) {
 		t.Fatalf("Abbruch-Text = %q, erwartet %q", cancelRes.Text, wantCancel)
 	}
 }
+
+func TestRegistryRunRecoversToolAndHookPanics(t *testing.T) {
+	hooks := core.NewHookRegistry()
+	reg := NewRegistry(hooks)
+
+	reg.Register(Tool{
+		Name:        "panicker",
+		Description: "Panikt bei Ausführung",
+		Run: func(_ context.Context, _ map[string]any) (Result, error) {
+			panic("tool exploded")
+		},
+	})
+
+	var finishedStep *Step
+	hooks.After("tools.finish", 0, func(c *core.Call) error {
+		if len(c.Args) > 0 {
+			if st, ok := c.Args[0].(*Step); ok {
+				cp := *st
+				finishedStep = &cp
+			}
+		}
+		return nil
+	})
+
+	res := reg.Run(context.Background(), llm.ToolCall{
+		Function: llm.ToolCallFunction{Name: "panicker", Arguments: `{}`},
+	})
+	if res.OK == nil || *res.OK {
+		t.Fatalf("Panic-Tool muss OK=false liefern: %#v", res)
+	}
+	if !strings.HasPrefix(res.Text, "Error:") || !strings.Contains(res.Text, "tool exploded") {
+		t.Fatalf("Panic-Tool Text unerwartet: %q", res.Text)
+	}
+	if finishedStep == nil || finishedStep.OK == nil || *finishedStep.OK || !strings.Contains(finishedStep.Output, "tool exploded") {
+		t.Fatalf("tools.finish nach Panic unerwartet: %#v", finishedStep)
+	}
+
+	// Auch ein Panic in einem Hook darf Run nicht abstürzen lassen.
+	hooks2 := core.NewHookRegistry()
+	reg2 := NewRegistry(hooks2)
+	reg2.Register(Tool{
+		Name: "oktool",
+		Run: func(_ context.Context, _ map[string]any) (Result, error) {
+			return Result{Text: "ok", OK: BoolPtr(true)}, nil
+		},
+	})
+	hooks2.Before("tools.start", 0, func(_ *core.Call) error {
+		panic("hook boom")
+	})
+
+	hookPanicRes := reg2.Run(context.Background(), llm.ToolCall{
+		Function: llm.ToolCallFunction{Name: "oktool", Arguments: `{}`},
+	})
+	if hookPanicRes.OK == nil || *hookPanicRes.OK {
+		t.Fatalf("Hook-Panic muss OK=false liefern: %#v", hookPanicRes)
+	}
+	if !strings.HasPrefix(hookPanicRes.Text, "Error:") || !strings.Contains(hookPanicRes.Text, "hook boom") {
+		t.Fatalf("Hook-Panic Text unerwartet: %q", hookPanicRes.Text)
+	}
+}

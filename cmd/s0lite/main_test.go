@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
 func TestExecuteLoadsConfigEnvPluginsHooks(t *testing.T) {
@@ -277,5 +278,52 @@ func TestExecuteShortFlagsAndArgvPreservation(t *testing.T) {
 	}
 	if gotStr != `"a b" c` {
 		t.Fatalf("formatierte Args = %q, erwartet %q", gotStr, `"a b" c`)
+	}
+}
+
+func TestExecuteNonGlobalHooksRunConfigLoadAndPresetsMerge(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("S0LITE_HOME", home)
+
+	const presetName = "isolated-preset-test"
+	llm.Presets.Register(llm.Provider{
+		Name:  presetName,
+		Title: "Isolated Preset",
+		URL:   "https://isolated.example/v1",
+	})
+	t.Cleanup(func() {
+		llm.Presets.Delete(presetName)
+	})
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+
+	var configLoadCount atomic.Int32
+	hooks.After("core.config.load", 10, func(_ *core.Call) error {
+		configLoadCount.Add(1)
+		return nil
+	})
+
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		[]string{"--provider"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		hooks,
+		cmds,
+		plugins,
+	)
+	if code != 0 {
+		t.Fatalf("--provider Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	if configLoadCount.Load() == 0 {
+		t.Fatal("core.config.load wurde nicht auf der nicht-globalen Hook-Registry ausgelöst")
+	}
+	if !strings.Contains(stdout.String(), presetName) {
+		t.Fatalf("--provider Ausgabe enthält Preset %q nicht: %q", presetName, stdout.String())
 	}
 }
