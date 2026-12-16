@@ -751,6 +751,9 @@ func TestKernelAttemptInteractiveOnlySlashAndAllowsPaths(t *testing.T) {
 		"version bump bitte",
 		"h",
 		"/tmp/foo.log zeigt Fehler",
+		"/tmp zeigt Fehler",
+		"/etc ist voll",
+		"/tmp",
 		"/",
 	}
 	for _, msg := range freeTexts {
@@ -773,13 +776,16 @@ func TestKernelAttemptInteractiveOnlySlashAndAllowsPaths(t *testing.T) {
 		t.Fatalf("Ausgabe nach /version = %q, erwartet Version %q", stdout.String(), Version)
 	}
 
-	// Unbekannter Slash-Befehl ohne Pfadcharakter meldet ErrCommandNotFound mit Vorschlag
+	// Unbekannter Slash-Befehl ohne Pfadcharakter meldet ErrCommandNotFound mit Vorschlag und /help-Hinweis
 	err := k.Handle(context.Background(), "/versoin")
 	if !errors.Is(err, ErrCommandNotFound) {
 		t.Fatalf("Handle(/versoin) Fehler = %v, erwartet ErrCommandNotFound", err)
 	}
 	if !strings.Contains(err.Error(), `"version"`) {
 		t.Fatalf("Fehlermeldung %q sollte Vorschlag \"version\" enthalten", err.Error())
+	}
+	if !strings.Contains(err.Error(), `"/help"`) || strings.Contains(err.Error(), "--help") {
+		t.Fatalf("Fehlermeldung %q sollte \"/help\" ohne \"--help\" nennen", err.Error())
 	}
 }
 
@@ -852,5 +858,45 @@ func TestKernelInteractiveSessionPromptAndHelpFormatting(t *testing.T) {
 	}
 	if !strings.Contains(out, "--verbose") || !strings.Contains(out, "Ausführliche Ausgabe") || !strings.Contains(out, "-q") {
 		t.Fatalf("help-Ausgabe muss Command.Options anzeigen, erhielt:\n%q", out)
+	}
+}
+
+func TestKernelSessionInteractiveCancelFeedbackAndUnexpectedCanceledError(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+
+	hooks := NewHookRegistry()
+	cmds := NewCommandRegistry()
+	plugins := NewPluginRegistry()
+	var stdout, stderr bytes.Buffer
+	ui := NewUI(strings.NewReader("cancel-me\nspurious-cancel\nweiter\n"), &stdout, &stderr, func() bool { return true })
+
+	k := NewKernel(nil, hooks, cmds, plugins, ui)
+	hooks.Before("kernel.message", 1, func(c *Call) error {
+		if len(c.Args) > 0 {
+			switch c.Args[0] {
+			case "cancel-me":
+				k.CancelTurn()
+				return c.Context.Err()
+			case "spurious-cancel":
+				return context.Canceled
+			}
+		}
+		return nil
+	})
+
+	code, err := k.Run(context.Background(), nil)
+	if err != nil || code != 0 {
+		t.Fatalf("Run interaktiv = (%d, %v), erwartet (0, nil)", code, err)
+	}
+	if !strings.Contains(stdout.String(), "Turn canceled") {
+		t.Fatalf("interaktive Sitzung sollte nach CancelTurn \"Turn canceled\" ausgeben, erhielt:\n%q", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), context.Canceled.Error()) {
+		t.Fatalf("unerwarteter context.Canceled ohne CancelTurn muss auf Stderr gemeldet werden, erhielt:\n%q", stderr.String())
+	}
+	if got := k.MessagesSnapshot(); !slices.Equal(got, []string{"weiter"}) {
+		t.Fatalf("MessagesSnapshot = %v, erwartet [\"weiter\"]", got)
 	}
 }

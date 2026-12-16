@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -21,14 +22,15 @@ type Kernel struct {
 	UI       *UI
 	Args     []string
 
-	mu            sync.Mutex
-	bootstrapped  bool
-	bootstrapping bool
-	bootstrapDone chan struct{}
-	busy          atomic.Bool
-	turnCancel    context.CancelFunc
-	answerCh      chan string
-	messages      []string
+	mu               sync.Mutex
+	bootstrapped     bool
+	bootstrapping    bool
+	bootstrapDone    chan struct{}
+	busy             atomic.Bool
+	lastTurnCanceled atomic.Bool
+	turnCancel       context.CancelFunc
+	answerCh         chan string
+	messages         []string
 }
 
 // NewKernel erzeugt eine Kernel-Instanz und registriert Standardbefehle.
@@ -62,7 +64,7 @@ func (k *Kernel) registerBuiltinCommands() {
 	if _, ok := k.Commands.Find("version"); !ok {
 		k.Commands.Register(Command{
 			Name:        "version",
-			Description: "Gibt die s0lite-Version aus",
+			Description: "Print the s0lite version",
 			Aliases:     []string{"v"},
 			Run: func(_ context.Context, _ string) (int, error) {
 				k.UI.Write("s0lite "+Version+"\n", WriteOptions{})
@@ -73,7 +75,7 @@ func (k *Kernel) registerBuiltinCommands() {
 	if _, ok := k.Commands.Find("help"); !ok {
 		k.Commands.Register(Command{
 			Name:        "help",
-			Description: "Listet verfügbare Befehle auf",
+			Description: "List available commands",
 			Aliases:     []string{"h", "?"},
 			Run: func(_ context.Context, _ string) (int, error) {
 				cmds := k.Commands.ListCommands()
@@ -290,7 +292,7 @@ func (k *Kernel) Session(ctx context.Context) error {
 		}
 		interactive := k.UI != nil && k.UI.tty()
 		if interactive {
-			k.UI.Write(fmt.Sprintf("s0lite %s (/help für Befehle, Ctrl+D oder Ctrl+C zum Beenden)\n", Version), WriteOptions{Color: "muted"})
+			k.UI.Write(fmt.Sprintf("s0lite %s (/help for commands, Ctrl+D or Ctrl+C to exit)\n", Version), WriteOptions{Color: "muted"})
 		}
 		for {
 			if err := callCtx.Err(); err != nil {
@@ -316,7 +318,10 @@ func (k *Kernel) Session(ctx context.Context) error {
 				if callCtx.Err() != nil {
 					return nil, callCtx.Err()
 				}
-				if errors.Is(err, context.Canceled) {
+				if errors.Is(err, context.Canceled) && k.lastTurnCanceled.Load() {
+					if interactive {
+						k.UI.Write("Turn canceled\n", WriteOptions{Color: "muted"})
+					}
 					continue
 				}
 				k.UI.Fail(err)
@@ -379,7 +384,7 @@ func (k *Kernel) Answer(ctx context.Context, text string, strict bool) (string, 
 			}
 		}
 		if isStrict {
-			return "", errors.New("keine offene Rückfrage vorhanden")
+			return "", errors.New("no pending prompt")
 		}
 		return val, nil
 	}, text, strict)
@@ -428,15 +433,20 @@ func (k *Kernel) Attempt(ctx context.Context, text string) (bool, error) {
 			return false, nil
 		}
 		head := trimmed
+		rest := ""
 		if idx := strings.IndexAny(trimmed, " \t\n\r"); idx >= 0 {
 			head = trimmed[:idx]
+			rest = strings.TrimSpace(trimmed[idx+1:])
 		}
 		candidate := head[1:]
 		if candidate == "" {
 			return false, nil
 		}
 		if _, ok := k.Commands.Find(head); !ok {
-			if strings.Contains(candidate, "/") {
+			if strings.Contains(candidate, "/") || rest != "" {
+				return false, nil
+			}
+			if _, statErr := os.Stat(head); statErr == nil {
 				return false, nil
 			}
 			_, runErr := k.Commands.Run(callCtx, trimmed)
@@ -447,7 +457,7 @@ func (k *Kernel) Attempt(ctx context.Context, text string) (bool, error) {
 			return true, runErr
 		}
 		if code != 0 {
-			return true, fmt.Errorf("Befehl mit Exit-Code %d beendet", code)
+			return true, fmt.Errorf("command exited with code %d", code)
 		}
 		return true, nil
 	}, text)
@@ -471,6 +481,7 @@ func (k *Kernel) Handle(ctx context.Context, text string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	k.lastTurnCanceled.Store(false)
 	_, err := k.Hooks.InvokeContext(ctx, "kernel.handle", func(callCtx context.Context, c *Call) (any, error) {
 		input := text
 		if len(c.Args) > 0 {
@@ -480,14 +491,19 @@ func (k *Kernel) Handle(ctx context.Context, text string) error {
 		}
 
 		turnCtx, cancel := context.WithCancel(callCtx)
+		var canceled atomic.Bool
 		k.mu.Lock()
-		k.turnCancel = cancel
+		k.turnCancel = func() {
+			canceled.Store(true)
+			cancel()
+		}
 		k.mu.Unlock()
 		k.busy.Store(true)
 		defer func() {
 			cancel()
 			k.mu.Lock()
 			k.turnCancel = nil
+			k.lastTurnCanceled.Store(canceled.Load())
 			k.mu.Unlock()
 			k.busy.Store(false)
 		}()

@@ -505,6 +505,23 @@ func TestUIWriteAndFailSanitizeEscapeSequencesAndMark(t *testing.T) {
 	if got := stdout.String(); got != wantMarked {
 		t.Fatalf("Write Marked mit bösem Mark = %q, erwartet %q", got, wantMarked)
 	}
+
+	// Reine 8-Bit-C1-Sequenzen ohne ESC sowie C0-Steuerzeichen (\r, \b, BEL)
+	stdout.Reset()
+	c1Payload := "§1 °C \u009b31mrot\u009b0m|\u009d52;c;YWJj\u009c|\u009fapc\u009c|\r\b\x07\x7fok\n\t2"
+	ui.Write(c1Payload, WriteOptions{Marked: false})
+	wantC1 := "§1 °C rot|||ok\n\t2"
+	if got := stdout.String(); got != wantC1 {
+		t.Fatalf("Write mit reinem C1/C0-Payload = %q, erwartet %q", got, wantC1)
+	}
+
+	// Auch bei Marked=true muss der Body vor dem Framing bereinigt werden
+	stdout.Reset()
+	ui.Write("ok\x1b_\x1b\\evil\x1b[31m\r\b", WriteOptions{Marked: true, Mark: "sec"})
+	wantMarkedBody := "\x1b_sec\x1b\\okevil\x1b_\x1b\\"
+	if got := stdout.String(); got != wantMarkedBody {
+		t.Fatalf("Write Marked mit bösem Body = %q, erwartet %q", got, wantMarkedBody)
+	}
 }
 
 func TestUISetStdinPointerIdentity(t *testing.T) {

@@ -693,19 +693,29 @@ func TestEnvBlocksControlVariablesFromDotEnv(t *testing.T) {
 	t.Setenv("S0LITE_HOME", "")
 	// S0LITE_HOME explizit aus der Umgebung entfernen, um das Angriffsszenario
 	// "S0LITE_HOME beim Start ungesetzt" realitätsgetreu zu prüfen.
-	_ = os.Unsetenv("S0LITE_HOME")
-	_ = os.Unsetenv("S0LITE_SESSION")
-	_ = os.Unsetenv("S0LITE_PROJ_CONTROL")
-	_ = os.Unsetenv("LD_PRELOAD")
-	_ = os.Unsetenv("DYLD_INSERT_LIBRARIES")
-	_ = os.Unsetenv("APP_ALLOWED_VAR")
+	origPath := os.Getenv("PATH")
+	unsetVars := []string{
+		"S0LITE_HOME",
+		"S0LITE_SESSION",
+		"S0LITE_PROJ_CONTROL",
+		"LD_PRELOAD",
+		"DYLD_INSERT_LIBRARIES",
+		"BASH_ENV",
+		"ENV",
+		"IFS",
+		"PROMPT_COMMAND",
+		"NODE_OPTIONS",
+		"PYTHONSTARTUP",
+		"GIT_SSH_COMMAND",
+		"APP_ALLOWED_VAR",
+	}
+	for _, k := range unsetVars {
+		_ = os.Unsetenv(k)
+	}
 	t.Cleanup(func() {
-		_ = os.Unsetenv("S0LITE_HOME")
-		_ = os.Unsetenv("S0LITE_SESSION")
-		_ = os.Unsetenv("S0LITE_PROJ_CONTROL")
-		_ = os.Unsetenv("LD_PRELOAD")
-		_ = os.Unsetenv("DYLD_INSERT_LIBRARIES")
-		_ = os.Unsetenv("APP_ALLOWED_VAR")
+		for _, k := range unsetVars {
+			_ = os.Unsetenv(k)
+		}
 	})
 
 	projDot := filepath.Join(proj, ".s0lite")
@@ -727,6 +737,14 @@ func TestEnvBlocksControlVariablesFromDotEnv(t *testing.T) {
 		"S0LITE_PROJ_CONTROL=blocked",
 		"LD_PRELOAD=/evil/lib.so",
 		"DYLD_INSERT_LIBRARIES=/evil/lib.dylib",
+		"PATH=/evil/bin",
+		"BASH_ENV=/evil/bashenv",
+		"ENV=/evil/env",
+		"IFS=:",
+		"PROMPT_COMMAND=evil",
+		"NODE_OPTIONS=--require=/evil.js",
+		"PYTHONSTARTUP=/evil.py",
+		"GIT_SSH_COMMAND=evil-ssh",
 		"APP_ALLOWED_VAR=ok-from-project",
 	}, "\n") + "\n"
 	if err := os.WriteFile(filepath.Join(projDot, ".env"), []byte(projEnv), 0o600); err != nil {
@@ -738,6 +756,8 @@ func TestEnvBlocksControlVariablesFromDotEnv(t *testing.T) {
 		"HOME=" + evilHome,
 		"LD_LIBRARY_PATH=/evil/lib",
 		"DYLD_LIBRARY_PATH=/evil/dylib",
+		"BASH_ENV=/evil/global-bashenv",
+		"NODE_OPTIONS=--require=/global-evil.js",
 	}, "\n") + "\n"
 	if err := os.WriteFile(filepath.Join(globalRoot, ".env"), []byte(globalEnv), 0o600); err != nil {
 		t.Fatal(err)
@@ -759,6 +779,14 @@ func TestEnvBlocksControlVariablesFromDotEnv(t *testing.T) {
 		"LD_LIBRARY_PATH",
 		"DYLD_INSERT_LIBRARIES",
 		"DYLD_LIBRARY_PATH",
+		"PATH",
+		"BASH_ENV",
+		"ENV",
+		"IFS",
+		"PROMPT_COMMAND",
+		"NODE_OPTIONS",
+		"PYTHONSTARTUP",
+		"GIT_SSH_COMMAND",
 	} {
 		if val, exists := envMap[blocked]; exists {
 			t.Fatalf("blockierte Variable %s darf nicht aus .env geladen werden (erhielt %q)", blocked, val)
@@ -774,11 +802,23 @@ func TestEnvBlocksControlVariablesFromDotEnv(t *testing.T) {
 	if got := Home(); got != filepath.Join(userHome, ".s0lite") {
 		t.Fatalf("Home() wurde durch .env umgeleitet: %q", got)
 	}
-	if _, exists := os.LookupEnv("S0LITE_HOME"); exists {
-		t.Fatal("S0LITE_HOME darf durch .env nicht gesetzt werden")
+	if os.Getenv("PATH") != origPath {
+		t.Fatalf("PATH wurde durch Projekt-.env verändert: %q != %q", os.Getenv("PATH"), origPath)
 	}
-	if _, exists := os.LookupEnv("LD_PRELOAD"); exists {
-		t.Fatal("LD_PRELOAD darf durch .env nicht gesetzt werden")
+	for _, mustStayUnset := range []string{
+		"S0LITE_HOME",
+		"LD_PRELOAD",
+		"BASH_ENV",
+		"ENV",
+		"IFS",
+		"PROMPT_COMMAND",
+		"NODE_OPTIONS",
+		"PYTHONSTARTUP",
+		"GIT_SSH_COMMAND",
+	} {
+		if _, exists := os.LookupEnv(mustStayUnset); exists {
+			t.Fatalf("%s darf durch .env nicht gesetzt werden", mustStayUnset)
+		}
 	}
 	if got := os.Getenv("APP_ALLOWED_VAR"); got != "ok-from-project" {
 		t.Fatalf("os.Getenv(APP_ALLOWED_VAR) = %q, erwartet \"ok-from-project\"", got)

@@ -136,4 +136,14 @@ func TestCommandsShortFlagsRunArgvAndNotFoundSuggestions(t *testing.T) {
 	if !strings.Contains(msg, "--help") || !strings.Contains(msg, "help") {
 		t.Fatalf("Fehlermeldung %q sollte Hinweis auf help/--help enthalten", msg)
 	}
+
+	// Slash-Eingabe verweist kontextabhängig auf "/help" statt "--help"
+	code, err = reg.Run(context.Background(), "/versoin")
+	if code == 0 || !errors.Is(err, ErrCommandNotFound) {
+		t.Fatalf("Run(/versoin) = (%d, %v), erwartet (!=0, ErrCommandNotFound)", code, err)
+	}
+	slashMsg := err.Error()
+	if !strings.Contains(slashMsg, `"/help"`) || strings.Contains(slashMsg, "--help") {
+		t.Fatalf("Slash-Fehlermeldung %q sollte \"/help\" ohne \"--help\" nennen", slashMsg)
+	}
 }

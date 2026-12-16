@@ -21,6 +21,11 @@ type PluginMeta struct {
 }
 
 // Plugin repräsentiert ein gebündeltes oder auf der Festplatte gefundenes Plugin.
+//
+// Vertrag für Init: Alle Hooks und Commands müssen synchron innerhalb der
+// Goroutine registriert werden, die Init ausführt. Registrierungen aus von Init
+// gestarteten Kind-Goroutines werden keinem Plugin zugeordnet und bei einer
+// Deaktivierung oder einem erneuten RegisterBundled nicht deaktiviert bzw. entfernt.
 type Plugin struct {
 	Name    string
 	Path    string
@@ -73,6 +78,10 @@ type pluginInitScope struct {
 	name string
 }
 
+// currentGoroutineID liest die numerische Goroutine-ID aus dem Kopf von runtime.Stack
+// ("goroutine <id> [...]"). Da runtime.Stack kein stabiles öffentliches ID-API
+// garantiert, liefert die Funktion bei unerwartetem Format (0, false), sodass
+// Aufrufer ohne Zuordnung fortfahren.
 func currentGoroutineID() (uint64, bool) {
 	var buf [64]byte
 	n := runtime.Stack(buf[:], false)
@@ -82,7 +91,8 @@ func currentGoroutineID() (uint64, bool) {
 	}
 	var id uint64
 	digits := 0
-	for i := len(prefix); i < n; i++ {
+	i := len(prefix)
+	for ; i < n; i++ {
 		c := buf[i]
 		if c < '0' || c > '9' {
 			break
@@ -90,7 +100,7 @@ func currentGoroutineID() (uint64, bool) {
 		id = id*10 + uint64(c-'0')
 		digits++
 	}
-	return id, digits > 0
+	return id, digits > 0 && i < n && buf[i] == ' '
 }
 
 func currentActivePluginForHookRegistry(h *HookRegistry) string {
@@ -423,6 +433,10 @@ func (r *PluginRegistry) updateDisabledState(found []Plugin, enabledSet map[stri
 	}
 }
 
+// runPluginInit bindet die aktive Plugin-Zuordnung ausschließlich an die
+// Goroutine-ID von p.Init. Kind-Goroutines werden bewusst nicht zugeordnet,
+// um Fehlzuordnungen anderer paralleler Goroutines auszuschließen; schlägt
+// currentGoroutineID fehl, erfolgt keine Zuordnung.
 func (r *PluginRegistry) runPluginInit(p Plugin) {
 	r.initMu.Lock()
 	defer r.initMu.Unlock()

@@ -12,7 +12,7 @@ import (
 )
 
 // ErrCommandNotFound wird zurückgegeben, wenn kein passender Befehl registriert ist.
-var ErrCommandNotFound = errors.New("Befehl nicht gefunden")
+var ErrCommandNotFound = errors.New("command not found")
 
 // Command beschreibt einen registrierbaren CLI- oder Slash-Befehl.
 type Command struct {
@@ -313,16 +313,23 @@ func (r *CommandRegistry) suggestCommands(name string) []string {
 	return out
 }
 
-func (r *CommandRegistry) commandNotFoundError(name string) error {
+func helpHintText(slash bool) string {
+	if slash {
+		return `(Use "/help" for all commands)`
+	}
+	return `(Use "help" or "--help" for all commands)`
+}
+
+func (r *CommandRegistry) commandNotFoundError(name string, slash bool) error {
 	suggestions := r.suggestCommands(name)
 	if len(suggestions) > 0 {
 		quoted := make([]string, len(suggestions))
 		for i, s := range suggestions {
 			quoted[i] = strconv.Quote(s)
 		}
-		return fmt.Errorf("%w: %s — Meinten Sie %s? (Nutze \"help\" oder \"--help\" für alle Befehle)", ErrCommandNotFound, name, strings.Join(quoted, ", "))
+		return fmt.Errorf("%w: %s — Did you mean %s? %s", ErrCommandNotFound, name, strings.Join(quoted, ", "), helpHintText(slash))
 	}
-	return fmt.Errorf("%w: %s (Nutze \"help\" oder \"--help\" für alle Befehle)", ErrCommandNotFound, name)
+	return fmt.Errorf("%w: %s %s", ErrCommandNotFound, name, helpHintText(slash))
 }
 
 func (r *CommandRegistry) findByName(name string) (*Command, bool) {
@@ -360,17 +367,18 @@ func (r *CommandRegistry) Run(ctx context.Context, input string) (int, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	slash := strings.HasPrefix(strings.TrimSpace(input), "/")
 	name, args := parseCommandInput(input)
 	if name == "" {
-		return 1, fmt.Errorf("%w: (leer) (Nutze \"help\" oder \"--help\" für alle Befehle)", ErrCommandNotFound)
+		return 1, fmt.Errorf("%w: (empty) %s", ErrCommandNotFound, helpHintText(slash))
 	}
 
 	cmd, ok := r.findByName(name)
 	if !ok {
-		return 1, r.commandNotFoundError(name)
+		return 1, r.commandNotFoundError(name, slash)
 	}
 	if cmd.Run == nil {
-		return 1, fmt.Errorf("Befehl %q hat keinen Handler", cmd.Name)
+		return 1, fmt.Errorf("command %q has no handler", cmd.Name)
 	}
 	return cmd.Run(ctx, args)
 }
@@ -382,19 +390,19 @@ func (r *CommandRegistry) RunArgv(ctx context.Context, argv []string) (int, erro
 		ctx = context.Background()
 	}
 	if len(argv) == 0 {
-		return 1, fmt.Errorf("%w: (leer) (Nutze \"help\" oder \"--help\" für alle Befehle)", ErrCommandNotFound)
+		return 1, fmt.Errorf("%w: (empty) %s", ErrCommandNotFound, helpHintText(false))
 	}
 	name := parseCommandToken(argv[0])
 	if name == "" {
-		return 1, fmt.Errorf("%w: (leer) (Nutze \"help\" oder \"--help\" für alle Befehle)", ErrCommandNotFound)
+		return 1, fmt.Errorf("%w: (empty) %s", ErrCommandNotFound, helpHintText(false))
 	}
 
 	cmd, ok := r.findByName(name)
 	if !ok {
-		return 1, r.commandNotFoundError(name)
+		return 1, r.commandNotFoundError(name, false)
 	}
 	if cmd.Run == nil {
-		return 1, fmt.Errorf("Befehl %q hat keinen Handler", cmd.Name)
+		return 1, fmt.Errorf("command %q has no handler", cmd.Name)
 	}
 
 	rawArgs := append([]string(nil), argv[1:]...)

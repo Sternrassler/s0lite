@@ -536,21 +536,29 @@ func isBlockedEnvKey(name string, fromProject bool) bool {
 		return true
 	}
 	switch upper {
-	case "HOME", "USERPROFILE", "XDG_CONFIG_HOME", "S0LITE", "S0LITE_HOME", "S0LITE_SESSION":
+	case "HOME", "USERPROFILE", "XDG_CONFIG_HOME", "S0LITE", "S0LITE_HOME", "S0LITE_SESSION",
+		"BASH_ENV", "ENV", "IFS", "PROMPT_COMMAND", "NODE_OPTIONS", "PYTHONSTARTUP", "GIT_SSH_COMMAND":
 		return true
 	}
 	if strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "DYLD_") {
 		return true
 	}
-	if fromProject && strings.HasPrefix(upper, "S0LITE_") {
-		return true
+	if fromProject {
+		if strings.HasPrefix(upper, "S0LITE_") {
+			return true
+		}
+		switch upper {
+		case "PATH", "CDPATH", "SHELL", "ZDOTDIR", "PYTHONPATH", "RUBYOPT", "PERL5OPT", "GIT_EXEC_PATH":
+			return true
+		}
 	}
 	return false
 }
 
 // Env merged .env-Dateien über alle Roots (fernster bis nächster) und LocalDir.
-// Kontrollvariablen (HOME, S0LITE_HOME, S0LITE_SESSION, S0LITE, LD_*, DYLD_*) sowie
-// alle S0LITE_*-Variablen aus Projekt-Roots werden aus Sicherheitsgründen ignoriert.
+// Kontroll- und Prozess-Steuervariablen (HOME, S0LITE*, LD_*, DYLD_*, BASH_ENV, ENV, IFS,
+// PROMPT_COMMAND, NODE_OPTIONS, PYTHONSTARTUP, GIT_SSH_COMMAND sowie Projekt-PATH/Shell-Vars)
+// werden aus Sicherheitsgründen ignoriert.
 func (c *Config) Env() map[string]string {
 	merged := make(map[string]string)
 	home := Home()

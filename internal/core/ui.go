@@ -35,10 +35,21 @@ var Colors = map[string]string{
 }
 
 // stripControlSequences entfernt Terminal-Steuersequenzen (CSI, OSC, DCS, PM, SOS,
-// verschachtelte/unvollständige APC, 2-Byte-/nF-ESC-Sequenzen sowie 8-Bit-C1-Steuerzeichen
-// in UTF-8), um Escape-Injection in der Terminal-Ausgabe zu verhindern.
+// verschachtelte/unvollständige APC, 2-Byte-/nF-ESC-Sequenzen, 8-Bit-C1-Steuerzeichen
+// in UTF-8 sowie C0-Steuerzeichen außer \n und \t und DEL), um Escape-Injection und
+// Layout-Verfälschungen in der Terminal-Ausgabe zu verhindern.
+func needsControlSequenceStrip(s string) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if (b < 0x20 && b != '\n' && b != '\t') || b == 0x7f || b == 0xc2 {
+			return true
+		}
+	}
+	return false
+}
+
 func stripControlSequences(s string) string {
-	if !strings.ContainsAny(s, "\x1b\xc2") {
+	if !needsControlSequenceStrip(s) {
 		return s
 	}
 	var b strings.Builder
@@ -94,6 +105,10 @@ func stripControlSequences(s string) string {
 			default:
 				i += 2
 			}
+			continue
+		}
+		if (s[i] < 0x20 && s[i] != '\n' && s[i] != '\t') || s[i] == 0x7f {
+			i++
 			continue
 		}
 		b.WriteByte(s[i])
@@ -411,16 +426,15 @@ func (u *UI) Paint(text, color string, bold bool) string {
 	return "\x1b[" + strings.Join(codes, ";") + "m" + text + "\x1b[0m"
 }
 
-// Write schreibt text gemäß opts auf Stdout. Bei Marked == false werden Terminal-Steuersequenzen
-// inkl. Mark-/Cut-Sequenzen entfernt; bei Marked == true wird opts.Mark gegen Framing-Ausbruch bereinigt.
+// Write schreibt text gemäß opts auf Stdout. Terminal-Steuersequenzen im Text werden
+// stets entfernt; bei Marked == true wird zusätzlich opts.Mark bereinigt und der Text
+// in Mark-/Cut-Sequenzen eingerahmt.
 func (u *UI) Write(text string, opts WriteOptions) {
-	out := text
+	out := sanitizeTerminalText(text)
 	if opts.Marked {
 		if cleanMark := sanitizeMark(opts.Mark); cleanMark != "" {
 			out = "\x1b_" + cleanMark + "\x1b\\" + out + "\x1b_\x1b\\"
 		}
-	} else {
-		out = sanitizeTerminalText(out)
 	}
 
 	if opts.Color != "" || opts.Bold {
