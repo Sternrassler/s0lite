@@ -850,7 +850,7 @@ func TestKernelInteractiveSessionPromptAndHelpFormatting(t *testing.T) {
 		t.Fatalf("Run interaktiv = (%d, %v), erwartet (0, nil)", code, err)
 	}
 	out := stdout.String()
-	if !strings.Contains(out, "/help") || !strings.Contains(out, "Ctrl+D") || !strings.Contains(out, "> ") {
+	if !strings.Contains(out, "/help") || !strings.Contains(out, "Strg+D") || !strings.Contains(out, "> ") {
 		t.Fatalf("interaktive Sitzung sollte Hinweiszeile und Prompt ausgeben, erhielt:\n%q", out)
 	}
 	if strings.Contains(out, "\t") {
@@ -890,8 +890,8 @@ func TestKernelSessionInteractiveCancelFeedbackAndUnexpectedCanceledError(t *tes
 	if err != nil || code != 0 {
 		t.Fatalf("Run interaktiv = (%d, %v), erwartet (0, nil)", code, err)
 	}
-	if !strings.Contains(stdout.String(), "Turn canceled") {
-		t.Fatalf("interaktive Sitzung sollte nach CancelTurn \"Turn canceled\" ausgeben, erhielt:\n%q", stdout.String())
+	if !strings.Contains(stdout.String(), "Turn abgebrochen") {
+		t.Fatalf("interaktive Sitzung sollte nach CancelTurn \"Turn abgebrochen\" ausgeben, erhielt:\n%q", stdout.String())
 	}
 	if !strings.Contains(stderr.String(), context.Canceled.Error()) {
 		t.Fatalf("unerwarteter context.Canceled ohne CancelTurn muss auf Stderr gemeldet werden, erhielt:\n%q", stderr.String())

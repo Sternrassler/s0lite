@@ -180,3 +180,71 @@ func TestHookErrorPropagationAndSwallow(t *testing.T) {
 		t.Fatalf("Error-Swallow in Wrap fehlgeschlagen: res=%v err=%v", res, err)
 	}
 }
+
+func TestHookWrapRetryReexecutesOriginalAndBeforeAfter(t *testing.T) {
+	reg := NewHookRegistry()
+	errTemp := errors.New("temporärer fehler")
+
+	beforeCalls := 0
+	origCalls := 0
+	afterCalls := 0
+
+	reg.Before("retry", 1, func(c *Call) error {
+		beforeCalls++
+		if c.Err != nil || c.HasResult() {
+			t.Errorf("Before sah schmutzigen Zustand beim Durchlauf %d: res=%v err=%v", beforeCalls, c.Result, c.Err)
+		}
+		return nil
+	})
+	reg.After("retry", 1, func(_ *Call) error {
+		afterCalls++
+		return nil
+	})
+	reg.Wrap("retry", 1, func(_ *Call, next func() error) error {
+		var err error
+		for i := 0; i < 3; i++ {
+			err = next()
+			if err == nil {
+				return nil
+			}
+		}
+		return err
+	})
+
+	res, err := reg.Invoke("retry", func(_ *Call) (any, error) {
+		origCalls++
+		if origCalls == 1 {
+			return "partial", errTemp
+		}
+		return "erfolg", nil
+	})
+	if err != nil {
+		t.Fatalf("Retry-Invoke fehlgeschlagen: %v", err)
+	}
+	if res != "erfolg" {
+		t.Fatalf("Retry-Ergebnis = %v, erwartet \"erfolg\"", res)
+	}
+	if beforeCalls != 2 || origCalls != 2 || afterCalls != 2 {
+		t.Fatalf("Aufrufzähler = (before=%d, orig=%d, after=%d), erwartet (2, 2, 2)", beforeCalls, origCalls, afterCalls)
+	}
+
+	// Auch bei erfolgreichem non-nil Ergebnis im ersten Durchlauf muss zweites next() Original erneut ausführen
+	reg.Clear("retry")
+	origCalls = 0
+	reg.Wrap("retry", 1, func(_ *Call, next func() error) error {
+		if err := next(); err != nil {
+			return err
+		}
+		return next()
+	})
+	res, err = reg.Invoke("retry", func(_ *Call) (any, error) {
+		origCalls++
+		if origCalls == 1 {
+			return "v1", nil
+		}
+		return "v2", nil
+	})
+	if err != nil || origCalls != 2 || res != "v2" {
+		t.Fatalf("zweifaches next() unerwartet: origCalls=%d res=%v err=%v", origCalls, res, err)
+	}
+}

@@ -276,10 +276,35 @@ func readTrustMapUnlocked(path string) (map[string]*bool, error) {
 	return parseTrustMap(data)
 }
 
+func canonicalTrustPath(path string) string {
+	clean := absClean(path)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(resolved)
+	}
+	cur := clean
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, 1+len(tail))
+			parts = append(parts, filepath.Clean(resolved))
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Join(parts...)
+		}
+	}
+}
+
 // Trust liest den Vertrauensstatus für project aus <HOME>/trust.json unter flock,
 // ohne das HOME-Verzeichnis bei reinem Lesen anzulegen. nil bedeutet ungefragt.
 func Trust(project string) (*bool, error) {
-	key := absClean(project)
+	key := canonicalTrustPath(project)
 	m, err := loadTrustMap()
 	if err != nil {
 		return nil, err
@@ -293,7 +318,7 @@ func Trust(project string) (*bool, error) {
 
 // SetTrust speichert den Vertrauensstatus für project atomar in <HOME>/trust.json unter flock.
 func SetTrust(project string, trusted bool) error {
-	key := absClean(project)
+	key := canonicalTrustPath(project)
 	home := Home()
 
 	return withTrustWriteLock(home, func() error {
@@ -317,7 +342,7 @@ func isTrustedInMap(trustMap map[string]*bool, dir string) bool {
 	if trustMap == nil {
 		return false
 	}
-	v, ok := trustMap[absClean(dir)]
+	v, ok := trustMap[canonicalTrustPath(dir)]
 	return ok && v != nil && *v
 }
 

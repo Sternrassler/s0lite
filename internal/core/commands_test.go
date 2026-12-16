@@ -147,3 +147,79 @@ func TestCommandsShortFlagsRunArgvAndNotFoundSuggestions(t *testing.T) {
 		t.Fatalf("Slash-Fehlermeldung %q sollte \"/help\" ohne \"--help\" nennen", slashMsg)
 	}
 }
+
+func TestCommandsReregisterPreservesReassignedAlias(t *testing.T) {
+	reg := NewCommandRegistry()
+
+	reg.Register(Command{
+		Name:    "alpha",
+		Aliases: []string{"x", "y"},
+		Run: func(_ context.Context, _ string) (int, error) {
+			return 0, nil
+		},
+	})
+	reg.Register(Command{
+		Name:    "beta",
+		Aliases: []string{"x"},
+		Run: func(_ context.Context, _ string) (int, error) {
+			return 0, nil
+		},
+	})
+
+	// Erneutes Registrieren von alpha darf den inzwischen an beta vergebenen Alias "x" nicht löschen.
+	reg.Register(Command{
+		Name:    "alpha",
+		Aliases: []string{"z"},
+		Run: func(_ context.Context, _ string) (int, error) {
+			return 0, nil
+		},
+	})
+
+	if cmd, ok := reg.Find("x"); !ok || cmd.Name != "beta" {
+		t.Fatalf("Find(\"x\") = (%v, %v), erwartet beta", cmd, ok)
+	}
+	if _, ok := reg.Find("y"); ok {
+		t.Fatal("veralteter eigener Alias \"y\" hätte entfernt werden müssen")
+	}
+	if cmd, ok := reg.Find("z"); !ok || cmd.Name != "alpha" {
+		t.Fatalf("Find(\"z\") = (%v, %v), erwartet alpha", cmd, ok)
+	}
+}
+
+func TestCommandsEmptyInputErrorMessage(t *testing.T) {
+	reg := NewCommandRegistry()
+
+	for _, tc := range []struct {
+		name     string
+		run      func() (int, error)
+		wantHint string
+	}{
+		{
+			name:     "leerer String",
+			run:      func() (int, error) { return reg.Run(context.Background(), "   ") },
+			wantHint: `"--help"`,
+		},
+		{
+			name:     "leerer Slash",
+			run:      func() (int, error) { return reg.Run(context.Background(), "/") },
+			wantHint: `"/help"`,
+		},
+		{
+			name:     "leeres argv",
+			run:      func() (int, error) { return reg.RunArgv(context.Background(), nil) },
+			wantHint: `"--help"`,
+		},
+	} {
+		code, err := tc.run()
+		if code == 0 || !errors.Is(err, ErrCommandNotFound) {
+			t.Fatalf("%s: = (%d, %v), erwartet (!=0, ErrCommandNotFound)", tc.name, code, err)
+		}
+		msg := err.Error()
+		if strings.Contains(msg, "(empty)") {
+			t.Fatalf("%s: Fehlermeldung %q darf kein \"(empty)\" enthalten", tc.name, msg)
+		}
+		if !strings.Contains(msg, "kein Befehl angegeben") || !strings.Contains(msg, tc.wantHint) {
+			t.Fatalf("%s: Fehlermeldung %q entspricht nicht den Erwartungen", tc.name, msg)
+		}
+	}
+}

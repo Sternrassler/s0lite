@@ -311,3 +311,50 @@ func TestTrustUsesFlockOnTrustJSON(t *testing.T) {
 		t.Fatal("Trust kehrte nach Lock-Freigabe nicht zurück")
 	}
 }
+
+func TestTrustResolvesSymlinkTargetAndBlocksRedirect(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+
+	targetA := filepath.Join(base, "target-a")
+	targetB := filepath.Join(base, "target-b")
+	for _, dir := range []string{filepath.Join(targetA, ".s0lite"), filepath.Join(targetB, ".s0lite")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	link := filepath.Join(base, "proj-link")
+	if err := os.Symlink(targetA, link); err != nil {
+		t.Fatalf("Symlink fehlgeschlagen: %v", err)
+	}
+
+	if err := SetTrust(link, true); err != nil {
+		t.Fatalf("SetTrust(link, true) fehlgeschlagen: %v", err)
+	}
+	if v, err := Trust(link); err != nil || v == nil || !*v {
+		t.Fatalf("Trust(link) = (%v, %v), erwartet true", v, err)
+	}
+	if v, err := Trust(targetA); err != nil || v == nil || !*v {
+		t.Fatalf("Trust(targetA) = (%v, %v), erwartet true", v, err)
+	}
+	if roots := Roots(link, false); !slices.Contains(roots, filepath.Join(link, ".s0lite")) {
+		t.Fatalf("Roots(link) vor Umbiegen = %v, erwartet %q", roots, filepath.Join(link, ".s0lite"))
+	}
+
+	// Symlink auf unvertrautes Ziel umbiegen: Vertrauen darf nicht auf targetB übergehen.
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(targetB, link); err != nil {
+		t.Fatalf("Symlink umbiegen fehlgeschlagen: %v", err)
+	}
+
+	if v, err := Trust(link); err != nil || v != nil {
+		t.Fatalf("Trust(link) nach Umbiegen auf targetB = (%v, %v), erwartet (nil, nil)", v, err)
+	}
+	if roots := Roots(link, false); slices.Contains(roots, filepath.Join(link, ".s0lite")) {
+		t.Fatalf("Roots(link) nach Umbiegen darf unvertrautes targetB/.s0lite nicht enthalten: %v", roots)
+	}
+}

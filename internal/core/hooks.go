@@ -216,6 +216,10 @@ func (r *HookRegistry) InvokeContext(ctx context.Context, name string, fn func(c
 	}
 
 	inner := func() error {
+		call.Result = nil
+		call.Err = nil
+		call.resultSet = false
+
 		for _, h := range befores {
 			if err := h.fn(call); err != nil {
 				call.Err = err

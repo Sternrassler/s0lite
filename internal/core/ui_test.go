@@ -77,6 +77,20 @@ func TestNumberFormattingAndPromotion(t *testing.T) {
 	if got := Number(999.4); got != "999" {
 		t.Fatalf("Number(999.4) = %q, erwartet \"999\"", got)
 	}
+	for _, tc := range []struct {
+		in   float64
+		want string
+	}{
+		{-0.4, "0"},
+		{-0.49, "0"},
+		{-0.5, "-1"},
+		{math.Copysign(0, -1), "0"},
+		{-999.5, "-1.0K"},
+	} {
+		if got := Number(tc.in); got != tc.want {
+			t.Errorf("Number(%v) = %q, erwartet %q", tc.in, got, tc.want)
+		}
+	}
 
 	// uint64-Obergrenze ohne Additions-Überlauf prüfen
 	if got := Number(uint64(math.MaxUint64)); got != "18447Q" {
@@ -120,13 +134,22 @@ func TestUIPaintWriteFailAndClear(t *testing.T) {
 		t.Fatalf("Write Marked=false = %q, erwartet \"sichtbar\"", stdout.String())
 	}
 
-	// Write mit Marked=true behält Mark und Cut bei
+	// Write mit Marked=true behält Mark und Cut bei und rahmt gefärbten Inhalt sauber ein
 	stdout.Reset()
 	ui.Write("inhalt", WriteOptions{Marked: true, Mark: "sec"})
 	wantMarked := "\x1b_sec\x1b\\inhalt\x1b_\x1b\\"
 	if stdout.String() != wantMarked {
 		t.Fatalf("Write Marked=true = %q, erwartet %q", stdout.String(), wantMarked)
 	}
+
+	tty = true
+	stdout.Reset()
+	ui.Write("inhalt", WriteOptions{Color: "green", Bold: true, Marked: true, Mark: "sec"})
+	wantMarkedColored := "\x1b_sec\x1b\\\x1b[1;38;2;166;227;161minhalt\x1b[0m\x1b_\x1b\\"
+	if stdout.String() != wantMarkedColored {
+		t.Fatalf("Write Marked+Color = %q, erwartet %q", stdout.String(), wantMarkedColored)
+	}
+	tty = false
 
 	// Fail auf Stderr
 	ui.Fail(errors.New("kaputt"))

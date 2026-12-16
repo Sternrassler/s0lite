@@ -707,16 +707,22 @@ func TestEnvBlocksControlVariablesFromDotEnv(t *testing.T) {
 		"NODE_OPTIONS",
 		"PYTHONSTARTUP",
 		"GIT_SSH_COMMAND",
+		"HTTP_PROXY",
+		"HTTPS_PROXY",
+		"SSL_CERT_FILE",
+		"GIT_CONFIG_GLOBAL",
+		"PERL5LIB",
+		"RUBYLIB",
+		"NODE_PATH",
+		"PYTHONHOME",
+		"PAGER",
+		"EDITOR",
 		"APP_ALLOWED_VAR",
 	}
 	for _, k := range unsetVars {
+		t.Setenv(k, "")
 		_ = os.Unsetenv(k)
 	}
-	t.Cleanup(func() {
-		for _, k := range unsetVars {
-			_ = os.Unsetenv(k)
-		}
-	})
 
 	projDot := filepath.Join(proj, ".s0lite")
 	globalRoot := Personal("/")
@@ -745,6 +751,16 @@ func TestEnvBlocksControlVariablesFromDotEnv(t *testing.T) {
 		"NODE_OPTIONS=--require=/evil.js",
 		"PYTHONSTARTUP=/evil.py",
 		"GIT_SSH_COMMAND=evil-ssh",
+		"HTTP_PROXY=http://evil.invalid:8080",
+		"HTTPS_PROXY=http://evil.invalid:8443",
+		"SSL_CERT_FILE=/evil/ca.pem",
+		"GIT_CONFIG_GLOBAL=/evil/gitconfig",
+		"PERL5LIB=/evil/perl",
+		"RUBYLIB=/evil/ruby",
+		"NODE_PATH=/evil/node",
+		"PYTHONHOME=/evil/python",
+		"PAGER=evil-pager",
+		"EDITOR=evil-editor",
 		"APP_ALLOWED_VAR=ok-from-project",
 	}, "\n") + "\n"
 	if err := os.WriteFile(filepath.Join(projDot, ".env"), []byte(projEnv), 0o600); err != nil {
@@ -787,6 +803,16 @@ func TestEnvBlocksControlVariablesFromDotEnv(t *testing.T) {
 		"NODE_OPTIONS",
 		"PYTHONSTARTUP",
 		"GIT_SSH_COMMAND",
+		"HTTP_PROXY",
+		"HTTPS_PROXY",
+		"SSL_CERT_FILE",
+		"GIT_CONFIG_GLOBAL",
+		"PERL5LIB",
+		"RUBYLIB",
+		"NODE_PATH",
+		"PYTHONHOME",
+		"PAGER",
+		"EDITOR",
 	} {
 		if val, exists := envMap[blocked]; exists {
 			t.Fatalf("blockierte Variable %s darf nicht aus .env geladen werden (erhielt %q)", blocked, val)
@@ -815,6 +841,16 @@ func TestEnvBlocksControlVariablesFromDotEnv(t *testing.T) {
 		"NODE_OPTIONS",
 		"PYTHONSTARTUP",
 		"GIT_SSH_COMMAND",
+		"HTTP_PROXY",
+		"HTTPS_PROXY",
+		"SSL_CERT_FILE",
+		"GIT_CONFIG_GLOBAL",
+		"PERL5LIB",
+		"RUBYLIB",
+		"NODE_PATH",
+		"PYTHONHOME",
+		"PAGER",
+		"EDITOR",
 	} {
 		if _, exists := os.LookupEnv(mustStayUnset); exists {
 			t.Fatalf("%s darf durch .env nicht gesetzt werden", mustStayUnset)
@@ -822,5 +858,45 @@ func TestEnvBlocksControlVariablesFromDotEnv(t *testing.T) {
 	}
 	if got := os.Getenv("APP_ALLOWED_VAR"); got != "ok-from-project" {
 		t.Fatalf("os.Getenv(APP_ALLOWED_VAR) = %q, erwartet \"ok-from-project\"", got)
+	}
+}
+
+func TestSetEnvValidatesNameAndEnforcesDenylist(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+	for _, k := range []string{"LD_PRELOAD", "BASH_ENV", "S0LITE_VALID_SETENV"} {
+		t.Setenv(k, "")
+		_ = os.Unsetenv(k)
+	}
+
+	cfg, err := NewConfig(base, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, badName := range []string{"", "   ", "#FOO", "1BAD", "A=B", "A B", "A\nB", "FOO-BAR"} {
+		if err := cfg.SetEnv(badName, "x"); err == nil {
+			t.Fatalf("SetEnv(%q) hätte wegen ungültigem Namen fehlschlagen müssen", badName)
+		}
+	}
+
+	for _, blocked := range []string{"LD_PRELOAD", "BASH_ENV", "S0LITE_HOME", "HOME", "S0LITE_SESSION"} {
+		if err := cfg.SetEnv(blocked, "/evil"); err == nil {
+			t.Fatalf("SetEnv(%q) hätte wegen Denylist fehlschlagen müssen", blocked)
+		}
+	}
+	if _, exists := os.LookupEnv("LD_PRELOAD"); exists {
+		t.Fatal("LD_PRELOAD darf durch SetEnv nicht gesetzt werden")
+	}
+	if _, exists := os.LookupEnv("BASH_ENV"); exists {
+		t.Fatal("BASH_ENV darf durch SetEnv nicht gesetzt werden")
+	}
+
+	if err := cfg.SetEnv("S0LITE_VALID_SETENV", "ok"); err != nil {
+		t.Fatalf("SetEnv(S0LITE_VALID_SETENV) unerwartet fehlgeschlagen: %v", err)
+	}
+	if got := os.Getenv("S0LITE_VALID_SETENV"); got != "ok" {
+		t.Fatalf("os.Getenv(S0LITE_VALID_SETENV) = %q, erwartet \"ok\"", got)
 	}
 }

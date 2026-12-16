@@ -544,11 +544,14 @@ func isBlockedEnvKey(name string, fromProject bool) bool {
 		return true
 	}
 	if fromProject {
-		if strings.HasPrefix(upper, "S0LITE_") {
+		if strings.HasPrefix(upper, "S0LITE_") || strings.HasPrefix(upper, "GIT_CONFIG_") {
 			return true
 		}
 		switch upper {
-		case "PATH", "CDPATH", "SHELL", "ZDOTDIR", "PYTHONPATH", "RUBYOPT", "PERL5OPT", "GIT_EXEC_PATH":
+		case "PATH", "CDPATH", "SHELL", "ZDOTDIR", "PYTHONPATH", "PYTHONHOME",
+			"RUBYOPT", "RUBYLIB", "PERL5OPT", "PERL5LIB", "NODE_PATH",
+			"GIT_EXEC_PATH", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+			"SSL_CERT_FILE", "SSL_CERT_DIR", "PAGER", "EDITOR", "VISUAL":
 			return true
 		}
 	}
@@ -556,9 +559,9 @@ func isBlockedEnvKey(name string, fromProject bool) bool {
 }
 
 // Env merged .env-Dateien über alle Roots (fernster bis nächster) und LocalDir.
-// Kontroll- und Prozess-Steuervariablen (HOME, S0LITE*, LD_*, DYLD_*, BASH_ENV, ENV, IFS,
-// PROMPT_COMMAND, NODE_OPTIONS, PYTHONSTARTUP, GIT_SSH_COMMAND sowie Projekt-PATH/Shell-Vars)
-// werden aus Sicherheitsgründen ignoriert.
+// Kontroll-, Prozess- und Netzwerk-Steuervariablen (HOME, S0LITE*, LD_*, DYLD_*, BASH_ENV, ENV,
+// IFS, PROMPT_COMMAND, NODE_OPTIONS, PYTHONSTARTUP, GIT_SSH_COMMAND sowie Projekt-PATH/Shell-,
+// Proxy-, Zertifikats-, Git-Config- und Laufzeitpfad-Variablen) werden aus Sicherheitsgründen ignoriert.
 func (c *Config) Env() map[string]string {
 	merged := make(map[string]string)
 	home := Home()
@@ -637,8 +640,11 @@ func (c *Config) ApplyEnv() error {
 // SetEnv schreibt NAME=value mit Dateirechten 0600 in LocalDir/.env oder den globalen Root.
 func (c *Config) SetEnv(name, value string) error {
 	cleanName := strings.TrimSpace(name)
-	if cleanName == "" || strings.ContainsAny(cleanName, "=\r\n\t ") {
+	if !isValidEnvName(cleanName) {
 		return fmt.Errorf("ungültiger Variablenname: %q", name)
+	}
+	if isBlockedEnvKey(cleanName, false) {
+		return fmt.Errorf("gesperrter Variablenname: %q", cleanName)
 	}
 
 	targetDir := Personal("/")

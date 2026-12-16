@@ -426,19 +426,21 @@ func (u *UI) Paint(text, color string, bold bool) string {
 	return "\x1b[" + strings.Join(codes, ";") + "m" + text + "\x1b[0m"
 }
 
-// Write schreibt text gemäß opts auf Stdout. Terminal-Steuersequenzen im Text werden
-// stets entfernt; bei Marked == true wird zusätzlich opts.Mark bereinigt und der Text
-// in Mark-/Cut-Sequenzen eingerahmt.
+// Write schreibt text gemäß opts auf Stdout. Zum Schutz vor Terminal-Escape-Injection
+// werden sämtliche Terminal-Steuersequenzen (inklusive SGR-Farbcodes) im Eingabetext
+// stets entfernt; Farben und Fettschrift müssen daher über WriteOptions.Color bzw.
+// WriteOptions.Bold statt über vorab komponiertes Paint übergeben werden.
+// Bei Marked == true wird zusätzlich opts.Mark bereinigt und die (optional gefärbte)
+// Ausgabe in Mark-/Cut-APC-Sequenzen eingerahmt.
 func (u *UI) Write(text string, opts WriteOptions) {
 	out := sanitizeTerminalText(text)
+	if opts.Color != "" || opts.Bold {
+		out = u.Paint(out, opts.Color, opts.Bold)
+	}
 	if opts.Marked {
 		if cleanMark := sanitizeMark(opts.Mark); cleanMark != "" {
 			out = "\x1b_" + cleanMark + "\x1b\\" + out + "\x1b_\x1b\\"
 		}
-	}
-
-	if opts.Color != "" || opts.Bold {
-		out = u.Paint(out, opts.Color, opts.Bold)
 	}
 
 	u.mu.Lock()
@@ -722,6 +724,9 @@ func formatFloatNumber(v float64) string {
 
 	if v < 1000 {
 		r := math.Round(v)
+		if r == 0 {
+			return "0"
+		}
 		if r < 1000 {
 			return sign + strconv.FormatInt(int64(r), 10)
 		}

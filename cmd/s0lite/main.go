@@ -76,17 +76,6 @@ func executeWithRegistries(
 	return executeWithSignalStop(ctx, argv, stdin, stdout, stderr, sigCh, nil, hooks, cmds, plugins)
 }
 
-func execute(
-	ctx context.Context,
-	argv []string,
-	stdin io.Reader,
-	stdout io.Writer,
-	stderr io.Writer,
-	sigCh <-chan os.Signal,
-) int {
-	return executeWithSignalStop(ctx, argv, stdin, stdout, stderr, sigCh, nil, core.Hooks, core.Commands, core.Plugins)
-}
-
 func main() {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt)
