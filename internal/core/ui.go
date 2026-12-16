@@ -12,7 +12,10 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
+	"unicode/utf8"
+	"unsafe"
 )
 
 // Colors definiert die 15 Catppuccin-Mocha-SGR-Farbcodes.
@@ -460,6 +463,132 @@ func (u *UI) Paint(text, color string, bold bool) string {
 	return "\x1b[" + strings.Join(codes, ";") + "m" + text + "\x1b[0m"
 }
 
+func skipEscapeSequence(s string, start int) (end int, isSGR bool, isResetSGR bool) {
+	if start+1 >= len(s) {
+		return len(s), false, false
+	}
+	switch s[start+1] {
+	case '[':
+		end = skipCSIPayload(s, start+2)
+		if end > start+2 && s[end-1] == 'm' {
+			seq := s[start:end]
+			return end, true, seq == "\x1b[0m" || seq == "\x1b[m"
+		}
+		return end, false, false
+	case ']':
+		return skipStringTerminated(s, start+2, true), false, false
+	case '_':
+		return skipNestedAPC(s, start+2), false, false
+	case 'P', 'X', '^':
+		return skipStringTerminated(s, start+2, false), false, false
+	default:
+		j := start + 1
+		for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2f {
+			j++
+		}
+		if j < len(s) && s[j] >= 0x30 && s[j] <= 0x7e {
+			return j + 1, false, false
+		}
+		return start + 2, false, false
+	}
+}
+
+func cutLine(line string, width int) string {
+	if width <= 0 || line == "" {
+		return line
+	}
+	visCount := 0
+	for i := 0; i < len(line); {
+		if line[i] == 0x1b {
+			end, _, _ := skipEscapeSequence(line, i)
+			i = end
+			continue
+		}
+		_, size := utf8.DecodeRuneInString(line[i:])
+		visCount++
+		i += size
+	}
+	if visCount <= width {
+		return line
+	}
+	if width == 1 {
+		return "…"
+	}
+
+	limit := width - 1
+	var b strings.Builder
+	b.Grow(len(line))
+	taken := 0
+	openSGR := false
+	for i := 0; i < len(line); {
+		if line[i] == 0x1b {
+			end, isSGR, isReset := skipEscapeSequence(line, i)
+			b.WriteString(line[i:end])
+			if isSGR {
+				openSGR = !isReset
+			}
+			i = end
+			continue
+		}
+		if taken >= limit {
+			break
+		}
+		_, size := utf8.DecodeRuneInString(line[i:])
+		b.WriteString(line[i : i+size])
+		taken++
+		i += size
+	}
+	b.WriteString("…")
+	if openSGR {
+		b.WriteString("\x1b[0m")
+	}
+	return b.String()
+}
+
+type uiWinsize struct {
+	Row    uint16
+	Col    uint16
+	Xpixel uint16
+	Ypixel uint16
+}
+
+// Columns ermittelt die aktuelle Terminal-Breite (TIOCGWINSZ, COLUMNS oder Fallback 80).
+func (u *UI) Columns() int {
+	if u != nil && u.tty() {
+		if f, ok := u.Stdout.(*os.File); ok {
+			var ws uiWinsize
+			if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TIOCGWINSZ, uintptr(unsafe.Pointer(&ws))); errno == 0 && ws.Col > 0 {
+				return int(ws.Col)
+			}
+		}
+	}
+	if raw, ok := os.LookupEnv("COLUMNS"); ok {
+		if cols, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && cols > 0 {
+			return cols
+		}
+	}
+	return 80
+}
+
+// Cut kürzt jede Zeile von text unter Erhalt von ANSI-Sequenzen auf höchstens width sichtbare Zeichen
+// (bei width <= 0 wird die ermittelte Terminal-Breite genutzt) und schließt offene SGR-Farben ab.
+func (u *UI) Cut(text string, width int) string {
+	if width <= 0 {
+		width = u.Columns()
+	}
+	if text == "" {
+		return ""
+	}
+	if !strings.Contains(text, "\n") {
+		return cutLine(text, width)
+	}
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		lines[i] = cutLine(line, width)
+	}
+	return strings.Join(lines, "\n")
+}
+
 // Write schreibt text gemäß opts auf Stdout. Zum Schutz vor Terminal-Escape-Injection
 // wird text stets bereinigt:
 //   - Bei Raw == false werden sämtliche Terminal-Steuersequenzen (inklusive SGR-Farbcodes
@@ -804,6 +933,11 @@ func formatFloatNumber(v float64) string {
 // Paint formatiert text über DefaultUI.
 func Paint(text, color string, bold bool) string {
 	return DefaultUI.Paint(text, color, bold)
+}
+
+// Cut kürzt text über DefaultUI auf width sichtbare Zeichen.
+func Cut(text string, width int) string {
+	return DefaultUI.Cut(text, width)
 }
 
 // Write schreibt text über DefaultUI.

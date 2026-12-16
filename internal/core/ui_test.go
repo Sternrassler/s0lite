@@ -693,3 +693,47 @@ func TestUIWriteRawPreservesPaintAndCarriageReturn(t *testing.T) {
 		t.Fatalf("Write Raw=true Marked=true = %q, erwartet %q", got, wantRawMarked)
 	}
 }
+
+func TestUICutPreservesANSIAndHandlesWidth(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("COLUMNS", "10")
+
+	var stdout, stderr bytes.Buffer
+	ui := NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return true })
+
+	if got := ui.Cut("hello", 5); got != "hello" {
+		t.Fatalf("Cut exakt passend = %q, erwartet \"hello\"", got)
+	}
+	if got := ui.Cut("hello world", 5); got != "hell…" {
+		t.Fatalf("Cut auf 5 = %q, erwartet \"hell…\"", got)
+	}
+	if got := ui.Cut("hello", 1); got != "…" {
+		t.Fatalf("Cut auf 1 = %q, erwartet \"…\"", got)
+	}
+	if got := ui.Cut("äöüabcdef", 4); got != "äöü…" {
+		t.Fatalf("Cut UTF-8 = %q, erwartet \"äöü…\"", got)
+	}
+
+	colored := ui.Paint("git", "blue", false) + " " + ui.Paint("status --long", "muted", false)
+	gotColored := ui.Cut(colored, 10)
+	wantColored := "\x1b[" + Colors["blue"] + "mgit\x1b[0m \x1b[" + Colors["muted"] + "mstatus…\x1b[0m"
+	if gotColored != wantColored {
+		t.Fatalf("Cut mit ANSI = %q, erwartet %q", gotColored, wantColored)
+	}
+
+	// width <= 0 nutzt COLUMNS-Umgebungsvariable
+	if got := ui.Cut("1234567890abc", 0); got != "123456789…" {
+		t.Fatalf("Cut mit width=0 (COLUMNS=10) = %q, erwartet \"123456789…\"", got)
+	}
+
+	// Mehrzeilige Kürzung
+	if got := ui.Cut("abcdef\n123", 4); got != "abc…\n123" {
+		t.Fatalf("Cut mehrzeilig = %q, erwartet \"abc…\\n123\"", got)
+	}
+
+	// Paketfunktion Cut delegiert an DefaultUI
+	if got := Cut("abcdef", 4); got != "abc…" {
+		t.Fatalf("Cut() = %q, erwartet \"abc…\"", got)
+	}
+}
