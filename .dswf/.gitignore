@@ -1,0 +1,6 @@
+jobs/
+worktrees/
+.*.lock
+.git-integrity.json
+.git-tamper-lock.json
+tmp/

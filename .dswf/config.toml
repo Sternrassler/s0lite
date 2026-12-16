@@ -1,0 +1,109 @@
+schema_version = 1
+
+[project]
+base_branch = "main"
+queue_label = "factory"
+done_label = ""
+
+[routing]
+primary_provider = "claude"
+review_provider = ""
+second_review_provider = ""
+fallback_provider = ""
+
+[tiers.antigravity]
+fast = { model = "gemini-3.8-flash-medium", effort = "medium" }
+worker = { model = "gemini-4-hydrogen-high", effort = "high" }
+frontier = { model = "gemini-4-neon-high", effort = "high" }
+
+[tiers.claude]
+fast = { model = "haiku", effort = "medium" }
+worker = { model = "sonnet", effort = "high" }
+frontier = { model = "opus", effort = "high" }
+
+[tiers.codex]
+fast = { model = "gpt-6-luna", effort = "medium" }
+worker = { model = "gpt-6-sol", effort = "high" }
+frontier = { model = "gpt-6-astra", effort = "high" }
+
+[tiers.kimi]
+fast = { model = "kimi-code/kimi-for-coding-highspeed", effort = "medium" }
+worker = { model = "kimi-code/kimi-for-coding", effort = "high" }
+frontier = { model = "kimi-code/k3.1-pro", effort = "high" }
+
+[tiers.azure]
+fast = { model = "gpt-5.6-sol", effort = "high" }
+worker = { model = "gpt-5.6-sol", effort = "xhigh" }
+frontier = { model = "gpt-6.1-terra", effort = "max" }
+
+[budgets]
+concurrency = 1
+max_rounds = 3
+no_progress_limit = 2
+agent_timeout_seconds = 900
+gate_timeout_seconds = 300
+retention_days = 30
+
+[merge]
+policy = "auto"
+method = "squash"
+lock_timeout_seconds = 600
+wait_seconds = 180
+push_on_manual_ready = false
+
+[security]
+trusted_actors = []
+trusted_bots = []
+protected_paths = [
+  ".dswf/**",
+  ".venv/**",
+  "venv/**",
+  ".github/**",
+  ".gitlab/**",
+  ".circleci/**",
+  ".husky/**",
+  ".vscode/**",
+  ".devcontainer/**",
+  ".claude/**",
+  ".gemini/**",
+  ".codex/**",
+  ".dsh/**",
+  ".gitlab-ci.yml",
+  "bitbucket-pipelines.yml",
+  "AGENTS.md",
+  "CLAUDE.md",
+  "GEMINI.md",
+  ".gitattributes",
+  ".gitmodules",
+  ".mcp.json",
+  "CODEOWNERS",
+  ".pre-commit-config.yaml",
+]
+allow_unsafe_protected_paths = false
+review_trigger_paths = []
+allow_without_bwrap = false
+allow_unprotected_auto_merge = false
+auto_post_public_comments = false
+
+[git]
+provider = "auto"
+remote = "origin"
+
+[git.github]
+repo = ""
+
+[git.gitlab]
+project = ""
+strip_inherited_tokens = true
+
+[git.bitbucket]
+workspace = ""
+repo_slug = ""
+api_base_url = "https://api.bitbucket.org/2.0"
+token_env = "DSWF_BITBUCKET_TOKEN"
+username_env = "DSWF_BITBUCKET_USER"
+issue_marker = "[factory]"
+trusted_actors = []
+
+[web]
+auto_resume_on_feedback = true
