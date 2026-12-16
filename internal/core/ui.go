@@ -7,10 +7,13 @@ import (
 	"io"
 	"math"
 	"os"
+	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unsafe"
 )
 
 // Colors definiert die 15 Catppuccin-Mocha-SGR-Farbcodes.
@@ -73,6 +76,36 @@ type readResult struct {
 type pendingRead struct {
 	reader io.Reader
 	ch     chan readResult
+}
+
+func sameReader(a, b io.Reader) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	va := reflect.ValueOf(a)
+	vb := reflect.ValueOf(b)
+	if va.Type() != vb.Type() {
+		return false
+	}
+	if va.Comparable() && vb.Comparable() {
+		return a == b
+	}
+	switch va.Kind() {
+	case reflect.Slice:
+		return va.IsNil() == vb.IsNil() && va.Len() == vb.Len() && va.Cap() == vb.Cap() && va.Pointer() == vb.Pointer()
+	case reflect.Map:
+		return va.IsNil() == vb.IsNil() && va.Pointer() == vb.Pointer()
+	default:
+		return sameNonComparableIface(a, b)
+	}
+}
+
+func sameNonComparableIface(a, b io.Reader) bool {
+	aw := *(*[2]uintptr)(unsafe.Pointer(&a))
+	bw := *(*[2]uintptr)(unsafe.Pointer(&b))
+	runtime.KeepAlive(a)
+	runtime.KeepAlive(b)
+	return aw == bw
 }
 
 // WriteOptions steuert Farben, Fettschrift und Mark/Cut-Sequenzen bei UI.Write.
@@ -213,7 +246,7 @@ func (u *UI) Read(ctx context.Context) (string, error) {
 
 	u.readMu.Lock()
 	stdin := u.Stdin
-	hasPending := u.pending != nil && u.pending.reader == stdin
+	hasPending := u.pending != nil && sameReader(u.pending.reader, stdin)
 	u.readMu.Unlock()
 
 	if !hasPending {
@@ -233,7 +266,7 @@ func (u *UI) Read(ctx context.Context) (string, error) {
 		u.readMu.Lock()
 		stdin = u.Stdin
 		p := u.pending
-		if p == nil || p.reader != stdin {
+		if p == nil || !sameReader(p.reader, stdin) {
 			ch := make(chan readResult, 1)
 			r := stdin
 			p = &pendingRead{reader: r, ch: ch}

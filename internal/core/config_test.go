@@ -474,6 +474,70 @@ func TestStartedEnvPreservedAcrossMultipleConfigs(t *testing.T) {
 	}
 }
 
+func TestStartedEnvPreservesOriginalValueAcrossSetEnv(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+	t.Setenv("S0LITE_ORIG_KEY", "original")
+	_ = os.Unsetenv("S0LITE_MISSING_SETENV")
+	t.Cleanup(func() {
+		_ = os.Unsetenv("S0LITE_MISSING_SETENV")
+	})
+
+	cfg1, err := NewConfig(base, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg1.StartedEnv["S0LITE_ORIG_KEY"] != "original" {
+		t.Fatalf("cfg1.StartedEnv[S0LITE_ORIG_KEY] = %q, erwartet \"original\"", cfg1.StartedEnv["S0LITE_ORIG_KEY"])
+	}
+	if StartedEnv["S0LITE_ORIG_KEY"] != "original" {
+		t.Fatalf("StartedEnv[S0LITE_ORIG_KEY] = %q, erwartet \"original\"", StartedEnv["S0LITE_ORIG_KEY"])
+	}
+
+	if err := cfg1.SetEnv("S0LITE_ORIG_KEY", "neu"); err != nil {
+		t.Fatalf("SetEnv(S0LITE_ORIG_KEY) fehlgeschlagen: %v", err)
+	}
+	if err := cfg1.SetEnv("S0LITE_MISSING_SETENV", "neu-gesetzt"); err != nil {
+		t.Fatalf("SetEnv(S0LITE_MISSING_SETENV) fehlgeschlagen: %v", err)
+	}
+	if got := os.Getenv("S0LITE_ORIG_KEY"); got != "neu" {
+		t.Fatalf("os.Getenv(S0LITE_ORIG_KEY) = %q, erwartet \"neu\"", got)
+	}
+
+	cfg2, err := NewConfig(base, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg2.StartedEnv["S0LITE_ORIG_KEY"] != "original" {
+		t.Fatalf("cfg2.StartedEnv[S0LITE_ORIG_KEY] = %q, erwartet \"original\"", cfg2.StartedEnv["S0LITE_ORIG_KEY"])
+	}
+	if StartedEnv["S0LITE_ORIG_KEY"] != "original" {
+		t.Fatalf("globales StartedEnv[S0LITE_ORIG_KEY] = %q, erwartet \"original\"", StartedEnv["S0LITE_ORIG_KEY"])
+	}
+	if _, leaked := cfg2.StartedEnv["S0LITE_MISSING_SETENV"]; leaked {
+		t.Fatal("cfg2.StartedEnv darf keine ursprünglich fehlende SetEnv-Variable enthalten")
+	}
+	if _, leaked := StartedEnv["S0LITE_MISSING_SETENV"]; leaked {
+		t.Fatal("globales StartedEnv darf keine ursprünglich fehlende SetEnv-Variable enthalten")
+	}
+
+	// Auch nach wiederholtem SetEnv muss der ursprüngliche Boot-Wert erhalten bleiben.
+	if err := cfg2.SetEnv("S0LITE_ORIG_KEY", "noch-neuer"); err != nil {
+		t.Fatalf("zweites SetEnv(S0LITE_ORIG_KEY) fehlgeschlagen: %v", err)
+	}
+	cfg3, err := NewConfig(base, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg3.StartedEnv["S0LITE_ORIG_KEY"] != "original" {
+		t.Fatalf("cfg3.StartedEnv[S0LITE_ORIG_KEY] = %q, erwartet \"original\"", cfg3.StartedEnv["S0LITE_ORIG_KEY"])
+	}
+	if StartedEnv["S0LITE_ORIG_KEY"] != "original" {
+		t.Fatalf("globales StartedEnv[S0LITE_ORIG_KEY] nach zweitem SetEnv = %q, erwartet \"original\"", StartedEnv["S0LITE_ORIG_KEY"])
+	}
+}
+
 func TestPromptRejectsPathTraversal(t *testing.T) {
 	base := t.TempDir()
 	t.Setenv("HOME", filepath.Join(base, "user"))

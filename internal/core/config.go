@@ -12,11 +12,17 @@ import (
 	"github.com/Sternrassler/s0lite/assets"
 )
 
+type managedEnvEntry struct {
+	currentVal string
+	hadOrig    bool
+	origVal    string
+}
+
 var (
 	startedEnvMu sync.Mutex
 	// StartedEnv hält den Snapshot der Prozess-Umgebungsvariablen vor dem Boot-Laden von .env.
 	StartedEnv = captureEnvMap()
-	managedEnv = make(map[string]string)
+	managedEnv = make(map[string]managedEnvEntry)
 )
 
 var (
@@ -51,7 +57,7 @@ func CaptureStartedEnv() map[string]string {
 	startedEnvMu.Lock()
 	defer startedEnvMu.Unlock()
 	snap := captureEnvMap()
-	managedEnv = make(map[string]string)
+	managedEnv = make(map[string]managedEnvEntry)
 	StartedEnv = cloneStringMap(snap)
 	return snap
 }
@@ -63,8 +69,11 @@ func snapshotStartedEnv() map[string]string {
 	current := captureEnvMap()
 	snap := make(map[string]string, len(current))
 	for k, v := range current {
-		if managedVal, isManaged := managedEnv[k]; isManaged {
-			if managedVal == v {
+		if entry, isManaged := managedEnv[k]; isManaged {
+			if entry.currentVal == v {
+				if entry.hadOrig {
+					snap[k] = entry.origVal
+				}
 				continue
 			}
 			delete(managedEnv, k)
@@ -559,7 +568,12 @@ func (c *Config) ApplyEnv() error {
 			return err
 		}
 		c.appliedEnv[k] = struct{}{}
-		managedEnv[k] = v
+		entry, exists := managedEnv[k]
+		if !exists {
+			entry = managedEnvEntry{hadOrig: false}
+		}
+		entry.currentVal = v
+		managedEnv[k] = entry
 	}
 	return nil
 }
@@ -613,17 +627,25 @@ func (c *Config) SetEnv(name, value string) error {
 	}
 
 	c.mu.Lock()
-	_, inStarted := c.StartedEnv[cleanName]
-	c.appliedEnv[cleanName] = struct{}{}
-	c.mu.Unlock()
+	startedEnvMu.Lock()
+	entry, alreadyManaged := managedEnv[cleanName]
+	if !alreadyManaged {
+		origVal, hadOrig := os.LookupEnv(cleanName)
+		entry = managedEnvEntry{
+			hadOrig: hadOrig,
+			origVal: origVal,
+		}
+	}
 	if err := os.Setenv(cleanName, value); err != nil {
+		startedEnvMu.Unlock()
+		c.mu.Unlock()
 		return err
 	}
-	if !inStarted {
-		startedEnvMu.Lock()
-		managedEnv[cleanName] = value
-		startedEnvMu.Unlock()
-	}
+	entry.currentVal = value
+	managedEnv[cleanName] = entry
+	c.appliedEnv[cleanName] = struct{}{}
+	startedEnvMu.Unlock()
+	c.mu.Unlock()
 	return nil
 }
 

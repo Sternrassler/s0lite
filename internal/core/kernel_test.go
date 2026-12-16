@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -294,5 +296,225 @@ func TestKernelPluginInitHooksRunOnFirstDispatch(t *testing.T) {
 	}
 	if !slices.Equal(trace, wantTrace) {
 		t.Fatalf("Hook-Reihenfolge = %v, erwartet %v", trace, wantTrace)
+	}
+}
+
+func TestKernelPluginInitConfigSavePreservedForCommand(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("HOME", filepath.Join(t.TempDir(), "user"))
+	t.Setenv("S0LITE_HOME", home)
+
+	hooks := NewHookRegistry()
+	cmds := NewCommandRegistry()
+	plugins := NewPluginRegistry()
+	var stdout, stderr bytes.Buffer
+	ui := NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
+
+	initCount := 0
+	runHookCalled := false
+	configureHookCalled := false
+
+	plugins.RegisterBundled(Plugin{
+		Name: "acme/init-config",
+		Init: func() {
+			initCount++
+			cfg, err := DefaultConfig()
+			if err != nil {
+				t.Errorf("DefaultConfig in Plugin.Init fehlgeschlagen: %v", err)
+				return
+			}
+			if err := cfg.Save(map[string]any{
+				"init_feature": map[string]any{
+					"mode": "aktiv",
+				},
+			}, false); err != nil {
+				t.Errorf("Save in Plugin.Init fehlgeschlagen: %v", err)
+			}
+			hooks.Before("kernel.run", 1, func(_ *Call) error {
+				runHookCalled = true
+				return nil
+			})
+			hooks.Before("kernel.configure", 1, func(_ *Call) error {
+				configureHookCalled = true
+				return nil
+			})
+			cmds.Register(Command{
+				Name:        "read-init-cfg",
+				Description: "Liest In-Memory-Konfiguration aus Plugin.Init",
+				Run: func(_ context.Context, _ string) (int, error) {
+					activeCfg, err := DefaultConfig()
+					if err != nil {
+						return 1, err
+					}
+					val, ok := activeCfg.Get("init_feature", "mode")
+					if !ok {
+						return 1, errors.New("init_feature.mode fehlt")
+					}
+					ui.Write(fmt.Sprint(val), WriteOptions{})
+					return 0, nil
+				},
+			})
+		},
+	})
+
+	k := NewKernel(nil, hooks, cmds, plugins, ui)
+	code, err := k.Run(context.Background(), []string{"read-init-cfg"})
+	if err != nil || code != 0 {
+		t.Fatalf("Run(read-init-cfg) = (%d, %v), erwartet (0, nil)", code, err)
+	}
+	if initCount != 1 {
+		t.Fatalf("Plugin.Init Aufrufe = %d, erwartet 1", initCount)
+	}
+	if !runHookCalled || !configureHookCalled {
+		t.Fatalf("Hooks beim ersten Dispatch nicht ausgelöst: run=%v configure=%v", runHookCalled, configureHookCalled)
+	}
+	if stdout.String() != "aktiv" {
+		t.Fatalf("Command-Ausgabe = %q, erwartet \"aktiv\"", stdout.String())
+	}
+	if got, ok := k.Config.Get("init_feature", "mode"); !ok || got != "aktiv" {
+		t.Fatalf("k.Config.Get(init_feature, mode) = (%v, %v), erwartet (\"aktiv\", true)", got, ok)
+	}
+}
+
+func TestKernelConfigureReloadsPluginsAndTrustWithoutDuplicateInit(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+
+	proj := filepath.Join(base, "proj")
+	diskA := filepath.Join(proj, ".s0lite", "plugins", "acme", "disk-a")
+	diskB := filepath.Join(proj, ".s0lite", "plugins", "acme", "disk-b")
+	personalProj := Personal(proj)
+	for _, dir := range []string{
+		filepath.Join(diskA, "prompts"),
+		filepath.Join(diskB, "prompts"),
+		personalProj,
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(diskA, "plugin.json"), []byte(`{"version":"1.0.0"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(diskA, "prompts", "disk-a-prompt.md"), []byte("prompt-aus-disk-a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(diskB, "plugin.json"), []byte(`{"version":"1.0.0"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(diskB, "prompts", "disk-b-prompt.md"), []byte("prompt-aus-disk-b"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(personalProj, "config.json"), []byte(`{"plugins":{"acme/delayed":false}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetTrust(proj, true); err != nil {
+		t.Fatal(err)
+	}
+
+	hooks := NewHookRegistry()
+	cmds := NewCommandRegistry()
+	plugins := NewPluginRegistry()
+	var stdout, stderr bytes.Buffer
+	ui := NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
+
+	alwaysInitCount := 0
+	delayedInitCount := 0
+	afterHookCalls := 0
+
+	plugins.RegisterBundled(Plugin{
+		Name: "acme/always",
+		Init: func() {
+			alwaysInitCount++
+			hooks.After("kernel.configure", 1, func(_ *Call) error {
+				afterHookCalls++
+				return nil
+			})
+		},
+	})
+	plugins.RegisterBundled(Plugin{
+		Name: "acme/delayed",
+		Init: func() {
+			delayedInitCount++
+		},
+	})
+
+	loadedNames := func() []string {
+		loaded := plugins.Loaded()
+		names := make([]string, 0, len(loaded))
+		for _, p := range loaded {
+			names = append(names, p.Name)
+		}
+		return names
+	}
+
+	cfg, err := NewConfig(proj, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := NewKernel(cfg, hooks, cmds, plugins, ui)
+
+	// 1. Erstes Configure: acme/always, acme/disk-a, acme/disk-b aktiv; acme/delayed deaktiviert.
+	if err := k.Configure(nil); err != nil {
+		t.Fatalf("erstes Configure fehlgeschlagen: %v", err)
+	}
+	if alwaysInitCount != 1 || delayedInitCount != 0 || afterHookCalls != 1 {
+		t.Fatalf("nach erstem Configure: alwaysInit=%d delayedInit=%d afterHook=%d", alwaysInitCount, delayedInitCount, afterHookCalls)
+	}
+	if got := loadedNames(); !slices.Equal(got, []string{"acme/always", "acme/disk-a", "acme/disk-b"}) {
+		t.Fatalf("Loaded nach erstem Configure = %v", got)
+	}
+	if got, err := k.Config.Prompt("disk-a-prompt"); err != nil || got != "prompt-aus-disk-a" {
+		t.Fatalf("Prompt(disk-a-prompt) = (%q, %v)", got, err)
+	}
+	if got, err := k.Config.Prompt("disk-b-prompt"); err != nil || got != "prompt-aus-disk-b" {
+		t.Fatalf("Prompt(disk-b-prompt) = (%q, %v)", got, err)
+	}
+
+	// 2. Zweites Configure nach Änderung von config.plugins: disk-a deaktiviert, delayed aktiviert.
+	if err := os.WriteFile(filepath.Join(personalProj, "config.json"), []byte(`{"plugins":{"acme/disk-a":false,"acme/delayed":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Configure(nil); err != nil {
+		t.Fatalf("zweites Configure fehlgeschlagen: %v", err)
+	}
+	if alwaysInitCount != 1 {
+		t.Fatalf("acme/always darf nicht erneut initialisiert werden: %d", alwaysInitCount)
+	}
+	if delayedInitCount != 1 {
+		t.Fatalf("neu aktiviertes acme/delayed wurde nicht initialisiert: %d", delayedInitCount)
+	}
+	if afterHookCalls != 2 {
+		t.Fatalf("After-Hook-Aufrufe = %d, erwartet 2 (keine doppelte Registrierung)", afterHookCalls)
+	}
+	if got := loadedNames(); !slices.Equal(got, []string{"acme/always", "acme/delayed", "acme/disk-b"}) {
+		t.Fatalf("Loaded nach zweitem Configure = %v", got)
+	}
+	if got, err := k.Config.Prompt("disk-a-prompt"); err == nil {
+		t.Fatalf("deaktiviertes Plugin disk-a darf keinen Prompt mehr liefern, erhielt %q", got)
+	}
+	if got, err := k.Config.Prompt("disk-b-prompt"); err != nil || got != "prompt-aus-disk-b" {
+		t.Fatalf("Prompt(disk-b-prompt) nach zweitem Configure = (%q, %v)", got, err)
+	}
+
+	// 3. Drittes Configure nach Trust-Entzug für das Projekt: disk-b wird entfernt.
+	if err := SetTrust(proj, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Configure(nil); err != nil {
+		t.Fatalf("drittes Configure fehlgeschlagen: %v", err)
+	}
+	if alwaysInitCount != 1 || delayedInitCount != 1 || afterHookCalls != 3 {
+		t.Fatalf("nach drittem Configure: alwaysInit=%d delayedInit=%d afterHook=%d", alwaysInitCount, delayedInitCount, afterHookCalls)
+	}
+	if got := loadedNames(); !slices.Equal(got, []string{"acme/always", "acme/delayed"}) {
+		t.Fatalf("Loaded nach Trust-Entzug = %v", got)
+	}
+	if len(k.Config.PluginDirs) != 0 {
+		t.Fatalf("Config.PluginDirs nach Trust-Entzug = %v, erwartet leer", k.Config.PluginDirs)
+	}
+	if got, err := k.Config.Prompt("disk-b-prompt"); err == nil {
+		t.Fatalf("unvertrautes Plugin disk-b darf keinen Prompt mehr liefern, erhielt %q", got)
 	}
 }

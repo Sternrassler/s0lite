@@ -29,15 +29,17 @@ type Plugin struct {
 
 // PluginRegistry verwaltet gebündelte, gefundene und geladene Plugins.
 type PluginRegistry struct {
-	mu      sync.RWMutex
-	bundled map[string]Plugin
-	loaded  []Plugin
+	mu          sync.RWMutex
+	bundled     map[string]Plugin
+	loaded      []Plugin
+	initialized map[string]struct{}
 }
 
 // NewPluginRegistry erstellt eine isolierte Plugin-Registry.
 func NewPluginRegistry() *PluginRegistry {
 	return &PluginRegistry{
-		bundled: make(map[string]Plugin),
+		bundled:     make(map[string]Plugin),
+		initialized: make(map[string]struct{}),
 	}
 }
 
@@ -54,7 +56,13 @@ func (r *PluginRegistry) RegisterBundled(p Plugin) {
 	p.Bundled = true
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.bundled == nil {
+		r.bundled = make(map[string]Plugin)
+	}
 	r.bundled[name] = p
+	if r.initialized != nil {
+		delete(r.initialized, name)
+	}
 }
 
 // Found ermittelt alle verfügbaren Plugins (Bundled + Disk plugins/<author>/<repo>/plugin.json).
@@ -146,6 +154,7 @@ func (r *PluginRegistry) Enabled(p Plugin, cfg *Config) bool {
 }
 
 // Load aktiviert alle zulässigen Plugins für cwd und cfg und führt ihre Init-Funktion aus.
+// Bereits initialisierte Plugins werden bei wiederholtem Aufruf nicht erneut initialisiert.
 func (r *PluginRegistry) Load(cwd string, cfg *Config) []Plugin {
 	found := r.Found(cwd)
 	var loaded []Plugin
@@ -156,7 +165,19 @@ func (r *PluginRegistry) Load(cwd string, cfg *Config) []Plugin {
 			continue
 		}
 		if p.Init != nil {
-			p.Init()
+			shouldInit := false
+			r.mu.Lock()
+			if r.initialized == nil {
+				r.initialized = make(map[string]struct{})
+			}
+			if _, already := r.initialized[p.Name]; !already {
+				r.initialized[p.Name] = struct{}{}
+				shouldInit = true
+			}
+			r.mu.Unlock()
+			if shouldInit {
+				p.Init()
+			}
 		}
 		loaded = append(loaded, p)
 		if p.Path != "" {

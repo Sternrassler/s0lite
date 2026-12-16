@@ -20,12 +20,13 @@ type Kernel struct {
 	UI       *UI
 	Args     []string
 
-	mu           sync.Mutex
-	bootstrapped bool
-	busy         atomic.Bool
-	turnCancel   context.CancelFunc
-	answerCh     chan string
-	messages     []string
+	mu             sync.Mutex
+	bootstrapped   bool
+	skipNextReload bool
+	busy           atomic.Bool
+	turnCancel     context.CancelFunc
+	answerCh       chan string
+	messages       []string
 }
 
 // NewKernel erzeugt eine Kernel-Instanz und registriert Standardbefehle.
@@ -80,11 +81,11 @@ func (k *Kernel) registerBuiltinCommands() {
 	}
 }
 
-func (k *Kernel) bootstrapPlugins() error {
+func (k *Kernel) bootstrapPlugins() (bool, error) {
 	k.mu.Lock()
 	if k.bootstrapped {
 		k.mu.Unlock()
-		return nil
+		return false, nil
 	}
 	cfg := k.Config
 	k.mu.Unlock()
@@ -92,7 +93,7 @@ func (k *Kernel) bootstrapPlugins() error {
 	if cfg == nil {
 		loaded, err := NewConfig("", "")
 		if err != nil {
-			return err
+			return false, err
 		}
 		k.mu.Lock()
 		if k.Config == nil {
@@ -100,27 +101,45 @@ func (k *Kernel) bootstrapPlugins() error {
 		}
 		cfg = k.Config
 		k.mu.Unlock()
+	} else {
+		if err := cfg.Reload(); err != nil {
+			return false, err
+		}
 	}
 
 	cfg.SetPluginRegistry(k.Plugins)
 	if err := cfg.ApplyEnv(); err != nil {
-		return err
+		return false, err
 	}
 	SetDefaultConfig(cfg)
-	k.Plugins.Load(cfg.Cwd, cfg)
 
 	k.mu.Lock()
+	if k.bootstrapped {
+		k.mu.Unlock()
+		return false, nil
+	}
 	k.bootstrapped = true
+	k.skipNextReload = true
 	k.mu.Unlock()
-	return nil
+
+	k.Plugins.Load(cfg.Cwd, cfg)
+	return true, nil
 }
 
 // Configure lädt bzw. aktualisiert Konfiguration, .env und Plugins über den Hook "kernel.configure".
 func (k *Kernel) Configure(argv []string) error {
-	if err := k.bootstrapPlugins(); err != nil {
+	bootstrappedNow, err := k.bootstrapPlugins()
+	if err != nil {
 		return err
 	}
-	_, err := k.Hooks.Invoke("kernel.configure", func(c *Call) (any, error) {
+	if bootstrappedNow {
+		defer func() {
+			k.mu.Lock()
+			k.skipNextReload = false
+			k.mu.Unlock()
+		}()
+	}
+	_, err = k.Hooks.Invoke("kernel.configure", func(c *Call) (any, error) {
 		args := argv
 		if len(c.Args) > 0 {
 			if passed, ok := c.Args[0].([]string); ok {
@@ -129,31 +148,31 @@ func (k *Kernel) Configure(argv []string) error {
 		}
 		k.mu.Lock()
 		k.Args = append([]string(nil), args...)
-		alreadyBootstrapped := k.bootstrapped
+		skipReload := k.skipNextReload
+		k.skipNextReload = false
+		cfg := k.Config
 		k.mu.Unlock()
 
-		if k.Config == nil {
-			cfg, err := NewConfig("", "")
+		if cfg == nil {
+			loaded, err := NewConfig("", "")
 			if err != nil {
 				return nil, err
 			}
-			k.Config = cfg
-		} else {
-			if err := k.Config.Reload(); err != nil {
+			k.mu.Lock()
+			k.Config = loaded
+			cfg = loaded
+			k.mu.Unlock()
+		} else if !skipReload {
+			if err := cfg.Reload(); err != nil {
 				return nil, err
 			}
 		}
-		k.Config.SetPluginRegistry(k.Plugins)
-		if err := k.Config.ApplyEnv(); err != nil {
+		cfg.SetPluginRegistry(k.Plugins)
+		if err := cfg.ApplyEnv(); err != nil {
 			return nil, err
 		}
-		SetDefaultConfig(k.Config)
-		if !alreadyBootstrapped {
-			k.Plugins.Load(k.Config.Cwd, k.Config)
-			k.mu.Lock()
-			k.bootstrapped = true
-			k.mu.Unlock()
-		}
+		SetDefaultConfig(cfg)
+		k.Plugins.Load(cfg.Cwd, cfg)
 		return nil, nil
 	}, argv)
 	return err
@@ -164,8 +183,16 @@ func (k *Kernel) Run(ctx context.Context, argv []string) (int, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := k.bootstrapPlugins(); err != nil {
+	bootstrappedNow, err := k.bootstrapPlugins()
+	if err != nil {
 		return 1, err
+	}
+	if bootstrappedNow {
+		defer func() {
+			k.mu.Lock()
+			k.skipNextReload = false
+			k.mu.Unlock()
+		}()
 	}
 	res, err := k.Hooks.InvokeContext(ctx, "kernel.run", func(callCtx context.Context, c *Call) (any, error) {
 		args := argv

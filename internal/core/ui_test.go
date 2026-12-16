@@ -274,3 +274,123 @@ func TestUIReadFallbackCancelPreservesSubsequentInput(t *testing.T) {
 		t.Fatalf("drittes Read = %q, erwartet \"zweite-zeile\"", got2)
 	}
 }
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) {
+	return f(p)
+}
+
+type sliceReader []io.Reader
+
+func (s sliceReader) Read(p []byte) (int, error) {
+	if len(s) == 0 {
+		return 0, io.EOF
+	}
+	return s[0].Read(p)
+}
+
+type interfaceWrapReader struct {
+	r io.Reader
+}
+
+func (w interfaceWrapReader) Read(p []byte) (int, error) {
+	return w.r.Read(p)
+}
+
+func TestUIReadNonComparableReadersAfterCancel(t *testing.T) {
+	cases := []struct {
+		name       string
+		makeReader func(*io.PipeReader) io.Reader
+	}{
+		{
+			name: "func-reader",
+			makeReader: func(pr *io.PipeReader) io.Reader {
+				return readerFunc(pr.Read)
+			},
+		},
+		{
+			name: "slice-reader",
+			makeReader: func(pr *io.PipeReader) io.Reader {
+				return sliceReader{pr}
+			},
+		},
+		{
+			name: "interface-wrap-reader",
+			makeReader: func(pr *io.PipeReader) io.Reader {
+				return interfaceWrapReader{r: readerFunc(pr.Read)}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pr1, pw1 := io.Pipe()
+			defer pr1.Close()
+			defer pw1.Close()
+
+			ui := NewUI(tc.makeReader(pr1), io.Discard, io.Discard, func() bool { return false })
+
+			ctx1, cancel1 := context.WithTimeout(context.Background(), 30*time.Millisecond)
+			defer cancel1()
+			if _, err := ui.Read(ctx1); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("erstes Read nach Timeout = %v, erwartet context.DeadlineExceeded", err)
+			}
+
+			writeDone := make(chan error, 1)
+			go func() {
+				_, err := io.WriteString(pw1, "nach-abbruch\n")
+				writeDone <- err
+			}()
+			select {
+			case err := <-writeDone:
+				if err != nil {
+					t.Fatalf("Schreiben in Pipe fehlgeschlagen: %v", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("Schreiben in Pipe blockierte unerwartet")
+			}
+
+			ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second)
+			defer cancel2()
+			got1, err := ui.Read(ctx2)
+			if err != nil {
+				t.Fatalf("zweites Read nach Abbruch Fehler: %v", err)
+			}
+			if got1 != "nach-abbruch" {
+				t.Fatalf("zweites Read = %q, erwartet \"nach-abbruch\"", got1)
+			}
+
+			// Erneutes Timeout und Wechsel von ui.Stdin auf neuen nicht vergleichbaren Reader
+			ctx3, cancel3 := context.WithTimeout(context.Background(), 30*time.Millisecond)
+			defer cancel3()
+			if _, err := ui.Read(ctx3); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("drittes Read nach Timeout = %v, erwartet context.DeadlineExceeded", err)
+			}
+
+			pr2, pw2 := io.Pipe()
+			defer pr2.Close()
+			defer pw2.Close()
+			ui.Stdin = tc.makeReader(pr2)
+
+			writeErr := make(chan error, 1)
+			go func() {
+				_, err := io.WriteString(pw2, "neuer-reader\n")
+				writeErr <- err
+			}()
+
+			ctx4, cancel4 := context.WithTimeout(context.Background(), time.Second)
+			defer cancel4()
+			got2, err := ui.Read(ctx4)
+			if err != nil {
+				t.Fatalf("Read nach Stdin-Wechsel Fehler: %v", err)
+			}
+			if got2 != "neuer-reader" {
+				t.Fatalf("Read nach Stdin-Wechsel = %q, erwartet \"neuer-reader\"", got2)
+			}
+			if err := <-writeErr; err != nil {
+				t.Fatalf("Schreiben in zweite Pipe fehlgeschlagen: %v", err)
+			}
+		})
+	}
+}
