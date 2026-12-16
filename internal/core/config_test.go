@@ -978,7 +978,7 @@ func TestSaveAndForgetKeepMemoryConsistentOnErrorAndDefaults(t *testing.T) {
 
 	parent := filepath.Join(base, "org")
 	proj := filepath.Join(parent, "proj")
-	for _, d := range []string{proj, Personal("/"), Personal(parent)} {
+	for _, d := range []string{proj, Personal("/"), Personal(parent), Personal(proj)} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -990,6 +990,9 @@ func TestSaveAndForgetKeepMemoryConsistentOnErrorAndDefaults(t *testing.T) {
 	cfg, err := NewConfig(proj, "")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got := cfg.Closest(); got != Personal(proj) {
+		t.Fatalf("Closest() = %q, erwartet %q", got, Personal(proj))
 	}
 
 	// 1. Forget einer in Closest überschriebenen Provider-/Parent-Einstellung stellt Defaults/Parent sofort konsistent her.
