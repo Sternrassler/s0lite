@@ -1,0 +1,15 @@
+# Binaries / Build
+/s0lite
+/bin/
+*.exe
+*.test
+*.out
+
+# Environment / Secrets
+.env
+.env.*
+
+# IDE / OS
+.DS_Store
+.vscode/
+.idea/
