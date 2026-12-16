@@ -248,3 +248,63 @@ func TestHookWrapRetryReexecutesOriginalAndBeforeAfter(t *testing.T) {
 		t.Fatalf("zweifaches next() unerwartet: origCalls=%d res=%v err=%v", origCalls, res, err)
 	}
 }
+
+func TestHookWrapResultResetAndShortCircuitContract(t *testing.T) {
+	reg := NewHookRegistry()
+
+	// Fall 1: Setzt ein Wrap-Hook vor next() ein Result, setzt inner() den Zustand
+	// zurück; Before sieht einen sauberen Call und die Originalfunktion läuft.
+	beforeSawResult := false
+	origCalls := 0
+	reg.Wrap("contract", 1, func(c *Call, next func() error) error {
+		c.SetResult("aus-wrap")
+		return next()
+	})
+	reg.Before("contract", 1, func(c *Call) error {
+		beforeSawResult = c.HasResult()
+		return nil
+	})
+
+	res, err := reg.Invoke("contract", func(_ *Call) (any, error) {
+		origCalls++
+		return "aus-original", nil
+	})
+	if err != nil {
+		t.Fatalf("unerwarteter Fehler: %v", err)
+	}
+	if beforeSawResult {
+		t.Fatal("Before darf kein vor next() im Wrap gesetztes Result sehen")
+	}
+	if origCalls != 1 || res != "aus-original" {
+		t.Fatalf("Wrap+next() unerwartet: origCalls=%d res=%v (erwartet 1, \"aus-original\")", origCalls, res)
+	}
+
+	// Fall 2: Ohne Aufruf von next() kürzt Wrap ab und überspringt Before, Original und After.
+	reg.Clear("contract")
+	beforeCalls := 0
+	origCalls = 0
+	afterCalls := 0
+	reg.Before("contract", 1, func(_ *Call) error {
+		beforeCalls++
+		return nil
+	})
+	reg.After("contract", 1, func(_ *Call) error {
+		afterCalls++
+		return nil
+	})
+	reg.Wrap("contract", 1, func(c *Call, _ func() error) error {
+		c.SetResult("kurzschluss")
+		return nil
+	})
+
+	res, err = reg.Invoke("contract", func(_ *Call) (any, error) {
+		origCalls++
+		return "nicht-erwartet", nil
+	})
+	if err != nil {
+		t.Fatalf("Wrap-Kurzschluss fehlgeschlagen: %v", err)
+	}
+	if res != "kurzschluss" || beforeCalls != 0 || origCalls != 0 || afterCalls != 0 {
+		t.Fatalf("Wrap-Kurzschluss unerwartet: res=%v before=%d orig=%d after=%d", res, beforeCalls, origCalls, afterCalls)
+	}
+}

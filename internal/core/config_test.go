@@ -882,8 +882,13 @@ func TestSetEnvValidatesNameAndEnforcesDenylist(t *testing.T) {
 	}
 
 	for _, blocked := range []string{"LD_PRELOAD", "BASH_ENV", "S0LITE_HOME", "HOME", "S0LITE_SESSION"} {
-		if err := cfg.SetEnv(blocked, "/evil"); err == nil {
+		err := cfg.SetEnv(blocked, "/evil")
+		if err == nil {
 			t.Fatalf("SetEnv(%q) hätte wegen Denylist fehlschlagen müssen", blocked)
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "Steuervariable") || !strings.Contains(msg, "Sicherheitsgründen") || !strings.Contains(msg, ".env") {
+			t.Fatalf("SetEnv(%q) Fehlermeldung sollte Grund und Alternative nennen, erhielt: %q", blocked, msg)
 		}
 	}
 	if _, exists := os.LookupEnv("LD_PRELOAD"); exists {

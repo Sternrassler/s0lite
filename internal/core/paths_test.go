@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -356,5 +357,95 @@ func TestTrustResolvesSymlinkTargetAndBlocksRedirect(t *testing.T) {
 	}
 	if roots := Roots(link, false); slices.Contains(roots, filepath.Join(link, ".s0lite")) {
 		t.Fatalf("Roots(link) nach Umbiegen darf unvertrautes targetB/.s0lite nicht enthalten: %v", roots)
+	}
+}
+
+func TestTrustLegacySymlinkKeyFallbackAndMigration(t *testing.T) {
+	base := t.TempDir()
+	s0Home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", s0Home)
+
+	targetA := filepath.Join(base, "target-a")
+	targetB := filepath.Join(base, "target-b")
+	for _, dir := range []string{filepath.Join(targetA, ".s0lite"), filepath.Join(targetB, ".s0lite"), s0Home} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	link := filepath.Join(base, "proj-link")
+	if err := os.Symlink(targetA, link); err != nil {
+		t.Fatalf("Symlink fehlgeschlagen: %v", err)
+	}
+
+	legacyKey := absClean(link)
+	canonKeyA := canonicalTrustPath(targetA)
+	if legacyKey == canonKeyA {
+		t.Fatalf("Symlink-Pfad %q und kanonischer Pfad %q müssen sich unterscheiden", legacyKey, canonKeyA)
+	}
+
+	trustPath := filepath.Join(s0Home, "trust.json")
+	writeTrustJSON := func(entries map[string]bool) {
+		t.Helper()
+		raw, err := json.MarshalIndent(entries, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(trustPath, append(raw, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Altbestand: trust.json enthält nur den nicht-kanonischen Symlink-Schlüssel.
+	writeTrustJSON(map[string]bool{legacyKey: true})
+
+	if v, err := Trust(link); err != nil || v == nil || !*v {
+		t.Fatalf("Trust(link) mit Alt-Schlüssel = (%v, %v), erwartet true", v, err)
+	}
+	if roots := Roots(link, false); !slices.Contains(roots, filepath.Join(link, ".s0lite")) {
+		t.Fatalf("Roots(link) mit Alt-Schlüssel = %v, erwartet %q", roots, filepath.Join(link, ".s0lite"))
+	}
+
+	// Kanonischer Eintrag hat stets Vorrang vor einem veralteten Symlink-Schlüssel.
+	writeTrustJSON(map[string]bool{legacyKey: true, canonKeyA: false})
+
+	if v, err := Trust(link); err != nil || v == nil || *v {
+		t.Fatalf("Trust(link) bei Konflikt (kanonisch=false) = (%v, %v), erwartet false", v, err)
+	}
+	if roots := Roots(link, false); slices.Contains(roots, filepath.Join(link, ".s0lite")) {
+		t.Fatalf("Roots(link) bei kanonisch=false darf %q nicht enthalten: %v", filepath.Join(link, ".s0lite"), roots)
+	}
+
+	// SetTrust migriert einen bestehenden Alt-Schlüssel sauber auf den kanonischen Schlüssel.
+	writeTrustJSON(map[string]bool{legacyKey: true})
+	if err := SetTrust(link, true); err != nil {
+		t.Fatalf("SetTrust(link, true) fehlgeschlagen: %v", err)
+	}
+
+	raw, err := os.ReadFile(trustPath)
+	if err != nil {
+		t.Fatalf("trust.json lesen fehlgeschlagen: %v", err)
+	}
+	var persisted map[string]bool
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		t.Fatalf("trust.json parsen fehlgeschlagen: %v", err)
+	}
+	if _, stillLegacy := persisted[legacyKey]; stillLegacy {
+		t.Fatalf("Alt-Schlüssel %q hätte bei SetTrust entfernt werden müssen: %v", legacyKey, persisted)
+	}
+	if !persisted[canonKeyA] {
+		t.Fatalf("kanonischer Schlüssel %q fehlt nach Migration: %v", canonKeyA, persisted)
+	}
+
+	// Nach Migration greift weiterhin der Schutz gegen Symlink-Umleitung.
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(targetB, link); err != nil {
+		t.Fatalf("Symlink umbiegen fehlgeschlagen: %v", err)
+	}
+	if v, err := Trust(link); err != nil || v != nil {
+		t.Fatalf("Trust(link) nach Migration und Umleitung = (%v, %v), erwartet (nil, nil)", v, err)
 	}
 }

@@ -644,7 +644,7 @@ func (c *Config) SetEnv(name, value string) error {
 		return fmt.Errorf("ungültiger Variablenname: %q", name)
 	}
 	if isBlockedEnvKey(cleanName, false) {
-		return fmt.Errorf("gesperrter Variablenname: %q", cleanName)
+		return fmt.Errorf("gesperrter Variablenname: %q (Steuervariable, aus Sicherheitsgründen nicht über .env setzbar; bitte direkt in der Shell-Umgebung setzen)", cleanName)
 	}
 
 	targetDir := Personal("/")

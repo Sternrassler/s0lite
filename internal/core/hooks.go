@@ -35,6 +35,11 @@ type BeforeFunc func(call *Call) error
 type AfterFunc func(call *Call) error
 
 // WrapFunc umschließt Before + Original + After; kleinste order liegt außen.
+// Jeder Aufruf von next() setzt Call.Result, Call.Err und resultSet am Beginn
+// der inneren Kette zurück, damit Wiederholungen (Retries) mit sauberem Zustand
+// starten. Das Überspringen der Originalfunktion per Result/SetResult gilt daher
+// ausschließlich für Before-Hooks innerhalb von next(); ein Wrap-Hook kürzt ab,
+// indem er Call.Result/SetResult setzt und next() nicht aufruft.
 type WrapFunc func(call *Call, next func() error) error
 
 type hookEntry[T any] struct {
@@ -134,6 +139,9 @@ func (r *HookRegistry) After(name string, order int, fn AfterFunc) {
 }
 
 // Wrap registriert einen Wrap-Hook für name mit Sortiergewicht order (kleinste order außen).
+// Vertrag: next() setzt Result, Err und resultSet vor jedem Durchlauf zurück
+// (Retry-Semantik); ein Result-Skip wirkt daher nur in Before innerhalb von next(),
+// während ein Wrap-Hook ohne Aufruf von next() abkürzt.
 func (r *HookRegistry) Wrap(name string, order int, fn WrapFunc) {
 	if fn == nil {
 		return
@@ -264,7 +272,8 @@ func After(name string, order int, fn AfterFunc) {
 	Hooks.After(name, order, fn)
 }
 
-// Wrap registriert einen Wrap-Hook in der globalen Standard-Registry.
+// Wrap registriert einen Wrap-Hook in der globalen Standard-Registry
+// (Vertrag zu next()-Reset und Abkürzung siehe WrapFunc und HookRegistry.Wrap).
 func Wrap(name string, order int, fn WrapFunc) {
 	Hooks.Wrap(name, order, fn)
 }

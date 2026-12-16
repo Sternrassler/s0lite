@@ -301,15 +301,34 @@ func canonicalTrustPath(path string) string {
 	}
 }
 
+func lookupTrustInMap(trustMap map[string]*bool, dir string) (*bool, bool) {
+	if trustMap == nil {
+		return nil, false
+	}
+	canon := canonicalTrustPath(dir)
+	if v, ok := trustMap[canon]; ok && v != nil {
+		return v, true
+	}
+	clean := absClean(dir)
+	if clean != canon {
+		if v, ok := trustMap[clean]; ok && v != nil {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
 // Trust liest den Vertrauensstatus für project aus <HOME>/trust.json unter flock,
 // ohne das HOME-Verzeichnis bei reinem Lesen anzulegen. nil bedeutet ungefragt.
+// Kanonische Schlüssel (aufgelöste Symlinks) haben Vorrang; zur Abwärtskompatibilität
+// mit bestehenden trust.json-Dateien wird bei fehlendem kanonischem Eintrag zusätzlich
+// der bereinigte Pfad (absClean) geprüft.
 func Trust(project string) (*bool, error) {
-	key := canonicalTrustPath(project)
 	m, err := loadTrustMap()
 	if err != nil {
 		return nil, err
 	}
-	if v, ok := m[key]; ok && v != nil {
+	if v, ok := lookupTrustInMap(m, project); ok {
 		val := *v
 		return &val, nil
 	}
@@ -317,7 +336,10 @@ func Trust(project string) (*bool, error) {
 }
 
 // SetTrust speichert den Vertrauensstatus für project atomar in <HOME>/trust.json unter flock.
+// Ein eventuell vorhandener Alt-Schlüssel unter dem nicht-kanonischen Pfad wird dabei
+// auf den kanonischen Schlüssel migriert.
 func SetTrust(project string, trusted bool) error {
+	clean := absClean(project)
 	key := canonicalTrustPath(project)
 	home := Home()
 
@@ -326,6 +348,9 @@ func SetTrust(project string, trusted bool) error {
 		m, err := readTrustMapUnlocked(path)
 		if err != nil {
 			return err
+		}
+		if clean != key {
+			delete(m, clean)
 		}
 		val := trusted
 		m[key] = &val
@@ -339,11 +364,8 @@ func SetTrust(project string, trusted bool) error {
 }
 
 func isTrustedInMap(trustMap map[string]*bool, dir string) bool {
-	if trustMap == nil {
-		return false
-	}
-	v, ok := trustMap[canonicalTrustPath(dir)]
-	return ok && v != nil && *v
+	v, ok := lookupTrustInMap(trustMap, dir)
+	return ok && *v
 }
 
 func newLazyTrustChecker() func(dir string) bool {
