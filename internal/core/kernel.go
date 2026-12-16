@@ -21,16 +21,14 @@ type Kernel struct {
 	UI       *UI
 	Args     []string
 
-	mu               sync.Mutex
-	bootstrapped     bool
-	bootstrapping    bool
-	bootstrapDone    chan struct{}
-	bootstrapWaiters int
-	skipReloads      int
-	busy             atomic.Bool
-	turnCancel       context.CancelFunc
-	answerCh         chan string
-	messages         []string
+	mu            sync.Mutex
+	bootstrapped  bool
+	bootstrapping bool
+	bootstrapDone chan struct{}
+	busy          atomic.Bool
+	turnCancel    context.CancelFunc
+	answerCh      chan string
+	messages      []string
 }
 
 // NewKernel erzeugt eine Kernel-Instanz und registriert Standardbefehle.
@@ -110,14 +108,6 @@ func (k *Kernel) registerBuiltinCommands() {
 	}
 }
 
-func (k *Kernel) consumeSkipReload() {
-	k.mu.Lock()
-	if k.skipReloads > 0 {
-		k.skipReloads--
-	}
-	k.mu.Unlock()
-}
-
 func (k *Kernel) bootstrapPlugins() (bool, error) {
 	for {
 		k.mu.Lock()
@@ -127,7 +117,6 @@ func (k *Kernel) bootstrapPlugins() (bool, error) {
 		}
 		if k.bootstrapping {
 			done := k.bootstrapDone
-			k.bootstrapWaiters++
 			k.mu.Unlock()
 			<-done
 			k.mu.Lock()
@@ -152,7 +141,6 @@ func (k *Kernel) bootstrapPlugins() (bool, error) {
 					k.mu.Lock()
 					k.bootstrapping = false
 					k.bootstrapDone = nil
-					k.bootstrapWaiters = 0
 					close(done)
 					k.mu.Unlock()
 				}
@@ -186,9 +174,7 @@ func (k *Kernel) bootstrapPlugins() (bool, error) {
 			completed = true
 			if loadErr == nil {
 				k.bootstrapped = true
-				k.skipReloads += 1 + k.bootstrapWaiters
 			}
-			k.bootstrapWaiters = 0
 			k.bootstrapping = false
 			k.bootstrapDone = nil
 			close(done)
@@ -202,22 +188,8 @@ func (k *Kernel) bootstrapPlugins() (bool, error) {
 	}
 }
 
-// Configure lädt bzw. aktualisiert Konfiguration, .env und Plugins über den Hook "kernel.configure".
-func (k *Kernel) Configure(argv []string) error {
-	bootstrappedNow, err := k.bootstrapPlugins()
-	if err != nil {
-		return err
-	}
-	ranConfigureBody := false
-	if bootstrappedNow {
-		defer func() {
-			if !ranConfigureBody {
-				k.consumeSkipReload()
-			}
-		}()
-	}
-	_, err = k.Hooks.Invoke("kernel.configure", func(c *Call) (any, error) {
-		ranConfigureBody = true
+func (k *Kernel) configure(argv []string, skipReload bool) error {
+	_, err := k.Hooks.Invoke("kernel.configure", func(c *Call) (any, error) {
 		args := argv
 		if len(c.Args) > 0 {
 			if passed, ok := c.Args[0].([]string); ok {
@@ -226,11 +198,6 @@ func (k *Kernel) Configure(argv []string) error {
 		}
 		k.mu.Lock()
 		k.Args = append([]string(nil), args...)
-		skipReload := false
-		if k.skipReloads > 0 {
-			k.skipReloads--
-			skipReload = true
-		}
 		cfg := k.Config
 		k.mu.Unlock()
 
@@ -259,6 +226,15 @@ func (k *Kernel) Configure(argv []string) error {
 	return err
 }
 
+// Configure lädt bzw. aktualisiert Konfiguration, .env und Plugins über den Hook "kernel.configure".
+func (k *Kernel) Configure(argv []string) error {
+	bootstrappedNow, err := k.bootstrapPlugins()
+	if err != nil {
+		return err
+	}
+	return k.configure(argv, bootstrappedNow)
+}
+
 // Run führt den Lebenszyklus Configure -> Command/Session über den Hook "kernel.run" aus.
 func (k *Kernel) Run(ctx context.Context, argv []string) (int, error) {
 	if ctx == nil {
@@ -268,14 +244,6 @@ func (k *Kernel) Run(ctx context.Context, argv []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	ranConfigure := false
-	if bootstrappedNow {
-		defer func() {
-			if !ranConfigure {
-				k.consumeSkipReload()
-			}
-		}()
-	}
 	res, err := k.Hooks.InvokeContext(ctx, "kernel.run", func(callCtx context.Context, c *Call) (any, error) {
 		args := argv
 		if len(c.Args) > 0 {
@@ -283,8 +251,7 @@ func (k *Kernel) Run(ctx context.Context, argv []string) (int, error) {
 				args = passed
 			}
 		}
-		ranConfigure = true
-		if err := k.Configure(args); err != nil {
+		if err := k.configure(args, bootstrappedNow); err != nil {
 			return 1, err
 		}
 		if len(args) > 0 {

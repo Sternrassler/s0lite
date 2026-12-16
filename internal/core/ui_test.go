@@ -534,3 +534,76 @@ func TestUISetStdinPointerIdentity(t *testing.T) {
 		t.Fatalf("Read nach SetStdin = (%q, %v), erwartet (\"via-setter\", nil)", got, err)
 	}
 }
+
+type unexportedMixedReader struct {
+	r    io.Reader
+	tags []string
+}
+
+func (u unexportedMixedReader) Read(p []byte) (int, error) {
+	return u.r.Read(p)
+}
+
+type arrayInterfaceReader [1]io.Reader
+
+func (a arrayInterfaceReader) Read(p []byte) (int, error) {
+	return a[0].Read(p)
+}
+
+type mapReader map[string]io.Reader
+
+func (m mapReader) Read(p []byte) (int, error) {
+	return m["in"].Read(p)
+}
+
+func TestSameRawReaderNoPanicOnDynamicUncomparableInterfaces(t *testing.T) {
+	pr1, pw1 := io.Pipe()
+	defer pr1.Close()
+	defer pw1.Close()
+
+	pr2, pw2 := io.Pipe()
+	defer pr2.Close()
+	defer pw2.Close()
+
+	// Struct mit Interface-Feld und nicht vergleichbarem dynamischem Inhalt darf nicht paniken.
+	if sameRawReader(interfaceWrapReader{r: readerFunc(pr1.Read)}, interfaceWrapReader{r: readerFunc(pr2.Read)}) {
+		t.Fatal("zwei verschiedene func-Reader im Interface-Wrapper dürfen nicht als gleich gelten")
+	}
+	if sameRawReader(interfaceWrapReader{r: pr1}, interfaceWrapReader{r: readerFunc(pr2.Read)}) {
+		t.Fatal("vergleichbarer und nicht vergleichbarer Inhalt im Interface-Wrapper dürfen nicht als gleich gelten")
+	}
+	if sameRawReader(interfaceWrapReader{r: nil}, interfaceWrapReader{r: pr1}) {
+		t.Fatal("nil und nicht-nil im Interface-Wrapper dürfen nicht als gleich gelten")
+	}
+	if !sameRawReader(interfaceWrapReader{r: pr1}, interfaceWrapReader{r: pr1}) {
+		t.Fatal("identischer vergleichbarer Reader im Interface-Wrapper muss als gleich gelten")
+	}
+
+	// Array mit Interface-Elementen und nicht vergleichbarem Inhalt.
+	sr := sliceReader{pr1}
+	if !sameRawReader(arrayInterfaceReader{sr}, arrayInterfaceReader{sr}) {
+		t.Fatal("identischer Slice-Reader im Array-Wrapper muss als gleich gelten")
+	}
+	if sameRawReader(arrayInterfaceReader{readerFunc(pr1.Read)}, arrayInterfaceReader{readerFunc(pr2.Read)}) {
+		t.Fatal("verschiedene func-Reader im Array-Wrapper dürfen nicht als gleich gelten")
+	}
+
+	// Struct mit unexportiertem vergleichbarem Feld und Slice-Feld.
+	tags := []string{"a"}
+	if !sameRawReader(unexportedMixedReader{r: pr1, tags: tags}, unexportedMixedReader{r: pr1, tags: tags}) {
+		t.Fatal("identischer unexportedMixedReader muss als gleich gelten")
+	}
+	if sameRawReader(unexportedMixedReader{r: pr1, tags: tags}, unexportedMixedReader{r: pr2, tags: tags}) {
+		t.Fatal("unexportedMixedReader mit verschiedenen Readern darf nicht als gleich gelten")
+	}
+
+	// Map-basierter Reader.
+	m1 := mapReader{"in": pr1}
+	m2 := mapReader{"in": pr1}
+	if !sameRawReader(m1, m1) {
+		t.Fatal("identische Map-Instanz muss als gleich gelten")
+	}
+	if sameRawReader(m1, m2) {
+		t.Fatal("verschiedene Map-Instanzen dürfen nicht als gleich gelten")
+	}
+}

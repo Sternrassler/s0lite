@@ -260,37 +260,39 @@ func sameRawReader(a, b io.Reader) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
-	if ta != tb {
-		return false
-	}
-	if ta.Comparable() {
-		return a == b
-	}
-	return sameNonComparableValue(reflect.ValueOf(a), reflect.ValueOf(b))
+	return sameReaderValue(reflect.ValueOf(a), reflect.ValueOf(b))
 }
 
-func sameNonComparableValue(va, vb reflect.Value) bool {
+func sameReaderValue(va, vb reflect.Value) bool {
 	if !va.IsValid() || !vb.IsValid() {
 		return va.IsValid() == vb.IsValid()
 	}
 	if va.Type() != vb.Type() {
 		return false
 	}
-	if va.Comparable() && va.CanInterface() && vb.CanInterface() {
-		return va.Interface() == vb.Interface()
+	if va.Comparable() && vb.Comparable() {
+		return va.Equal(vb)
 	}
 	switch va.Kind() {
 	case reflect.Slice:
 		return va.IsNil() == vb.IsNil() && va.Len() == vb.Len() && va.Cap() == vb.Cap() && va.Pointer() == vb.Pointer()
+	case reflect.Map:
+		return va.IsNil() == vb.IsNil() && va.Pointer() == vb.Pointer()
 	case reflect.Interface:
 		if va.IsNil() || vb.IsNil() {
 			return va.IsNil() == vb.IsNil()
 		}
-		return sameNonComparableValue(va.Elem(), vb.Elem())
+		return sameReaderValue(va.Elem(), vb.Elem())
 	case reflect.Struct:
 		for i := 0; i < va.NumField(); i++ {
-			if !sameNonComparableValue(va.Field(i), vb.Field(i)) {
+			if !sameReaderValue(va.Field(i), vb.Field(i)) {
+				return false
+			}
+		}
+		return true
+	case reflect.Array:
+		for i := 0; i < va.Len(); i++ {
+			if !sameReaderValue(va.Index(i), vb.Index(i)) {
 				return false
 			}
 		}
