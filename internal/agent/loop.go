@@ -268,10 +268,13 @@ func (a *Agent) TryLockIdle() (func(), bool) {
 }
 
 func (a *Agent) onAgentAcquireIdle(call *core.Call) error {
-	if call == nil {
+	if call == nil || call.Err != nil {
 		return nil
 	}
 	if b, ok := call.Result.(bool); ok && !b {
+		return nil
+	}
+	if fn, ok := call.Result.(func()); ok && fn != nil {
 		return nil
 	}
 	release, ok := a.TryLockIdle()

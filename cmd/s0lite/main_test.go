@@ -739,3 +739,44 @@ func TestResetStreamedOnRetryTTYAndPipe(t *testing.T) {
 		t.Fatalf("Pipe-Reset = %q, erwartet %q", got, "\n")
 	}
 }
+
+func TestStreamedCursorUpLinesSanitizesANSIAndMeasuresDisplayWidth(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("COLUMNS", "5")
+
+	// ANSI-CSI/OSC/C1/CR dürfen nicht als sichtbare Spalten gezählt werden (keine falschen Soft-Wraps).
+	ansiSample := "\x1b[31mrot\x1b[0m\x1b]52;c;YWJj\x07\x1b]8;;https://example.org\x1b\\ab\x1b]8;;\x1b\\\u009b32m\r"
+	if got := streamedCursorUpLines(ansiSample, 5); got != 0 {
+		t.Fatalf("streamedCursorUpLines(ANSI+OSC, 5) = %d, erwartet 0", got)
+	}
+	if got := streamedCursorUpLines("\x1b[31m123456\x1b[0m", 5); got != 1 {
+		t.Fatalf("streamedCursorUpLines(ANSI Soft-Wrap, 5) = %d, erwartet 1", got)
+	}
+
+	// Breite CJK-Zeichen und Emoji belegen 2 Spalten; bei Restbreite 1 erfolgt Umbruch vor dem Zeichen.
+	// "ab" (2) + "🚀" (2) = 4 <= 5 (Zeile 0); "日" (2): 4+2 > 5 -> Umbruch auf Zeile 1 (col=2);
+	// "本" (2): col=4; "語" (2): 4+2 > 5 -> Umbruch auf Zeile 2 (col=2).
+	if got := streamedCursorUpLines("ab🚀日本語", 5); got != 2 {
+		t.Fatalf("streamedCursorUpLines(ab🚀日本語, 5) = %d, erwartet 2", got)
+	}
+
+	// Kombinierende Zeichen haben Breite 0 und erzeugen keinen Überlauf.
+	if got := streamedCursorUpLines(strings.Repeat("e\u0301", 5), 5); got != 0 {
+		t.Fatalf("streamedCursorUpLines(5x e\\u0301, 5) = %d, erwartet 0", got)
+	}
+
+	var ttyOut, ttyErr bytes.Buffer
+	ttyUI := core.NewUI(strings.NewReader(""), &ttyOut, &ttyErr, func() bool { return true })
+	// Mit Sanitizing hat "\x1b[31mabcd\x1b[0m" Breite 4 -> 0 Zeilen hoch (kein Überschreiben oberer Zeilen).
+	resetStreamedOnRetry(ttyUI, "\x1b[31mabcd\x1b[0m", true, false)
+	if got := ttyOut.String(); got != "\r\x1b[J" {
+		t.Fatalf("TTY-Reset mit ANSI = %q, erwartet %q", got, "\r\x1b[J")
+	}
+
+	// Breite Zeichen im TTY: "日本語" bei cols=5 -> "日本" (4) + Wrap + "語" (2) -> 1 Zeile hoch.
+	ttyOut.Reset()
+	resetStreamedOnRetry(ttyUI, "日本語", true, false)
+	if got := ttyOut.String(); got != "\x1b[1A\r\x1b[J" {
+		t.Fatalf("TTY-Reset mit CJK = %q, erwartet %q", got, "\x1b[1A\r\x1b[J")
+	}
+}

@@ -59,13 +59,17 @@ func shouldEnterSessionAfterCLI(argv []string) bool {
 	return sub == "continue"
 }
 
+// streamedCursorUpLines berechnet anhand des bereinigten Anzeigetexts und der
+// Terminal-Spaltenbreite (inkl. Doppelbreiten- und Kombinationszeichen), wie viele
+// Zeilen der Cursor vor einem Retry im TTY-Modus nach oben bewegt werden muss.
 func streamedCursorUpLines(text string, cols int) int {
 	if cols <= 0 {
 		cols = 80
 	}
+	cleaned := core.SanitizeTerminalText(text)
 	lines := 0
 	col := 0
-	for _, r := range text {
+	for _, r := range cleaned {
 		if r == '\n' {
 			lines++
 			col = 0
@@ -81,26 +85,38 @@ func streamedCursorUpLines(text string, cols int) int {
 			}
 			continue
 		}
-		if r < 0x20 || r == 0x7f {
+		rw := core.RuneDisplayWidth(r)
+		if rw == 0 {
 			continue
 		}
-		if col >= cols {
+		if col > 0 && col+rw > cols {
 			lines++
 			col = 0
 		}
-		col++
+		col += rw
 	}
 	return lines
 }
 
+// resetStreamedOnRetry verwirft eine nach ErrStreamLost abgebrochene Teilantwort.
+// Im TTY-Modus werden die gestreamten Zeilen per EraseLines gelöscht (konstruktionsbedingt
+// maximal bis zum oberen Rand des sichtbaren Viewports).
+// Im Nicht-TTY-/Pipe-Modus können bereits geflushte Bytes nicht rückwirkend gelöscht
+// werden; die abgebrochene Teilantwort bleibt dort technisch bedingt in stdout stehen
+// und wird lediglich per Zeilenumbruch vom Retry-Hinweis getrennt (weiterhin auf stdout,
+// damit Pipe-Konsumenten den Ablauf im selben Ausgabestrom erhalten).
 func resetStreamedOnRetry(ui *core.UI, partial string, wasStreamed, endedNL bool) {
 	if ui == nil || !wasStreamed {
 		return
 	}
-	if ui.EraseLines(streamedCursorUpLines(partial, ui.Columns())) {
+	cleaned := core.SanitizeTerminalText(partial)
+	if cleaned == "" {
 		return
 	}
-	if !endedNL {
+	if ui.EraseLines(streamedCursorUpLines(cleaned, ui.Columns())) {
+		return
+	}
+	if !endedNL && !strings.HasSuffix(cleaned, "\n") {
 		ui.Write("\n", core.WriteOptions{})
 	}
 }
@@ -302,11 +318,13 @@ func executeWithSignalStop(
 	kernel.Hooks.After("agent.stream", 0, func(c *core.Call) error {
 		if c != nil && len(c.Args) > 0 {
 			if chunk, ok := c.Args[0].(string); ok && chunk != "" {
-				streamMu.Lock()
-				streamedInRound = true
-				streamEndsWithNL = strings.HasSuffix(chunk, "\n")
-				streamedBuf.WriteString(chunk)
-				streamMu.Unlock()
+				if cleaned := core.SanitizeTerminalText(chunk); cleaned != "" {
+					streamMu.Lock()
+					streamedInRound = true
+					streamEndsWithNL = strings.HasSuffix(cleaned, "\n")
+					streamedBuf.WriteString(cleaned)
+					streamMu.Unlock()
+				}
 				ui.Write(chunk, core.WriteOptions{})
 			}
 		}

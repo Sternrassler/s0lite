@@ -578,3 +578,105 @@ func TestLoopCancelPartialSaveErrorNotMaskedAsCanceled(t *testing.T) {
 		t.Fatalf("Unerwartete Fehlermeldung: %v", err)
 	}
 }
+
+func TestLoopAcquireIdleErrorReleasesReservation(t *testing.T) {
+	ag, store, _, hooks, _ := setupLoopTestAgent(t, func(_ context.Context, _ *llm.Client, _ llm.Request) (llm.Response, error) {
+		return llm.Response{
+			Message: llm.Message{Role: "assistant", Content: "weiterhin frei"},
+		}, nil
+	})
+
+	var failAcquire atomic.Bool
+	failAcquire.Store(true)
+	hooks.After("agent.acquire_idle", 0, func(_ *core.Call) error {
+		if failAcquire.Load() {
+			return errors.New("acquire_idle fehlgeschlagen")
+		}
+		return nil
+	})
+
+	if err := store.ClearContext(context.Background()); err == nil || !strings.Contains(err.Error(), "acquire_idle fehlgeschlagen") {
+		t.Fatalf("ClearContext hätte Fehler aus agent.acquire_idle liefern müssen, bekam: %v", err)
+	}
+	if !ag.Idle() {
+		t.Fatal("Agent.Idle() muss nach fehlgeschlagenem agent.acquire_idle wieder true sein")
+	}
+	failAcquire.Store(false)
+
+	// Nachfolgender Turn darf nicht durch eine geleakte turnSem-Reservierung blockieren.
+	turnDone := make(chan error, 1)
+	go func() {
+		turnDone <- ag.Turn(context.Background(), "test nach fehler")
+	}()
+	select {
+	case err := <-turnDone:
+		if err != nil {
+			t.Fatalf("Turn nach fehlgeschlagenem acquire_idle fehlgeschlagen: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Turn blockiert nach fehlgeschlagenem agent.acquire_idle (turnSem geleakt)")
+	}
+}
+
+func TestLoopClearAndResumeNoDeadlockWithStoreStartTurn(t *testing.T) {
+	ag, store, _, _, _ := setupLoopTestAgent(t, func(_ context.Context, _ *llm.Client, _ llm.Request) (llm.Response, error) {
+		return llm.Response{
+			Message: llm.Message{Role: "assistant", Content: "bg-ok"},
+		}, nil
+	})
+
+	if err := store.AppendMessage(llm.Message{Role: "user", Content: "erster chat"}); err != nil {
+		t.Fatal(err)
+	}
+	firstID := store.ID()
+
+	// Hintergrund-Task startet bei Chat-Ende einen Turn mit context.Background();
+	// ClearContext darf turnSem nicht während workWG.Wait() halten.
+	bgTurnDone := make(chan error, 1)
+	store.Start(func(bgCtx context.Context) {
+		<-bgCtx.Done()
+		bgTurnDone <- ag.Turn(context.Background(), "abschluss-turn-clear")
+	})
+
+	clearDone := make(chan error, 1)
+	go func() {
+		clearDone <- store.ClearContext(context.Background())
+	}()
+	select {
+	case err := <-clearDone:
+		if err != nil {
+			t.Fatalf("ClearContext Fehler: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ClearContext deadlockte mit Store.Start-Hintergrund-Turn")
+	}
+	if err := <-bgTurnDone; err != nil {
+		t.Fatalf("Hintergrund-Turn vor ClearContext fehlgeschlagen: %v", err)
+	}
+
+	// Gleiches Szenario für Resume.
+	bgResumeDone := make(chan error, 1)
+	store.Start(func(bgCtx context.Context) {
+		<-bgCtx.Done()
+		bgResumeDone <- ag.Turn(context.Background(), "abschluss-turn-resume")
+	})
+
+	resumeDone := make(chan error, 1)
+	go func() {
+		resumeDone <- store.Resume(context.Background(), firstID)
+	}()
+	select {
+	case err := <-resumeDone:
+		if err != nil {
+			t.Fatalf("Resume Fehler: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Resume deadlockte mit Store.Start-Hintergrund-Turn")
+	}
+	if err := <-bgResumeDone; err != nil {
+		t.Fatalf("Hintergrund-Turn vor Resume fehlgeschlagen: %v", err)
+	}
+	if store.ID() != firstID {
+		t.Fatalf("Store.ID() = %q, erwartet %q", store.ID(), firstID)
+	}
+}

@@ -217,8 +217,12 @@ func TestCommandsHelpInitCleanupReloadAndExit(t *testing.T) {
 	cmdsExt.ExecFunc = func(_ string, _ []string, _ []string) error {
 		return errors.New("exec verweigert")
 	}
-	if code, err := cmds.Run(context.Background(), "/reload"); err == nil || code == 0 {
+	code, err := cmds.Run(context.Background(), "/reload")
+	if err == nil || code == 0 {
 		t.Fatal("fehlgeschlagenes /reload hätte einen Fehler liefern müssen")
+	}
+	if !strings.Contains(err.Error(), "Sitzung wurde wiederhergestellt") || strings.Contains(err.Error(), "chat.start") {
+		t.Fatalf("unerwartete /reload-Fehlermeldung: %v", err)
 	}
 	if endAfterReopen.Load() != 1 {
 		t.Fatalf("chat.end Aufrufe vor fehlgeschlagenem Exec = %d, erwartet 1", endAfterReopen.Load())

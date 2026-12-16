@@ -797,10 +797,16 @@ func (s *Store) End() {
 	if s == nil {
 		return
 	}
+	if s.stopWorkers() {
+		s.emitEndHook()
+	}
+}
+
+func (s *Store) stopWorkers() bool {
 	s.mu.Lock()
 	if s.ended {
 		s.mu.Unlock()
-		return
+		return false
 	}
 	s.ended = true
 	cancel := s.chatCancel
@@ -810,18 +816,16 @@ func (s *Store) End() {
 		cancel()
 	}
 	s.workWG.Wait()
+	return true
+}
 
+func (s *Store) emitEndHook() {
 	if hooks := s.hooks(); hooks != nil {
 		_, _ = hooks.Invoke("chat.end", nil, s)
 	}
 }
 
-// Reopen stellt den Chat-Lebenszyklus nach einem vorzeitigen End() (z. B. nach fehlgeschlagenem /reload)
-// wieder her und löst den Hook chat.start erneut aus.
-func (s *Store) Reopen() {
-	if s == nil {
-		return
-	}
+func (s *Store) restoreChatLifecycle() bool {
 	reopened := false
 	s.mu.Lock()
 	if s.ended || s.chatCtx == nil {
@@ -832,7 +836,16 @@ func (s *Store) Reopen() {
 		reopened = true
 	}
 	s.mu.Unlock()
-	if reopened {
+	return reopened
+}
+
+// Reopen stellt den Chat-Lebenszyklus nach einem vorzeitigen End() (z. B. nach fehlgeschlagenem /reload)
+// wieder her und löst den Hook chat.start erneut aus.
+func (s *Store) Reopen() {
+	if s == nil {
+		return
+	}
+	if s.restoreChatLifecycle() {
 		if hooks := s.hooks(); hooks != nil {
 			_, _ = hooks.Invoke("chat.start", nil, s)
 		}
@@ -864,13 +877,26 @@ func (s *Store) ClearContext(ctx context.Context) error {
 	s.switchMu.Lock()
 	defer s.switchMu.Unlock()
 
+	// Zuerst Bereitschaft prüfen und laufende chat-lebenslange Hintergrund-Tasks vor
+	// dem Reservieren von turnSem beenden, damit ein Hintergrund-Task bei Turn-Start
+	// während stopWorkers() nicht mit acquireReady deadlockt.
+	if err := s.checkReady(ctx); err != nil {
+		return err
+	}
+	shouldEmitEnd := s.stopWorkers()
+
 	release, err := s.acquireReady(ctx)
 	if err != nil {
+		if shouldEmitEnd {
+			s.restoreChatLifecycle()
+		}
 		return err
 	}
 	defer release()
 
-	s.End()
+	if shouldEmitEnd {
+		s.emitEndHook()
+	}
 
 	s.opMu.Lock()
 	s.mu.Lock()
@@ -934,25 +960,41 @@ func (s *Store) Redraw() {
 	}
 }
 
-func (s *Store) acquireReady(ctx context.Context) (func(), error) {
+func (s *Store) checkReady(ctx context.Context) error {
 	hooks := s.hooks()
 	if hooks == nil {
-		return func() {}, nil
+		return nil
 	}
 	res, err := hooks.InvokeContext(ctx, "agent.ready", func(_ context.Context, _ *core.Call) (any, error) {
 		return true, nil
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if ready, ok := res.(bool); ok && !ready {
-		return nil, errors.New("Agent ist aktuell beschäftigt")
+		return errors.New("Agent ist aktuell beschäftigt")
+	}
+	return nil
+}
+
+func (s *Store) acquireReady(ctx context.Context) (func(), error) {
+	if err := s.checkReady(ctx); err != nil {
+		return nil, err
+	}
+	hooks := s.hooks()
+	if hooks == nil {
+		return func() {}, nil
 	}
 
 	lockRes, lockErr := hooks.InvokeContext(ctx, "agent.acquire_idle", func(_ context.Context, _ *core.Call) (any, error) {
 		return nil, nil
 	})
 	if lockErr != nil {
+		// Bereits gesetzte Reservierung auch im Fehlerfall freigeben,
+		// damit turnSem nicht dauerhaft belegt bleibt.
+		if release, ok := lockRes.(func()); ok && release != nil {
+			release()
+		}
 		return nil, lockErr
 	}
 	switch v := lockRes.(type) {
@@ -1078,11 +1120,9 @@ func (s *Store) Resume(ctx context.Context, id string) error {
 	s.switchMu.Lock()
 	defer s.switchMu.Unlock()
 
-	release, err := s.acquireReady(ctx)
-	if err != nil {
+	if err := s.checkReady(ctx); err != nil {
 		return err
 	}
-	defer release()
 
 	targetDir := filepath.Join(ChatsDir(), trimmed)
 	metaPath := filepath.Join(targetDir, "meta.json")
@@ -1142,7 +1182,20 @@ func (s *Store) Resume(ctx context.Context, id string) error {
 		}
 	}
 
-	s.End()
+	shouldEmitEnd := s.stopWorkers()
+
+	release, err := s.acquireReady(ctx)
+	if err != nil {
+		if shouldEmitEnd {
+			s.restoreChatLifecycle()
+		}
+		return err
+	}
+	defer release()
+
+	if shouldEmitEnd {
+		s.emitEndHook()
+	}
 
 	s.opMu.Lock()
 	s.mu.Lock()

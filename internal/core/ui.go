@@ -213,6 +213,12 @@ func sanitizeTerminalText(s string) string {
 	return stripControlSequences(s)
 }
 
+// SanitizeTerminalText entfernt Terminal-Steuersequenzen (CSI, OSC, DCS, PM, SOS,
+// APC, ESC-Sequenzen, C1- sowie unsichere C0-Steuerzeichen außer \n und \t).
+func SanitizeTerminalText(s string) string {
+	return sanitizeTerminalText(s)
+}
+
 func sanitizeRawTerminalText(s string) string {
 	return stripControlSequencesWithOptions(s, true)
 }
@@ -492,6 +498,11 @@ func skipEscapeSequence(s string, start int) (end int, isSGR bool, isResetSGR bo
 		}
 		return start + 2, false, false
 	}
+}
+
+// RuneDisplayWidth liefert die Terminal-Spaltenbreite eines Runes (0, 1 oder 2).
+func RuneDisplayWidth(r rune) int {
+	return runeDisplayWidth(r)
 }
 
 func runeDisplayWidth(r rune) int {
