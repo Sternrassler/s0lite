@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -427,22 +428,55 @@ func Roots(cwd string, includeSkills bool) []string {
 	return roots
 }
 
+var (
+	warnedRejectedRootsMu sync.Mutex
+	warnedRejectedRoots   = make(map[string]struct{})
+)
+
+var rootWarningWriter io.Writer = os.Stderr
+
+func warnRejectedRootOnce(root, reason string) {
+	cleanRoot := absClean(root)
+	key := cleanRoot + "\x00" + reason
+	warnedRejectedRootsMu.Lock()
+	if _, already := warnedRejectedRoots[key]; already {
+		warnedRejectedRootsMu.Unlock()
+		return
+	}
+	warnedRejectedRoots[key] = struct{}{}
+	w := rootWarningWriter
+	warnedRejectedRootsMu.Unlock()
+	if w != nil {
+		_, _ = fmt.Fprintf(w, "Warnung: projektlokaler Root %q wurde ignoriert (%s)\n", sanitizeTerminalText(cleanRoot), sanitizeTerminalText(reason))
+	}
+}
+
 // resolveRootForRead gibt den zum Lesen zu verwendenden kanonischen Root-Pfad zurück
-// und prüft bei projektlokalen .s0lite/-Roots unmittelbar vor dem Zugriff erneut den
-// Trust-Status auf dem kanonischen Zielpfad (TOCTOU-Härtung gegen Symlink-Austausch).
+// und prüft bei projektlokalen .s0lite/-Roots unmittelbar vor dem Zugriff sowohl das
+// ursprüngliche Projektverzeichnis als auch den kanonischen Zielpfad auf Vertrauen
+// (TOCTOU-Härtung gegen Symlink-Austausch). Abgewiesene Roots melden einmalig eine
+// Warnung auf stderr, damit verworfenes Config/.env/Prompts/Plugins nachvollziehbar bleiben.
 func resolveRootForRead(root, home string, isTrusted func(string) bool) (string, bool) {
 	if isPersonalRoot(root, home) {
 		return absClean(root), true
 	}
-	resolved, err := filepath.EvalSymlinks(root)
+	cleanRoot := absClean(root)
+	if !isTrusted(filepath.Dir(cleanRoot)) {
+		warnRejectedRootOnce(cleanRoot, "Projektverzeichnis ist nicht vertraut")
+		return "", false
+	}
+	resolved, err := filepath.EvalSymlinks(cleanRoot)
 	if err != nil {
+		warnRejectedRootOnce(cleanRoot, "Symlink-Ziel konnte nicht aufgelöst werden")
 		return "", false
 	}
 	canonRoot := filepath.Clean(resolved)
 	if filepath.Base(canonRoot) != ".s0lite" || !isDir(canonRoot) {
+		warnRejectedRootOnce(cleanRoot, fmt.Sprintf("kanonisches Ziel %q heißt nicht \".s0lite\" oder ist kein Verzeichnis", canonRoot))
 		return "", false
 	}
 	if !isTrusted(filepath.Dir(canonRoot)) {
+		warnRejectedRootOnce(cleanRoot, fmt.Sprintf("kanonisches Ziel %q ist nicht vertraut", canonRoot))
 		return "", false
 	}
 	return canonRoot, true

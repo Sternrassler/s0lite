@@ -950,12 +950,27 @@ func TestKernelHelpCommandDetailAndUnknown(t *testing.T) {
 		t.Fatalf("Slash-Detailhilfe für Alias fehlgeschlagen:\n%s", stdout.String())
 	}
 
-	// Unbekannter Befehl in help liefert ErrCommandNotFound
+	// Unbekannter Befehl in help liefert ErrCommandNotFound mit kontextabhängigem Hilfehinweis
 	code, err = k.Run(context.Background(), []string{"help", "statuz"})
 	if code == 0 || !errors.Is(err, ErrCommandNotFound) {
 		t.Fatalf("Run(help statuz) = (%d, %v), erwartet (!=0, ErrCommandNotFound)", code, err)
 	}
 	if !strings.Contains(err.Error(), `"status"`) {
 		t.Fatalf("Fehlermeldung %q sollte Vorschlag \"status\" enthalten", err.Error())
+	}
+	if !strings.Contains(err.Error(), `"--help"`) {
+		t.Fatalf("CLI-Fehlermeldung %q sollte \"--help\" nennen", err.Error())
+	}
+
+	// Unbekannter Befehl in /help über Slash-Kontext nennt "/help" statt "--help"
+	err = k.Handle(context.Background(), "/help statuz")
+	if !errors.Is(err, ErrCommandNotFound) {
+		t.Fatalf("Handle(/help statuz) Fehler = %v, erwartet ErrCommandNotFound", err)
+	}
+	if !strings.Contains(err.Error(), `"status"`) {
+		t.Fatalf("Slash-Fehlermeldung %q sollte Vorschlag \"status\" enthalten", err.Error())
+	}
+	if !strings.Contains(err.Error(), `"/help"`) || strings.Contains(err.Error(), "--help") {
+		t.Fatalf("Slash-Fehlermeldung %q sollte \"/help\" ohne \"--help\" nennen", err.Error())
 	}
 }

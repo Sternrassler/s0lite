@@ -629,3 +629,46 @@ func TestPluginsInitWithExplicitRegistrar(t *testing.T) {
 		t.Fatalf("deaktivierter Registrar-Command lief weiter: %v", err)
 	}
 }
+
+func TestPluginsUnboundIsolatedRegistrarDoesNotLeakToGlobals(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+
+	reg := NewPluginRegistry()
+	var leakedHookCalls atomic.Int32
+	const hookName = "test.unbound.registrar.leak"
+	const cmdName = "unbound-registrar-leak-cmd"
+
+	reg.RegisterBundled(Plugin{
+		Name: "acme/unbound-isolated",
+		InitWith: func(r *PluginRegistrar) {
+			r.Before(hookName, 1, func(_ *Call) error {
+				leakedHookCalls.Add(1)
+				return nil
+			})
+			r.RegisterCommand(Command{
+				Name: cmdName,
+				Run: func(_ context.Context, _ string) (int, error) {
+					return 0, nil
+				},
+			})
+		},
+	})
+
+	cfg, err := NewConfig(base, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.Load(base, cfg)
+
+	if _, err := Hooks.Invoke(hookName, nil); err != nil {
+		t.Fatal(err)
+	}
+	if leakedHookCalls.Load() != 0 {
+		t.Fatalf("ungebundene isolierte PluginRegistry darf nicht in globale Hooks leaken: %d", leakedHookCalls.Load())
+	}
+	if _, ok := Commands.Find(cmdName); ok {
+		t.Fatalf("ungebundene isolierte PluginRegistry darf Befehl %q nicht in globale Commands leaken", cmdName)
+	}
+}

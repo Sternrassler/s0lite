@@ -33,6 +33,7 @@ var (
 // Config verwaltet die hierarchische Konfiguration, .env-Werte und Prompt-Auflösung.
 type Config struct {
 	mu         sync.RWMutex
+	opMu       sync.Mutex
 	Cwd        string
 	LocalDir   string
 	StartedEnv map[string]string
@@ -199,6 +200,9 @@ func (c *Config) loadMergedData() (map[string]any, error) {
 
 // Reload lädt config.json erneut: Embedded-Defaults -> Roots (fernster nach nächster) -> LocalDir.
 func (c *Config) Reload() error {
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+
 	merged, err := c.loadMergedData()
 	if err != nil {
 		return err
@@ -379,6 +383,9 @@ func (c *Config) Save(values map[string]any, persist bool) error {
 		return nil
 	}
 
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
+
 	targetDir := c.Closest()
 	targetFile := filepath.Join(targetDir, "config.json")
 	return withDirLock(targetDir, func() error {
@@ -450,6 +457,9 @@ func (c *Config) Forget(keys ...string) error {
 	if len(keys) == 0 {
 		return nil
 	}
+
+	c.opMu.Lock()
+	defer c.opMu.Unlock()
 
 	targetDir := c.Closest()
 	targetFile := filepath.Join(targetDir, "config.json")

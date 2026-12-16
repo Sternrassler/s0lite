@@ -164,6 +164,7 @@ func (r *CommandRegistry) ListCommands() []*Command {
 }
 
 type commandArgsContextKey struct{}
+type commandSlashContextKey struct{}
 
 // CommandArgsFromContext liefert die ursprünglichen CLI-Argumente ohne Neuparsing,
 // sofern der Befehl über RunArgv ausgeführt wurde.
@@ -176,6 +177,14 @@ func CommandArgsFromContext(ctx context.Context) ([]string, bool) {
 		return nil, false
 	}
 	return append([]string(nil), args...), true
+}
+
+func commandSlashFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	slash, _ := ctx.Value(commandSlashContextKey{}).(bool)
+	return slash
 }
 
 func parseCommandToken(token string) string {
@@ -385,7 +394,8 @@ func (r *CommandRegistry) Run(ctx context.Context, input string) (int, error) {
 	if cmd.Run == nil {
 		return 1, fmt.Errorf("Befehl %q hat keinen Handler", cmd.Name)
 	}
-	return cmd.Run(ctx, args)
+	runCtx := context.WithValue(ctx, commandSlashContextKey{}, slash)
+	return cmd.Run(runCtx, args)
 }
 
 // RunArgv führt einen CLI-Befehl direkt aus argv aus, ohne Argumentgrenzen
@@ -412,6 +422,7 @@ func (r *CommandRegistry) RunArgv(ctx context.Context, argv []string) (int, erro
 
 	rawArgs := append([]string(nil), argv[1:]...)
 	runCtx := context.WithValue(ctx, commandArgsContextKey{}, rawArgs)
+	runCtx = context.WithValue(runCtx, commandSlashContextKey{}, false)
 	return cmd.Run(runCtx, formatCLIArgs(rawArgs))
 }
 

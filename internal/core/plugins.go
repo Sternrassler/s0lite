@@ -23,6 +23,14 @@ type PluginMeta struct {
 // PluginRegistrar bietet einen expliziten Registrierungskontext für Plugins,
 // sodass Hooks und Commands ohne Goroutine-ID-Zuordnung (und auch aus
 // Kind-Goroutines) eindeutig diesem Plugin zugeordnet werden.
+//
+// Semantik bei gebundenen Registries: Before, After, Wrap und RegisterCommand
+// registrieren in alle Hook- bzw. Command-Registries, die an die zugehörige
+// PluginRegistry gebunden sind (bei der globalen Plugins-Registry ggf. mehrere
+// Kernel- oder Test-Registries), während Init() ohne Parameter jeweils nur in
+// die dort direkt aufgerufene Registry registriert. Ist eine isolierte
+// PluginRegistry noch an keine Hook-/Command-Registry gebunden, erfolgt bewusst
+// kein Fallback auf die globalen Registries Hooks/Commands (No-Op).
 type PluginRegistrar struct {
 	registry *PluginRegistry
 	plugin   string
@@ -38,12 +46,12 @@ func (p *PluginRegistrar) PluginName() string {
 
 func (p *PluginRegistrar) hookRegistries() []*HookRegistry {
 	if p == nil || p.registry == nil {
-		return []*HookRegistry{Hooks}
+		return nil
 	}
 	p.registry.mu.RLock()
 	defer p.registry.mu.RUnlock()
 	if len(p.registry.hookRegs) == 0 {
-		return []*HookRegistry{Hooks}
+		return nil
 	}
 	out := make([]*HookRegistry, 0, len(p.registry.hookRegs))
 	for h := range p.registry.hookRegs {
@@ -54,12 +62,12 @@ func (p *PluginRegistrar) hookRegistries() []*HookRegistry {
 
 func (p *PluginRegistrar) commandRegistries() []*CommandRegistry {
 	if p == nil || p.registry == nil {
-		return []*CommandRegistry{Commands}
+		return nil
 	}
 	p.registry.mu.RLock()
 	defer p.registry.mu.RUnlock()
 	if len(p.registry.cmdRegs) == 0 {
-		return []*CommandRegistry{Commands}
+		return nil
 	}
 	out := make([]*CommandRegistry, 0, len(p.registry.cmdRegs))
 	for c := range p.registry.cmdRegs {
@@ -68,28 +76,32 @@ func (p *PluginRegistrar) commandRegistries() []*CommandRegistry {
 	return out
 }
 
-// Before registriert einen Before-Hook explizit für dieses Plugin.
+// Before registriert einen Before-Hook explizit für dieses Plugin in allen
+// an die PluginRegistry gebundenen HookRegistries.
 func (p *PluginRegistrar) Before(name string, order int, fn BeforeFunc) {
 	for _, h := range p.hookRegistries() {
 		h.beforeForPlugin(name, order, p.plugin, fn)
 	}
 }
 
-// After registriert einen After-Hook explizit für dieses Plugin.
+// After registriert einen After-Hook explizit für dieses Plugin in allen
+// an die PluginRegistry gebundenen HookRegistries.
 func (p *PluginRegistrar) After(name string, order int, fn AfterFunc) {
 	for _, h := range p.hookRegistries() {
 		h.afterForPlugin(name, order, p.plugin, fn)
 	}
 }
 
-// Wrap registriert einen Wrap-Hook explizit für dieses Plugin.
+// Wrap registriert einen Wrap-Hook explizit für dieses Plugin in allen
+// an die PluginRegistry gebundenen HookRegistries.
 func (p *PluginRegistrar) Wrap(name string, order int, fn WrapFunc) {
 	for _, h := range p.hookRegistries() {
 		h.wrapForPlugin(name, order, p.plugin, fn)
 	}
 }
 
-// RegisterCommand registriert einen Befehl explizit für dieses Plugin.
+// RegisterCommand registriert einen Befehl explizit für dieses Plugin in allen
+// an die PluginRegistry gebundenen CommandRegistries.
 func (p *PluginRegistrar) RegisterCommand(cmd Command) {
 	for _, c := range p.commandRegistries() {
 		c.registerForPlugin(cmd, p.plugin)
@@ -99,9 +111,12 @@ func (p *PluginRegistrar) RegisterCommand(cmd Command) {
 // Plugin repräsentiert ein gebündeltes oder auf der Festplatte gefundenes Plugin.
 //
 // Bei gesetztem InitWith wird der explizite PluginRegistrar ohne runtime.Stack
-// verwendet (auch aus Kind-Goroutines). Für das spezifikationskonforme Init()
-// ohne Parameter gilt der Vertrag: Alle Hooks und Commands müssen synchron
-// innerhalb der Goroutine registriert werden, die Init ausführt.
+// verwendet (auch aus Kind-Goroutines); dessen Methoden registrieren in alle an
+// die PluginRegistry gebundenen Hook- und Command-Registries (ohne Fallback auf
+// globale Registries bei ungebundenen isolierten Instanzen). Für das
+// spezifikationskonforme Init() ohne Parameter gilt der Vertrag: Alle Hooks und
+// Commands müssen synchron innerhalb der Goroutine registriert werden, die Init
+// ausführt, und wirken jeweils nur auf die konkret aufgerufene Registry.
 type Plugin struct {
 	Name     string
 	Path     string

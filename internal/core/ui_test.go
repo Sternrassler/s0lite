@@ -674,4 +674,22 @@ func TestUIWriteRawPreservesPaintAndCarriageReturn(t *testing.T) {
 	if got := stdout.String(); got != "fertig" {
 		t.Fatalf("Write ohne Raw = %q, erwartet \"fertig\"", got)
 	}
+
+	// Raw=true mit Marked=false muss eingebettete Mark-/Cut-APC, OSC, nicht-SGR-CSI,
+	// private SGR-Parameter, RIS, 8-Bit-C1 und unsichere C0-Zeichen dennoch entfernen.
+	stdout.Reset()
+	rawPayload := "\x1b_mark1\x1b\\A" + painted + "\x1b_\x1b\\\r\x1b]52;c;YWJj\x07\x1b[2J\x1b[?25l\x1b[>4;2m\x1bc\u009b31mB\u009b0m\x07\b\x7f"
+	ui.Write(rawPayload, WriteOptions{Raw: true, Marked: false})
+	wantRawSanitized := "A" + painted + "\rB"
+	if got := stdout.String(); got != wantRawSanitized {
+		t.Fatalf("Write Raw=true Marked=false = %q, erwartet %q", got, wantRawSanitized)
+	}
+
+	// Raw=true mit Marked=true darf Mark/Cut-Einrahmung nicht durch eingebettetes Cut/ST aufbrechen.
+	stdout.Reset()
+	ui.Write("ok\x1b_\x1b\\"+painted+"\x1b\\ende\r", WriteOptions{Raw: true, Marked: true, Mark: "sec"})
+	wantRawMarked := "\x1b_sec\x1b\\ok" + painted + "ende\r\x1b_\x1b\\"
+	if got := stdout.String(); got != wantRawMarked {
+		t.Fatalf("Write Raw=true Marked=true = %q, erwartet %q", got, wantRawMarked)
+	}
 }

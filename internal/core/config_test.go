@@ -1,9 +1,11 @@
 package core
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -1032,5 +1034,63 @@ func TestSaveAndForgetKeepMemoryConsistentOnErrorAndDefaults(t *testing.T) {
 	}
 	if got, ok := cfg.Get("model", "name"); !ok || got != "parent" {
 		t.Fatalf("fehlgeschlagenes Forget hat model.name verändert: (%v, %v)", got, ok)
+	}
+}
+
+func TestConfigConcurrentSaveAndForgetNoLostMemoryUpdates(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+
+	proj := filepath.Join(base, "proj")
+	for _, d := range []string{proj, Personal("/"), Personal(proj)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cfg, err := NewConfig(proj, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const iterations = 25
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	errCh := make(chan error, 2*iterations)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iterations; i++ {
+			key := fmt.Sprintf("saved_%d", i)
+			val := fmt.Sprintf("v-%d", i)
+			if err := cfg.Save(map[string]any{"keep": map[string]any{key: val}}, true); err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iterations; i++ {
+			if err := cfg.Forget(fmt.Sprintf("transient.k_%d", i)); err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}()
+
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("nebenläufiges Save/Forget fehlgeschlagen: %v", err)
+	}
+
+	for i := 0; i < iterations; i++ {
+		key := fmt.Sprintf("saved_%d", i)
+		want := fmt.Sprintf("v-%d", i)
+		if got, ok := cfg.Get("keep", key); !ok || got != want {
+			t.Fatalf("persistierter Schlüssel keep.%s = (%v, %v), erwartet %q", key, got, ok, want)
+		}
 	}
 }

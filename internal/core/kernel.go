@@ -93,7 +93,7 @@ func (k *Kernel) registerBuiltinCommands() {
 						if token == "" {
 							token = target
 						}
-						return 1, k.Commands.commandNotFoundError(token, false)
+						return 1, k.Commands.commandNotFoundError(token, commandSlashFromContext(ctx))
 					}
 					k.writeCommandDetail(cmd)
 					return 0, nil

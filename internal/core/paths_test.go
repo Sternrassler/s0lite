@@ -1,10 +1,12 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -562,5 +564,86 @@ func TestResolveRootForReadBlocksSymlinkedDotS0lite(t *testing.T) {
 	}
 	if _, exists := cfg.Env()["HIJACKED_ENV"]; exists {
 		t.Fatal("umgeleitete .env aus unvertrautem Ziel darf nicht geladen werden")
+	}
+}
+
+func TestResolveRootForReadRequiresProjectTrustAndWarnsOnce(t *testing.T) {
+	base := t.TempDir()
+	s0Home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", s0Home)
+
+	var warnBuf bytes.Buffer
+	warnedRejectedRootsMu.Lock()
+	origWriter := rootWarningWriter
+	origWarned := warnedRejectedRoots
+	rootWarningWriter = &warnBuf
+	warnedRejectedRoots = make(map[string]struct{})
+	warnedRejectedRootsMu.Unlock()
+	t.Cleanup(func() {
+		warnedRejectedRootsMu.Lock()
+		rootWarningWriter = origWriter
+		warnedRejectedRoots = origWarned
+		warnedRejectedRootsMu.Unlock()
+	})
+
+	// 1. Symlink aus unvertrautem Projekt auf ein separat vertrautes Ziel muss abgelehnt werden.
+	untrustedProj := filepath.Join(base, "untrusted-proj")
+	trustedOther := filepath.Join(base, "trusted-other")
+	if err := os.MkdirAll(untrustedProj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(trustedOther, ".s0lite"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(trustedOther, ".s0lite"), filepath.Join(untrustedProj, ".s0lite")); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetTrust(trustedOther, true); err != nil {
+		t.Fatal(err)
+	}
+
+	isTrusted := newLazyTrustChecker()
+	untrustedRoot := filepath.Join(untrustedProj, ".s0lite")
+	if got, ok := resolveRootForRead(untrustedRoot, s0Home, isTrusted); ok {
+		t.Fatalf("resolveRootForRead hätte unvertrautes Projekt mit vertrautem Symlink-Ziel ablehnen müssen, lieferte %q", got)
+	}
+	// Wiederholter Aufruf darf dieselbe Warnung nicht erneut ausgeben.
+	if _, ok := resolveRootForRead(untrustedRoot, s0Home, isTrusted); ok {
+		t.Fatal("wiederholter Aufruf für unvertrautes Projekt muss weiterhin ablehnen")
+	}
+
+	// 2. Symlink in vertrautem Projekt auf ein Ziel, dessen Name nicht ".s0lite" lautet,
+	// muss abgelehnt werden und genau einmal warnen.
+	trustedProj := filepath.Join(base, "trusted-proj")
+	customTarget := filepath.Join(base, "custom-config-dir")
+	if err := os.MkdirAll(trustedProj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(customTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	renamedRoot := filepath.Join(trustedProj, ".s0lite")
+	if err := os.Symlink(customTarget, renamedRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetTrust(trustedProj, true); err != nil {
+		t.Fatal(err)
+	}
+
+	isTrusted = newLazyTrustChecker()
+	if got, ok := resolveRootForRead(renamedRoot, s0Home, isTrusted); ok {
+		t.Fatalf("resolveRootForRead hätte Ziel ungleich .s0lite ablehnen müssen, lieferte %q", got)
+	}
+	if _, ok := resolveRootForRead(renamedRoot, s0Home, isTrusted); ok {
+		t.Fatal("wiederholter Aufruf für Ziel ungleich .s0lite muss weiterhin ablehnen")
+	}
+
+	warnings := warnBuf.String()
+	if count := strings.Count(warnings, absClean(untrustedRoot)); count != 1 {
+		t.Fatalf("erwartet genau 1 Warnung für %q, erhielt %d:\n%s", untrustedRoot, count, warnings)
+	}
+	if count := strings.Count(warnings, absClean(renamedRoot)); count != 1 {
+		t.Fatalf("erwartet genau 1 Warnung für %q, erhielt %d:\n%s", renamedRoot, count, warnings)
 	}
 }

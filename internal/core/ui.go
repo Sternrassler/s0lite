@@ -38,18 +38,35 @@ var Colors = map[string]string{
 // verschachtelte/unvollständige APC, 2-Byte-/nF-ESC-Sequenzen, 8-Bit-C1-Steuerzeichen
 // in UTF-8 sowie C0-Steuerzeichen außer \n und \t und DEL), um Escape-Injection und
 // Layout-Verfälschungen in der Terminal-Ausgabe zu verhindern.
-func needsControlSequenceStrip(s string) bool {
+func needsControlSequenceStrip(s string, allowCR bool) bool {
 	for i := 0; i < len(s); i++ {
 		b := s[i]
-		if (b < 0x20 && b != '\n' && b != '\t') || b == 0x7f || b == 0xc2 {
+		if (b < 0x20 && b != '\n' && b != '\t' && (!allowCR || b != '\r')) || b == 0x7f || b == 0xc2 {
 			return true
 		}
 	}
 	return false
 }
 
+func isSafeSGRSequence(seq string) bool {
+	if len(seq) < 3 || seq[0] != 0x1b || seq[1] != '[' || seq[len(seq)-1] != 'm' {
+		return false
+	}
+	for i := 2; i < len(seq)-1; i++ {
+		ch := seq[i]
+		if (ch < '0' || ch > '9') && ch != ';' {
+			return false
+		}
+	}
+	return true
+}
+
 func stripControlSequences(s string) string {
-	if !needsControlSequenceStrip(s) {
+	return stripControlSequencesWithOptions(s, false)
+}
+
+func stripControlSequencesWithOptions(s string, allowSGRAndCR bool) string {
+	if !needsControlSequenceStrip(s, allowSGRAndCR) {
 		return s
 	}
 	var b strings.Builder
@@ -63,7 +80,11 @@ func stripControlSequences(s string) string {
 			switch next {
 			case '[':
 				// CSI: ESC [ <params 0x30-0x3f>* <intermediates 0x20-0x2f>* <final 0x40-0x7e>
-				i = skipCSIPayload(s, i+2)
+				end := skipCSIPayload(s, i+2)
+				if allowSGRAndCR && isSafeSGRSequence(s[i:end]) {
+					b.WriteString(s[i:end])
+				}
+				i = end
 				continue
 			case ']':
 				// OSC: ESC ] ... (BEL | ST | 8-Bit ST)
@@ -107,7 +128,7 @@ func stripControlSequences(s string) string {
 			}
 			continue
 		}
-		if (s[i] < 0x20 && s[i] != '\n' && s[i] != '\t') || s[i] == 0x7f {
+		if (s[i] < 0x20 && s[i] != '\n' && s[i] != '\t' && (!allowSGRAndCR || s[i] != '\r')) || s[i] == 0x7f {
 			i++
 			continue
 		}
@@ -186,6 +207,10 @@ func skipStringTerminated(s string, start int, allowBEL bool) int {
 
 func sanitizeTerminalText(s string) string {
 	return stripControlSequences(s)
+}
+
+func sanitizeRawTerminalText(s string) string {
+	return stripControlSequencesWithOptions(s, true)
 }
 
 func sanitizeMark(mark string) string {
@@ -319,9 +344,15 @@ func sameReaderValue(va, vb reflect.Value) bool {
 	}
 }
 
-// WriteOptions steuert Farben, Fettschrift, Mark/Cut-Sequenzen und optionale
-// unbereinigte Rohausgabe (z. B. für vorab komponiertes Paint oder \r-Fortschritt)
-// bei UI.Write.
+// WriteOptions steuert Farben, Fettschrift, Mark/Cut-Sequenzen und die optionale
+// SGR-/\r-Durchlassoption bei UI.Write.
+//
+// Sicherheitshinweis zu Raw: Raw == true lässt ausschließlich sichere SGR-Farbcodes
+// (ESC [ <0-9;>* m) sowie \r passieren und entfernt weiterhin sämtliche übrigen
+// Steuersequenzen (APC/Mark/Cut inkl. ST, OSC, nicht-SGR-CSI, DCS/SOS/PM, RIS,
+// 8-Bit-C1 und sonstige C0-Zeichen). Raw darf dennoch nur für vertrauenswürdige,
+// selbst erzeugte Ausgaben (z. B. vorab komponiertes Paint oder Fortschritt mit \r)
+// genutzt werden — niemals für LLM-, Tool- oder Dateiinhalte.
 type WriteOptions struct {
 	Color  string
 	Bold   bool
@@ -430,15 +461,23 @@ func (u *UI) Paint(text, color string, bold bool) string {
 }
 
 // Write schreibt text gemäß opts auf Stdout. Zum Schutz vor Terminal-Escape-Injection
-// werden bei Raw == false sämtliche Terminal-Steuersequenzen (inklusive SGR-Farbcodes)
-// sowie C0-Steuerzeichen wie \r entfernt; Farben müssen dann über WriteOptions.Color bzw.
-// WriteOptions.Bold oder mit explizitem Raw == true (z. B. für vorab komponiertes Paint
-// oder Fortschrittsanzeigen mit \r) übergeben werden.
+// wird text stets bereinigt:
+//   - Bei Raw == false werden sämtliche Terminal-Steuersequenzen (inklusive SGR-Farbcodes
+//     und eingebetteter Mark-/Cut-APC-Sequenzen) sowie C0-Steuerzeichen wie \r entfernt.
+//   - Bei Raw == true bleiben ausschließlich sichere SGR-Farbcodes (ESC [ <0-9;>* m)
+//     sowie \r erhalten; alle übrigen Steuersequenzen (insbesondere Mark-/Cut-APC,
+//     verwaiste ST, OSC, nicht-SGR-CSI, DCS/SOS/PM, RIS, C1 und sonstige C0-Zeichen)
+//     werden weiterhin strikt entfernt. Raw darf nur für selbst erzeugte, vertrauenswürdige
+//     Ausgaben (z. B. vorab komponiertes Paint oder Fortschritt mit \r) verwendet werden,
+//     niemals für nicht vertrauenswürdigen Text aus Modell-, Tool- oder Dateiausgaben.
+//
 // Bei Marked == true und nicht leerem Mark wird zusätzlich opts.Mark bereinigt und die
 // (optional gefärbte) Ausgabe in Mark-/Cut-APC-Sequenzen eingerahmt.
 func (u *UI) Write(text string, opts WriteOptions) {
-	out := text
-	if !opts.Raw {
+	var out string
+	if opts.Raw {
+		out = sanitizeRawTerminalText(text)
+	} else {
 		out = sanitizeTerminalText(text)
 	}
 	if opts.Color != "" || opts.Bold {
