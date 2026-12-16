@@ -1,0 +1,79 @@
+package main
+
+import (
+	"context"
+	"io"
+	"os"
+	"os/signal"
+	"sync/atomic"
+	"syscall"
+
+	"github.com/Sternrassler/s0lite/internal/core"
+)
+
+func executeWithRegistries(
+	ctx context.Context,
+	argv []string,
+	stdin io.Reader,
+	stdout io.Writer,
+	stderr io.Writer,
+	sigCh <-chan os.Signal,
+	hooks *core.HookRegistry,
+	cmds *core.CommandRegistry,
+	plugins *core.PluginRegistry,
+) int {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var interrupted atomic.Bool
+	if sigCh != nil {
+		go func() {
+			select {
+			case _, ok := <-sigCh:
+				if ok {
+					interrupted.Store(true)
+					cancel()
+				}
+			case <-runCtx.Done():
+			}
+		}()
+	}
+
+	ui := core.NewUI(stdin, stdout, stderr, nil)
+	kernel := core.NewKernel(nil, hooks, cmds, plugins, ui)
+	code, err := kernel.Run(runCtx, argv)
+	if interrupted.Load() {
+		return 130
+	}
+	if err != nil {
+		ui.Fail(err)
+		if code == 0 {
+			return 1
+		}
+		return code
+	}
+	return code
+}
+
+func execute(
+	ctx context.Context,
+	argv []string,
+	stdin io.Reader,
+	stdout io.Writer,
+	stderr io.Writer,
+	sigCh <-chan os.Signal,
+) int {
+	return executeWithRegistries(ctx, argv, stdin, stdout, stderr, sigCh, core.Hooks, core.Commands, core.Plugins)
+}
+
+func main() {
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGINT)
+	defer signal.Stop(sigCh)
+
+	os.Exit(execute(context.Background(), os.Args[1:], os.Stdin, os.Stdout, os.Stderr, sigCh))
+}

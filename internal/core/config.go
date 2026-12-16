@@ -1,0 +1,684 @@
+package core
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/Sternrassler/s0lite/assets"
+)
+
+// StartedEnv hält den Snapshot der Prozess-Umgebungsvariablen vor dem Boot-Laden von .env.
+var StartedEnv = captureEnvMap()
+
+var (
+	defaultConfigMu sync.RWMutex
+	defaultConfig   *Config
+)
+
+// Config verwaltet die hierarchische Konfiguration, .env-Werte und Prompt-Auflösung.
+type Config struct {
+	mu         sync.RWMutex
+	Cwd        string
+	LocalDir   string
+	StartedEnv map[string]string
+	PluginDirs []string
+	data       map[string]any
+	appliedEnv map[string]struct{}
+	plugins    *PluginRegistry
+}
+
+func captureEnvMap() map[string]string {
+	out := make(map[string]string)
+	for _, entry := range os.Environ() {
+		if eq := strings.IndexByte(entry, '='); eq > 0 {
+			out[entry[:eq]] = entry[eq+1:]
+		}
+	}
+	return out
+}
+
+// CaptureStartedEnv aktualisiert StartedEnv auf den aktuellen Prozess-Zustand.
+func CaptureStartedEnv() map[string]string {
+	snap := captureEnvMap()
+	StartedEnv = cloneStringMap(snap)
+	return snap
+}
+
+func cloneStringMap(src map[string]string) map[string]string {
+	out := make(map[string]string, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
+// NewConfig lädt die hierarchische Konfiguration für cwd und optional localDir.
+func NewConfig(cwd, localDir string) (*Config, error) {
+	snap := CaptureStartedEnv()
+	cleanLocal := ""
+	if strings.TrimSpace(localDir) != "" {
+		cleanLocal = absClean(localDir)
+	}
+	c := &Config{
+		Cwd:        absClean(cwd),
+		LocalDir:   cleanLocal,
+		StartedEnv: snap,
+		data:       make(map[string]any),
+		appliedEnv: make(map[string]struct{}),
+		plugins:    Plugins,
+	}
+	if err := c.Reload(); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// SetDefaultConfig setzt die globale Standardkonfiguration für Paket-Hilfsfunktionen.
+func SetDefaultConfig(c *Config) {
+	defaultConfigMu.Lock()
+	defer defaultConfigMu.Unlock()
+	defaultConfig = c
+}
+
+// DefaultConfig liefert die aktive globale Konfiguration oder lädt eine für das aktuelle Verzeichnis.
+func DefaultConfig() (*Config, error) {
+	defaultConfigMu.RLock()
+	c := defaultConfig
+	defaultConfigMu.RUnlock()
+	if c != nil {
+		return c, nil
+	}
+	loaded, err := NewConfig("", "")
+	if err != nil {
+		return nil, err
+	}
+	defaultConfigMu.Lock()
+	if defaultConfig == nil {
+		defaultConfig = loaded
+	}
+	c = defaultConfig
+	defaultConfigMu.Unlock()
+	return c, nil
+}
+
+// SetPluginRegistry verknüpft eine Plugin-Registry für die Prompt-Suche.
+func (c *Config) SetPluginRegistry(reg *PluginRegistry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.plugins = reg
+}
+
+// Reload lädt config.json erneut: Embedded-Defaults -> Roots (fernster nach nächster) -> LocalDir.
+func (c *Config) Reload() error {
+	merged := make(map[string]any)
+
+	baseRaw, err := assets.FS.ReadFile("config.json")
+	if err != nil {
+		return fmt.Errorf("eingebettete config.json nicht lesbar: %w", err)
+	}
+	baseMap := make(map[string]any)
+	if err := json.Unmarshal(baseRaw, &baseMap); err != nil {
+		return fmt.Errorf("eingebettete config.json ungültig: %w", err)
+	}
+	merged = deepMerge(merged, baseMap)
+
+	roots := Roots(c.Cwd, false)
+	for i := len(roots) - 1; i >= 0; i-- {
+		layer, err := readConfigFile(filepath.Join(roots[i], "config.json"))
+		if err != nil {
+			return err
+		}
+		if layer != nil {
+			merged = deepMerge(merged, layer)
+		}
+	}
+
+	if c.LocalDir != "" {
+		layer, err := readConfigFile(filepath.Join(c.LocalDir, "config.json"))
+		if err != nil {
+			return err
+		}
+		if layer != nil {
+			merged = deepMerge(merged, layer)
+		}
+	}
+
+	c.mu.Lock()
+	c.data = merged
+	c.mu.Unlock()
+	return nil
+}
+
+func readConfigFile(path string) (map[string]any, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return map[string]any{}, nil
+	}
+	out := make(map[string]any)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("ungültige Konfiguration %s: %w", path, err)
+	}
+	return out, nil
+}
+
+func deepMerge(dst, src map[string]any) map[string]any {
+	if dst == nil {
+		dst = make(map[string]any)
+	}
+	for k, v := range src {
+		if srcMap, ok := v.(map[string]any); ok {
+			if dstMap, exists := dst[k].(map[string]any); exists {
+				dst[k] = deepMerge(dstMap, srcMap)
+				continue
+			}
+			dst[k] = deepMerge(nil, srcMap)
+			continue
+		}
+		dst[k] = cloneValue(v)
+	}
+	return dst
+}
+
+func cloneValue(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(val))
+		for k, item := range val {
+			out[k] = cloneValue(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(val))
+		for i, item := range val {
+			out[i] = cloneValue(item)
+		}
+		return out
+	default:
+		return val
+	}
+}
+
+// Data gibt eine tiefe Kopie der aktuell geladenen Konfiguration zurück.
+func (c *Config) Data() map[string]any {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	res, _ := cloneValue(c.data).(map[string]any)
+	return res
+}
+
+// Get liest einen beliebig tief geschachtelten Konfigurationswert anhand eines Pfades.
+func (c *Config) Get(path ...string) (any, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	var cur any = c.data
+	for _, seg := range path {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		next, exists := m[seg]
+		if !exists {
+			return nil, false
+		}
+		cur = next
+	}
+	return cloneValue(cur), true
+}
+
+// Providers gibt alle konfigurierten Provider-Presets als Kopie zurück.
+func (c *Config) Providers() map[string]any {
+	v, ok := c.Get("providers")
+	if !ok {
+		return map[string]any{}
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return map[string]any{}
+	}
+	return m
+}
+
+// Provider liefert das Konfigurations-Preset eines einzelnen Providers.
+func (c *Config) Provider(name string) (map[string]any, bool) {
+	v, ok := c.Get("providers", name)
+	if !ok {
+		return nil, false
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	return m, true
+}
+
+// Closest ermittelt den Ziel-Root für Schreibvorgänge:
+// LocalDir -> Personal(dir) des nächsten Ordners mit Root -> Personal("/").
+// Projektlokale .s0lite/-Ordner werden niemals ungefragt beschrieben.
+func (c *Config) Closest() string {
+	if c.LocalDir != "" {
+		return c.LocalDir
+	}
+	dir := absClean(c.Cwd)
+	home := Home()
+	for {
+		personal := Personal(dir)
+		if isDir(personal) {
+			return personal
+		}
+		dotS0lite := filepath.Join(dir, ".s0lite")
+		if !samePath(dotS0lite, home) && isDir(dotS0lite) && isTrustedProject(dir) {
+			return personal
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return Personal("/")
+}
+
+// Save übernimmt values per Deep-Merge in den Speicher und persistiert sie optional
+// atomar in Closest()/config.json unter exklusivem flock.
+func (c *Config) Save(values map[string]any, persist bool) error {
+	c.mu.Lock()
+	c.data = deepMerge(c.data, values)
+	c.mu.Unlock()
+
+	if !persist {
+		return nil
+	}
+
+	targetDir := c.Closest()
+	targetFile := filepath.Join(targetDir, "config.json")
+	return withDirLock(targetDir, func() error {
+		existing, err := readConfigFile(targetFile)
+		if err != nil {
+			return err
+		}
+		updated := deepMerge(existing, values)
+		encoded, err := json.MarshalIndent(updated, "", "  ")
+		if err != nil {
+			return err
+		}
+		encoded = append(encoded, '\n')
+		return atomicWriteFile(targetFile, encoded, 0o600)
+	})
+}
+
+func deleteKeyPath(m map[string]any, key string) bool {
+	if m == nil || key == "" {
+		return false
+	}
+	if _, direct := m[key]; direct {
+		delete(m, key)
+		return true
+	}
+	if !strings.Contains(key, ".") {
+		return false
+	}
+	parts := strings.Split(key, ".")
+	return deleteNestedPath(m, parts)
+}
+
+func deleteNestedPath(m map[string]any, parts []string) bool {
+	if len(parts) == 0 || m == nil {
+		return false
+	}
+	if len(parts) == 1 {
+		if _, ok := m[parts[0]]; ok {
+			delete(m, parts[0])
+			return true
+		}
+		return false
+	}
+	sub, ok := m[parts[0]].(map[string]any)
+	if !ok {
+		return false
+	}
+	if !deleteNestedPath(sub, parts[1:]) {
+		return false
+	}
+	if len(sub) == 0 {
+		delete(m, parts[0])
+	}
+	return true
+}
+
+// Forget entfernt Schlüssel aus dem Speicher und aus Closest()/config.json
+// unter exklusivem flock und atomarem Schreiben.
+func (c *Config) Forget(keys ...string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+
+	c.mu.Lock()
+	for _, k := range keys {
+		deleteKeyPath(c.data, k)
+	}
+	c.mu.Unlock()
+
+	targetDir := c.Closest()
+	targetFile := filepath.Join(targetDir, "config.json")
+	return withDirLock(targetDir, func() error {
+		if !isFile(targetFile) {
+			return nil
+		}
+		existing, err := readConfigFile(targetFile)
+		if err != nil {
+			return err
+		}
+		if existing == nil {
+			return nil
+		}
+		changed := false
+		for _, k := range keys {
+			if deleteKeyPath(existing, k) {
+				changed = true
+			}
+		}
+		if !changed {
+			return nil
+		}
+		encoded, err := json.MarshalIndent(existing, "", "  ")
+		if err != nil {
+			return err
+		}
+		encoded = append(encoded, '\n')
+		return atomicWriteFile(targetFile, encoded, 0o600)
+	})
+}
+
+// ParseEnv parst eine .env-Datei (NAME=value, optionales export, Quotes und #-Kommentare).
+func ParseEnv(content string) map[string]string {
+	out := make(map[string]string)
+	lines := strings.Split(content, "\n")
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(strings.TrimSuffix(rawLine, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.HasPrefix(line, "export") && len(line) > 6 && (line[6] == ' ' || line[6] == '\t') {
+			line = strings.TrimSpace(line[6:])
+		}
+		eq := strings.IndexByte(line, '=')
+		if eq <= 0 {
+			continue
+		}
+		name := strings.TrimSpace(line[:eq])
+		if name == "" {
+			continue
+		}
+		valPart := strings.TrimSpace(line[eq+1:])
+		out[name] = parseEnvValue(valPart)
+	}
+	return out
+}
+
+func parseEnvValue(s string) string {
+	if s == "" {
+		return ""
+	}
+	if s[0] == '"' || s[0] == '\'' {
+		quote := s[0]
+		var b strings.Builder
+		escaped := false
+		for i := 1; i < len(s); i++ {
+			ch := s[i]
+			if quote == '"' && escaped {
+				switch ch {
+				case 'n':
+					b.WriteByte('\n')
+				case 'r':
+					b.WriteByte('\r')
+				case 't':
+					b.WriteByte('\t')
+				default:
+					b.WriteByte(ch)
+				}
+				escaped = false
+				continue
+			}
+			if quote == '"' && ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == quote {
+				return b.String()
+			}
+			b.WriteByte(ch)
+		}
+		return b.String()
+	}
+
+	for i := 0; i < len(s); i++ {
+		if s[i] == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t') {
+			return strings.TrimSpace(s[:i])
+		}
+	}
+	return strings.TrimSpace(s)
+}
+
+// Env merged .env-Dateien über alle Roots (fernster bis nächster) und LocalDir.
+func (c *Config) Env() map[string]string {
+	merged := make(map[string]string)
+	roots := Roots(c.Cwd, false)
+	for i := len(roots) - 1; i >= 0; i-- {
+		raw, err := os.ReadFile(filepath.Join(roots[i], ".env"))
+		if err != nil {
+			continue
+		}
+		for k, v := range ParseEnv(string(raw)) {
+			merged[k] = v
+		}
+	}
+	if c.LocalDir != "" {
+		if raw, err := os.ReadFile(filepath.Join(c.LocalDir, ".env")); err == nil {
+			for k, v := range ParseEnv(string(raw)) {
+				merged[k] = v
+			}
+		}
+	}
+	return merged
+}
+
+// ApplyEnv ergänzt fehlende Umgebungsvariablen aus .env in os.Environ, ohne
+// vor dem Boot gesetzte Variablen (StartedEnv) zu überschreiben.
+func (c *Config) ApplyEnv() error {
+	envMap := c.Env()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	for k := range c.appliedEnv {
+		if _, inStarted := c.StartedEnv[k]; inStarted {
+			continue
+		}
+		if _, exists := envMap[k]; !exists {
+			if err := os.Unsetenv(k); err != nil {
+				return err
+			}
+			delete(c.appliedEnv, k)
+		}
+	}
+
+	for k, v := range envMap {
+		if _, inStarted := c.StartedEnv[k]; inStarted {
+			continue
+		}
+		if err := os.Setenv(k, v); err != nil {
+			return err
+		}
+		c.appliedEnv[k] = struct{}{}
+	}
+	return nil
+}
+
+// SetEnv schreibt NAME=value mit Dateirechten 0600 in LocalDir/.env oder den globalen Root.
+func (c *Config) SetEnv(name, value string) error {
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" || strings.ContainsAny(cleanName, "=\r\n\t ") {
+		return fmt.Errorf("ungültiger Variablenname: %q", name)
+	}
+
+	targetDir := Personal("/")
+	if c.LocalDir != "" {
+		targetDir = c.LocalDir
+	}
+	targetFile := filepath.Join(targetDir, ".env")
+	formatted := formatEnvLine(cleanName, value)
+
+	err := withDirLock(targetDir, func() error {
+		var lines []string
+		if raw, err := os.ReadFile(targetFile); err == nil {
+			content := strings.TrimSuffix(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+			if content != "" {
+				lines = strings.Split(content, "\n")
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+
+		replaced := false
+		for i, line := range lines {
+			if envLineKey(line) == cleanName {
+				lines[i] = formatted
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			lines = append(lines, formatted)
+		}
+
+		out := strings.Join(lines, "\n") + "\n"
+		return atomicWriteFile(targetFile, []byte(out), 0o600)
+	})
+	if err != nil {
+		return err
+	}
+
+	c.mu.Lock()
+	c.appliedEnv[cleanName] = struct{}{}
+	c.mu.Unlock()
+	return os.Setenv(cleanName, value)
+}
+
+func envLineKey(rawLine string) string {
+	line := strings.TrimSpace(rawLine)
+	if line == "" || strings.HasPrefix(line, "#") {
+		return ""
+	}
+	if strings.HasPrefix(line, "export") && len(line) > 6 && (line[6] == ' ' || line[6] == '\t') {
+		line = strings.TrimSpace(line[6:])
+	}
+	eq := strings.IndexByte(line, '=')
+	if eq <= 0 {
+		return ""
+	}
+	return strings.TrimSpace(line[:eq])
+}
+
+func formatEnvLine(name, value string) string {
+	needsQuote := value == "" || strings.ContainsAny(value, " \t#\"'\\$\n\r")
+	if !needsQuote {
+		return name + "=" + value
+	}
+	escaped := strings.ReplaceAll(value, `\`, `\\`)
+	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+	escaped = strings.ReplaceAll(escaped, "\n", `\n`)
+	escaped = strings.ReplaceAll(escaped, "\r", `\r`)
+	escaped = strings.ReplaceAll(escaped, "\t", `\t`)
+	return fmt.Sprintf(`%s="%s"`, name, escaped)
+}
+
+// Resolve löst "$NAME" über os.Getenv("NAME") auf; andere Werte bleiben unverändert.
+func Resolve(value string) string {
+	if !strings.HasPrefix(value, "$") || len(value) <= 1 {
+		return value
+	}
+	name := value[1:]
+	if !isValidEnvName(name) {
+		return value
+	}
+	return os.Getenv(name)
+}
+
+func isValidEnvName(name string) bool {
+	for i := 0; i < len(name); i++ {
+		ch := name[i]
+		isAlpha := (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '_'
+		isDigit := ch >= '0' && ch <= '9'
+		if i == 0 && !isAlpha {
+			return false
+		}
+		if !isAlpha && !isDigit {
+			return false
+		}
+	}
+	return len(name) > 0
+}
+
+// Prompt sucht prompts/<name>.md über LocalDir -> Config-Roots -> Plugin-Ordner -> embed.FS.
+func (c *Config) Prompt(name string) (string, error) {
+	if strings.TrimSpace(name) == "" {
+		return "", errors.New("Prompt-Name darf nicht leer sein")
+	}
+	fileName := name + ".md"
+
+	if c.LocalDir != "" {
+		if raw, err := os.ReadFile(filepath.Join(c.LocalDir, "prompts", fileName)); err == nil {
+			return string(raw), nil
+		}
+	}
+
+	for _, root := range Roots(c.Cwd, false) {
+		if raw, err := os.ReadFile(filepath.Join(root, "prompts", fileName)); err == nil {
+			return string(raw), nil
+		}
+	}
+
+	c.mu.RLock()
+	pluginDirs := append([]string(nil), c.PluginDirs...)
+	reg := c.plugins
+	c.mu.RUnlock()
+
+	if reg != nil {
+		for _, folder := range reg.Folders("prompts") {
+			if raw, err := os.ReadFile(filepath.Join(folder, fileName)); err == nil {
+				return string(raw), nil
+			}
+		}
+	}
+	for _, dir := range pluginDirs {
+		if raw, err := os.ReadFile(filepath.Join(dir, "prompts", fileName)); err == nil {
+			return string(raw), nil
+		}
+	}
+
+	raw, err := assets.FS.ReadFile("prompts/" + fileName)
+	if err != nil {
+		return "", fmt.Errorf("Prompt %q nicht gefunden: %w", name, err)
+	}
+	return string(raw), nil
+}
+
+// Prompt lädt einen Prompt über die aktive Standardkonfiguration.
+func Prompt(name string) (string, error) {
+	cfg, err := DefaultConfig()
+	if err != nil {
+		return "", err
+	}
+	return cfg.Prompt(name)
+}
