@@ -204,6 +204,11 @@ func cloneAnyValue(v any) any {
 			out[i] = cloneContentPart(p)
 		}
 		return out
+	case []string:
+		if val == nil {
+			return []string(nil)
+		}
+		return slices.Clone(val)
 	default:
 		return val
 	}
@@ -802,16 +807,18 @@ type Current struct {
 
 // Request beschreibt eine Anfrage an eine LLM-API.
 type Request struct {
-	Provider Provider
-	Model    string
-	Messages []Message
-	Tools    []ToolDef
-	Body     map[string]any
-	Headers  map[string]string
-	OnText   func(string)
-	OnThink  func(string)
-	OnCall   func(ToolCall)
-	Extras   map[string]any
+	Provider   Provider
+	Model      string
+	Messages   []Message
+	Tools      []ToolDef
+	Body       map[string]any
+	Headers    map[string]string
+	OnText     func(string)
+	OnThink    func(string)
+	OnCall     func(ToolCall)
+	Extras     map[string]any
+	Isolated   bool
+	MaxRetries int
 }
 
 // Response beschreibt das Ergebnis einer LLM-Anfrage.
