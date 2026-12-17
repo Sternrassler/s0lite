@@ -459,3 +459,170 @@ func TestDialogsReasoningTitleCleanupResumeAndTrust(t *testing.T) {
 		t.Fatalf("Trust nach /trust Dialog = (%v, %v, reloaded=%d)", v, err, reloaded.Load())
 	}
 }
+
+func TestDialogsReviewRound2SecurityAndUXFixes(t *testing.T) {
+	// 1. /provider maskiert literale API-Keys in Labels und Choice-Descriptions (ID 094710df50f3)
+	cfg, hooks, cmds, _, ui, _, _ := setupDialogTestEnv(t)
+	const literalSecret = "sk-super-secret-literal-999"
+	if err := cfg.Save(map[string]any{
+		"providers": map[string]any{
+			"litprov": map[string]any{
+				"url": "https://example.invalid/v1",
+				"key": literalSecret,
+			},
+		},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+
+	modelExt := NewModelExtension(cfg, hooks, nil, ui)
+	modelExt.Register(hooks, cmds)
+
+	hooks.After("input.asking", 0, func(c *core.Call) error {
+		c.Result = true
+		return nil
+	})
+	var inspectedTexts []string
+	hooks.Before("input.run", 0, func(c *core.Call) error {
+		box := c.Args[0].(*Box)
+		inspectedTexts = append(inspectedTexts, box.Label, box.Note)
+		for _, ch := range box.Choices {
+			inspectedTexts = append(inspectedTexts, ch.Label, ch.Description)
+		}
+		if box.Label == "Provider" {
+			c.SetResult("litprov")
+			return nil
+		}
+		if len(box.Choices) == 2 && box.Choices[0].Value == "use" {
+			c.SetResult("change")
+			return nil
+		}
+		if box.Secret {
+			c.SetResult("")
+			return nil
+		}
+		return ErrDialogCancelled
+	})
+
+	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
+		t.Fatalf("/provider literal key Dialog Fehler (%d, %v)", code, err)
+	}
+	joinedInspected := strings.Join(inspectedTexts, "\n")
+	if strings.Contains(joinedInspected, literalSecret) || strings.Contains(joinedInspected, "super-secret") {
+		t.Fatalf("Klartext-API-Key darf nicht im Dialog erscheinen:\n%s", joinedInspected)
+	}
+	if !strings.Contains(joinedInspected, "configured") {
+		t.Fatalf("Erwartete Platzhalter 'configured' für literalen Key:\n%s", joinedInspected)
+	}
+
+	// 2. /model Fehler-Note bei fehlgeschlagenem Async-Laden weist auf manuelle ID-Eingabe hin (ID 73e483851c7f)
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "upstream down", http.StatusBadGateway)
+	}))
+	defer failSrv.Close()
+
+	if err := cfg.Save(map[string]any{
+		"provider": "failprov",
+		"providers": map[string]any{
+			"failprov": map[string]any{
+				"url": failSrv.URL,
+				"key": "",
+			},
+		},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	failClient := llm.NewClient(cfg, hooks, failSrv.Client())
+	failModelExt := NewModelExtension(cfg, hooks, failClient, ui)
+	failCmds := core.NewCommandRegistry()
+	failModelExt.Register(hooks, failCmds)
+
+	hooks.Clear("input.run")
+	var gotFetchErrNote string
+	hooks.Before("input.run", 0, func(c *core.Call) error {
+		box := c.Args[0].(*Box)
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			_, note := box.Snapshot()
+			if note != "" && note != "Loading models..." {
+				gotFetchErrNote = note
+				return ErrDialogCancelled
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return ErrDialogCancelled
+	})
+	if code, err := failCmds.Run(context.Background(), "/model"); err != nil || code != 0 {
+		t.Fatalf("/model Fetch-Error Dialog = (%d, %v)", code, err)
+	}
+	if !strings.Contains(gotFetchErrNote, "Modelle konnten nicht geladen werden") || !strings.Contains(gotFetchErrNote, "manuell eingeben") {
+		t.Fatalf("Fehler-Note bei /model unerwartet: %q", gotFetchErrNote)
+	}
+
+	// 3. Trust-Dialoge wählen sicher 'skip' vor (ID a9af705e93a2)
+	cfgT, hooksT, cmdsT, storeT, uiT, _, _ := setupDialogTestEnv(t)
+	projDir := filepath.Join(t.TempDir(), "untrusted-proj")
+	if err := os.MkdirAll(filepath.Join(projDir, ".s0lite"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgT.Cwd = projDir
+
+	prT, pwT := io.Pipe()
+	defer prT.Close()
+	defer pwT.Close()
+	var ttyOutT bytes.Buffer
+	ttyUIT := core.NewUI(prT, &ttyOutT, io.Discard, func() bool { return true })
+	ttyUIT.IsStdinTTY = func() bool { return true }
+	inpT := NewInputExtension(cfgT, hooksT, cmdsT, nil, storeT, ttyUIT)
+	inpT.AskingFunc = func() bool { return true }
+	inpT.Register(hooksT, cmdsT)
+
+	agT := agent.NewAgent(storeT, nil, nil, hooksT, cmdsT, cfgT)
+	trustExt := NewTrustExtension(cfgT, hooksT, cmdsT, nil, storeT, agT, uiT)
+	trustExt.Register(hooksT, cmdsT)
+
+	// Ein einzelnes Enter im Startup-Trust-Dialog darf NICHT vertrauen, sondern muss 'skip' wählen
+	go func() {
+		_, _ = io.WriteString(pwT, "\r")
+	}()
+	gotStartupChoice, err := trustExt.promptChooseDialog(context.Background(), []string{projDir})
+	if err != nil || gotStartupChoice != "skip" {
+		t.Fatalf("Startup Trust-Dialog Enter-Default = (%q, %v), erwartet (\"skip\", nil)", gotStartupChoice, err)
+	}
+	// Ein einzelnes Enter in /trust darf ebenfalls nichts ändern (skip)
+	go func() {
+		_, _ = io.WriteString(pwT, "\r")
+	}()
+	if code, err := cmdsT.Run(context.Background(), "/trust"); err != nil || code != 0 {
+		t.Fatalf("/trust Enter-Default = (%d, %v)", code, err)
+	}
+	if status, err := core.Trust(projDir); err != nil || status != nil {
+		t.Fatalf("Nach Enter im /trust-Dialog darf Trust nicht gesetzt sein: (%v, %v)", status, err)
+	}
+
+	// 4. /cleanup validiert inline im Dialog ohne ihn bei ungültiger Eingabe zu schließen (ID ac4b90667dab)
+	var cleanupDays int
+	hooksT.After("commands.cleanup", 10, func(c *core.Call) error {
+		cleanupDays, _ = c.Args[0].(int)
+		return nil
+	})
+	cmdsExt := NewCommandsExtension(cfgT, hooksT, cmdsT, nil, storeT, agT, uiT)
+	cmdsExt.Register(hooksT, cmdsT)
+
+	ttyOutT.Reset()
+	go func() {
+		// Chunk 1: löscht "7", tippt "abc" + Enter -> löst Inline-Validierung & Redraw aus
+		_, _ = io.WriteString(pwT, "\x7fabc\r")
+		// Chunk 2 (erst gelesen nachdem Chunk 1 gezeichnet wurde): löscht "abc", tippt "14" + Enter
+		_, _ = io.WriteString(pwT, "\x7f\x7f\x7f14\r")
+	}()
+	if code, err := cmdsT.Run(context.Background(), "/cleanup"); err != nil || code != 0 {
+		t.Fatalf("/cleanup Inline-Validierung = (%d, %v)", code, err)
+	}
+	if cleanupDays != 14 {
+		t.Fatalf("/cleanup nach Korrektur = %d, erwartet 14", cleanupDays)
+	}
+	if !strings.Contains(ttyOutT.String(), "Ungültige Tagesanzahl") {
+		t.Fatalf("/cleanup hätte Inline-Validierungshinweis anzeigen müssen:\n%q", ttyOutT.String())
+	}
+}

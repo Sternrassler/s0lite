@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/Sternrassler/s0lite/internal/agent"
@@ -24,9 +27,14 @@ const (
 	PasteCharThreshold = 1000
 	// PasteLineThreshold ist die Zeilenumbruchschwelle für Langtext-Paste-Marker.
 	PasteLineThreshold = 10
+	// maxClipboardImageBytes begrenzt die gelesene Datenmenge aus Clipboard-Tools und Uploads.
+	maxClipboardImageBytes = 32 << 20
 )
 
-var pngMagic = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+var (
+	pngMagic             = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	errClipboardTooLarge = fmt.Errorf("Zwischenablage überschreitet Maximalgröße (%d MiB)", maxClipboardImageBytes>>20)
+)
 
 // PasteExtension verwaltet Langtext-Paste-Marker ([Pasted Nkb]), Clipboard-Bilder
 // (<chat>/uploads/<n>.png als [Image]/#2), atomares Löschen und die Expansion nach agent.content.
@@ -47,6 +55,7 @@ type PasteExtension struct {
 	images         map[string]string
 	attachedImages map[string]bool
 	imageCount     int
+	fallbackDir    string
 }
 
 // NewPasteExtension erzeugt eine konfigurierte PasteExtension.
@@ -135,7 +144,45 @@ func (p *PasteExtension) execCmd(ctx context.Context, name string, args ...strin
 		return p.ExecCommandFunc(ctx, name, args...)
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
-	return cmd.Output()
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	data, readErr := io.ReadAll(io.LimitReader(stdout, maxClipboardImageBytes+1))
+	if len(data) > maxClipboardImageBytes {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+		return nil, errClipboardTooLarge
+	}
+	waitErr := cmd.Wait()
+	if readErr != nil {
+		return nil, readErr
+	}
+	if waitErr != nil {
+		return nil, waitErr
+	}
+	return data, nil
+}
+
+func readFileNoFollowLimited(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, errClipboardTooLarge
+	}
+	return data, nil
 }
 
 func isPNGBytes(data []byte) bool {
@@ -179,13 +226,22 @@ error "no png"
 end try`, tmpPath, tmpPath)
 		out, err := p.execCmd(ctx, "osascript", "-e", script)
 		if err != nil {
+			if errors.Is(err, errClipboardTooLarge) {
+				return nil, err
+			}
 			return nil, nil
 		}
 		if isPNGBytes(out) {
 			return out, nil
 		}
-		data, readErr := os.ReadFile(tmpPath)
-		if readErr == nil && isPNGBytes(data) {
+		data, readErr := readFileNoFollowLimited(tmpPath, maxClipboardImageBytes)
+		if readErr != nil {
+			if errors.Is(readErr, errClipboardTooLarge) {
+				return nil, readErr
+			}
+			return nil, nil
+		}
+		if isPNGBytes(data) {
 			return data, nil
 		}
 		return nil, nil
@@ -199,6 +255,9 @@ end try`, tmpPath, tmpPath)
 		{bin: "xclip", args: []string{"-selection", "clipboard", "-t", "image/png", "-o"}},
 	} {
 		out, err := p.execCmd(ctx, candidate.bin, candidate.args...)
+		if errors.Is(err, errClipboardTooLarge) {
+			return nil, err
+		}
 		if err == nil && isPNGBytes(out) {
 			return out, nil
 		}
@@ -206,11 +265,22 @@ end try`, tmpPath, tmpPath)
 	return nil, nil
 }
 
-func (p *PasteExtension) uploadsDir() string {
+func (p *PasteExtension) ensureUploadsDirLocked() (string, error) {
 	if p != nil && p.Store != nil {
-		return filepath.Join(p.Store.Dir(), "uploads")
+		dir := filepath.Join(p.Store.Dir(), "uploads")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", err
+		}
+		return dir, nil
 	}
-	return filepath.Join(os.TempDir(), "s0lite-uploads")
+	if p.fallbackDir == "" {
+		dir, err := os.MkdirTemp("", "s0lite-uploads-*")
+		if err != nil {
+			return "", err
+		}
+		p.fallbackDir = dir
+	}
+	return p.fallbackDir, nil
 }
 
 // SaveClipboardImage liest ein PNG-Bild aus der Zwischenablage, speichert es unter <chat>/uploads/<n>.png
@@ -221,26 +291,40 @@ func (p *PasteExtension) SaveClipboardImage(ctx context.Context) (marker, imgPat
 		return "", "", err
 	}
 
-	dir := p.uploadsDir()
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", "", err
-	}
-
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.ensureMapsLocked()
 
+	dir, err := p.ensureUploadsDirLocked()
+	if err != nil {
+		return "", "", err
+	}
+
 	n := p.imageCount + 1
+	var f *os.File
 	for {
 		candPath := filepath.Join(dir, fmt.Sprintf("%d.png", n))
-		if _, statErr := os.Stat(candPath); os.IsNotExist(statErr) {
+		opened, openErr := os.OpenFile(candPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+		if openErr == nil {
+			f = opened
 			imgPath = candPath
 			break
 		}
-		n++
+		if errors.Is(openErr, os.ErrExist) || errors.Is(openErr, syscall.ELOOP) {
+			n++
+			continue
+		}
+		return "", "", openErr
 	}
-	if err := os.WriteFile(imgPath, data, 0o600); err != nil {
-		return "", "", err
+	_, writeErr := f.Write(data)
+	closeErr := f.Close()
+	if writeErr != nil {
+		_ = os.Remove(imgPath)
+		return "", "", writeErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(imgPath)
+		return "", "", closeErr
 	}
 	p.imageCount = n
 
@@ -388,9 +472,17 @@ func (p *PasteExtension) HandleKey(ctx context.Context, box *Box, key KeyEvent) 
 	}
 	switch key.Name {
 	case "ctrl+v":
-		if marker, _, err := p.SaveClipboardImage(ctx); err == nil && marker != "" {
-			box.Paste(marker)
+		marker, _, err := p.SaveClipboardImage(ctx)
+		if err != nil {
+			box.setValidationNote(fmt.Sprintf("Zwischenablage-Bild fehlgeschlagen: %s", err.Error()))
+			return true
 		}
+		if marker == "" {
+			box.setValidationNote("Kein Bild in der Zwischenablage")
+			return true
+		}
+		box.clearValidationNote()
+		box.Paste(marker)
 		return true
 	case "backspace":
 		return p.BackspaceMarker(box)
@@ -478,7 +570,7 @@ func (p *PasteExtension) Expand(ctx context.Context, text string) (string, error
 			continue
 		}
 
-		raw, err := os.ReadFile(imgPath)
+		raw, err := readFileNoFollowLimited(imgPath, maxClipboardImageBytes)
 		if err != nil {
 			return "", err
 		}

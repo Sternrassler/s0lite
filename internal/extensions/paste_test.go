@@ -236,3 +236,93 @@ func TestPasteClipboardImageMocksAndAgentContentExpansion(t *testing.T) {
 		t.Fatalf("Nach chat.new dürfen alte Marker nicht mehr expandiert werden: (%v, %v)", resAfterClear, err)
 	}
 }
+
+func TestPasteCtrlVNotesFallbackDirSizeLimitAndSymlinkHardening(t *testing.T) {
+	_, _, _, pasteExt, inpExt := setupPasteTestEnv(t)
+
+	// 1. Ctrl+V ohne Bild zeigt klare Note auf der Box (ID 9753b18e2b2d)
+	pasteExt.ClipboardImageFunc = func(context.Context) ([]byte, error) {
+		return nil, nil
+	}
+	box := NewBox()
+	box.Session = true
+	_, _, _ = inpExt.ProcessKey(context.Background(), box, KeyEvent{Name: "ctrl+v"}, 80)
+	_, noteNoImg := box.Snapshot()
+	if !strings.Contains(noteNoImg, "Kein Bild in der Zwischenablage") {
+		t.Fatalf("Ctrl+V ohne Bild hätte Note setzen müssen, bekam %q", noteNoImg)
+	}
+
+	// 2. Ctrl+V bei Fehler (z. B. Größe überschritten) zeigt Fehler-Note (ID 9753b18e2b2d / 0f752acc3b1a)
+	pasteExt.ClipboardImageFunc = nil
+	pasteExt.OSName = "linux"
+	pasteExt.ExecCommandFunc = func(context.Context, string, ...string) ([]byte, error) {
+		return nil, errClipboardTooLarge
+	}
+	_, _, _ = inpExt.ProcessKey(context.Background(), box, KeyEvent{Name: "ctrl+v"}, 80)
+	_, noteErr := box.Snapshot()
+	if !strings.Contains(noteErr, "Maximalgröße") {
+		t.Fatalf("Ctrl+V bei Größenlimit-Fehler hätte Note setzen müssen, bekam %q", noteErr)
+	}
+
+	// readFileNoFollowLimited lehnt übergroße Dateien ab (ID 0f752acc3b1a)
+	bigFile := filepath.Join(t.TempDir(), "big.bin")
+	if err := os.WriteFile(bigFile, bytes.Repeat([]byte("A"), 64), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readFileNoFollowLimited(bigFile, 32); !errors.Is(err, errClipboardTooLarge) {
+		t.Fatalf("readFileNoFollowLimited über Limit = %v, erwartet errClipboardTooLarge", err)
+	}
+
+	// 3. Store == nil nutzt privates MkdirTemp statt vorhersagbarem os.TempDir()/s0lite-uploads,
+	//    und überspringt vorangelegte Symlinks via O_EXCL|O_NOFOLLOW (ID 62bd0da5f3ac)
+	fakePNG := append(append([]byte(nil), pngMagic...), []byte("safe-png")...)
+	noStorePaste := NewPasteExtension(nil, core.NewHookRegistry(), nil, nil, nil)
+	noStorePaste.ClipboardImageFunc = func(context.Context) ([]byte, error) {
+		return fakePNG, nil
+	}
+	marker1, path1, err := noStorePaste.SaveClipboardImage(context.Background())
+	if err != nil {
+		t.Fatalf("SaveClipboardImage ohne Store fehlgeschlagen: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.RemoveAll(filepath.Dir(path1))
+	})
+	if marker1 != "[Image]" {
+		t.Fatalf("marker1 = %q, erwartet \"[Image]\"", marker1)
+	}
+	predictableDir := filepath.Join(os.TempDir(), "s0lite-uploads")
+	if filepath.Dir(path1) == predictableDir {
+		t.Fatalf("Fallback-Upload-Dir darf nicht der vorhersagbare Pfad %q sein", predictableDir)
+	}
+
+	// Symlink an Position 2.png anlegen -> SaveClipboardImage darf ihn nicht überschreiben, sondern nutzt 3.png
+	decoyTarget := filepath.Join(t.TempDir(), "decoy.txt")
+	if err := os.WriteFile(decoyTarget, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkPath := filepath.Join(filepath.Dir(path1), "2.png")
+	if err := os.Symlink(decoyTarget, symlinkPath); err != nil {
+		t.Fatal(err)
+	}
+	marker2, path2, err := noStorePaste.SaveClipboardImage(context.Background())
+	if err != nil {
+		t.Fatalf("SaveClipboardImage mit Symlink an 2.png fehlgeschlagen: %v", err)
+	}
+	if marker2 != "[Image #2]" || filepath.Base(path2) != "3.png" {
+		t.Fatalf("Erwartete [Image #2] / 3.png nach Symlink-Skip, bekam (%q, %q)", marker2, path2)
+	}
+	if gotDecoy, _ := os.ReadFile(decoyTarget); string(gotDecoy) != "original" {
+		t.Fatalf("Symlink-Ziel wurde verändert: %q", string(gotDecoy))
+	}
+
+	// Expand lehnt nachträglich durch Symlink ersetztes Upload-Bild ab (O_NOFOLLOW)
+	if err := os.Remove(path1); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(decoyTarget, path1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := noStorePaste.Expand(context.Background(), "[Image]"); err == nil {
+		t.Fatal("Expand hätte einen Symlink als Upload-Datei ablehnen müssen")
+	}
+}

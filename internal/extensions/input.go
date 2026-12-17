@@ -35,6 +35,10 @@ const (
 	Settle = SETTLE
 	// CutSequence markiert das Ende eines markierten Segments bzw. den Textanker für Cut.
 	CutSequence = "\x1b_\x1b\\"
+	// termRawEnableSeq aktiviert Bracketed Paste, xterm modifyOtherKeys und kitty-Tastaturprotokoll.
+	termRawEnableSeq = "\x1b[?2004h\x1b[>4;1m\x1b[>1u"
+	// termRawDisableSeq setzt kitty-Tastaturprotokoll, modifyOtherKeys, Bracketed Paste und Cursor zurück.
+	termRawDisableSeq = "\x1b[<u\x1b[>4;0m\x1b[?2004l\x1b[?25h"
 )
 
 // ErrDialogCancelled wird zurückgegeben, wenn ein interaktiver Dialog per Esc/Ctrl+C/Ctrl+D abgebrochen wurde.
@@ -674,7 +678,7 @@ func keyFromCodepoint(code, mod int, raw string) KeyEvent {
 		return KeyEvent{Name: modNamePrefix(mod) + "backspace", Raw: raw}
 	}
 	isPrintable := code >= 0x20 && code != 0x7f && (code < 0x80 || code > 0x9f) && utf8.ValidRune(rune(code))
-	if mod <= 1 && isPrintable {
+	if (mod <= 1 || mod == 2) && isPrintable {
 		return KeyEvent{Name: "char", Rune: rune(code), Raw: raw}
 	}
 	if code >= 'A' && code <= 'Z' {
@@ -686,9 +690,6 @@ func keyFromCodepoint(code, mod int, raw string) KeyEvent {
 	}
 	if code >= 'a' && code <= 'z' {
 		return KeyEvent{Name: modNamePrefix(mod) + string(rune(code)), Raw: raw}
-	}
-	if mod == 2 && isPrintable {
-		return KeyEvent{Name: "char", Rune: rune(code), Raw: raw}
 	}
 	return KeyEvent{Name: fmt.Sprintf("%scode-%d", modNamePrefix(mod), code), Raw: raw}
 }
@@ -915,6 +916,7 @@ type Box struct {
 	Choices    []Choice
 	Note       string
 	OnKey      func(ctx context.Context, box *Box, key KeyEvent) bool
+	Validate   func(value string) string
 
 	mu                sync.Mutex
 	refreshCh         chan struct{}
@@ -1886,21 +1888,27 @@ type InputExtension struct {
 	Store    *chat.Store
 	UI       *core.UI
 
+	// Live enthält veränderliche Zeilen über der Box. SGR- und Cut-Sequenzen bleiben
+	// beim Rendern erhalten; Aufrufer müssen nicht vertrauenswürdigen Text vorab
+	// (z. B. via core.SanitizeTerminalText) bereinigen.
 	Live       []string
 	Keys       map[string]KeyHandler
 	AskingFunc func() bool
 
-	mu         sync.Mutex
-	screen     *Screen
-	activeBox  *Box
-	installed  bool
-	origStdout io.Writer
-	origStderr io.Writer
-	lastCols   int
-	lastRows   int
-	winchStop  func()
-	refreshCh  chan struct{}
-	pump       *stdinPump
+	installMu      sync.Mutex
+	mu             sync.Mutex
+	screen         *Screen
+	activeBox      *Box
+	installed      bool
+	origStdout     io.Writer
+	origStderr     io.Writer
+	lastCols       int
+	lastRows       int
+	winchStop      func()
+	refreshCh      chan struct{}
+	pump           *stdinPump
+	rawModeEnable  func(uintptr) (*termiosState, error)
+	rawModeRestore func(uintptr, *termiosState) error
 }
 
 // NewInputExtension erzeugt eine konfigurierte InputExtension.
@@ -2008,13 +2016,23 @@ func (i *InputExtension) Screen() *Screen {
 		return NewScreen(io.Discard)
 	}
 	i.mu.Lock()
+	if i.screen != nil {
+		s := i.screen
+		i.mu.Unlock()
+		return s
+	}
+	i.mu.Unlock()
+
+	out := io.Writer(io.Discard)
+	if u := i.ui(); u != nil {
+		if stdout, _ := u.Writers(); stdout != nil {
+			out = stdout
+		}
+	}
+
+	i.mu.Lock()
 	defer i.mu.Unlock()
 	if i.screen == nil {
-		u := i.ui()
-		out := io.Writer(io.Discard)
-		if u != nil && u.Stdout != nil {
-			out = u.Stdout
-		}
 		s := NewScreen(out)
 		s.onRedraw = i.Refresh
 		i.screen = s
@@ -2023,11 +2041,15 @@ func (i *InputExtension) Screen() *Screen {
 }
 
 // Above sammelt optionale Zeilen über der Box über den Hook "input.above".
+// SGR- und Cut-Sequenzen bleiben beim Rendern erhalten; Hook-Geber sind dafür
+// verantwortlich, nicht vertrauenswürdigen Text vorab zu bereinigen (z. B. via core.SanitizeTerminalText).
 func (i *InputExtension) Above(box *Box) []string {
 	return i.collectHookLines("input.above", box)
 }
 
 // Notes sammelt optionale Notiz-Zeilen über der Box über den Hook "input.notes".
+// SGR- und Cut-Sequenzen bleiben beim Rendern erhalten; Hook-Geber sind dafür
+// verantwortlich, nicht vertrauenswürdigen Text vorab zu bereinigen (z. B. via core.SanitizeTerminalText).
 func (i *InputExtension) Notes() []string {
 	return i.collectHookLines("input.notes", nil)
 }
@@ -2042,6 +2064,12 @@ func (i *InputExtension) Hints(box *Box) []string {
 	}
 	if box != nil && box.Session {
 		defaults = []string{"↵ Send  ⇧↵ Line  / Commands  ↑ Previous  ^Z Undo  ^Y Redo"}
+	} else if box != nil && box.FreeInput {
+		if hasChoices {
+			defaults = []string{"↵ Select  ↑↓ Navigate  Type custom ID  Esc Cancel"}
+		} else {
+			defaults = []string{"Type ID  ↵ Confirm  Esc Cancel"}
+		}
 	} else if hasChoices {
 		defaults = []string{"↵ Select  ↑↓ Navigate  Esc Cancel"}
 	} else {
@@ -2228,20 +2256,44 @@ func (i *InputExtension) menuItemsForBox(box *Box) (items []menuItem, isChoiceMe
 	choices, _ := box.Snapshot()
 	if len(choices) > 0 {
 		filtered := FilterChoices(choices, box.Text)
-		items = make([]menuItem, len(filtered))
-		for idx, ch := range filtered {
+		if box.FreeInput {
+			trimmed := strings.TrimSpace(box.Text)
+			if trimmed != "" {
+				exactIdx := -1
+				for idx, ch := range filtered {
+					if ch.Value == trimmed {
+						exactIdx = idx
+						break
+					}
+				}
+				if exactIdx > 0 {
+					exact := filtered[exactIdx]
+					copy(filtered[1:exactIdx+1], filtered[0:exactIdx])
+					filtered[0] = exact
+				} else if exactIdx < 0 {
+					items = append(items, menuItem{
+						key:         trimmed,
+						label:       fmt.Sprintf("Use %q", trimmed),
+						description: "Freie Eingabe übernehmen",
+						insertText:  trimmed,
+						submitText:  trimmed,
+					})
+				}
+			}
+		}
+		for _, ch := range filtered {
 			lbl := ch.Label
 			if lbl == "" {
 				lbl = ch.Value
 			}
-			items[idx] = menuItem{
+			items = append(items, menuItem{
 				key:         ch.Value,
 				label:       lbl,
 				description: ch.Description,
 				insertText:  ch.Value,
 				submitText:  ch.Value,
 				current:     ch.Current,
-			}
+			})
 		}
 		return items, true
 	}
@@ -2270,6 +2322,19 @@ func (i *InputExtension) menuItemsForBox(box *Box) (items []menuItem, isChoiceMe
 			}
 		}
 		slices.Sort(optNames)
+		if optQuery != "" {
+			slices.SortStableFunc(optNames, func(a, b string) int {
+				ra := 1
+				if strings.EqualFold(a, optQuery) {
+					ra = 0
+				}
+				rb := 1
+				if strings.EqualFold(b, optQuery) {
+					rb = 0
+				}
+				return cmp.Compare(ra, rb)
+			})
+		}
 		for _, opt := range optNames {
 			full := "/" + cmd.Name + " " + opt
 			items = append(items, menuItem{
@@ -2284,14 +2349,32 @@ func (i *InputExtension) menuItemsForBox(box *Box) (items []menuItem, isChoiceMe
 	}
 
 	query := strings.ToLower(rest)
+	type rankedMenuItem struct {
+		item menuItem
+		rank int
+	}
+	var ranked []rankedMenuItem
 	for _, cmd := range cmds.ListCommands() {
-		matched := query == "" || strings.Contains(strings.ToLower(cmd.Name), query)
-		if !matched {
-			for _, a := range cmd.Aliases {
-				if strings.Contains(strings.ToLower(a), query) {
-					matched = true
-					break
+		nameLower := strings.ToLower(cmd.Name)
+		matched := false
+		rank := 2
+		if query == "" {
+			matched = true
+		} else if nameLower == query {
+			matched = true
+			rank = 0
+		} else if strings.Contains(nameLower, query) {
+			matched = true
+		}
+		for _, a := range cmd.Aliases {
+			aliasLower := strings.ToLower(a)
+			if query != "" && aliasLower == query {
+				matched = true
+				if rank > 1 {
+					rank = 1
 				}
+			} else if !matched && strings.Contains(aliasLower, query) {
+				matched = true
 			}
 		}
 		if !matched {
@@ -2301,15 +2384,35 @@ func (i *InputExtension) menuItemsForBox(box *Box) (items []menuItem, isChoiceMe
 		if len(cmd.Aliases) > 0 {
 			lbl += " (" + strings.Join(cmd.Aliases, ", ") + ")"
 		}
-		items = append(items, menuItem{
-			key:         cmd.Name,
-			label:       lbl,
-			description: cmd.Description,
-			insertText:  "/" + cmd.Name + " ",
-			submitText:  "/" + cmd.Name,
+		ranked = append(ranked, rankedMenuItem{
+			item: menuItem{
+				key:         cmd.Name,
+				label:       lbl,
+				description: cmd.Description,
+				insertText:  "/" + cmd.Name + " ",
+				submitText:  "/" + cmd.Name,
+			},
+			rank: rank,
 		})
 	}
+	if query != "" {
+		slices.SortStableFunc(ranked, func(a, b rankedMenuItem) int {
+			return cmp.Compare(a.rank, b.rank)
+		})
+	}
+	items = make([]menuItem, len(ranked))
+	for idx, r := range ranked {
+		items[idx] = r.item
+	}
 	return items, false
+}
+
+func boxContentWidth(cols int) int {
+	if cols < 10 {
+		cols = 10
+	}
+	// 2 Spalten für den Präfix ("> " bzw. "  ") und 1 Spalte Reserve für die Cursor-Zelle am Zeilenende.
+	return max(1, cols-3)
 }
 
 func (i *InputExtension) renderBoxLines(box *Box, cols int, final bool) []string {
@@ -2331,10 +2434,7 @@ func (i *InputExtension) renderBoxLines(box *Box, cols int, final bool) []string
 	topRule = u.Paint(topRule, "rule", false)
 	bottomRule := u.Paint(ruleText, "rule", false)
 
-	contentWidth := cols - 2
-	if contentWidth < 1 {
-		contentWidth = 1
-	}
+	contentWidth := boxContentWidth(cols)
 
 	disp := box.displayText()
 	rs := []rune(disp)
@@ -2572,6 +2672,8 @@ func (i *InputExtension) renderAllLines(box *Box, cols, rows int) []string {
 	u := i.ui()
 	var lines []string
 
+	// Slots Above, Notes und Live bewahren bewusst SGR-/Cut-Formatierung (z. B. Statusline/Progress);
+	// die Bereinigung nicht vertrauenswürdiger Inhalte liegt in der Verantwortung der jeweiligen Hook-Geber.
 	for _, l := range i.Above(box) {
 		lines = append(lines, Cut(l, cols))
 	}
@@ -2664,27 +2766,24 @@ func (i *InputExtension) invokeKeyHook(ctx context.Context, box *Box, key KeyEve
 	return handled
 }
 
-func (i *InputExtension) invokePasteHook(ctx context.Context, text string) (string, bool) {
+func (i *InputExtension) invokePasteHook(ctx context.Context, text string) (string, error) {
 	res, err := i.hooks().InvokeContext(ctx, "input.paste", func(_ context.Context, _ *core.Call) (any, error) {
 		return text, nil
 	}, text)
 	if err != nil {
-		return text, false
+		return "", err
 	}
 	if s, ok := res.(string); ok {
-		return s, s != text
+		return s, nil
 	}
-	return text, false
+	return text, nil
 }
 
 // ProcessKey wendet ein KeyEvent auf box an und liefert (done, submittedText, err).
 func (i *InputExtension) ProcessKey(ctx context.Context, box *Box, key KeyEvent, cols int) (done bool, result string, err error) {
 	box.ensureInit()
 	box.syncPendingChoices()
-	contentWidth := cols - 2
-	if contentWidth < 1 {
-		contentWidth = 1
-	}
+	contentWidth := boxContentWidth(cols)
 
 	if box.OnKey != nil && box.OnKey(ctx, box, key) {
 		return false, "", nil
@@ -2761,29 +2860,34 @@ func (i *InputExtension) ProcessKey(ctx context.Context, box *Box, key KeyEvent,
 			}
 		}
 		if box.FreeInput && strings.TrimSpace(box.Text) != "" {
-			return true, box.Text, nil
+			return true, strings.TrimSpace(box.Text), nil
 		}
 		choices, _ := box.Snapshot()
 		if len(choices) > 0 && len(items) == 0 && !box.FreeInput {
+			box.setValidationNote("Keine Treffer (Filter anpassen oder Esc zum Abbrechen)")
 			return false, "", nil
 		}
 		if box.Session && strings.TrimSpace(box.Text) == "" {
 			return false, "", nil
 		}
-		if !box.Session && !box.AllowEmpty && len(choices) == 0 && box.Text == "" {
-			box.setValidationNote("Eingabe erforderlich (Esc zum Abbrechen)")
-			return false, "", nil
+		if !box.Session && box.Validate != nil {
+			if msg := box.Validate(box.Text); msg != "" {
+				box.setValidationNote(msg)
+				return false, "", nil
+			}
 		}
 		return true, box.Text, nil
 
 	case "shift+enter", "alt+enter", "ctrl+j":
 		choices, _ := box.Snapshot()
 		if box.Session || len(choices) == 0 {
+			box.clearValidationNote()
 			box.Insert("\n")
 		}
 
 	case "tab":
 		if len(items) > 0 {
+			box.clearValidationNote()
 			ins := sanitizeBoxText(items[box.menuIdx].insertText)
 			box.pushUndo("complete")
 			box.Text = ins
@@ -2795,8 +2899,10 @@ func (i *InputExtension) ProcessKey(ctx context.Context, box *Box, key KeyEvent,
 	case "paste":
 		box.clearValidationNote()
 		if box.Session {
-			replaced, _ := i.invokePasteHook(ctx, key.Text)
-			if replaced != "" {
+			replaced, pasteErr := i.invokePasteHook(ctx, key.Text)
+			if pasteErr != nil {
+				box.setValidationNote(fmt.Sprintf("Einfügen fehlgeschlagen: %s", pasteErr.Error()))
+			} else if replaced != "" {
 				box.Paste(replaced)
 			}
 		} else {
@@ -2810,29 +2916,35 @@ func (i *InputExtension) ProcessKey(ctx context.Context, box *Box, key KeyEvent,
 		box.menuScroll = 0
 
 	case "backspace":
+		box.clearValidationNote()
 		box.Backspace()
 		box.menuIdx = 0
 		box.menuScroll = 0
 
 	case "delete":
+		box.clearValidationNote()
 		box.Delete()
 		box.menuIdx = 0
 		box.menuScroll = 0
 
 	case "ctrl+backspace", "alt+backspace", "ctrl+w":
+		box.clearValidationNote()
 		box.DeleteWordLeft()
 		box.menuIdx = 0
 		box.menuScroll = 0
 
 	case "ctrl+delete", "alt+d":
+		box.clearValidationNote()
 		box.DeleteWordRight()
 		box.menuIdx = 0
 		box.menuScroll = 0
 
 	case "ctrl+z":
+		box.clearValidationNote()
 		box.Undo()
 
 	case "ctrl+y", "ctrl+shift+z":
+		box.clearValidationNote()
 		box.Redo()
 
 	case "left":
@@ -3044,19 +3156,29 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 
 	u := i.ui()
 	scr := i.Screen()
-	scr.DiscardTrace()
+	if box.Session {
+		scr.DiscardTrace()
+	}
 
 	var restoreFn func()
 	if f, ok := u.StdinFile(); ok && u.StdinIsTTY() {
-		if st, err := enableRawMode(f.Fd()); err == nil {
+		enableFn := enableRawMode
+		if i.rawModeEnable != nil {
+			enableFn = i.rawModeEnable
+		}
+		restoreTermFn := restoreTermios
+		if i.rawModeRestore != nil {
+			restoreTermFn = i.rawModeRestore
+		}
+		if st, err := enableFn(f.Fd()); err == nil {
 			if !isDumbTerm() {
-				scr.WriteRaw("\x1b[?2004h")
+				scr.WriteRaw(termRawEnableSeq)
 			}
 			restoreFn = func() {
 				if !isDumbTerm() {
-					scr.WriteRaw("\x1b[?2004l\x1b[?25h")
+					scr.WriteRaw(termRawDisableSeq)
 				}
-				_ = restoreTermios(f.Fd(), st)
+				_ = restoreTermFn(f.Fd(), st)
 			}
 		}
 	}
@@ -3115,6 +3237,9 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 
 				if err != nil {
 					scr.Clear()
+					if !box.Session && errors.Is(err, ErrDialogCancelled) {
+						scr.DiscardTrace()
+					}
 					return true, "", err
 				}
 				if box.Session {
@@ -3157,6 +3282,9 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 		case <-ctx.Done():
 			pump.putLeftover(pending)
 			scr.Clear()
+			if !box.Session {
+				scr.DiscardTrace()
+			}
 			return "", ctx.Err()
 
 		case <-i.refreshCh:
@@ -3250,25 +3378,41 @@ func (i *InputExtension) install() {
 	if u == nil {
 		return
 	}
-	u.Marked = true
+	u.SetMarked(true)
 	u.SetReadFunc(i.Read)
 	u.SetInputActiveFunc(func() bool {
 		return u.TTY() && u.StdinIsTTY()
 	})
 
+	i.installMu.Lock()
+	defer i.installMu.Unlock()
+
 	i.mu.Lock()
-	if !i.installed && u.TTY() && u.StdinIsTTY() {
-		i.origStdout = u.Stdout
-		i.origStderr = u.Stderr
-		scr := NewScreen(u.Stdout)
-		scr.onRedraw = i.Refresh
-		i.screen = scr
-		u.Stdout = scr
-		if u.Stderr != nil {
-			u.Stderr = &stderrTraceWriter{screen: scr, errOut: u.Stderr}
-		}
-		i.installed = true
+	alreadyInstalled := i.installed
+	i.mu.Unlock()
+	if alreadyInstalled || !u.TTY() || !u.StdinIsTTY() {
+		return
 	}
+
+	var origStdout, origStderr io.Writer
+	var scr *Screen
+	u.WrapWriters(func(stdout, stderr io.Writer) (io.Writer, io.Writer) {
+		origStdout = stdout
+		origStderr = stderr
+		scr = NewScreen(stdout)
+		scr.onRedraw = i.Refresh
+		var newStderr io.Writer
+		if stderr != nil {
+			newStderr = &stderrTraceWriter{screen: scr, errOut: stderr}
+		}
+		return scr, newStderr
+	})
+
+	i.mu.Lock()
+	i.origStdout = origStdout
+	i.origStderr = origStderr
+	i.screen = scr
+	i.installed = true
 	i.mu.Unlock()
 }
 
@@ -3276,31 +3420,37 @@ func (i *InputExtension) uninstall() {
 	if i == nil {
 		return
 	}
+	i.installMu.Lock()
+	defer i.installMu.Unlock()
+
 	i.mu.Lock()
-	if i.winchStop != nil {
-		i.winchStop()
-		i.winchStop = nil
+	winchStop := i.winchStop
+	i.winchStop = nil
+	scr := i.screen
+	wasInstalled := i.installed
+	origStdout := i.origStdout
+	origStderr := i.origStderr
+	if wasInstalled {
+		i.origStdout = nil
+		i.origStderr = nil
+		i.installed = false
 	}
-	if i.screen != nil {
-		i.screen.DiscardTrace()
-		i.screen.Clear()
+	i.mu.Unlock()
+
+	if winchStop != nil {
+		winchStop()
+	}
+	if scr != nil {
+		scr.DiscardTrace()
+		scr.Clear()
 	}
 	u := i.ui()
 	if u != nil {
 		u.SetInputActiveFunc(nil)
-	}
-	if i.installed {
-		if u != nil {
-			if i.origStdout != nil {
-				u.Stdout = i.origStdout
-			}
-			if i.origStderr != nil {
-				u.Stderr = i.origStderr
-			}
+		if wasInstalled {
+			u.SwapWriters(origStdout, origStderr)
 		}
-		i.installed = false
 	}
-	i.mu.Unlock()
 }
 
 func (i *InputExtension) onKernelStart(_ *core.Call) error {
@@ -3376,7 +3526,7 @@ func (i *InputExtension) onChatChoose(call *core.Call) error {
 		lbl = core.SanitizeTerminalText(strings.ReplaceAll(lbl, "\n", " "))
 		choices[idx] = Choice{
 			Value:       c.ID,
-			Label:       c.ID,
+			Label:       sanitizeSingleLine(c.ID),
 			Description: chat.Age(now.Sub(c.Updated)) + "  " + lbl,
 		}
 	}

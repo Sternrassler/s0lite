@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -666,10 +668,16 @@ func TestInputSanitizationCursorAccessibilityAndScreenEdgeCases(t *testing.T) {
 		t.Fatalf("Bereinigter Nutztext fehlt in renderAllLines:\n%q", allRendered)
 	}
 
-	// 6. Leeres Enter in Pflicht-Dialog zeigt Hinweis-Note und löscht sie beim Tippen (ID 5b2c2f52f11c)
+	// 6. Validierungsfehler in Dialog zeigt Hinweis-Note und löscht sie beim Tippen (ID 5b2c2f52f11c / 55670611edc3)
 	reqBox := NewBox()
 	reqBox.Secret = true
 	reqBox.Label = "API Key"
+	reqBox.Validate = func(v string) string {
+		if strings.TrimSpace(v) == "" {
+			return "Eingabe erforderlich (Esc zum Abbrechen)"
+		}
+		return ""
+	}
 	done, _, err := escInp.ProcessKey(context.Background(), reqBox, KeyEvent{Name: "enter"}, 80)
 	if done || err != nil {
 		t.Fatalf("Leeres Enter im Pflicht-Dialog = (%v, %v), erwartet (false, nil)", done, err)
@@ -682,6 +690,14 @@ func TestInputSanitizationCursorAccessibilityAndScreenEdgeCases(t *testing.T) {
 	_, noteAfterType := reqBox.Snapshot()
 	if noteAfterType != "" {
 		t.Fatalf("Validierungshinweis muss beim Tippen verschwinden, got %q", noteAfterType)
+	}
+
+	// Standard-Dialog ohne Choices und ohne Validate erlaubt leeres Enter gemäß Spezifikation (ID 55670611edc3)
+	emptyDialogBox := NewBox()
+	emptyDialogBox.Label = "Optional"
+	doneEmpty, valEmpty, errEmpty := escInp.ProcessKey(context.Background(), emptyDialogBox, KeyEvent{Name: "enter"}, 80)
+	if !doneEmpty || valEmpty != "" || errEmpty != nil {
+		t.Fatalf("Leeres Enter in Dialog ohne Choices = (%v, %q, %v), erwartet (true, \"\", nil)", doneEmpty, valEmpty, errEmpty)
 	}
 
 	// 7. Read-Fallback bei Stdin=TTY, Stdout=Non-TTY (ID 58e28be6d1a2)
@@ -837,4 +853,244 @@ func TestInputTabNormalizationColDirtyChunkedWritesAndDumbMarker(t *testing.T) {
 	if dumbFinalLines[1] != "> hello" {
 		t.Fatalf("TERM=dumb final=true darf keine Marker enthalten: %q", dumbFinalLines[1])
 	}
+}
+
+func TestInputReviewRound2Fixes(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("COLUMNS", "60")
+	t.Setenv("LINES", "24")
+
+	// 1. Shift+Enter: Raw-Mode aktiviert xterm modifyOtherKeys + kitty keyboard protocol und setzt sie zurück (ID 6264f8b971f1)
+	rPipe, wPipe, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rPipe.Close()
+	defer wPipe.Close()
+
+	var rawOut, rawErr bytes.Buffer
+	rawUI := core.NewUI(rPipe, &rawOut, &rawErr, func() bool { return true })
+	rawUI.IsStdinTTY = func() bool { return true }
+	rawInp := NewInputExtension(nil, core.NewHookRegistry(), core.NewCommandRegistry(), nil, nil, rawUI)
+	var rawEnabled, rawRestored atomic.Bool
+	rawInp.rawModeEnable = func(uintptr) (*termiosState, error) {
+		rawEnabled.Store(true)
+		return &termiosState{}, nil
+	}
+	rawInp.rawModeRestore = func(uintptr, *termiosState) error {
+		rawRestored.Store(true)
+		return nil
+	}
+	rawInp.install()
+
+	go func() {
+		_, _ = io.WriteString(wPipe, "a\x1b[27;2;13~b\x1b[13;2u\x1b[65;2u\r")
+	}()
+	sessBox := NewBox()
+	sessBox.Session = true
+	gotShift, err := rawInp.Run(context.Background(), sessBox)
+	if err != nil || gotShift != "a\nb\nA" {
+		t.Fatalf("Run mit xterm/kitty Shift+Enter = (%q, %v), erwartet (\"a\\nb\\nA\", nil)", gotShift, err)
+	}
+	if !rawEnabled.Load() || !rawRestored.Load() {
+		t.Fatalf("Raw-Mode Hooks nicht aufgerufen: enabled=%v restored=%v", rawEnabled.Load(), rawRestored.Load())
+	}
+	rawSeqs := rawOut.String()
+	for _, want := range []string{"\x1b[?2004h", "\x1b[>4;1m", "\x1b[>1u", "\x1b[<u", "\x1b[>4;0m", "\x1b[?2004l", "\x1b[?25h"} {
+		if !strings.Contains(rawSeqs, want) {
+			t.Fatalf("Raw-Mode Terminal-Sequenz %q fehlt in Ausgabe: %q", want, rawSeqs)
+		}
+	}
+	rawInp.uninstall()
+
+	// 2. Cursor am Ende einer vollen Zeile wird nicht durch "…" abgeschnitten (ID 1451fe7aaa6b)
+	ttyUI := core.NewUI(strings.NewReader(""), io.Discard, io.Discard, func() bool { return true })
+	inp := NewInputExtension(nil, core.NewHookRegistry(), core.NewCommandRegistry(), nil, nil, ttyUI)
+	fullBox := NewBox()
+	fullBox.Text = strings.Repeat("a", boxContentWidth(10))
+	fullBox.Pos = len(fullBox.Text)
+	fullLines := inp.renderBoxLines(fullBox, 10, false)
+	if strings.Contains(fullLines[1], "…") {
+		t.Fatalf("Volle Zeile mit Cursor am Ende darf nicht gekürzt werden: %q", fullLines[1])
+	}
+	if !strings.Contains(fullLines[1], "\x1b[7m \x1b[0m") || Cells(fullLines[1]) > 10 {
+		t.Fatalf("Cursor-Zelle fehlt oder Zeile überschreitet 10 Spalten: %q (Cells=%d)", fullLines[1], Cells(fullLines[1]))
+	}
+	t.Setenv("TERM", "dumb")
+	dumbFullLines := inp.renderBoxLines(fullBox, 10, false)
+	if strings.Contains(dumbFullLines[1], "…") || !strings.HasSuffix(dumbFullLines[1], "|") || Cells(dumbFullLines[1]) > 10 {
+		t.Fatalf("TERM=dumb volle Zeile mit Cursor am Ende fehlerhaft: %q (Cells=%d)", dumbFullLines[1], Cells(dumbFullLines[1]))
+	}
+	t.Setenv("TERM", "xterm-256color")
+
+	// 3. Slash-Command-Trace bleibt über bestätigte Dialoge erhalten und wird bei Abbruch verworfen (ID 2d5bcbf5d4e5)
+	trPR, trPW := io.Pipe()
+	defer trPR.Close()
+	defer trPW.Close()
+	var trOut bytes.Buffer
+	trUI := core.NewUI(trPR, &trOut, io.Discard, func() bool { return true })
+	trUI.IsStdinTTY = func() bool { return true }
+	trInp := NewInputExtension(nil, core.NewHookRegistry(), core.NewCommandRegistry(), nil, nil, trUI)
+	trInp.install()
+
+	trInp.Screen().SetTrace([]string{"> /model"})
+	go func() {
+		_, _ = io.WriteString(trPW, "gpt-4o\r")
+	}()
+	confirmDlg := NewBox()
+	confirmDlg.Label = "Model"
+	if got, err := trInp.Run(context.Background(), confirmDlg); err != nil || got != "gpt-4o" {
+		t.Fatalf("Bestätigter Dialog = (%q, %v)", got, err)
+	}
+	if !trInp.Screen().HasTrace() {
+		t.Fatal("Slash-Command-Trace muss nach bestätigtem Dialog bis zum ersten Output erhalten bleiben")
+	}
+	trOut.Reset()
+	trUI.Write("Model: gpt-4o\n", core.WriteOptions{})
+	if !strings.Contains(trOut.String(), "> /model") || !strings.Contains(trOut.String(), "Model: gpt-4o\n") {
+		t.Fatalf("Trace wurde beim ersten Output nach Dialog nicht ausgegeben: %q", trOut.String())
+	}
+
+	trInp.Screen().SetTrace([]string{"> /model"})
+	go func() {
+		_, _ = io.WriteString(trPW, "\x1b")
+	}()
+	cancelDlg := NewBox()
+	cancelDlg.Label = "Model"
+	if _, err := trInp.Run(context.Background(), cancelDlg); !errors.Is(err, ErrDialogCancelled) {
+		t.Fatalf("Abgebrochener Dialog err = %v, erwartet ErrDialogCancelled", err)
+	}
+	if trInp.Screen().HasTrace() {
+		t.Fatal("Abgebrochener Dialog muss den ausstehenden Trace verwerfen")
+	}
+	trInp.uninstall()
+
+	// 4. Choice-Dialog ohne FreeInput zeigt bei 0 Treffern Validierungsnotiz und löscht sie beim Editieren (ID 2eb6aca3879f)
+	noMatchBox := NewBox()
+	noMatchBox.Choices = []Choice{
+		{Value: "openai", Label: "openai"},
+		{Value: "ollama", Label: "ollama"},
+	}
+	noMatchBox.Insert("zzz")
+	doneNM, _, errNM := inp.ProcessKey(context.Background(), noMatchBox, KeyEvent{Name: "enter"}, 80)
+	if doneNM || errNM != nil {
+		t.Fatalf("Enter bei 0 Treffern = (%v, %v), erwartet (false, nil)", doneNM, errNM)
+	}
+	_, nmNote := noMatchBox.Snapshot()
+	if !strings.Contains(nmNote, "Keine Treffer") {
+		t.Fatalf("Note bei 0 Treffern fehlt: %q", nmNote)
+	}
+	_, _, _ = inp.ProcessKey(context.Background(), noMatchBox, KeyEvent{Name: "backspace"}, 80)
+	_, nmNoteAfter := noMatchBox.Snapshot()
+	if nmNoteAfter != "" {
+		t.Fatalf("Note nach Backspace muss geleert sein, bekam %q", nmNoteAfter)
+	}
+
+	// 5. FreeInput mit Teilstring-Treffer bietet freie Eingabe oben an; Enter übernimmt Rohtext, Down+Enter gelisteten Eintrag (ID b3f07806d6d9)
+	freeBox := NewBox()
+	freeBox.FreeInput = true
+	freeBox.Choices = []Choice{
+		{Value: "gpt-4o", Label: "gpt-4o"},
+		{Value: "gpt-4o-mini", Label: "gpt-4o-mini"},
+	}
+	for _, r := range "gpt-4" {
+		_, _, _ = inp.ProcessKey(context.Background(), freeBox, KeyEvent{Name: "char", Rune: r}, 80)
+	}
+	freeItems, _ := inp.menuItemsForBox(freeBox)
+	if len(freeItems) != 3 || freeItems[0].submitText != "gpt-4" || freeItems[1].submitText != "gpt-4o" {
+		t.Fatalf("FreeInput Menü-Items für 'gpt-4' unerwartet: %#v", freeItems)
+	}
+	doneFree, gotFree, errFree := inp.ProcessKey(context.Background(), freeBox, KeyEvent{Name: "enter"}, 80)
+	if errFree != nil || !doneFree || gotFree != "gpt-4" {
+		t.Fatalf("FreeInput Enter für 'gpt-4' = (%v, %q, %v), erwartet (true, \"gpt-4\", nil)", doneFree, gotFree, errFree)
+	}
+	_, _, _ = inp.ProcessKey(context.Background(), freeBox, KeyEvent{Name: "down"}, 80)
+	doneListed, gotListed, errListed := inp.ProcessKey(context.Background(), freeBox, KeyEvent{Name: "enter"}, 80)
+	if errListed != nil || !doneListed || gotListed != "gpt-4o" {
+		t.Fatalf("FreeInput Down+Enter = (%v, %q, %v), erwartet (true, \"gpt-4o\", nil)", doneListed, gotListed, errListed)
+	}
+	// Exakte Übereinstimmung erzeugt keinen doppelten "Use"-Eintrag
+	freeBox.Insert("o")
+	exactItems, _ := inp.menuItemsForBox(freeBox)
+	if len(exactItems) != 2 || exactItems[0].submitText != "gpt-4o" || exactItems[0].label != "gpt-4o" {
+		t.Fatalf("FreeInput Exakt-Treffer 'gpt-4o' unerwartet: %#v", exactItems)
+	}
+
+	// FreeInput-Hints nennen freie Eingabe (ID 73e483851c7f)
+	if hints := strings.Join(inp.Hints(freeBox), " "); !strings.Contains(hints, "Type") {
+		t.Fatalf("FreeInput Hints fehlen Eingabehinweis: %q", hints)
+	}
+
+	// 6. Slash-Menü priorisiert exakte Befehlsnamen und Aliase vor alphabetisch früheren Teilstring-Treffern (ID 6f30ed5bd279)
+	slashCmds := core.NewCommandRegistry()
+	slashCmds.Register(core.Command{Name: "aaa-help", Description: "Alphabetisch früher"})
+	slashCmds.Register(core.Command{Name: "ah", Description: "Enthält h"})
+	slashCmds.Register(core.Command{Name: "help", Aliases: []string{"h"}, Description: "Exakter Befehl"})
+	slashCmds.Register(core.Command{Name: "helper", Description: "Präfix-Treffer"})
+	slashInp := NewInputExtension(nil, core.NewHookRegistry(), slashCmds, nil, nil, ttyUI)
+
+	exactNameBox := NewBox()
+	exactNameBox.Session = true
+	exactNameBox.Insert("/help")
+	doneExact, resExact, errExact := slashInp.ProcessKey(context.Background(), exactNameBox, KeyEvent{Name: "enter"}, 80)
+	if errExact != nil || !doneExact || resExact != "/help" {
+		t.Fatalf("/help + Enter = (%v, %q, %v), erwartet (true, \"/help\", nil)", doneExact, resExact, errExact)
+	}
+
+	exactAliasBox := NewBox()
+	exactAliasBox.Session = true
+	exactAliasBox.Insert("/h")
+	doneAlias, resAlias, errAlias := slashInp.ProcessKey(context.Background(), exactAliasBox, KeyEvent{Name: "enter"}, 80)
+	if errAlias != nil || !doneAlias || resAlias != "/help" {
+		t.Fatalf("/h + Enter = (%v, %q, %v), erwartet (true, \"/help\", nil)", doneAlias, resAlias, errAlias)
+	}
+
+	// 7. onChatChoose sanitisiert auch Choice.Label (ID 8b531a469108)
+	var sawResumeLabel string
+	chatPR, chatPW := io.Pipe()
+	defer chatPR.Close()
+	defer chatPW.Close()
+	var chatOut bytes.Buffer
+	chatUI := core.NewUI(chatPR, &chatOut, io.Discard, func() bool { return true })
+	chatUI.IsStdinTTY = func() bool { return true }
+	chatInp := NewInputExtension(nil, core.NewHookRegistry(), core.NewCommandRegistry(), nil, nil, chatUI)
+	chatInp.AskingFunc = func() bool { return true }
+	go func() {
+		_, _ = io.WriteString(chatPW, "\x1b")
+	}()
+	call := &core.Call{
+		Context: context.Background(),
+		Args: []any{[]chat.ChatSummary{
+			{ID: "chat\x1b]52;c;YWJj\x07-1", Title: "Demo", Updated: time.Now()},
+		}},
+	}
+	if err := chatInp.onChatChoose(call); err != nil {
+		t.Fatalf("onChatChoose Fehler: %v", err)
+	}
+	sawResumeLabel = chatOut.String()
+	if strings.Contains(sawResumeLabel, "\x1b]52") || strings.Contains(sawResumeLabel, "YWJj") || !strings.Contains(sawResumeLabel, "chat-1") {
+		t.Fatalf("onChatChoose Choice.Label enthält unsanitisierte Escape-Sequenz oder fehlt bereinigte ID: %q", sawResumeLabel)
+	}
+
+	// 8. Parallele UI.Write-Aufrufe während install()/uninstall() sind race- und deadlockfrei (ID bb78096d5b49)
+	raceUI := core.NewUI(strings.NewReader(""), io.Discard, io.Discard, func() bool { return true })
+	raceUI.IsStdinTTY = func() bool { return true }
+	raceInp := NewInputExtension(nil, core.NewHookRegistry(), core.NewCommandRegistry(), nil, nil, raceUI)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for n := 0; n < 50; n++ {
+			raceUI.Write("parallel\n", core.WriteOptions{})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for n := 0; n < 20; n++ {
+			raceInp.install()
+			raceInp.uninstall()
+		}
+	}()
+	wg.Wait()
 }

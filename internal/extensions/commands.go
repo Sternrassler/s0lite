@@ -296,6 +296,14 @@ func (c *CommandsExtension) runCleanupCommand(ctx context.Context, args string) 
 		box.Label = "Cleanup inactive chats older than (days)"
 		box.Text = "7"
 		box.Pos = 1
+		box.Validate = func(raw string) string {
+			trimmed := strings.TrimSpace(raw)
+			parsed, parseErr := strconv.Atoi(trimmed)
+			if parseErr != nil || parsed < 0 {
+				return fmt.Sprintf("Ungültige Tagesanzahl %q – ganze Zahl >= 0 eingeben (Esc zum Abbrechen)", trimmed)
+			}
+			return ""
+		}
 		entered, cancelled, err := runDialog(ctx, c.hooks(), c.ui(), box)
 		if err != nil {
 			return 1, err

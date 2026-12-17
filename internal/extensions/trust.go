@@ -309,8 +309,8 @@ func (t *TrustExtension) promptChooseDialog(ctx context.Context, dirs []string) 
 	box.Label = "Untrusted project folders"
 	box.Note = strings.Join(safeDirs, ", ")
 	box.Choices = []Choice{
+		{Value: "skip", Label: "skip", Description: "Skip – run /trust to trust later", Current: true},
 		{Value: "trust", Label: "trust", Description: "Trust project folders and reload"},
-		{Value: "skip", Label: "skip", Description: "Skip – run /trust to trust later"},
 	}
 	chosen, cancelled, err := runDialog(ctx, t.hooks(), ui, box)
 	if err != nil {
@@ -466,6 +466,7 @@ func (t *TrustExtension) runTrustCommand(ctx context.Context, args string) (int,
 		box := NewBox()
 		box.Label = "Trust project folders"
 		box.Choices = []Choice{
+			{Value: "skip", Label: "skip", Description: "Cancel without changing trust", Current: true},
 			{Value: "trust", Label: "trust", Description: "Trust project folders ab CWD"},
 			{Value: "off", Label: "off", Description: "Take the trust back"},
 		}
@@ -473,7 +474,7 @@ func (t *TrustExtension) runTrustCommand(ctx context.Context, args string) (int,
 		if err != nil {
 			return 1, err
 		}
-		if cancelled || chosen == "" {
+		if cancelled || chosen == "" || chosen == "skip" {
 			return 0, nil
 		}
 		trusted = chosen != "off"

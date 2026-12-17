@@ -406,6 +406,13 @@ func (m *ModelExtension) runProviderCommand(ctx context.Context, args string) (i
 	return 0, nil
 }
 
+func displayKeyExpr(keyExpr string) string {
+	if strings.HasPrefix(keyExpr, "$") {
+		return keyExpr
+	}
+	return "configured"
+}
+
 func (m *ModelExtension) runProviderDialog(ctx context.Context, cfg *core.Config, ui *core.UI, activeProv string, providers []llm.Provider) (int, error) {
 	choices := make([]Choice, len(providers))
 	for idx, p := range providers {
@@ -474,6 +481,7 @@ func (m *ModelExtension) runProviderDialog(ctx context.Context, cfg *core.Config
 
 	keyExpr := prov.EffectiveKey()
 	if keyExpr != "" {
+		keyDisplay := displayKeyExpr(keyExpr)
 		resolved := keyExpr
 		envName := strings.TrimPrefix(llm.DefaultKeyEnv(prov.Name), "$")
 		if strings.HasPrefix(keyExpr, "$") {
@@ -482,9 +490,9 @@ func (m *ModelExtension) runProviderDialog(ctx context.Context, cfg *core.Config
 		}
 		if resolved != "" {
 			actBox := NewBox()
-			actBox.Label = fmt.Sprintf("API Key (%s)", keyExpr)
+			actBox.Label = fmt.Sprintf("API Key (%s)", keyDisplay)
 			actBox.Choices = []Choice{
-				{Value: "use", Label: "use", Description: fmt.Sprintf("Use existing key (%s)", keyExpr)},
+				{Value: "use", Label: "use", Description: fmt.Sprintf("Use existing key (%s)", keyDisplay)},
 				{Value: "change", Label: "change", Description: "Enter a new API key"},
 			}
 			act, actCancelled, actErr := runDialog(ctx, m.hooks(), ui, actBox)
@@ -496,7 +504,7 @@ func (m *ModelExtension) runProviderDialog(ctx context.Context, cfg *core.Config
 			}
 			if act == "change" {
 				secBox := NewBox()
-				secBox.Label = fmt.Sprintf("API Key (%s)", keyExpr)
+				secBox.Label = fmt.Sprintf("API Key (%s)", keyDisplay)
 				secBox.Secret = true
 				newKey, secCancelled, secErr := runDialog(ctx, m.hooks(), ui, secBox)
 				if secErr != nil {
@@ -516,7 +524,7 @@ func (m *ModelExtension) runProviderDialog(ctx context.Context, cfg *core.Config
 			}
 		} else {
 			secBox := NewBox()
-			secBox.Label = fmt.Sprintf("API Key (%s)", keyExpr)
+			secBox.Label = fmt.Sprintf("API Key (%s)", keyDisplay)
 			secBox.Secret = true
 			secBox.AllowEmpty = prov.Name == "custom"
 			newKey, secCancelled, secErr := runDialog(ctx, m.hooks(), ui, secBox)
@@ -627,7 +635,7 @@ func (m *ModelExtension) runModelDialog(ctx context.Context, ui *core.UI, prov l
 				return
 			}
 			if fetchErr != nil {
-				box.SetUpdate(nil, fetchErr.Error())
+				box.SetUpdate(nil, fmt.Sprintf("Modelle konnten nicht geladen werden: %s – Modell-ID manuell eingeben", fetchErr.Error()))
 				return
 			}
 			slices.Sort(ids)

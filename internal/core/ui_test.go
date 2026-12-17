@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -893,4 +894,36 @@ func TestUIMarkedSizeStdinTTYAndReadFuncTakeover(t *testing.T) {
 	if !ui.InputActive() {
 		t.Fatal("InputActive() muss nach Zurücksetzen von InputActiveFunc wieder auf Marked/ReadFunc zurückfallen")
 	}
+}
+
+func TestUIConcurrentWriteAndSwapWritersRaceFree(t *testing.T) {
+	ui := NewUI(strings.NewReader(""), io.Discard, io.Discard, func() bool { return false })
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			ui.Write("line\n", WriteOptions{Mark: "m"})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			ui.SetMarked(i%2 == 0)
+			_, _ = ui.StdoutFile()
+			_, _ = ui.Writers()
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			var prevOut, prevErr io.Writer
+			ui.WrapWriters(func(stdout, stderr io.Writer) (io.Writer, io.Writer) {
+				prevOut, prevErr = stdout, stderr
+				return testUnwrapWriter{w: stdout}, stderr
+			})
+			ui.SwapWriters(prevOut, prevErr)
+		}
+	}()
+	wg.Wait()
 }
