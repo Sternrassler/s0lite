@@ -433,6 +433,25 @@ func reloadProcess(
 	return nil
 }
 
+// ReloadProcess startet das aktuelle Binary neu und setzt bei aktiver Sitzung den Chat fort.
+func ReloadProcess(
+	ctx context.Context,
+	cfg *core.Config,
+	hooks *core.HookRegistry,
+	store *chat.Store,
+	ag *agent.Agent,
+	executableFunc func() (string, error),
+	execFunc func(argv0 string, argv []string, envv []string) error,
+	turnActive bool,
+) error {
+	return reloadProcess(ctx, cfg, hooks, store, ag, executableFunc, execFunc, turnActive)
+}
+
+// CommandFieldArgs zerlegt Befehlsargumente unter Erhalt der CLI-Argv-Grenzen aus ctx.
+func CommandFieldArgs(ctx context.Context, args string) []string {
+	return commandFieldArgs(ctx, args)
+}
+
 func (c *CommandsExtension) runReloadCommand(ctx context.Context, _ string) (int, error) {
 	if err := reloadProcess(
 		ctx,
