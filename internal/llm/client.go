@@ -546,6 +546,248 @@ func Fetch(
 	return DefaultClient.Fetch(ctx, provider, method, endpoint, body, extraHeaders)
 }
 
+func resolveConfigExpr(cfg *core.Config, expr string) string {
+	if !strings.HasPrefix(expr, "$") {
+		return expr
+	}
+	if v := core.Resolve(expr); strings.TrimSpace(v) != "" {
+		return v
+	}
+	if cfg != nil && len(expr) > 1 {
+		if v := cfg.Env()[expr[1:]]; strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// ResolveProviderAuthHeader sucht case-insensitiv nach einem der angegebenen
+// Auth-Header und löst optionale "$VAR"-Referenzen auf.
+func ResolveProviderAuthHeader(cfg *core.Config, headers map[string]string, names ...string) (headerName, resolvedVal string, ok bool) {
+	if len(headers) == 0 || len(names) == 0 {
+		return "", "", false
+	}
+	for _, target := range names {
+		for k, rawVal := range headers {
+			if !strings.EqualFold(strings.TrimSpace(k), target) {
+				continue
+			}
+			resolved := strings.TrimSpace(resolveConfigExpr(cfg, rawVal))
+			if resolved != "" {
+				return strings.ToLower(target), resolved, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+// ResolveProviderKey ermittelt Key-Quelle und aufgelösten Wert aus prov.EffectiveKey().
+func ResolveProviderKey(cfg *core.Config, prov Provider) (keySource, resolvedKey string) {
+	effectiveKey := strings.TrimSpace(prov.EffectiveKey())
+	if effectiveKey == "" {
+		if prov.HasKey && prov.Key == "" {
+			return AuthModeNone, ""
+		}
+		return "missing", ""
+	}
+	if strings.HasPrefix(effectiveKey, "$") {
+		envName := strings.TrimSpace(strings.TrimPrefix(effectiveKey, "$"))
+		return "env:" + envName, strings.TrimSpace(resolveConfigExpr(cfg, effectiveKey))
+	}
+	return "inline", effectiveKey
+}
+
+// OAuthTokenState beschreibt den lokal bekannten Zustand von OAuth-Credentials ohne Netzwerkaufruf.
+type OAuthTokenState struct {
+	AccessToken  string
+	RefreshToken string
+	ExpiresAt    time.Time
+	HasExpiresAt bool
+	Now          time.Time
+	RefreshSkew  time.Duration
+	URLValid     bool
+	URLReason    string
+}
+
+// EvaluateOAuthReadiness bewertet den OAuth-Zustand nicht-interaktiv anhand lokaler Token-Metadaten.
+func EvaluateOAuthReadiness(state OAuthTokenState, authContextHash string) AuthReadiness {
+	if !state.URLValid {
+		reason := strings.TrimSpace(state.URLReason)
+		if reason == "" {
+			reason = "ungültige OAuth-Ziel-URL"
+		}
+		return AuthReadiness{
+			Status:          AuthStatusExcluded,
+			Mode:            AuthModeOAuth,
+			Reason:          reason,
+			AuthContextHash: authContextHash,
+		}
+	}
+	access := strings.TrimSpace(state.AccessToken)
+	refresh := strings.TrimSpace(state.RefreshToken)
+	if access == "" && refresh == "" {
+		return AuthReadiness{
+			Status:          AuthStatusExcluded,
+			Mode:            AuthModeOAuth,
+			Reason:          "keine OAuth-Credentials vorhanden",
+			AuthContextHash: authContextHash,
+		}
+	}
+	if access == "" {
+		return AuthReadiness{
+			Status:          AuthStatusUnknown,
+			Mode:            AuthModeOAuth,
+			Reason:          "Access-Token fehlt bei lokalem Refresh-Token",
+			AuthContextHash: authContextHash,
+		}
+	}
+	if !state.HasExpiresAt || state.ExpiresAt.IsZero() {
+		return AuthReadiness{
+			Status:          AuthStatusUnknown,
+			Mode:            AuthModeOAuth,
+			Reason:          "OAuth-Ablaufzeit unbekannt",
+			AuthContextHash: authContextHash,
+		}
+	}
+	now := state.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if state.ExpiresAt.After(now.Add(state.RefreshSkew)) {
+		return AuthReadiness{
+			Status:          AuthStatusAvailable,
+			Mode:            AuthModeOAuth,
+			Reason:          "gültiges OAuth-Access-Token",
+			AuthContextHash: authContextHash,
+		}
+	}
+	if refresh != "" {
+		return AuthReadiness{
+			Status:          AuthStatusUnknown,
+			Mode:            AuthModeOAuth,
+			Reason:          "OAuth-Token abgelaufen oder läuft bald ab (Refresh-Token vorhanden)",
+			AuthContextHash: authContextHash,
+		}
+	}
+	if !state.ExpiresAt.After(now) {
+		return AuthReadiness{
+			Status:          AuthStatusExcluded,
+			Mode:            AuthModeOAuth,
+			Reason:          "OAuth-Access-Token abgelaufen ohne Refresh-Token",
+			AuthContextHash: authContextHash,
+		}
+	}
+	return AuthReadiness{
+		Status:          AuthStatusUnknown,
+		Mode:            AuthModeOAuth,
+		Reason:          "OAuth-Access-Token läuft bald ab ohne Refresh-Token",
+		AuthContextHash: authContextHash,
+	}
+}
+
+// EvaluateAPIKeyReadiness prüft explizite Auth-Header sowie EffectiveKey() für den Modus "api-key".
+func EvaluateAPIKeyReadiness(cfg *core.Config, prov Provider, headerNames ...string) AuthReadiness {
+	if len(headerNames) == 0 {
+		headerNames = []string{"authorization", "x-api-key", "x-goog-api-key", "api-key"}
+	}
+	if hdrName, hdrVal, ok := ResolveProviderAuthHeader(cfg, prov.Headers, headerNames...); ok {
+		return AuthReadiness{
+			Status:          AuthStatusAvailable,
+			Mode:            AuthModeAPIKey,
+			Reason:          "expliziter Auth-Header konfiguriert",
+			AuthContextHash: BuildAuthContextHash(prov.Name, prov.EffectiveAPI(), prov.URL, AuthModeAPIKey, "header:"+hdrName, hdrVal),
+		}
+	}
+	keySource, resolvedKey := ResolveProviderKey(cfg, prov)
+	if resolvedKey != "" {
+		return AuthReadiness{
+			Status:          AuthStatusAvailable,
+			Mode:            AuthModeAPIKey,
+			Reason:          "API-Key verfügbar",
+			AuthContextHash: BuildAuthContextHash(prov.Name, prov.EffectiveAPI(), prov.URL, AuthModeAPIKey, keySource, resolvedKey),
+		}
+	}
+	reason := "API-Key fehlt oder ist leer"
+	if eff := strings.TrimSpace(prov.EffectiveKey()); eff != "" {
+		reason = fmt.Sprintf("API-Key %s fehlt oder ist leer", eff)
+	}
+	return AuthReadiness{
+		Status:          AuthStatusExcluded,
+		Mode:            AuthModeAPIKey,
+		Reason:          reason,
+		AuthContextHash: BuildAuthContextHash(prov.Name, prov.EffectiveAPI(), prov.URL, AuthModeAPIKey, keySource, ""),
+	}
+}
+
+func (c *Client) defaultCheckAuthReady(prov Provider) AuthReadiness {
+	var cfg *core.Config
+	if c != nil {
+		cfg = c.Config
+	}
+	if hdrName, hdrVal, ok := ResolveProviderAuthHeader(cfg, prov.Headers, "authorization", "x-api-key", "x-goog-api-key", "api-key"); ok {
+		return AuthReadiness{
+			Status:          AuthStatusAvailable,
+			Mode:            AuthModeAPIKey,
+			Reason:          "expliziter Auth-Header konfiguriert",
+			AuthContextHash: BuildAuthContextHash(prov.Name, prov.EffectiveAPI(), prov.URL, AuthModeAPIKey, "header:"+hdrName, hdrVal),
+		}
+	}
+	if prov.HasKey && prov.Key == "" {
+		return AuthReadiness{
+			Status:          AuthStatusAvailable,
+			Mode:            AuthModeNone,
+			Reason:          "kein API-Key erforderlich",
+			AuthContextHash: BuildAuthContextHash(prov.Name, prov.EffectiveAPI(), prov.URL, AuthModeNone, AuthModeNone, ""),
+		}
+	}
+	return EvaluateAPIKeyReadiness(cfg, prov, "authorization", "x-api-key", "x-goog-api-key", "api-key")
+}
+
+// CheckAuthReady prüft nicht-interaktiv und ohne Netzwerkaufrufe über den Hook
+// "llm.auth_ready" (mit Default-Fallback), ob provider einsatzbereit ist.
+func (c *Client) CheckAuthReady(ctx context.Context, provider Provider) AuthReadiness {
+	if c == nil {
+		c = DefaultClient
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	prov := provider.Clone()
+	prov.Normalize()
+
+	handled := false
+	var out AuthReadiness
+	res, err := c.hooks().InvokeContext(ctx, "llm.auth_ready", func(_ context.Context, _ *core.Call) (any, error) {
+		if handled {
+			return out, nil
+		}
+		return c.defaultCheckAuthReady(prov), nil
+	}, prov, &handled, &out, c)
+	if err != nil {
+		return AuthReadiness{
+			Status:          AuthStatusExcluded,
+			Mode:            AuthModeNone,
+			Reason:          core.SanitizeTerminalText(err.Error()),
+			AuthContextHash: BuildAuthContextHash(prov.Name, prov.EffectiveAPI(), prov.URL, AuthModeNone, "error", ""),
+		}
+	}
+	if ar, ok := res.(AuthReadiness); ok && ar.Status != "" {
+		return ar
+	}
+	if arp, ok := res.(*AuthReadiness); ok && arp != nil && arp.Status != "" {
+		return *arp
+	}
+	if handled {
+		return out
+	}
+	return c.defaultCheckAuthReady(prov)
+}
+
+// CheckAuthReady verwendet DefaultClient.CheckAuthReady.
+func CheckAuthReady(ctx context.Context, provider Provider) AuthReadiness {
+	return DefaultClient.CheckAuthReady(ctx, provider)
+}
+
 type isolatedContextKey struct{}
 
 // WithIsolatedContext markiert ctx für einen isolierten LLM-Aufruf, sodass

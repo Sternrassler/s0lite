@@ -2,11 +2,14 @@ package llm
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
 )
@@ -265,13 +268,88 @@ type RateLimitWindow struct {
 	Label         string  `json:"label,omitempty"`
 }
 
+// AuthStatusAvailable und verwandte Konstanten definieren Status- und Moduswerte für AuthReadiness.
+const (
+	AuthStatusAvailable = "available"
+	AuthStatusExcluded  = "excluded"
+	AuthStatusUnknown   = "unknown"
+
+	AuthModeOAuth  = "oauth"
+	AuthModeAPIKey = "api-key"
+	AuthModeNone   = "none"
+
+	DefaultRateLimitMaxAgeSeconds = 120
+)
+
+// AuthReadiness beschreibt das Ergebnis einer nicht-interaktiven Auth-Bereitschaftsprüfung.
+type AuthReadiness struct {
+	Status          string `json:"status"`
+	Mode            string `json:"mode"`
+	Reason          string `json:"reason,omitempty"`
+	AuthContextHash string `json:"auth_context_hash,omitempty"`
+}
+
+// BuildAuthContextHash berechnet einen deterministischen SHA-256-Hex-Digest über
+// den effektiven Auth-Kontext ohne Klartext-Secrets im Rückgabewert.
+func BuildAuthContextHash(providerName, api, endpoint, mode, sourceOrAccount, secret string) string {
+	credRef := ""
+	if trimmedSecret := strings.TrimSpace(secret); trimmedSecret != "" {
+		credSum := sha256.Sum256([]byte(trimmedSecret))
+		credRef = hex.EncodeToString(credSum[:])
+	}
+	canonical := strings.Join([]string{
+		strings.ToLower(strings.TrimSpace(providerName)),
+		strings.ToLower(strings.TrimSpace(api)),
+		strings.TrimRight(strings.TrimSpace(endpoint), "/"),
+		strings.ToLower(strings.TrimSpace(mode)),
+		strings.TrimSpace(sourceOrAccount),
+		credRef,
+	}, "\x00")
+	sum := sha256.Sum256([]byte(canonical))
+	return hex.EncodeToString(sum[:])
+}
+
+// RateLimitEvidence beschreibt Herkunft, Alter und Restkapazität einer Rate-Limit-Beobachtung.
+type RateLimitEvidence struct {
+	ObservedAt      time.Time `json:"observed_at,omitempty"`
+	MaxAgeSeconds   int       `json:"max_age_seconds,omitempty"`
+	Source          string    `json:"source,omitempty"`
+	Endpoint        string    `json:"endpoint,omitempty"`
+	AuthContextHash string    `json:"auth_context_hash,omitempty"`
+	Model           string    `json:"model,omitempty"`
+	ResetAt         time.Time `json:"reset_at,omitempty"`
+	RemainingPct    *float64  `json:"remaining_pct,omitempty"`
+}
+
+// Clone liefert eine tiefe Kopie von RateLimitEvidence ohne ObservedAt zu verändern.
+func (e *RateLimitEvidence) Clone() *RateLimitEvidence {
+	if e == nil {
+		return nil
+	}
+	cp := *e
+	if e.RemainingPct != nil {
+		v := *e.RemainingPct
+		cp.RemainingPct = &v
+	}
+	return &cp
+}
+
+// EffectiveMaxAgeSeconds liefert MaxAgeSeconds oder den Standardwert 120.
+func (e *RateLimitEvidence) EffectiveMaxAgeSeconds() int {
+	if e == nil || e.MaxAgeSeconds <= 0 {
+		return DefaultRateLimitMaxAgeSeconds
+	}
+	return e.MaxAgeSeconds
+}
+
 // RateLimits bündelt das 5-Stunden-Fenster und ein sekundäres Fenster (z. B. Woche oder Monat).
 type RateLimits struct {
-	Provider       string           `json:"provider,omitempty"`
-	Model          string           `json:"model,omitempty"`
-	FiveHour       *RateLimitWindow `json:"five_hour,omitempty"`
-	Secondary      *RateLimitWindow `json:"secondary,omitempty"`
-	SecondaryLabel string           `json:"secondary_label,omitempty"`
+	Provider       string             `json:"provider,omitempty"`
+	Model          string             `json:"model,omitempty"`
+	FiveHour       *RateLimitWindow   `json:"five_hour,omitempty"`
+	Secondary      *RateLimitWindow   `json:"secondary,omitempty"`
+	SecondaryLabel string             `json:"secondary_label,omitempty"`
+	Evidence       *RateLimitEvidence `json:"evidence,omitempty"`
 }
 
 // Clone liefert eine tiefe Kopie von RateLimits.
@@ -288,7 +366,114 @@ func (r *RateLimits) Clone() *RateLimits {
 		w := *r.Secondary
 		cp.Secondary = &w
 	}
+	if r.Evidence != nil {
+		cp.Evidence = r.Evidence.Clone()
+	}
 	return &cp
+}
+
+func windowRemainingPct(w *RateLimitWindow) (float64, bool) {
+	if w == nil {
+		return 0, false
+	}
+	rem := 100.0 - w.UsedPercent
+	if rem < 0 {
+		rem = 0
+	} else if rem > 100 {
+		rem = 100
+	}
+	return rem, true
+}
+
+func (r *RateLimits) bottleneckWindow() *RateLimitWindow {
+	if r == nil {
+		return nil
+	}
+	if r.FiveHour == nil {
+		return r.Secondary
+	}
+	if r.Secondary == nil {
+		return r.FiveHour
+	}
+	rem5, _ := windowRemainingPct(r.FiveHour)
+	remSec, _ := windowRemainingPct(r.Secondary)
+	if rem5 < remSec {
+		return r.FiveHour
+	}
+	if remSec < rem5 {
+		return r.Secondary
+	}
+	if rem5 == 0 {
+		if r.Secondary.ResetAt > r.FiveHour.ResetAt {
+			return r.Secondary
+		}
+		return r.FiveHour
+	}
+	if r.FiveHour.ResetAt > 0 {
+		return r.FiveHour
+	}
+	if r.Secondary.ResetAt > 0 {
+		return r.Secondary
+	}
+	return r.FiveHour
+}
+
+// RemainingPct liefert die verbleibende Kapazität (0..100) des engsten Limits in RateLimits.
+func (r *RateLimits) RemainingPct() *float64 {
+	if r == nil {
+		return nil
+	}
+	if w := r.bottleneckWindow(); w != nil {
+		if rem, ok := windowRemainingPct(w); ok {
+			return &rem
+		}
+	}
+	if r.Evidence != nil && r.Evidence.RemainingPct != nil {
+		v := *r.Evidence.RemainingPct
+		return &v
+	}
+	return nil
+}
+
+// ResetAt liefert den Reset-Zeitpunkt des engsten Limits in RateLimits.
+func (r *RateLimits) ResetAt() time.Time {
+	if r == nil {
+		return time.Time{}
+	}
+	if w := r.bottleneckWindow(); w != nil {
+		if w.ResetAt > 0 {
+			return time.Unix(w.ResetAt, 0).UTC()
+		}
+		return time.Time{}
+	}
+	if r.Evidence != nil {
+		return r.Evidence.ResetAt
+	}
+	return time.Time{}
+}
+
+// PopulateEvidence befüllt r.Evidence konsistent aus r und den übergebenen Metadaten.
+func (r *RateLimits) PopulateEvidence(observedAt time.Time, maxAgeSeconds int, source, endpoint, authContextHash, model string) {
+	if r == nil {
+		return
+	}
+	if maxAgeSeconds <= 0 {
+		maxAgeSeconds = DefaultRateLimitMaxAgeSeconds
+	}
+	m := strings.TrimSpace(model)
+	if m == "" {
+		m = strings.TrimSpace(r.Model)
+	}
+	r.Evidence = &RateLimitEvidence{
+		ObservedAt:      observedAt,
+		MaxAgeSeconds:   maxAgeSeconds,
+		Source:          strings.TrimSpace(source),
+		Endpoint:        strings.TrimSpace(endpoint),
+		AuthContextHash: strings.TrimSpace(authContextHash),
+		Model:           m,
+		ResetAt:         r.ResetAt(),
+		RemainingPct:    r.RemainingPct(),
+	}
 }
 
 // ToolDefFunction beschreibt Name, Beschreibung und Parameter-Schema eines Tools.

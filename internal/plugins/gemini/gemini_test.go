@@ -296,3 +296,42 @@ func TestGeminiBlockReasonAndStreamErrors(t *testing.T) {
 		t.Fatalf("RESOURCE_EXHAUSTED hätte ErrUnavailable liefern müssen, bekam %v", streamErr)
 	}
 }
+
+func TestGeminiCheckAuthReadyAPIKeyAndHeader(t *testing.T) {
+	cfg, hooks, _ := setupGeminiTestPlugin(t)
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv(EnvAccessToken, "")
+	t.Setenv(EnvRefreshToken, "")
+
+	client := llm.NewClient(cfg, hooks, nil)
+	prov, ok := llm.ProviderFromConfig(cfg, PresetName)
+	if !ok {
+		t.Fatal("Gemini-Preset fehlt")
+	}
+
+	// 1. Fehlender API-Key -> excluded (api-key).
+	missing := client.CheckAuthReady(context.Background(), prov)
+	if missing.Status != llm.AuthStatusExcluded || missing.Mode != llm.AuthModeAPIKey || len(missing.AuthContextHash) != 64 {
+		t.Fatalf("Fehlender GEMINI_API_KEY unerwartet: %+v", missing)
+	}
+
+	// 2. Gesetzter API-Key -> available (api-key), geheimnisfreier Hash.
+	const secretKey = "AIza-secret-test-999"
+	t.Setenv("GEMINI_API_KEY", secretKey)
+	avail := client.CheckAuthReady(context.Background(), prov)
+	if avail.Status != llm.AuthStatusAvailable || avail.Mode != llm.AuthModeAPIKey || len(avail.AuthContextHash) != 64 {
+		t.Fatalf("Gesetzter GEMINI_API_KEY unerwartet: %+v", avail)
+	}
+	if strings.Contains(avail.AuthContextHash, secretKey) || strings.Contains(avail.Reason, secretKey) {
+		t.Fatal("AuthReadiness darf kein Klartext-Secret enthalten")
+	}
+
+	// 3. Expliziter x-goog-api-key Header -> available (api-key).
+	t.Setenv("GEMINI_API_KEY", "")
+	hdrProv := prov.Clone()
+	hdrProv.Headers = map[string]string{"x-goog-api-key": "AIza-hdr-secret"}
+	hdrRes := client.CheckAuthReady(context.Background(), hdrProv)
+	if hdrRes.Status != llm.AuthStatusAvailable || hdrRes.Mode != llm.AuthModeAPIKey {
+		t.Fatalf("Expliziter x-goog-api-key Header unerwartet: %+v", hdrRes)
+	}
+}

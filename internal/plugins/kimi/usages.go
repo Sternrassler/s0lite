@@ -143,6 +143,9 @@ func (a *Adapter) canFetchUsages(prov llm.Provider, cfg *core.Config) (*url.URL,
 	if a.hasExplicitAPIKey(prov, cfg) {
 		return nil, false
 	}
+	if _, _, hasHdr := llm.ResolveProviderAuthHeader(cfg, prov.Headers, "authorization"); hasHdr {
+		return nil, false
+	}
 	if toks.accessToken == "" && toks.refreshToken == "" {
 		return nil, false
 	}
@@ -190,6 +193,11 @@ func (a *Adapter) onLLMComplete(call *core.Call) error {
 		return nil
 	}
 	prov := a.resolveProvider(resp.Provider)
+	if len(call.Args) > 1 {
+		if req, ok := call.Args[1].(llm.Request); ok && strings.EqualFold(strings.TrimSpace(req.Provider.Name), PresetName) {
+			prov = req.Provider
+		}
+	}
 	if cached := a.cachedRateLimits(prov, resp.Model, a.config()); cached != nil && resp.RateLimits == nil {
 		resp.RateLimits = cached
 		call.SetResult(resp)
@@ -259,6 +267,9 @@ func (a *Adapter) cachedRateLimits(prov llm.Provider, model string, cfg *core.Co
 	}
 	if strings.TrimSpace(cp.Model) == "" && strings.TrimSpace(model) != "" {
 		cp.Model = model
+		if cp.Evidence != nil && strings.TrimSpace(cp.Evidence.Model) == "" {
+			cp.Evidence.Model = model
+		}
 	}
 	return cp
 }
@@ -312,10 +323,27 @@ func (a *Adapter) triggerUsageRefresh(prov llm.Provider, model string) {
 		if err != nil || limits == nil {
 			return
 		}
-		curURL, curFP, curOK := a.usageAuthContext(prov, a.config())
+		curCfg := a.config()
+		curURL, curFP, curOK := a.usageAuthContext(prov, curCfg)
 		if !curOK || curFP != fp || curURL.String() != targetURLStr {
 			return
 		}
+		fetchedAt := a.now()
+		provForHash := prov
+		if strings.TrimSpace(provForHash.URL) == "" {
+			provForHash.URL = DefaultURL
+		}
+		provForHash.Normalize()
+		authHash := a.oauthContextHash(provForHash, readTokensFromEnv(curCfg))
+		stored := limits.Clone()
+		stored.PopulateEvidence(
+			fetchedAt,
+			llm.DefaultRateLimitMaxAgeSeconds,
+			"kimi-usages",
+			targetURLStr,
+			authHash,
+			model,
+		)
 		a.usageMu.Lock()
 		if a.usageCache == nil {
 			a.usageCache = make(map[string]*usageCacheEntry)
@@ -325,8 +353,8 @@ func (a *Adapter) triggerUsageRefresh(prov llm.Provider, model string) {
 			cur = &usageCacheEntry{}
 			a.usageCache[key] = cur
 		}
-		cur.limits = limits.Clone()
-		cur.fetchedAt = a.now()
+		cur.limits = stored
+		cur.fetchedAt = fetchedAt
 		cur.targetURL = targetURLStr
 		cur.authFingerprint = fp
 		a.usageMu.Unlock()

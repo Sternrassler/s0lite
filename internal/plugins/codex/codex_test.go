@@ -688,3 +688,211 @@ func TestCodexRateLimitHeadersBaseModelVsSparkWithGenericFallback(t *testing.T) 
 		t.Fatalf("Datierter Spark-Snapshot muss Spark-Limit (9%%) wählen: %+v", sparkSnapLimits)
 	}
 }
+
+type codexTestRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f codexTestRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestCodexRateLimitEvidenceHeaderAndEvent(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC)
+	adapter := NewAdapter()
+	adapter.Now = func() time.Time { return fixedNow }
+	cfg, hooks, _, _ := setupCodexTestPlugin(t, adapter)
+
+	validJWT := makeTestJWT(t, fixedNow.Add(1*time.Hour).Unix(), "acct-ev-1")
+	t.Setenv(EnvAccessToken, validJWT)
+	t.Setenv(EnvRefreshToken, "rt-ev-1")
+
+	var mode atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if mode.Load() == 0 {
+			w.Header().Set("x-codex-primary-used-percent", "35")
+			w.Header().Set("x-codex-primary-window-minutes", "300")
+			w.Header().Set("x-codex-primary-reset-at", "1792400000")
+			w.Header().Set("x-codex-secondary-used-percent", "80")
+			w.Header().Set("x-codex-secondary-window-minutes", "10080")
+			w.Header().Set("x-codex-secondary-reset-at", "1792800000")
+			_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hdr\"}\n\n"+
+				"data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5.4\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}\n\n")
+			return
+		}
+		_, _ = io.WriteString(w, "data: {\"type\":\"codex.rate_limits\",\"rate_limits\":{\"primary\":{\"used_percent\":15,\"window_minutes\":300,\"resets_at\":1792411111}}}\n\n"+
+			"data: {\"type\":\"response.output_text.delta\",\"delta\":\"ev\"}\n\n"+
+			"data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5.4\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}\n\n")
+	}))
+	defer srv.Close()
+
+	client := llm.NewClient(cfg, hooks, srv.Client())
+	prov := llm.Provider{Name: "codex", URL: srv.URL, API: "codex", HasKey: true}
+	ar := client.CheckAuthReady(context.Background(), prov)
+
+	respHdr, err := client.Complete(context.Background(), llm.Request{
+		Provider: prov,
+		Model:    "gpt-5.4",
+		Messages: []llm.Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Complete(Header) Fehler: %v", err)
+	}
+	if respHdr.RateLimits == nil || respHdr.RateLimits.Evidence == nil {
+		t.Fatalf("Header RateLimitEvidence fehlt: %+v", respHdr.RateLimits)
+	}
+	evHdr := respHdr.RateLimits.Evidence
+	if !evHdr.ObservedAt.Equal(fixedNow) || evHdr.MaxAgeSeconds != 120 || evHdr.Source != "codex-headers" {
+		t.Fatalf("Header Evidence unerwartet: %+v", evHdr)
+	}
+	if evHdr.Endpoint != srv.URL+"/responses" || evHdr.AuthContextHash != ar.AuthContextHash || evHdr.Model != "gpt-5.4" {
+		t.Fatalf("Header Evidence Kontext unerwartet: %+v (want hash %q)", evHdr, ar.AuthContextHash)
+	}
+	if evHdr.RemainingPct == nil || *evHdr.RemainingPct != 20 || !evHdr.ResetAt.Equal(time.Unix(1792800000, 0).UTC()) {
+		t.Fatalf("Header Evidence RemainingPct/ResetAt unerwartet: %+v", evHdr)
+	}
+
+	mode.Store(1)
+	respEv, err := client.Complete(context.Background(), llm.Request{
+		Provider: prov,
+		Model:    "gpt-5.4",
+		Messages: []llm.Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Complete(Event) Fehler: %v", err)
+	}
+	if respEv.RateLimits == nil || respEv.RateLimits.Evidence == nil {
+		t.Fatalf("Event RateLimitEvidence fehlt: %+v", respEv.RateLimits)
+	}
+	ev := respEv.RateLimits.Evidence
+	if !ev.ObservedAt.Equal(fixedNow) || ev.MaxAgeSeconds != 120 || ev.Source != "codex-event" {
+		t.Fatalf("Event Evidence unerwartet: %+v", ev)
+	}
+	if ev.RemainingPct == nil || *ev.RemainingPct != 85 || !ev.ResetAt.Equal(time.Unix(1792411111, 0).UTC()) {
+		t.Fatalf("Event Evidence RemainingPct/ResetAt unerwartet: %+v", ev)
+	}
+}
+
+func TestCodexCheckAuthReadyScenarios(t *testing.T) {
+	fakeNow := time.Unix(1_750_000_000, 0)
+	adapter := NewAdapter()
+	adapter.Now = func() time.Time { return fakeNow }
+	cfg, hooks, _, _ := setupCodexTestPlugin(t, adapter)
+
+	failHTTP := &http.Client{
+		Transport: codexTestRoundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			t.Fatal("CheckAuthReady darf keinen Netzwerkaufruf auslösen")
+			return nil, nil
+		}),
+	}
+	client := llm.NewClient(cfg, hooks, failHTTP)
+	prov, ok := llm.ProviderFromConfig(cfg, PresetName)
+	if !ok {
+		t.Fatal("Codex-Preset fehlt")
+	}
+
+	// 1. Fehlende Credentials -> excluded.
+	missingRes := client.CheckAuthReady(context.Background(), prov)
+	if missingRes.Status != llm.AuthStatusExcluded || missingRes.Mode != llm.AuthModeOAuth || len(missingRes.AuthContextHash) != 64 {
+		t.Fatalf("Fehlende Credentials unerwartet: %+v", missingRes)
+	}
+
+	// 2. Gültiges JWT (exp > now + RefreshSkew) -> available, Hash ohne Klartext-JWT.
+	validJWT1 := makeTestJWT(t, fakeNow.Add(1*time.Hour).Unix(), "acct-1")
+	validJWT2 := makeTestJWT(t, fakeNow.Add(1*time.Hour).Unix(), "acct-2")
+	t.Setenv(EnvAccessToken, validJWT1)
+	t.Setenv(EnvRefreshToken, "rt-codex-secret")
+
+	validRes1 := client.CheckAuthReady(context.Background(), prov)
+	if validRes1.Status != llm.AuthStatusAvailable || validRes1.Mode != llm.AuthModeOAuth || len(validRes1.AuthContextHash) != 64 {
+		t.Fatalf("Gültiges JWT unerwartet: %+v", validRes1)
+	}
+	if strings.Contains(validRes1.AuthContextHash, validJWT1) || strings.Contains(validRes1.AuthContextHash, "rt-codex-secret") || strings.Contains(validRes1.Reason, validJWT1) {
+		t.Fatal("AuthReadiness darf keine Klartext-Secrets enthalten")
+	}
+
+	// Unterschiedliche Account-ID erzeugt anderen AuthContextHash.
+	t.Setenv(EnvAccessToken, validJWT2)
+	validRes2 := client.CheckAuthReady(context.Background(), prov)
+	if validRes1.AuthContextHash == validRes2.AuthContextHash {
+		t.Fatal("Unterschiedliche Account-ID muss anderen AuthContextHash erzeugen")
+	}
+
+	// 3. Abgelaufenes Token mit Refresh-Token -> unknown.
+	t.Setenv(EnvAccessToken, makeTestJWT(t, fakeNow.Add(-5*time.Minute).Unix(), "acct-1"))
+	expiredWithRT := client.CheckAuthReady(context.Background(), prov)
+	if expiredWithRT.Status != llm.AuthStatusUnknown || expiredWithRT.Mode != llm.AuthModeOAuth {
+		t.Fatalf("Abgelaufenes Token + Refresh-Token muss unknown liefern: %+v", expiredWithRT)
+	}
+
+	// 4. Baldig ablaufendes Token (<= RefreshSkew) mit Refresh-Token -> unknown.
+	t.Setenv(EnvAccessToken, makeTestJWT(t, fakeNow.Add(30*time.Second).Unix(), "acct-1"))
+	expiringWithRT := client.CheckAuthReady(context.Background(), prov)
+	if expiringWithRT.Status != llm.AuthStatusUnknown || expiringWithRT.Mode != llm.AuthModeOAuth {
+		t.Fatalf("Baldig ablaufendes Token + Refresh-Token muss unknown liefern: %+v", expiringWithRT)
+	}
+
+	// 5. Fehlendes Access-Token mit Refresh-Token -> unknown.
+	t.Setenv(EnvAccessToken, "")
+	missingAT := client.CheckAuthReady(context.Background(), prov)
+	if missingAT.Status != llm.AuthStatusUnknown || missingAT.Mode != llm.AuthModeOAuth {
+		t.Fatalf("Fehlendes Access-Token + Refresh-Token muss unknown liefern: %+v", missingAT)
+	}
+
+	// 6. Unbekannte Ablaufzeit (kein JWT-exp) -> unknown.
+	t.Setenv(EnvAccessToken, "opaque-token-without-exp")
+	unknownExp := client.CheckAuthReady(context.Background(), prov)
+	if unknownExp.Status != llm.AuthStatusUnknown || unknownExp.Mode != llm.AuthModeOAuth {
+		t.Fatalf("Unbekannte Ablaufzeit muss unknown liefern: %+v", unknownExp)
+	}
+
+	// 7. Abgelaufenes Token ohne Refresh-Token -> excluded.
+	t.Setenv(EnvRefreshToken, "")
+	t.Setenv(EnvAccessToken, makeTestJWT(t, fakeNow.Add(-5*time.Minute).Unix(), "acct-1"))
+	expiredNoRT := client.CheckAuthReady(context.Background(), prov)
+	if expiredNoRT.Status != llm.AuthStatusExcluded || expiredNoRT.Mode != llm.AuthModeOAuth {
+		t.Fatalf("Abgelaufenes Token ohne Refresh-Token muss excluded liefern: %+v", expiredNoRT)
+	}
+
+	// 8. Ungültige OAuth-URL -> excluded.
+	t.Setenv(EnvAccessToken, validJWT1)
+	for _, badURL := range []string{"", "ftp://invalid.example/codex"} {
+		badProv := prov.Clone()
+		badProv.URL = badURL
+		badRes := client.CheckAuthReady(context.Background(), badProv)
+		if badRes.Status != llm.AuthStatusExcluded || badRes.Mode != llm.AuthModeOAuth {
+			t.Fatalf("Ungültige OAuth-URL %q muss excluded liefern: %+v", badURL, badRes)
+		}
+	}
+
+	// 9. API-Key / expliziter Authorization-Header hat Vorrang vor OAuth.
+	apiHdrProv := prov.Clone()
+	apiHdrProv.Headers = map[string]string{"Authorization": "Bearer sk-codex-direct"}
+	apiRes := client.CheckAuthReady(context.Background(), apiHdrProv)
+	if apiRes.Status != llm.AuthStatusAvailable || apiRes.Mode != llm.AuthModeAPIKey {
+		t.Fatalf("Expliziter Auth-Header muss Mode api-key liefern: %+v", apiRes)
+	}
+
+	explicitAPIKey := prov.Clone()
+	explicitAPIKey.Extras = map[string]any{"auth": "api-key"}
+	explicitAPIKey.Key = "$MISSING_CODEX_API_KEY"
+	explicitAPIKey.HasKey = true
+	apiMissingRes := client.CheckAuthReady(context.Background(), explicitAPIKey)
+	if apiMissingRes.Status != llm.AuthStatusExcluded || apiMissingRes.Mode != llm.AuthModeAPIKey {
+		t.Fatalf("Expliziter api-key Modus ohne Key muss excluded liefern: %+v", apiMissingRes)
+	}
+
+	// 10. *handled == true wird respektiert.
+	hooks.Before("llm.auth_ready", -10, func(c *core.Call) error {
+		if h, ok := c.Args[1].(*bool); ok && h != nil {
+			*h = true
+		}
+		if out, ok := c.Args[2].(*llm.AuthReadiness); ok && out != nil {
+			*out = llm.AuthReadiness{Status: llm.AuthStatusExcluded, Mode: llm.AuthModeNone, Reason: "preempted"}
+		}
+		return nil
+	})
+	preempted := client.CheckAuthReady(context.Background(), prov)
+	if preempted.Status != llm.AuthStatusExcluded || preempted.Reason != "preempted" {
+		t.Fatalf("*handled == true wurde nicht respektiert: %+v", preempted)
+	}
+}

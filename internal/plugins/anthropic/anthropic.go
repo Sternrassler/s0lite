@@ -92,6 +92,7 @@ func (a *Adapter) Plugin() core.Plugin {
 		InitWith: func(reg *core.PluginRegistrar) {
 			reg.After("core.config.load", 0, a.onConfigLoad)
 			reg.Before("llm.auth", 0, a.onLLMAuth)
+			reg.Before("llm.auth_ready", 0, a.onLLMAuthReady)
 			reg.Before("llm.models", 0, a.onLLMModels)
 			reg.Before("llm.api", 0, a.onLLMAPI)
 			reg.Wrap("model.choose_provider", 0, a.wrapChooseProvider)
@@ -164,6 +165,41 @@ func (a *Adapter) onLLMAuth(call *core.Call) error {
 		req.Header.Set("anthropic-version", DefaultVersion)
 	}
 	call.SetResult(req)
+	return nil
+}
+
+func (a *Adapter) onLLMAuthReady(call *core.Call) error {
+	if call == nil || len(call.Args) < 1 {
+		return nil
+	}
+	var handled *bool
+	if len(call.Args) > 1 {
+		handled, _ = call.Args[1].(*bool)
+	}
+	if handled != nil && *handled {
+		return nil
+	}
+	prov, ok := call.Args[0].(llm.Provider)
+	if !ok || prov.EffectiveAPI() != "anthropic" {
+		return nil
+	}
+	var out *llm.AuthReadiness
+	if len(call.Args) > 2 {
+		out, _ = call.Args[2].(*llm.AuthReadiness)
+	}
+	var client *llm.Client
+	if len(call.Args) > 3 {
+		client, _ = call.Args[3].(*llm.Client)
+	}
+
+	res := a.checkAuthReady(prov, a.resolveEffectiveConfig(client))
+	if handled != nil {
+		*handled = true
+	}
+	if out != nil {
+		*out = res
+	}
+	call.SetResult(res)
 	return nil
 }
 
@@ -622,6 +658,25 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 		_ = resp.Body.Close()
 		if streamErr == nil {
 			outResp.RateLimits = parseAnthropicRateLimits(resp.Header, req.Provider.Name, outResp.Model)
+			if outResp.RateLimits != nil {
+				endpointURL := strings.TrimRight(strings.TrimSpace(req.Provider.URL), "/") + "/messages"
+				if resp.Request != nil && resp.Request.URL != nil {
+					endpointURL = resp.Request.URL.String()
+				}
+				authHash := a.checkAuthReady(req.Provider, a.resolveEffectiveConfig(client)).AuthContextHash
+				observedAt := a.now()
+				if (a == nil || a.Now == nil) && client != nil && client.Now != nil {
+					observedAt = client.Now()
+				}
+				outResp.RateLimits.PopulateEvidence(
+					observedAt,
+					llm.DefaultRateLimitMaxAgeSeconds,
+					"anthropic-headers",
+					endpointURL,
+					authHash,
+					outResp.Model,
+				)
+			}
 		}
 		return outResp, streamErr
 	}
