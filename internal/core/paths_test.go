@@ -3,11 +3,13 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -645,5 +647,84 @@ func TestResolveRootForReadRequiresProjectTrustAndWarnsOnce(t *testing.T) {
 	}
 	if count := strings.Count(warnings, absClean(renamedRoot)); count != 1 {
 		t.Fatalf("erwartet genau 1 Warnung für %q, erhielt %d:\n%s", renamedRoot, count, warnings)
+	}
+}
+
+func TestLockedSerializesGoroutinesAndHoldsFlock(t *testing.T) {
+	lockFile := filepath.Join(t.TempDir(), "sub", "claim.lock")
+
+	var active atomic.Int32
+	var maxActive atomic.Int32
+	var totalRuns atomic.Int32
+
+	const workers = 12
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers)
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := Locked(lockFile, func() error {
+				cur := active.Add(1)
+				for {
+					prev := maxActive.Load()
+					if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				// Prüfe während der kritischen Sektion, dass flock OS-seitig exklusiv gehalten wird.
+				probe, err := os.OpenFile(lockFile, os.O_RDWR, 0o600)
+				if err != nil {
+					active.Add(-1)
+					return err
+				}
+				flockErr := syscall.Flock(int(probe.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+				_ = probe.Close()
+				if !errors.Is(flockErr, syscall.EWOULDBLOCK) && !errors.Is(flockErr, syscall.EAGAIN) {
+					active.Add(-1)
+					return errors.New("erwartete blockierte flock-Sperre während Locked()")
+				}
+				time.Sleep(5 * time.Millisecond)
+				totalRuns.Add(1)
+				active.Add(-1)
+				return nil
+			})
+			if err != nil {
+				errCh <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		t.Fatalf("Locked Fehler: %v", err)
+	}
+	if maxActive.Load() != 1 {
+		t.Fatalf("maximale Parallelität in Locked = %d, erwartet 1", maxActive.Load())
+	}
+	if totalRuns.Load() != workers {
+		t.Fatalf("Locked Durchläufe = %d, erwartet %d", totalRuns.Load(), workers)
+	}
+
+	// Nach Freigabe muss flock wieder unmittelbar erwerbbar sein.
+	probe, err := os.OpenFile(lockFile, os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+	if err := syscall.Flock(int(probe.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatalf("flock nach Locked nicht freigegeben: %v", err)
+	}
+	_ = syscall.Flock(int(probe.Fd()), syscall.LOCK_UN)
+
+	// Symlink als Lock-Ziel muss abgelehnt werden (O_NOFOLLOW).
+	linkPath := filepath.Join(t.TempDir(), "link.lock")
+	if err := os.Symlink(lockFile, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := Locked(linkPath, func() error { return nil }); err == nil {
+		t.Fatal("Locked hätte Symlink-Ziel ablehnen müssen")
 	}
 }

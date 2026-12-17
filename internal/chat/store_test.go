@@ -563,3 +563,128 @@ func TestRestartFallbackWithoutHardlinksAndReopenChatStart(t *testing.T) {
 		t.Fatalf("chat.start Aufrufe nach End()+Reopen()+Reopen() = %d, erwartet 1", chatStartCount.Load())
 	}
 }
+
+func TestCleanupChatOldHookFiltersActiveAndResumeHookAbortsBeforeMutation(t *testing.T) {
+	cfg, hooks, cmds, ui, _, _ := setupChatTestEnv(t)
+
+	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
+	storeA := NewStore(cfg, hooks, cmds, ui)
+	storeA.Now = func() time.Time { return now }
+	if err := storeA.AppendMessage(llm.Message{Role: "user", Content: "alt-geschuetzt"}); err != nil {
+		t.Fatal(err)
+	}
+	protectedID := storeA.ID()
+	protectedDir := storeA.Dir()
+
+	storeB := NewStore(cfg, hooks, cmds, ui)
+	storeB.Now = func() time.Time { return now }
+	if err := storeB.AppendMessage(llm.Message{Role: "user", Content: "alt-loeschbar"}); err != nil {
+		t.Fatal(err)
+	}
+	deletableID := storeB.ID()
+	deletableDir := storeB.Dir()
+
+	// Beide Chats auf 20 Tage alt zurückdatieren.
+	oldTime := now.Add(-20 * 24 * time.Hour)
+	for _, dir := range []string{protectedDir, deletableDir} {
+		for _, f := range []string{"meta.json", "messages.jsonl", "scrollback.jsonl", "inputs.json"} {
+			p := filepath.Join(dir, f)
+			if _, err := os.Stat(p); err == nil {
+				if err := os.Chtimes(p, oldTime, oldTime); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := os.Chtimes(dir, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Aktive Session hält einen dritten Chat; After("chat.old") schützt protectedID.
+	active := NewStore(cfg, hooks, cmds, ui)
+	active.Now = func() time.Time { return now }
+	if err := active.AppendMessage(llm.Message{Role: "user", Content: "aktueller-chat"}); err != nil {
+		t.Fatal(err)
+	}
+	activeOrigID := active.ID()
+
+	var sawOldHook atomic.Bool
+	hooks.After("chat.old", 0, func(c *core.Call) error {
+		sawOldHook.Store(true)
+		ids, ok := c.Result.([]string)
+		if !ok {
+			return nil
+		}
+		var kept []string
+		for _, id := range ids {
+			if id == protectedID {
+				continue
+			}
+			kept = append(kept, id)
+		}
+		c.SetResult(kept)
+		return nil
+	})
+
+	deleted, err := active.Cleanup(7)
+	if err != nil {
+		t.Fatalf("Cleanup Fehler: %v", err)
+	}
+	if !sawOldHook.Load() {
+		t.Fatal("chat.old Hook wurde bei Cleanup nicht ausgelöst")
+	}
+	if deleted != 1 {
+		t.Fatalf("Cleanup gelöscht = %d, erwartet 1", deleted)
+	}
+	if _, err := os.Stat(protectedDir); err != nil {
+		t.Fatalf("durch chat.old geschützter Chat %s wurde gelöscht: %v", protectedID, err)
+	}
+	if _, err := os.Stat(deletableDir); !os.IsNotExist(err) {
+		t.Fatalf("nicht geschützter alter Chat %s hätte gelöscht werden müssen: %v", deletableID, err)
+	}
+
+	// Abbruch im Before("chat.resume") darf weder Worker beenden noch Store-Zustand verändern.
+	workerCtxCanceled := make(chan struct{}, 1)
+	workerStarted := make(chan struct{})
+	active.Start(func(ctx context.Context) {
+		close(workerStarted)
+		<-ctx.Done()
+		workerCtxCanceled <- struct{}{}
+	})
+	<-workerStarted
+	t.Cleanup(func() {
+		active.End()
+	})
+
+	var endHookCalled atomic.Bool
+	hooks.After("chat.end", 0, func(_ *core.Call) error {
+		endHookCalled.Store(true)
+		return nil
+	})
+
+	blockErr := errors.New("Chat bereits aktiv")
+	hooks.Before("chat.resume", -50, func(c *core.Call) error {
+		if len(c.Args) > 0 && c.Args[0] == protectedID {
+			return blockErr
+		}
+		return nil
+	})
+
+	if err := active.Resume(context.Background(), protectedID); !errors.Is(err, blockErr) {
+		t.Fatalf("Resume nach blockierendem Hook = %v, erwartet %v", err, blockErr)
+	}
+	if active.ID() != activeOrigID {
+		t.Fatalf("Store.ID nach abgebrochenem Resume = %q, erwartet %q", active.ID(), activeOrigID)
+	}
+	if msgs := active.Messages(); len(msgs) != 1 || msgs[0].Text() != "aktueller-chat" {
+		t.Fatalf("Store.Messages wurden trotz Resume-Abbruch verändert: %#v", msgs)
+	}
+	if endHookCalled.Load() {
+		t.Fatal("chat.end durfte bei abgebrochenem Resume-Hook nicht ausgelöst werden")
+	}
+	select {
+	case <-workerCtxCanceled:
+		t.Fatal("laufender Chat-Worker wurde trotz Resume-Abbruch beendet")
+	default:
+	}
+}

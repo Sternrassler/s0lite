@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
@@ -1422,5 +1423,261 @@ func TestExecuteProviderPluginsToggleOnOffAndHooks(t *testing.T) {
 	}
 	if !sawXAPIKey.Load() || !sawModelsLimitQuery.Load() {
 		t.Fatalf("Reaktivierte Anthropic-Hooks nicht ausgelöst: x-api-key=%v query=%v", sawXAPIKey.Load(), sawModelsLimitQuery.Load())
+	}
+}
+
+func TestExecuteSteerAndSessionPluginsForwardingAndIsolatedMessage(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("S0LITE_SESSION", "")
+	t.Setenv("S0LITE", "")
+	t.Setenv("NO_COLOR", "1")
+	t.Cleanup(func() {
+		_ = os.RemoveAll(extensions.SessionSocketDir())
+	})
+
+	// 1. Plugins 'steer' und 'session' sind gebündelt registriert; --help dokumentiert --session=<id> und Befehle.
+	helpHooks := core.NewHookRegistry()
+	helpCmds := core.NewCommandRegistry()
+	helpPlugins := core.NewPluginRegistry()
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		[]string{"--help"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		helpHooks,
+		helpCmds,
+		helpPlugins,
+	)
+	if code != 0 {
+		t.Fatalf("--help Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	loaded := make(map[string]bool)
+	for _, p := range helpPlugins.Loaded() {
+		loaded[p.Name] = true
+	}
+	for _, wantPlugin := range []string{"steer", "session"} {
+		if !loaded[wantPlugin] {
+			t.Fatalf("Gebündeltes Plugin %q nicht geladen", wantPlugin)
+		}
+	}
+	helpOut := stdout.String()
+	for _, want := range []string{"--session=<id>", "message", "pause", "sessions", "stop"} {
+		if !strings.Contains(helpOut, want) {
+			t.Fatalf("--help fehlt %q:\n%s", want, helpOut)
+		}
+	}
+
+	// Nachgestelltes --session=<id> bleibt fehlerhaft.
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		[]string{"--version", "--session=abc123"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code == 0 || !strings.Contains(stderr.String(), "--session=abc123") {
+		t.Fatalf("nachgestelltes --session=abc123: code=%d stderr=%q", code, stderr.String())
+	}
+
+	// 2. Laufende Session im Hintergrund starten und Weiterleitung per --session=<id>,
+	// S0LITE_SESSION sowie Deaktivierung via --session= testen.
+	pr, pw := io.Pipe()
+	defer pw.Close()
+
+	sessHooks := core.NewHookRegistry()
+	sessCmds := core.NewCommandRegistry()
+	sessPlugins := core.NewPluginRegistry()
+
+	readyCh := make(chan string, 1)
+	sessHooks.After("kernel.start", 10, func(_ *core.Call) error {
+		readyCh <- os.Getenv("S0LITE_SESSION")
+		return nil
+	})
+	sessCmds.Register(core.Command{
+		Name:        "ping-session",
+		Description: "Test-Antwort aus laufender Session",
+		Run: func(_ context.Context, args string) (int, error) {
+			return 0, nil
+		},
+	})
+
+	sessDone := make(chan int, 1)
+	var sessOut, sessErr bytes.Buffer
+	go func() {
+		sessDone <- executeWithRegistries(
+			context.Background(),
+			nil,
+			pr,
+			&sessOut,
+			&sessErr,
+			nil,
+			sessHooks,
+			sessCmds,
+			sessPlugins,
+		)
+	}()
+
+	var activeSessionID string
+	select {
+	case activeSessionID = <-readyCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Hintergrund-Session startete nicht rechtzeitig")
+	}
+	if activeSessionID == "" {
+		t.Fatal("S0LITE_SESSION wurde beim Session-Start nicht gesetzt")
+	}
+
+	// Explizites --session=<id> leitet /sessions an laufende Session weiter.
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		[]string{"--session=" + activeSessionID, "sessions"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 || !strings.Contains(stdout.String(), activeSessionID) {
+		t.Fatalf("--session=<id> sessions: code=%d out=%q err=%q", code, stdout.String(), stderr.String())
+	}
+
+	// Weiterleitung über S0LITE_SESSION-Environment (ohne explizites --session=).
+	t.Setenv("S0LITE_SESSION", activeSessionID)
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		[]string{"version"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 || !strings.Contains(stdout.String(), core.Version) {
+		t.Fatalf("S0LITE_SESSION Weiterleitung version: code=%d out=%q err=%q", code, stdout.String(), stderr.String())
+	}
+
+	// --session= deaktiviert Weiterleitung trotz gesetztem S0LITE_SESSION (auch bei ungültiger S0LITE_SESSION).
+	t.Setenv("S0LITE_SESSION", "nicht-existierend")
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		[]string{"--session=", "--version"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 || !strings.Contains(stdout.String(), core.Version) {
+		t.Fatalf("--session= --version hätte lokal laufen müssen: code=%d out=%q err=%q", code, stdout.String(), stderr.String())
+	}
+
+	// Laufende Session sauber beenden via --session=<id> exit.
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		[]string{"--session=" + activeSessionID, "exit"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("--session=<id> exit: code=%d err=%q", code, stderr.String())
+	}
+	select {
+	case sCode := <-sessDone:
+		if sCode != 0 {
+			t.Fatalf("Beendete Session Exit-Code = %d, stderr=%q", sCode, sessErr.String())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Hintergrund-Session beendete nach remote /exit nicht rechtzeitig")
+	}
+
+	// 3. Standalone 's0lite --isolated message <text>' umgeht S0LITE_SESSION und wartet strikt auf Turn-Abschluss.
+	var turnFinished atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		time.Sleep(40 * time.Millisecond)
+		turnFinished.Store(true)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Standalone-Antwort\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	globalRoot := filepath.Join(home, "config", ".s0lite")
+	if err := os.MkdirAll(globalRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgJSON, err := json.Marshal(map[string]any{
+		"provider": "mock",
+		"model":    "mock-model",
+		"providers": map[string]any{
+			"mock": map[string]any{
+				"url": srv.URL,
+				"key": "",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalRoot, "config.json"), cfgJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Auch bei gesetztem ungültigem S0LITE_SESSION darf --isolated nicht weiterleiten.
+	t.Setenv("S0LITE_SESSION", "nicht-existierend")
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		[]string{"--isolated", "message", "Hallo standalone"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("--isolated message Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	if !turnFinished.Load() {
+		t.Fatal("--isolated message kehrte vor Abschluss des Turns zurück")
+	}
+	if !strings.Contains(stdout.String(), "Standalone-Antwort") {
+		t.Fatalf("--isolated message Ausgabe fehlt Antwort: %q", stdout.String())
 	}
 }

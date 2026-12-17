@@ -1094,3 +1094,177 @@ func TestInputReviewRound2Fixes(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+func TestParseKeysFunctionKeysF2ToF7AndHasMenu(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"\x1bOQ", "f2"},
+		{"\x1bOR", "f3"},
+		{"\x1bOS", "f4"},
+		{"\x1b[12~", "f2"},
+		{"\x1b[13~", "f3"},
+		{"\x1b[14~", "f4"},
+		{"\x1b[15~", "f5"},
+		{"\x1b[17~", "f6"},
+		{"\x1b[18~", "f7"},
+		{"\x1b[1;2Q", "shift+f2"},
+		{"\x1b[17;5~", "ctrl+f6"},
+	}
+	for _, tc := range cases {
+		events, n := ParseKeys([]byte(tc.raw), false)
+		if n != len(tc.raw) || len(events) != 1 || events[0].Name != tc.want {
+			t.Fatalf("ParseKeys(%q) = (%#v, %d), erwartet [%q] mit n=%d", tc.raw, events, n, tc.want, len(tc.raw))
+		}
+	}
+
+	// Menü-Check für Tab: Command-Menü und Choice-Menü werden erkannt, Freitext nicht.
+	cmds := core.NewCommandRegistry()
+	cmds.Register(core.Command{Name: "pause", Description: "Pausiert"})
+	ui := core.NewUI(strings.NewReader(""), io.Discard, io.Discard, func() bool { return false })
+	inp := NewInputExtension(nil, core.NewHookRegistry(), cmds, nil, nil, ui)
+
+	sessBox := NewBox()
+	sessBox.Session = true
+	sessBox.Text = "normale nachricht"
+	if inp.HasMenu(sessBox) {
+		t.Fatal("HasMenu(Freitext) = true, erwartet false")
+	}
+	sessBox.Text = "/pau"
+	if !inp.HasMenu(sessBox) {
+		t.Fatal("HasMenu(/pau) = false, erwartet true")
+	}
+	choiceBox := NewBox()
+	choiceBox.Choices = []Choice{{Value: "stop", Label: "Stop"}}
+	if !inp.HasMenu(choiceBox) {
+		t.Fatal("HasMenu(Choices) = false, erwartet true")
+	}
+}
+
+func TestNestedInputRunRestoresActiveBoxAndRefcountsRawMode(t *testing.T) {
+	// Nutze eine echte Datei/Pipe als StdinFile, damit rawModeEnable/Restore greifen.
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+
+	var out bytes.Buffer
+	ui := core.NewUI(r, &out, io.Discard, func() bool { return true })
+	ui.IsStdinTTY = func() bool { return true }
+	hooks := core.NewHookRegistry()
+	inp := NewInputExtension(nil, hooks, core.NewCommandRegistry(), nil, nil, ui)
+	inp.RegisterHooks(hooks)
+
+	var enableCalls, restoreCalls atomic.Int32
+	inp.rawModeEnable = func(_ uintptr) (*termiosState, error) {
+		enableCalls.Add(1)
+		return &termiosState{}, nil
+	}
+	inp.rawModeRestore = func(_ uintptr, _ *termiosState) error {
+		restoreCalls.Add(1)
+		return nil
+	}
+
+	outerBox := NewBox()
+	outerBox.Session = true
+	var innerActiveBox *Box
+	var afterInnerActiveBox *Box
+	var innerResult string
+	var restoreDuringInner int32
+
+	inp.On("esc", func(ctx context.Context, _ *Box, _ KeyEvent) bool {
+		dlg := NewBox()
+		dlg.Label = "Nested"
+		dlg.KeysOnly = true
+		dlg.Choices = []Choice{
+			{Value: "stop", Label: "Stop"},
+			{Value: "pause", Label: "Pause"},
+		}
+		dlg.OnKey = func(_ context.Context, _ *Box, _ KeyEvent) bool {
+			innerActiveBox = inp.ActiveBox()
+			restoreDuringInner = restoreCalls.Load()
+			return false
+		}
+		res, runErr := inp.Run(ctx, dlg)
+		if runErr == nil {
+			innerResult = res
+		}
+		afterInnerActiveBox = inp.ActiveBox()
+		return true
+	})
+
+	// Sende kitty-ESC (\x1b[27u) -> Down (\x1b[B) -> Enter (\r) für Dialog, dann "ok\r" für äußere Box.
+	go func() {
+		_, _ = io.WriteString(w, "\x1b[27u\x1b[B\rok\r")
+	}()
+
+	got, runErr := inp.Run(context.Background(), outerBox)
+	if runErr != nil {
+		t.Fatalf("äußeres InputExtension.Run Fehler: %v", runErr)
+	}
+	if innerResult != "pause" {
+		t.Fatalf("innerer Dialog lieferte %q, erwartet \"pause\"", innerResult)
+	}
+	if got != "ok" {
+		t.Fatalf("äußere Session-Box lieferte %q, erwartet \"ok\"", got)
+	}
+	if innerActiveBox == nil || innerActiveBox == outerBox {
+		t.Fatalf("während innerem Dialog war activeBox nicht die Dialog-Box: %v", innerActiveBox)
+	}
+	if afterInnerActiveBox != outerBox {
+		t.Fatalf("nach innerem Dialog wurde activeBox nicht auf outerBox zurückgesetzt: %v", afterInnerActiveBox)
+	}
+	if inp.ActiveBox() != nil {
+		t.Fatalf("nach äußerem Run muss activeBox nil sein, bekam %v", inp.ActiveBox())
+	}
+	if enableCalls.Load() != 1 {
+		t.Fatalf("rawModeEnable Aufrufe = %d, erwartet 1", enableCalls.Load())
+	}
+	if restoreDuringInner != 0 {
+		t.Fatalf("rawModeRestore wurde bereits während innerem Dialog aufgerufen (%d)", restoreDuringInner)
+	}
+	if restoreCalls.Load() != 1 {
+		t.Fatalf("rawModeRestore Aufrufe nach äußerem Run = %d, erwartet 1", restoreCalls.Load())
+	}
+}
+
+func TestInputAskingSuppression(t *testing.T) {
+	ui := core.NewUI(strings.NewReader(""), io.Discard, io.Discard, func() bool { return true })
+	ui.IsStdinTTY = func() bool { return true }
+	hooks := core.NewHookRegistry()
+	inp := NewInputExtension(nil, hooks, core.NewCommandRegistry(), nil, nil, ui)
+	inp.RegisterHooks(hooks)
+
+	if !inp.Asking() || !asking(context.Background(), hooks, ui) {
+		t.Fatal("Asking() hätte im TTY-Modus true sein müssen")
+	}
+
+	// Kontextbasierte Unterdrückung wirkt selektiv ohne globalen Zustand zu verändern.
+	suppressedCtx := WithAskingSuppressed(context.Background())
+	if asking(suppressedCtx, hooks, ui) {
+		t.Fatal("asking(WithAskingSuppressed) hätte false sein müssen")
+	}
+	if !inp.Asking() {
+		t.Fatal("globales Asking() muss bei reiner Kontext-Unterdrückung true bleiben")
+	}
+
+	// Referenzgezählte Unterdrückung via SuppressAsking().
+	r1 := inp.SuppressAsking()
+	r2 := inp.SuppressAsking()
+	if inp.Asking() || asking(context.Background(), hooks, ui) {
+		t.Fatal("Asking() hätte während SuppressAsking() false sein müssen")
+	}
+	r1()
+	if inp.Asking() {
+		t.Fatal("Asking() muss bei verbleibender Referenz weiterhin false bleiben")
+	}
+	r2()
+	// Idempotenter Mehrfachaufruf der Restore-Funktion darf Zähler nicht negativ machen.
+	r2()
+	if !inp.Asking() || !asking(context.Background(), hooks, ui) {
+		t.Fatal("Asking() hätte nach vollständiger Freigabe wieder true sein müssen")
+	}
+}
