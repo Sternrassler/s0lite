@@ -326,7 +326,15 @@ func (b *BackgroundExtension) watchLoop(ctx context.Context, done chan struct{})
 	}
 }
 
-// RegisterHooks registriert die Hooks agent.more, agent.turn, statusline und chat.end.
+func (b *BackgroundExtension) onStatuslineItems(call *core.Call) error {
+	appendStatuslineItem(call, Item{
+		Title: "terminals",
+		Text:  b.StatusItem(),
+	})
+	return nil
+}
+
+// RegisterHooks registriert die Hooks agent.more, agent.turn, statusline, statusline.items und chat.end.
 func (b *BackgroundExtension) RegisterHooks(hooks *core.HookRegistry) {
 	if hooks == nil {
 		return
@@ -334,6 +342,7 @@ func (b *BackgroundExtension) RegisterHooks(hooks *core.HookRegistry) {
 	hooks.After("agent.more", 0, b.onAgentMore)
 	hooks.After("agent.turn", 0, b.onAgentTurn)
 	hooks.After("statusline", 0, b.onStatusline)
+	hooks.After("statusline.items", -2, b.onStatuslineItems)
 	hooks.After("chat.end", 10, func(_ *core.Call) error {
 		b.Stop()
 		return nil
@@ -351,6 +360,7 @@ func (b *BackgroundExtension) Plugin() core.Plugin {
 			reg.After("agent.more", 0, b.onAgentMore)
 			reg.After("agent.turn", 0, b.onAgentTurn)
 			reg.After("statusline", 0, b.onStatusline)
+			reg.After("statusline.items", -2, b.onStatuslineItems)
 			reg.After("chat.end", 10, func(_ *core.Call) error {
 				b.Stop()
 				return nil

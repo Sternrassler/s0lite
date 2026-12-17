@@ -9,7 +9,6 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 
 	"github.com/Sternrassler/s0lite/assets"
@@ -227,6 +226,7 @@ func executeWithSignalStop(
 	if hooks == nil {
 		hooks = core.Hooks
 	}
+	ui.Hooks = hooks
 	if cmds == nil {
 		cmds = core.Commands
 	}
@@ -280,6 +280,9 @@ func executeWithSignalStop(
 	infoExt := extensions.NewInfoExtension(initialCfg, kernel.Hooks, kernel.Plugins, store, llmClient, ui, headerExt, contextExt, skillsExt, modelExt)
 	inputExt := extensions.NewInputExtension(initialCfg, kernel.Hooks, kernel.Commands, kernel, store, ui)
 	pasteExt := extensions.NewPasteExtension(initialCfg, kernel.Hooks, store, ag, ui)
+	mdExt := extensions.NewMarkdownExtension(kernel.Hooks, ui)
+	progressExt := extensions.NewProgressExtension(initialCfg, kernel.Hooks, store, llmClient, inputExt, ui)
+	statuslineExt := extensions.NewStatuslineExtension(initialCfg, kernel.Hooks, ui)
 	cmdsExt.Header = headerExt
 
 	var cleanExit atomic.Bool
@@ -323,97 +326,19 @@ func executeWithSignalStop(
 			infoExt.Config = kernel.Config
 			inputExt.Config = kernel.Config
 			pasteExt.Config = kernel.Config
+			progressExt.Config = kernel.Config
+			statuslineExt.Config = kernel.Config
 			mgr.SetDir(kernel.Config.Cwd)
 		}
 		return nil
 	})
 
-	var streamMu sync.Mutex
-	var streamedInRound bool
-	var streamEndsWithNL bool
-	var streamedBuf strings.Builder
-
-	kernel.Hooks.After("agent.stream", 0, func(c *core.Call) error {
-		if c != nil && len(c.Args) > 0 {
-			if chunk, ok := c.Args[0].(string); ok && chunk != "" {
-				if cleaned := core.SanitizeTerminalText(chunk); cleaned != "" {
-					streamMu.Lock()
-					streamedInRound = true
-					streamEndsWithNL = strings.HasSuffix(cleaned, "\n")
-					streamedBuf.WriteString(cleaned)
-					streamMu.Unlock()
-				}
-				ui.Write(chunk, core.WriteOptions{})
-			}
-		}
-		return nil
-	})
-
-	kernel.Hooks.After("agent.state", 0, func(c *core.Call) error {
-		if c == nil || len(c.Args) == 0 {
-			return nil
-		}
-		state, _ := c.Args[0].(string)
-		switch state {
-		case "retry":
-			streamMu.Lock()
-			wasStreamed := streamedInRound
-			endedNL := streamEndsWithNL
-			partialText := streamedBuf.String()
-			streamedInRound = false
-			streamEndsWithNL = false
-			streamedBuf.Reset()
-			streamMu.Unlock()
-
-			resetStreamedOnRetry(ui, partialText, wasStreamed, endedNL)
-			var attempt, maxAttempts int
-			if len(c.Args) > 1 {
-				attempt, _ = c.Args[1].(int)
-			}
-			if len(c.Args) > 2 {
-				maxAttempts, _ = c.Args[2].(int)
-			}
-			if attempt > 0 && maxAttempts > 0 {
-				ui.Write(fmt.Sprintf("Verbindung unterbrochen, neuer Versuch (%d/%d)\n", attempt, maxAttempts), core.WriteOptions{Color: "warning"})
-			} else {
-				ui.Write("Verbindung unterbrochen, neuer Versuch\n", core.WriteOptions{Color: "warning"})
-			}
-		case "":
-			streamMu.Lock()
-			wasStreamed := streamedInRound
-			endedNL := streamEndsWithNL
-			streamedInRound = false
-			streamEndsWithNL = false
-			streamedBuf.Reset()
-			streamMu.Unlock()
-			if wasStreamed && !endedNL {
-				ui.Write("\n", core.WriteOptions{})
-			}
-		}
-		return nil
-	})
-
-	kernel.Hooks.After("agent.say", 0, func(c *core.Call) error {
+	kernel.Hooks.After("agent.say", 10, func(c *core.Call) error {
 		var text string
 		if c != nil && len(c.Args) > 0 {
 			text, _ = c.Args[0].(string)
 		}
-		streamMu.Lock()
-		wasStreamed := streamedInRound
-		endedNL := streamEndsWithNL
-		streamedInRound = false
-		streamEndsWithNL = false
-		streamedBuf.Reset()
-		streamMu.Unlock()
-
 		if text != "" {
-			if wasStreamed {
-				if !endedNL && !strings.HasSuffix(text, "\n") {
-					ui.Write("\n", core.WriteOptions{})
-				}
-			} else {
-				ui.Write(strings.TrimRight(text, "\n")+"\n", core.WriteOptions{})
-			}
 			if err := store.AppendScrollback("out", strings.TrimRight(text, "\n")+"\n"); err != nil {
 				ui.Fail(err)
 			}
@@ -438,11 +363,6 @@ func executeWithSignalStop(
 		if strings.TrimSpace(text) == "" {
 			return nil
 		}
-		streamMu.Lock()
-		streamedInRound = false
-		streamEndsWithNL = false
-		streamedBuf.Reset()
-		streamMu.Unlock()
 		return ag.Turn(c.Context, text)
 	})
 
@@ -467,6 +387,9 @@ func executeWithSignalStop(
 	kernel.Plugins.RegisterBundled(infoExt.Plugin())
 	kernel.Plugins.RegisterBundled(inputExt.Plugin())
 	kernel.Plugins.RegisterBundled(pasteExt.Plugin())
+	kernel.Plugins.RegisterBundled(mdExt.Plugin())
+	kernel.Plugins.RegisterBundled(progressExt.Plugin())
+	kernel.Plugins.RegisterBundled(statuslineExt.Plugin())
 
 	defer func() {
 		waitExt.Stop()

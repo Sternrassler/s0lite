@@ -364,7 +364,7 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 		"terminal", "background", "params", "reasoning", "cache", "model",
 		"chat", "agent", "cwd", "today", "title", "wait", "commands",
 		"trust", "context", "skills", "compact", "header", "info",
-		"input", "paste",
+		"input", "paste", "markdown", "progress", "statusline",
 	} {
 		if !loadedNames[wantPlugin] {
 			t.Errorf("Plugin %q wurde nicht geladen: %v", wantPlugin, plugins.Loaded())
@@ -375,7 +375,7 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 	for _, wantCmd := range []string{
 		"cleanup", "clear", "compact", "context", "continue", "cwd", "exit", "help", "info", "init",
 		"model", "params", "provider", "reasoning", "redraw", "reload",
-		"resume", "terminals", "title", "trust", "version", "wait",
+		"resume", "statusline", "terminals", "title", "trust", "verbosity", "version", "wait",
 	} {
 		if !strings.Contains(out, wantCmd) {
 			t.Errorf("--help Ausgabe fehlt Befehl %q:\n%s", wantCmd, out)
@@ -1016,9 +1016,71 @@ func TestExecuteRegistersInputAndPastePluginsWithNonTTYFallback(t *testing.T) {
 		t.Fatalf("Exit-Code = %d, stderr=%q", code, stderr.String())
 	}
 	out := stdout.String()
-	for _, want := range []string{"input (on)", "paste (on)"} {
+	for _, want := range []string{"input (on)", "paste (on)", "markdown (on)", "progress (on)", "statusline (on)"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("/info fehlt Plugin %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestExecutePipeTurnNoDoubleOutputAndNoMarks(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Hallo Welt\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	globalRoot := filepath.Join(home, "config", ".s0lite")
+	if err := os.MkdirAll(globalRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgJSON, err := json.Marshal(map[string]any{
+		"provider": "mock",
+		"model":    "mock-model",
+		"providers": map[string]any{
+			"mock": map[string]any{
+				"url": srv.URL,
+				"key": "",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalRoot, "config.json"), cfgJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		nil,
+		strings.NewReader("Sag Hallo\n"),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("Pipe-Turn Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	out := stdout.String()
+	if strings.Count(out, "Hallo Welt") != 1 {
+		t.Fatalf("Pipe-Turn Doppel- oder Fehlausgabe (%d mal): %q", strings.Count(out, "Hallo Welt"), out)
+	}
+	if strings.Contains(out, "\x1b_md") {
+		t.Fatalf("Pipe-Turn darf keine APC-Marks ausgeben: %q", out)
 	}
 }

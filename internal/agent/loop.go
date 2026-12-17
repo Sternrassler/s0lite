@@ -154,6 +154,12 @@ func (a *Agent) Work(job string, fn func() error) error {
 		a.mu.Unlock()
 	}()
 
+	if hooks := a.hooks(); hooks != nil {
+		_, err := hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
+			return nil, fn()
+		}, job)
+		return err
+	}
 	return fn()
 }
 
@@ -744,6 +750,9 @@ func (a *Agent) runLoop(ctx context.Context) error {
 			a.clearNotes()
 
 			calls := assistantMsg.ToolCalls
+			if hooks := a.hooks(); hooks != nil {
+				_, _ = hooks.InvokeContext(ctx, "tools.group", nil, len(calls))
+			}
 			results := make([]tools.Result, len(calls))
 			var wg sync.WaitGroup
 			for i, tc := range calls {

@@ -384,6 +384,7 @@ type UI struct {
 	Marked          bool
 	ReadFunc        func(ctx context.Context) (string, error)
 	InputActiveFunc func() bool
+	Hooks           *HookRegistry
 }
 
 // DefaultUI ist die globale Standard-Terminal-UI über os.Stdin/os.Stdout/os.Stderr.
@@ -933,14 +934,27 @@ func (u *UI) Fail(err error) {
 	_, _ = fmt.Fprintf(u.Stderr, "Error: %s\n", msg)
 }
 
-// Clear leert die Terminal-Anzeige über ANSI-Steuersequenzen (nur im TTY-Modus und nicht bei TERM=dumb).
+func (u *UI) hooks() *HookRegistry {
+	if u != nil && u.Hooks != nil {
+		return u.Hooks
+	}
+	return Hooks
+}
+
+// Clear leert die Terminal-Anzeige über ANSI-Steuersequenzen (nur im TTY-Modus und nicht bei TERM=dumb)
+// und löst anschließend den Hook "core.ui.clear" aus.
 func (u *UI) Clear() {
-	if !u.tty() || strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") {
+	if u == nil {
 		return
 	}
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	_, _ = io.WriteString(u.Stdout, "\x1b[2J\x1b[H")
+	if u.tty() && !strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") {
+		u.mu.Lock()
+		_, _ = io.WriteString(u.Stdout, "\x1b[2J\x1b[H")
+		u.mu.Unlock()
+	}
+	if h := u.hooks(); h != nil {
+		_, _ = h.Invoke("core.ui.clear", nil, u)
+	}
 }
 
 // EraseLines setzt im TTY-Modus (außer bei TERM=dumb) den Cursor um upLines Zeilen nach oben

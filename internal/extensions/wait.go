@@ -32,6 +32,7 @@ type WaitExtension struct {
 	cancel     context.CancelFunc
 	turnCancel context.CancelFunc
 	done       chan struct{}
+	deadline   time.Time
 }
 
 // NewWaitExtension erzeugt eine konfigurierte WaitExtension.
@@ -97,6 +98,7 @@ func (w *WaitExtension) Stop() {
 	w.cancel = nil
 	w.turnCancel = nil
 	w.done = nil
+	w.deadline = time.Time{}
 	w.mu.Unlock()
 
 	if turnCancel != nil {
@@ -242,6 +244,7 @@ func (w *WaitExtension) runWaitCommand(ctx context.Context, args string) (int, e
 	w.mu.Lock()
 	w.cancel = cancel
 	w.done = done
+	w.deadline = time.Now().Add(dur)
 	w.mu.Unlock()
 
 	go func() {
@@ -251,6 +254,7 @@ func (w *WaitExtension) runWaitCommand(ctx context.Context, args string) (int, e
 				w.cancel = nil
 				w.turnCancel = nil
 				w.done = nil
+				w.deadline = time.Time{}
 			}
 			close(done)
 			w.mu.Unlock()
@@ -262,6 +266,11 @@ func (w *WaitExtension) runWaitCommand(ctx context.Context, args string) (int, e
 			timer.Stop()
 			return
 		case <-timer.C:
+			w.mu.Lock()
+			if w.gen == myGen {
+				w.deadline = time.Time{}
+			}
+			w.mu.Unlock()
 		}
 
 		if err := w.waitReady(waitCtx); err != nil {
@@ -306,7 +315,38 @@ func (w *WaitExtension) waitCommand() core.Command {
 	}
 }
 
-// RegisterHooks registriert chat.end zum Stoppen aktiver Timer sowie kernel.cancel_turn.
+// StatusItem liefert "⏳ <m>m", solange ein Timer aktiv wartet, sonst "".
+func (w *WaitExtension) StatusItem() string {
+	if w == nil {
+		return ""
+	}
+	w.mu.Lock()
+	deadline := w.deadline
+	w.mu.Unlock()
+	if deadline.IsZero() {
+		return ""
+	}
+	rem := time.Until(deadline)
+	if rem <= 0 {
+		return ""
+	}
+	mins := int(math.Ceil(float64(rem) / float64(w.unit())))
+	if mins < 1 {
+		mins = 1
+	}
+	return fmt.Sprintf("⏳ %dm", mins)
+}
+
+func (w *WaitExtension) onStatuslineItems(call *core.Call) error {
+	appendStatuslineItem(call, Item{
+		Title: "wait",
+		Text:  w.StatusItem(),
+	})
+	return nil
+}
+
+// RegisterHooks registriert chat.end zum Stoppen aktiver Timer, kernel.cancel_turn
+// sowie das Statusline-Item "wait" an statusline.items (Order -2).
 func (w *WaitExtension) RegisterHooks(hooks *core.HookRegistry) {
 	if hooks == nil {
 		return
@@ -319,6 +359,7 @@ func (w *WaitExtension) RegisterHooks(hooks *core.HookRegistry) {
 		w.cancelActiveTurn()
 		return nil
 	})
+	hooks.After("statusline.items", -2, w.onStatuslineItems)
 }
 
 // RegisterCommands registriert /wait in cmds.
@@ -351,6 +392,7 @@ func (w *WaitExtension) Plugin() core.Plugin {
 				w.cancelActiveTurn()
 				return nil
 			})
+			reg.After("statusline.items", -2, w.onStatuslineItems)
 			reg.RegisterCommand(w.waitCommand())
 		},
 	}

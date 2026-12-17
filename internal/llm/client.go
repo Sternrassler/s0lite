@@ -1302,6 +1302,9 @@ func (c *Client) applyCurrentHook(ctx context.Context, req Request) (Request, er
 
 func (c *Client) invokeAPI(ctx context.Context, apiFn APIFunc, req Request) (Response, error) {
 	return c.Patient(ctx, func(callCtx context.Context) (Response, error) {
+		if _, err := c.hooks().InvokeContext(callCtx, "llm.calling", nil, req); err != nil {
+			return Response{}, err
+		}
 		return apiFn(callCtx, c, req)
 	})
 }
