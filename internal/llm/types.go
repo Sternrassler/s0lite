@@ -171,6 +171,11 @@ func cloneContentPart(p ContentPart) ContentPart {
 	return cp
 }
 
+// CloneAnyValue erstellt eine tiefe Kopie beliebiger JSON-/Konfigurationswerte.
+func CloneAnyValue(v any) any {
+	return cloneAnyValue(v)
+}
+
 func cloneAnyValue(v any) any {
 	switch val := v.(type) {
 	case map[string]any:
@@ -687,6 +692,30 @@ func (r *PresetRegistry) All() map[string]Provider {
 	return out
 }
 
+// MergeProviderPreset führt ein einzelnes Provider-Preset als Basis unter die in data
+// geladenen Provider-Einstellungen aus config.json zusammen (config.json hat Vorrang).
+func MergeProviderPreset(data map[string]any, preset Provider) map[string]any {
+	if data == nil {
+		data = make(map[string]any)
+	}
+	name := strings.TrimSpace(preset.Name)
+	if name == "" {
+		return data
+	}
+	providers, ok := data["providers"].(map[string]any)
+	if !ok || providers == nil {
+		providers = make(map[string]any)
+	}
+	base := providerToMap(preset)
+	if existing, exists := providers[name].(map[string]any); exists && existing != nil {
+		providers[name] = core.DeepMerge(base, existing)
+	} else {
+		providers[name] = base
+	}
+	data["providers"] = providers
+	return data
+}
+
 // MergeInto führt registrierte Presets als Basis unter die in data geladenen
 // Provider-Einstellungen aus config.json zusammen (config.json hat Vorrang).
 func (r *PresetRegistry) MergeInto(data map[string]any) map[string]any {
@@ -697,19 +726,9 @@ func (r *PresetRegistry) MergeInto(data map[string]any) map[string]any {
 	if len(all) == 0 {
 		return data
 	}
-	providers, ok := data["providers"].(map[string]any)
-	if !ok || providers == nil {
-		providers = make(map[string]any)
+	for _, preset := range all {
+		data = MergeProviderPreset(data, preset)
 	}
-	for name, preset := range all {
-		base := providerToMap(preset)
-		if existing, exists := providers[name].(map[string]any); exists && existing != nil {
-			providers[name] = core.DeepMerge(base, existing)
-		} else {
-			providers[name] = base
-		}
-	}
-	data["providers"] = providers
 	return data
 }
 
