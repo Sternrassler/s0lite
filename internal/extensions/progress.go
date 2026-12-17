@@ -89,17 +89,17 @@ type ProgressExtension struct {
 	writeMu sync.Mutex
 	mu      sync.Mutex
 
-	workDepth       int
-	skipped         bool
-	turnActive      bool
-	turnStart       time.Time
-	turnState       string
-	paused          bool
-	finishWritten   bool
-	modelName       string
-	requests        int
-	inTokens        int
-	outTokens       int
+	workDepth           int
+	skipped             bool
+	turnActive          bool
+	turnStart           time.Time
+	turnState           string
+	paused              bool
+	finishWritten       bool
+	modelName           string
+	requests            int
+	inTokens            int
+	outTokens           int
 	tickCount           int
 	streamBuf           strings.Builder
 	streamedInRound     bool
