@@ -364,7 +364,7 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 		"terminal", "background", "params", "reasoning", "cache", "model",
 		"chat", "agent", "cwd", "today", "title", "wait", "commands",
 		"trust", "context", "skills", "compact", "header", "info",
-		"input", "paste",
+		"input", "paste", "plugins", "github",
 	} {
 		if !loadedNames[wantPlugin] {
 			t.Errorf("Plugin %q wurde nicht geladen: %v", wantPlugin, plugins.Loaded())
@@ -374,7 +374,7 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 	out := stdout.String()
 	for _, wantCmd := range []string{
 		"cleanup", "clear", "compact", "context", "continue", "cwd", "exit", "help", "info", "init",
-		"model", "params", "provider", "reasoning", "redraw", "reload",
+		"model", "params", "plugins", "provider", "reasoning", "redraw", "reload",
 		"resume", "terminals", "title", "trust", "version", "wait",
 	} {
 		if !strings.Contains(out, wantCmd) {
@@ -1020,5 +1020,97 @@ func TestExecuteRegistersInputAndPastePluginsWithNonTTYFallback(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("/info fehlt Plugin %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestExecutePluginsLifecycleIntegration(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+
+	globalPlug := filepath.Join(core.Personal("/"), "plugins", "acme", "integ")
+	if err := os.MkdirAll(filepath.Join(globalPlug, "skills", "integ_skill"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalPlug, "plugin.json"), []byte(`{"name":"acme/integ","title":"Integration","version":"0.2.0","description":"Demo plugin"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalPlug, "skills", "integ_skill", "SKILL.md"), []byte("---\nname: integ-skill\ndescription: skill from integ plugin\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalPlug, "config.json"), []byte(`{"providers":{"integprov":{"title":"Integ Provider","url":"https://integ.example/v1"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Session-Start lädt Disk-Plugin inkl. Skill & Provider-Preset, /plugins list und /plugin off/on funktionieren.
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		nil,
+		strings.NewReader("/plugins list\n/provider\n/info\n/plugin off acme/integ\n/plugin on acme/integ\n/exit\n"),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("Session Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	out := stdout.String()
+	for _, want := range []string{
+		"plugins (on)",
+		"github (on)",
+		"acme/integ  on  0.2.0  Integration · Demo plugin",
+		"integprov",
+		"integ-skill",
+		"acme/integ: off",
+		"acme/integ: on",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("Integration-Ausgabe fehlt %q:\n%s", want, out)
+		}
+	}
+
+	// 2. Bundled-Plugin kann per CLI nicht gelöscht werden (Exit 1).
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		[]string{"plugins", "remove", "github"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 1 {
+		t.Fatalf("plugins remove github Exit-Code = %d, erwartet 1", code)
+	}
+
+	// 3. Globales Disk-Plugin lässt sich sauber entfernen.
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		[]string{"plugins", "remove", "acme/integ"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("plugins remove acme/integ Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	if _, err := os.Stat(globalPlug); !os.IsNotExist(err) {
+		t.Fatalf("Globales Plugin %s wurde nicht entfernt", globalPlug)
 	}
 }

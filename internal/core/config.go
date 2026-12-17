@@ -205,6 +205,20 @@ func (c *Config) loadConfigData() (map[string]any, error) {
 	return merged, nil
 }
 
+func (c *Config) pluginFolders() []string {
+	c.mu.RLock()
+	reg := c.plugins
+	dirs := append([]string(nil), c.PluginDirs...)
+	c.mu.RUnlock()
+
+	if reg != nil {
+		if folders := reg.Folders(""); len(folders) > 0 {
+			return folders
+		}
+	}
+	return dirs
+}
+
 func (c *Config) loadMergedData() (map[string]any, error) {
 	merged := make(map[string]any)
 
@@ -217,6 +231,15 @@ func (c *Config) loadMergedData() (map[string]any, error) {
 		return nil, fmt.Errorf("eingebettete config.json ungültig: %w", err)
 	}
 	merged = deepMerge(merged, baseMap)
+
+	for _, pluginDir := range c.pluginFolders() {
+		layer, err := readConfigFile(filepath.Join(pluginDir, "config.json"))
+		if err != nil || layer == nil {
+			continue
+		}
+		delete(layer, "plugins")
+		merged = deepMerge(merged, layer)
+	}
 
 	home := Home()
 	isTrusted := newLazyTrustChecker()
@@ -512,11 +535,38 @@ func (c *Config) Forget(keys ...string) error {
 	if len(keys) == 0 {
 		return nil
 	}
+	return c.forgetWith(c.Closest(), func(m map[string]any) bool {
+		changed := false
+		for _, k := range keys {
+			if deleteKeyPath(m, k) {
+				changed = true
+			}
+		}
+		return changed
+	})
+}
 
+// ForgetPath entfernt einen expliziten verschachtelten Pfad (ohne Punkt-Aufspaltung)
+// aus Closest()/config.json sowie dem In-Memory-Overlay und lädt die Konfiguration neu.
+func (c *Config) ForgetPath(path ...string) error {
+	return c.ForgetPathIn(c.Closest(), path...)
+}
+
+// ForgetPathIn entfernt einen expliziten verschachtelten Pfad aus targetDir/config.json
+// sowie dem In-Memory-Overlay und lädt die Konfiguration neu.
+func (c *Config) ForgetPathIn(targetDir string, path ...string) error {
+	if len(path) == 0 || strings.TrimSpace(targetDir) == "" {
+		return nil
+	}
+	return c.forgetWith(targetDir, func(m map[string]any) bool {
+		return deleteNestedPath(m, path)
+	})
+}
+
+func (c *Config) forgetWith(targetDir string, mutate func(map[string]any) bool) error {
 	c.opMu.Lock()
 	defer c.opMu.Unlock()
 
-	targetDir := c.Closest()
 	targetFile := filepath.Join(targetDir, "config.json")
 	if isFile(targetFile) {
 		if err := withDirLock(targetDir, func() error {
@@ -530,13 +580,7 @@ func (c *Config) Forget(keys ...string) error {
 			if existing == nil {
 				return nil
 			}
-			changed := false
-			for _, k := range keys {
-				if deleteKeyPath(existing, k) {
-					changed = true
-				}
-			}
-			if !changed {
+			if !mutate(existing) {
 				return nil
 			}
 			encoded, err := json.MarshalIndent(existing, "", "  ")
@@ -556,9 +600,7 @@ func (c *Config) Forget(keys ...string) error {
 	}
 
 	c.mu.Lock()
-	for _, k := range keys {
-		deleteKeyPath(c.ephemeral, k)
-	}
+	mutate(c.ephemeral)
 	if len(c.ephemeral) > 0 {
 		merged = deepMerge(merged, c.ephemeral)
 	}
