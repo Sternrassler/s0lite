@@ -1342,3 +1342,85 @@ func TestInputCutWideTailPrefillAnyKeyAndResize(t *testing.T) {
 		t.Fatalf("Prefill Read Ergebnis = %q, erwartet %q", readRes, "/goal weiter")
 	}
 }
+
+func TestParseKeysKittyRepeatAndReleaseAndHookPriority(t *testing.T) {
+	// 1. Kitty :2 (Repeat) und :3 (Release -> verworfen) auf F5, Enter und F1.
+	seq := []byte("\x1b[15~\x1b[15;1:2~\x1b[15;1:3~\x1b[15;:2~\x1b[15;5:2~\x1b[13;1:2u\x1b[1;1:2P\x1b[1;1:3P")
+	evs, consumed := ParseKeys(seq, true)
+	if consumed != len(seq) {
+		t.Fatalf("ParseKeys consumed = %d, erwartet %d", consumed, len(seq))
+	}
+	type wantEv struct {
+		name   string
+		repeat bool
+	}
+	wants := []wantEv{
+		{name: "f5", repeat: false},
+		{name: "f5", repeat: true},
+		{name: "f5", repeat: true},
+		{name: "ctrl+f5", repeat: true},
+		{name: "enter", repeat: true},
+		{name: "f1", repeat: true},
+	}
+	if len(evs) != len(wants) {
+		t.Fatalf("Event-Anzahl = %d, erwartet %d (%#v)", len(evs), len(wants), evs)
+	}
+	for i, w := range wants {
+		if evs[i].Name != w.name || evs[i].Repeat != w.repeat {
+			t.Errorf("evs[%d] = (Name=%q, Repeat=%v), erwartet (Name=%q, Repeat=%v)", i, evs[i].Name, evs[i].Repeat, w.name, w.repeat)
+		}
+	}
+
+	// 2. Hook input.key hat Vorrang vor keyHandler-Map (z. B. SteerExtension), aber box.OnKey bleibt zuerst.
+	hooks := core.NewHookRegistry()
+	inp := NewInputExtension(nil, hooks, core.NewCommandRegistry(), nil, nil, core.NewUI(strings.NewReader(""), io.Discard, io.Discard, func() bool { return false }))
+
+	var order []string
+	var consumeOnKey bool
+	var consumeHook bool
+
+	inp.On("f5", func(_ context.Context, _ *Box, _ KeyEvent) bool {
+		order = append(order, "map")
+		return true
+	})
+	hooks.Before("input.key", 0, func(c *core.Call) error {
+		order = append(order, "hook")
+		if consumeHook {
+			c.SetResult(true)
+		}
+		return nil
+	})
+
+	box := NewBox()
+	box.Session = true
+	box.OnKey = func(_ context.Context, _ *Box, _ KeyEvent) bool {
+		order = append(order, "box")
+		return consumeOnKey
+	}
+
+	// Wenn box.OnKey true liefert, laufen weder hook noch map.
+	consumeOnKey = true
+	consumeHook = true
+	order = nil
+	_, _, _ = inp.ProcessKey(context.Background(), box, KeyEvent{Name: "f5"}, 80)
+	if !slices.Equal(order, []string{"box"}) {
+		t.Fatalf("Reihenfolge bei box.OnKey=true = %v, erwartet [box]", order)
+	}
+
+	// Wenn box.OnKey false und input.key true liefert, wird map übersprungen.
+	consumeOnKey = false
+	consumeHook = true
+	order = nil
+	_, _, _ = inp.ProcessKey(context.Background(), box, KeyEvent{Name: "f5"}, 80)
+	if !slices.Equal(order, []string{"box", "hook"}) {
+		t.Fatalf("Reihenfolge bei input.key=true = %v, erwartet [box hook]", order)
+	}
+
+	// Wenn input.key nicht konsumiert, greift anschließend die keyHandler-Map.
+	consumeHook = false
+	order = nil
+	_, _, _ = inp.ProcessKey(context.Background(), box, KeyEvent{Name: "f5"}, 80)
+	if !slices.Equal(order, []string{"box", "hook", "map"}) {
+		t.Fatalf("Reihenfolge bei input.key=false = %v, erwartet [box hook map]", order)
+	}
+}

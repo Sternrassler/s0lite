@@ -30,6 +30,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/plugins/tips"
 	"github.com/Sternrassler/s0lite/internal/plugins/transcript"
 	"github.com/Sternrassler/s0lite/internal/plugins/update"
+	"github.com/Sternrassler/s0lite/internal/plugins/voice"
 	"github.com/Sternrassler/s0lite/internal/terminal"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
@@ -396,6 +397,7 @@ func executeWithSignalStop(
 	healExt := heal.NewExtension(initialCfg, kernel.Hooks, llmClient)
 	tipsExt := tips.NewExtension(initialCfg, kernel.Hooks, kernel.Plugins, ui)
 	updateExt := update.NewExtension(initialCfg, kernel.Hooks, kernel, store, ag, inputExt, ui)
+	voiceExt := voice.NewExtension(initialCfg, kernel.Hooks, kernel, ag, inputExt, ui)
 	cmdsExt.Header = headerExt
 
 	var cleanExit atomic.Bool
@@ -477,6 +479,7 @@ func executeWithSignalStop(
 			healExt.Config = kernel.Config
 			tipsExt.Config = kernel.Config
 			updateExt.Config = kernel.Config
+			voiceExt.Config = kernel.Config
 			mgr.SetDir(kernel.Config.Cwd)
 		}
 		return nil
@@ -648,12 +651,14 @@ func executeWithSignalStop(
 	kernel.Plugins.RegisterBundled(healExt.Plugin())
 	kernel.Plugins.RegisterBundled(tipsExt.Plugin())
 	kernel.Plugins.RegisterBundled(updateExt.Plugin())
+	kernel.Plugins.RegisterBundled(voiceExt.Plugin())
 	kernel.Plugins.RegisterBundled(anthropic.Plugin())
 	kernel.Plugins.RegisterBundled(gemini.Plugin())
 	kernel.Plugins.RegisterBundled(codex.Plugin())
 	kernel.Plugins.RegisterBundled(kimi.Plugin())
 
 	defer func() {
+		voiceExt.Stop()
 		updateExt.Stop()
 		goalExt.Stop()
 		steerExt.Stop()
