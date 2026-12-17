@@ -7,6 +7,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,7 +17,36 @@ import (
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
-func setupProgressTestEnv(t *testing.T, tty bool) (*core.Config, *core.HookRegistry, *core.CommandRegistry, *core.UI, *InputExtension, *bytes.Buffer) {
+type progressSyncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *progressSyncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *progressSyncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func (b *progressSyncBuffer) Len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Len()
+}
+
+func (b *progressSyncBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf.Reset()
+}
+
+func setupProgressTestEnv(t *testing.T, tty bool) (*core.Config, *core.HookRegistry, *core.CommandRegistry, *core.UI, *InputExtension, *progressSyncBuffer) {
 	t.Helper()
 	base := t.TempDir()
 	t.Setenv("HOME", filepath.Join(base, "user"))
@@ -31,7 +61,7 @@ func setupProgressTestEnv(t *testing.T, tty bool) (*core.Config, *core.HookRegis
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stdout, stderr bytes.Buffer
+	var stdout, stderr progressSyncBuffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return tty })
 	ui.Hooks = hooks
 	inp := NewInputExtension(cfg, hooks, cmds, nil, nil, ui)

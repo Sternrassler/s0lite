@@ -19,12 +19,23 @@ import (
 )
 
 func TestStatuslineAllSevenStandardItemsInOrder(t *testing.T) {
+	origWd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chdir(origWd)
+	})
+
 	base := t.TempDir()
 	t.Setenv("HOME", filepath.Join(base, "user"))
 	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
 
 	workDir := filepath.Join(base, "user", "repo")
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(workDir); err != nil {
 		t.Fatal(err)
 	}
 	hooks := core.NewHookRegistry()
@@ -47,7 +58,7 @@ func TestStatuslineAllSevenStandardItemsInOrder(t *testing.T) {
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
 	kernel := core.NewKernel(cfg, hooks, cmds, plugins, ui)
 	store := chat.NewStore(cfg, hooks, cmds, ui)
-	client := llm.NewClientWithHooks(cfg, hooks)
+	client := llm.NewClient(cfg, hooks, nil)
 	mgr := terminal.NewManager(hooks, ui)
 	defer mgr.CloseAll()
 
@@ -58,6 +69,7 @@ func TestStatuslineAllSevenStandardItemsInOrder(t *testing.T) {
 	compactExt := NewCompactExtension(cfg, hooks, store, client, nil, ui, ctxExt, skillsExt)
 	waitExt := NewWaitExtension(hooks, kernel, nil, ui)
 	waitExt.Unit = time.Minute
+	defer waitExt.Stop()
 	bgExt := NewBackgroundExtension(mgr, hooks, kernel, ui)
 	cacheExt := NewCacheExtension(cfg, hooks)
 	titleExt := NewTitleExtension(store, ui)
@@ -76,10 +88,12 @@ func TestStatuslineAllSevenStandardItemsInOrder(t *testing.T) {
 	} {
 		plugins.RegisterBundled(p)
 	}
-	if err := plugins.Found(cfg, hooks, cmds, ui, nil); err != nil {
-		t.Fatal(err)
-	}
+	plugins.Load(workDir, cfg)
 
+	// Wait-Timer aktivieren.
+	if code, err := cmds.Run(context.Background(), "/wait 5"); err != nil || code != 0 {
+		t.Fatalf("/wait 5 Fehler (%d, %v)", code, err)
+	}
 	// Cache ab 2. Request mit Daten füllen.
 	cacheExt.Record(llm.Usage{PromptTokens: 100, CachedTokens: 0})
 	cacheExt.Record(llm.Usage{PromptTokens: 100, CachedTokens: 50})
@@ -107,6 +121,9 @@ func TestStatuslineAllSevenStandardItemsInOrder(t *testing.T) {
 	}
 	if !strings.HasPrefix(items[2].Text, "⊞ ") || items[2].Off {
 		t.Fatalf("context item = %#v, erwartet Prefix '⊞ ', Off=false", items[2])
+	}
+	if items[3].Text != "⏳ 5m" || items[3].Off {
+		t.Fatalf("wait item = %#v, erwartet Text '⏳ 5m', Off=false", items[3])
 	}
 	if items[5].Text != "↺ 50%" || !items[5].Off {
 		t.Fatalf("cache item = %#v, erwartet Text '↺ 50%%', Off=true", items[5])
@@ -235,7 +252,6 @@ func TestStatuslineInteractiveDialogLeftRightEnterAndLivePreview(t *testing.T) {
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return true })
 	store := chat.NewStore(cfg, hooks, cmds, ui)
 	inp := NewInputExtension(cfg, hooks, cmds, nil, store, ui)
-	inp.Register(hooks, cmds)
 
 	hooks.After("statusline.items", -5, func(c *core.Call) error {
 		appendStatuslineItem(c, Item{Title: "cwd", Text: "~/proj"})

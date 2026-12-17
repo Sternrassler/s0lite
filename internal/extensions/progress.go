@@ -891,7 +891,13 @@ func (p *ProgressExtension) onWorkEnd(call *core.Call) error {
 		}
 		if tty && (st.verbosity == "default" || st.verbosity == "preview") {
 			bracket := p.GroupBracket(st.groupIdx, st.groupSize)
-			unfinishedRows = append(unfinishedRows, p.Row(st.step, false, st.duration, bracket, width))
+			stepForRow := st.step
+			if stepForRow != nil && stepForRow.OK != st.ok {
+				cp := *stepForRow
+				cp.OK = st.ok
+				stepForRow = &cp
+			}
+			unfinishedRows = append(unfinishedRows, p.Row(stepForRow, false, st.duration, bracket, width))
 			if st.verbosity == "preview" && st.output != "" {
 				unfinishedPeek = append(unfinishedPeek, formatStepPreviewLines(p.ui(), st.output, st.groupIdx, st.groupSize, width))
 			} else {

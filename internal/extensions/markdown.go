@@ -976,7 +976,7 @@ func renderMarkdownBlocks(u *core.UI, text string, width int) string {
 		}
 
 		// 5. Zitat (Blockquote)
-		if qFirst, ok := parseBlockquoteLine(line); ok {
+		if _, ok := parseBlockquoteLine(line); ok {
 			var qParas []string
 			var cur []string
 			for idx < len(lines) {
