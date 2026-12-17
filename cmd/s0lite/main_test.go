@@ -1208,16 +1208,16 @@ func TestExecuteProviderPluginsToggleOnOffAndHooks(t *testing.T) {
 	}
 
 	// Auch API-Dispatch, Models und Auth sind deaktiviert.
-	var sawXAPIKey, sawGoogKey, sawModelsLimitQuery bool
+	var sawXAPIKey, sawGoogKey, sawModelsLimitQuery atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("x-api-key") != "" {
-			sawXAPIKey = true
+			sawXAPIKey.Store(true)
 		}
 		if r.Header.Get("x-goog-api-key") != "" {
-			sawGoogKey = true
+			sawGoogKey.Store(true)
 		}
 		if r.URL.RawQuery == "limit=1000" {
-			sawModelsLimitQuery = true
+			sawModelsLimitQuery.Store(true)
 		}
 		_, _ = io.WriteString(w, `{"data":[{"id":"fallback"}]}`)
 	}))
@@ -1235,8 +1235,8 @@ func TestExecuteProviderPluginsToggleOnOffAndHooks(t *testing.T) {
 	}
 	_, _ = offClient.Models(context.Background(), llm.Provider{Name: "ant", URL: srv.URL, Key: "$ANTHROPIC_API_KEY", API: "anthropic"})
 	_, _ = offClient.Models(context.Background(), llm.Provider{Name: "gem", URL: srv.URL, Key: "$GEMINI_API_KEY", API: "gemini"})
-	if sawXAPIKey || sawGoogKey || sawModelsLimitQuery {
-		t.Fatalf("Deaktivierte Auth-/Models-Hooks dürfen nicht greifen: x-api-key=%v goog=%v query=%v", sawXAPIKey, sawGoogKey, sawModelsLimitQuery)
+	if sawXAPIKey.Load() || sawGoogKey.Load() || sawModelsLimitQuery.Load() {
+		t.Fatalf("Deaktivierte Auth-/Models-Hooks dürfen nicht greifen: x-api-key=%v goog=%v query=%v", sawXAPIKey.Load(), sawGoogKey.Load(), sawModelsLimitQuery.Load())
 	}
 
 	// 3. /plugins on aktiviert Presets, API-Dispatch und Hooks wieder.
@@ -1287,7 +1287,7 @@ func TestExecuteProviderPluginsToggleOnOffAndHooks(t *testing.T) {
 	if _, err := onClient.Models(context.Background(), llm.Provider{Name: "ant", URL: srv.URL, Key: "$ANTHROPIC_API_KEY", API: "anthropic"}); err != nil {
 		t.Fatalf("Anthropic Models nach /plugins on Fehler: %v", err)
 	}
-	if !sawXAPIKey || !sawModelsLimitQuery {
-		t.Fatalf("Reaktivierte Anthropic-Hooks nicht ausgelöst: x-api-key=%v query=%v", sawXAPIKey, sawModelsLimitQuery)
+	if !sawXAPIKey.Load() || !sawModelsLimitQuery.Load() {
+		t.Fatalf("Reaktivierte Anthropic-Hooks nicht ausgelöst: x-api-key=%v query=%v", sawXAPIKey.Load(), sawModelsLimitQuery.Load())
 	}
 }

@@ -91,7 +91,7 @@ func TestCodexPresetModelsAndFetchTokenRefreshHeaders(t *testing.T) {
 				http.Error(w, "bad refresh request", http.StatusBadRequest)
 				return
 			}
-			_, _ = json.NewEncoder(w).Encode(map[string]any{
+			_ = json.NewEncoder(w).Encode(map[string]any{
 				"access_token":  freshJWT,
 				"refresh_token": "rt-rotated",
 			})
@@ -157,8 +157,11 @@ func TestCodexPresetModelsAndFetchTokenRefreshHeaders(t *testing.T) {
 
 	// Prüfen, dass aktualisierte Tokens mit 0600 in .env gespeichert wurden und beim 2. Request nicht erneut refresht werden.
 	info, err := os.Stat(envPath)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf(".env Dateirechte = %v (err=%v), erwartet 0600", info.Mode().Perm(), err)
+	if err != nil {
+		t.Fatalf("os.Stat(%s) Fehler: %v", envPath, err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf(".env Dateirechte = %v, erwartet 0600", info.Mode().Perm())
 	}
 	envMap := cfg.Env()
 	if envMap[EnvAccessToken] != freshJWT || envMap[EnvRefreshToken] != "rt-rotated" {
@@ -499,8 +502,12 @@ func TestCodexDeviceLoginDialogKeepEscAndCLINoLogin(t *testing.T) {
 		t.Fatalf("Gespeicherte Tokens nach Login unerwartet: %#v", envMap)
 	}
 	envPath := filepath.Join(cfg.Closest(), ".env")
-	if info, err := os.Stat(envPath); err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf(".env Dateirechte = %v (err=%v), erwartet 0600", info.Mode().Perm(), err)
+	info, err := os.Stat(envPath)
+	if err != nil {
+		t.Fatalf("os.Stat(%s) Fehler: %v", envPath, err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf(".env Dateirechte = %v, erwartet 0600", info.Mode().Perm())
 	}
 
 	// 3. Bestehender Login -> Nachfrage -> "keep" behält bestehende Tokens ohne neuen Device-Code-Request

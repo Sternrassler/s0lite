@@ -190,6 +190,14 @@ func cloneAnyValue(v any) any {
 			out[i] = cloneAnyValue(item)
 		}
 		return out
+	case []map[string]any:
+		out := make([]map[string]any, len(val))
+		for i, item := range val {
+			if item != nil {
+				out[i] = cloneAnyValue(item).(map[string]any)
+			}
+		}
+		return out
 	case []ContentPart:
 		out := make([]ContentPart, len(val))
 		for i, p := range val {

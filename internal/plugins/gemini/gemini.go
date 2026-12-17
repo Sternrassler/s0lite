@@ -456,6 +456,7 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 		usage         llm.Usage
 		receivedToken bool
 		sawFinish     bool
+		blockedErr    error
 		bufferedBytes int
 	)
 
@@ -509,9 +510,11 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 		if chunk.PromptFeedback != nil && strings.TrimSpace(chunk.PromptFeedback.BlockReason) != "" {
 			msg := strings.TrimSpace(chunk.PromptFeedback.BlockReasonMessage)
 			if msg != "" {
-				return fmt.Errorf("Gemini-Prompt blockiert (%s): %s", chunk.PromptFeedback.BlockReason, msg)
+				blockedErr = fmt.Errorf("Gemini-Prompt blockiert (%s): %s", chunk.PromptFeedback.BlockReason, msg)
+			} else {
+				blockedErr = fmt.Errorf("Gemini-Prompt blockiert (%s)", chunk.PromptFeedback.BlockReason)
 			}
-			return fmt.Errorf("Gemini-Prompt blockiert (%s)", chunk.PromptFeedback.BlockReason)
+			return llm.ErrStopSSE
 		}
 
 		if um := chunk.UsageMetadata; um != nil {
@@ -592,7 +595,8 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 
 			if cand.FinishReason != "" {
 				if isBlockedFinishReason(cand.FinishReason) {
-					return fmt.Errorf("Gemini-Antwort blockiert (%s)", cand.FinishReason)
+					blockedErr = fmt.Errorf("Gemini-Antwort blockiert (%s)", cand.FinishReason)
+					return llm.ErrStopSSE
 				}
 				sawFinish = true
 			}
@@ -615,6 +619,9 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 		return llm.Response{}, fmt.Errorf("%w: %v", llm.ErrUnavailable, err)
 	}
 
+	if blockedErr != nil {
+		return llm.Response{}, blockedErr
+	}
 	if !receivedToken && !sawFinish {
 		return llm.Response{}, fmt.Errorf("%w: leerer Gemini-SSE-Stream ohne Antwort", llm.ErrUnavailable)
 	}

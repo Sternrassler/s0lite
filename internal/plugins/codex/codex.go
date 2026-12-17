@@ -516,6 +516,7 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 		usage               llm.Usage
 		receivedToken       bool
 		sawCompleted        bool
+		blockedErr          error
 		bufferedBytes       int
 	)
 
@@ -770,7 +771,8 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 				reason = strings.TrimSpace(envelope.Response.IncompleteDetails.Reason)
 			}
 			if strings.EqualFold(reason, "content_filter") {
-				return errors.New("Codex-Antwort durch content_filter blockiert")
+				blockedErr = errors.New("Codex-Antwort durch content_filter blockiert")
+				return llm.ErrStopSSE
 			}
 			sawCompleted = true
 		}
@@ -792,6 +794,9 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 		return llm.Response{}, fmt.Errorf("%w: %v", llm.ErrUnavailable, err)
 	}
 
+	if blockedErr != nil {
+		return llm.Response{}, blockedErr
+	}
 	if !receivedToken && !sawCompleted {
 		return llm.Response{}, fmt.Errorf("%w: leerer Codex-SSE-Stream ohne Antwort", llm.ErrUnavailable)
 	}

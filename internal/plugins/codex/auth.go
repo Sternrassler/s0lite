@@ -579,16 +579,17 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 	}()
 
 	_, cancelled, dlgErr := runBoxDialog(dialogCtx, hooks, ui, box)
+	pollCancel()
+	<-pollDone
 	if cancelled {
-		pollCancel()
-		<-pollDone
 		call.SetResult("")
 		return nil
 	}
-
-	<-pollDone
 	if loginOK {
 		return nil
+	}
+	if dlgErr != nil && !errors.Is(dlgErr, context.Canceled) {
+		return dlgErr
 	}
 	if loginErr != nil {
 		if errors.Is(loginErr, context.Canceled) && ctx.Err() == nil {
@@ -596,9 +597,6 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 			return nil
 		}
 		return fmt.Errorf("Codex-Login fehlgeschlagen: %s", core.SanitizeTerminalText(loginErr.Error()))
-	}
-	if dlgErr != nil && !errors.Is(dlgErr, context.Canceled) {
-		return dlgErr
 	}
 	return nil
 }
