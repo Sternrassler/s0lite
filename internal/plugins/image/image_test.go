@@ -155,6 +155,17 @@ func TestImageAttachedDuringActiveToolTurnDrainedIntoLoop(t *testing.T) {
 	}
 
 	client := llm.NewClient(cfg, hooks, srv.Client())
+	hooks.After("llm.current", -10, func(call *core.Call) error {
+		cur, _ := call.Result.(llm.Current)
+		if cur.Provider.URL == "" {
+			cur.Provider = llm.Provider{Name: "mock", URL: srv.URL, Key: "", HasKey: true}
+		}
+		if cur.Model == "" {
+			cur.Model = "mock-model"
+		}
+		call.SetResult(cur)
+		return nil
+	})
 	toolsReg := tools.NewRegistry(hooks)
 	ag := agent.NewAgent(store, client, toolsReg, hooks, cmds, cfg)
 	ag.Register(hooks, cmds)

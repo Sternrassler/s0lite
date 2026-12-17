@@ -856,8 +856,10 @@ func TestProgressRowsHookInvokedAndSanitized(t *testing.T) {
 		return nil
 	})
 
+	var live []string
 	if _, err := hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
 		prog.updateLive("")
+		live = inp.LiveLines()
 		return nil, nil
 	}, "turn"); err != nil {
 		t.Fatal(err)
@@ -866,7 +868,6 @@ func TestProgressRowsHookInvokedAndSanitized(t *testing.T) {
 	if !seenNow.Equal(curNow) || seenWidth <= 0 {
 		t.Fatalf("progress.rows Argumente unerwartet: now=%v width=%d", seenNow, seenWidth)
 	}
-	live := inp.LiveLines()
 	joined := strings.Join(live, "\n")
 	if !strings.Contains(joined, "\x1b[2m└ Tip: nutze /goal\x1b[0m") {
 		t.Fatalf("Sicheres SGR + Tip-Text fehlt in Live-Zeilen: %#v", live)

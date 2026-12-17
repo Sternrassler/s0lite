@@ -42,6 +42,17 @@ func setupHealTest(t *testing.T, handler http.HandlerFunc) (*core.Config, *core.
 		t.Fatal(err)
 	}
 	client := llm.NewClient(cfg, hooks, srv.Client())
+	hooks.After("llm.current", -10, func(call *core.Call) error {
+		cur, _ := call.Result.(llm.Current)
+		if cur.Provider.URL == "" {
+			cur.Provider = llm.Provider{Name: "mock", URL: srv.URL, Key: "", HasKey: true}
+		}
+		if cur.Model == "" {
+			cur.Model = "mock-model"
+		}
+		call.SetResult(cur)
+		return nil
+	})
 	store := chat.NewStore(cfg, hooks, cmds, nil)
 	ext := NewExtension(cfg, hooks, client)
 	ext.RegisterHooks(hooks)

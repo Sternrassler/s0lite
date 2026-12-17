@@ -370,6 +370,7 @@ func TestGoalPauseDuringRunningRoundDoesNotCancelActiveTurn(t *testing.T) {
 	}
 
 	client := llm.NewClient(cfg, hooks, srv.Client())
+	extensions.NewModelExtension(cfg, hooks, client, ui).RegisterHooks(hooks)
 	toolsReg := tools.NewRegistry(hooks)
 	ag := agent.NewAgent(store, client, toolsReg, hooks, cmds, cfg)
 	ag.Register(hooks, cmds)
