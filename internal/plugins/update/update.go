@@ -64,10 +64,14 @@ type SemVer struct {
 }
 
 // ParseSemVer parst eine Versionszeichenkette (optional mit führendem "v", Pre-Release und Build-Metadaten).
+// Pre-Release- und Build-Identifier werden streng nach SemVer 2.0.0 auf [0-9A-Za-z-] geprüft.
 func ParseSemVer(raw string) (SemVer, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return SemVer{}, errors.New("Versionsangabe darf nicht leer sein")
+	}
+	if strings.ContainsAny(s, "\r\n\t") {
+		return SemVer{}, fmt.Errorf("ungültige Version %q", raw)
 	}
 	if s[0] == 'v' || s[0] == 'V' {
 		s = strings.TrimSpace(s[1:])
@@ -76,11 +80,23 @@ func ParseSemVer(raw string) (SemVer, error) {
 		return SemVer{}, fmt.Errorf("ungültige Version %q", raw)
 	}
 	if plus := strings.IndexByte(s, '+'); plus >= 0 {
+		buildRaw := s[plus+1:]
+		if buildRaw == "" {
+			return SemVer{}, fmt.Errorf("ungültige Build-Metadaten in %q", raw)
+		}
+		for _, id := range strings.Split(buildRaw, ".") {
+			if !isSemVerIdent(id) {
+				return SemVer{}, fmt.Errorf("ungültige Build-Metadaten in %q", raw)
+			}
+		}
 		s = s[:plus]
 	}
 	preRaw := ""
 	if dash := strings.IndexByte(s, '-'); dash >= 0 {
 		preRaw = s[dash+1:]
+		if preRaw == "" {
+			return SemVer{}, fmt.Errorf("ungültige Pre-Release-Angabe in %q", raw)
+		}
 		s = s[:dash]
 	}
 	if s == "" {
@@ -104,7 +120,7 @@ func ParseSemVer(raw string) (SemVer, error) {
 	if preRaw != "" {
 		pre = strings.Split(preRaw, ".")
 		for _, id := range pre {
-			if id == "" {
+			if !isSemVerIdent(id) {
 				return SemVer{}, fmt.Errorf("ungültige Pre-Release-Angabe in %q", raw)
 			}
 		}
@@ -114,6 +130,21 @@ func ParseSemVer(raw string) (SemVer, error) {
 		Core:       coreNums,
 		PreRelease: pre,
 	}, nil
+}
+
+func isSemVerIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isDigit := c >= '0' && c <= '9'
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		if !isDigit && !isAlpha && c != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 func isASCIIDigits(s string) bool {
@@ -215,6 +246,33 @@ func stripVersionPrefix(v string) string {
 	return trimmed
 }
 
+const (
+	maxDialogNoticeRunes  = 160
+	maxDisplayNoticeRunes = 240
+)
+
+func sanitizeSingleLineVersion(v string) string {
+	cleaned := core.SanitizeTerminalText(stripVersionPrefix(v))
+	cleaned = strings.NewReplacer("\r", "", "\n", "", "\t", "").Replace(cleaned)
+	return strings.TrimSpace(cleaned)
+}
+
+func sanitizeSingleLineText(s string, maxRunes int) string {
+	cleaned := core.SanitizeTerminalText(s)
+	cleaned = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\t", " ").Replace(cleaned)
+	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	if maxRunes > 0 {
+		runes := []rune(cleaned)
+		if len(runes) > maxRunes {
+			if maxRunes <= 1 {
+				return "…"
+			}
+			return string(runes[:maxRunes-1]) + "…"
+		}
+	}
+	return cleaned
+}
+
 // Extension implementiert s0lite/update: Installationsart-Erkennung, Release-Abruf,
 // Hintergrundprüfung beim Session-Start mit input.notes + F8-Dismiss sowie /update.
 type Extension struct {
@@ -237,13 +295,17 @@ type Extension struct {
 
 	registeredAsPlugin atomic.Bool
 
-	mu           sync.Mutex
-	startedOnce  bool
-	dismissed    bool
-	hasAvailable bool
-	available    Release
-	bgCancel     context.CancelFunc
-	bgWG         sync.WaitGroup
+	mu             sync.Mutex
+	startedOnce    bool
+	stopped        bool
+	dismissed      bool
+	hasAvailable   bool
+	available      Release
+	bgCancel       context.CancelFunc
+	bgWG           sync.WaitGroup
+	kindCached     bool
+	kindCachedHome string
+	kindCachedVal  string
 }
 
 // NewExtension erzeugt eine konfigurierte Update-Extension.
@@ -303,7 +365,18 @@ func (e *Extension) httpClient() *http.Client {
 	if e != nil && e.HTTPClient != nil {
 		return e.HTTPClient
 	}
-	return &http.Client{Timeout: defaultTimeout}
+	return &http.Client{
+		Timeout: defaultTimeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("zu viele HTTP-Weiterleitungen")
+			}
+			if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+				return errors.New("Weiterleitung von HTTPS auf unsicheres Protokoll abgelehnt")
+			}
+			return nil
+		},
+	}
 }
 
 func (e *Extension) releaseBaseURL() string {
@@ -389,25 +462,7 @@ func (e *Extension) asking(ctx context.Context) bool {
 	if extensions.IsRemoteSession(ctx) {
 		return false
 	}
-	hooks := e.hooks()
-	u := e.ui()
-	if hooks == nil {
-		if e != nil && e.Input != nil {
-			return e.Input.Asking()
-		}
-		return u != nil && u.TTY() && u.StdinIsTTY()
-	}
-	res, err := hooks.InvokeContext(ctx, "input.asking", func(_ context.Context, _ *core.Call) (any, error) {
-		if e != nil && e.Input != nil {
-			return e.Input.Asking(), nil
-		}
-		return u != nil && u.TTY() && u.StdinIsTTY(), nil
-	}, u)
-	if err != nil {
-		return false
-	}
-	b, _ := res.(bool)
-	return b
+	return extensions.Asking(ctx, e.hooks(), e.ui())
 }
 
 func absClean(path string) string {
@@ -468,10 +523,60 @@ func hasDevCheckoutMarker(startDir string) bool {
 	}
 }
 
+func isEphemeralGoBuildBinary(path string) bool {
+	tmpDir := os.TempDir()
+	if strings.TrimSpace(tmpDir) == "" {
+		return false
+	}
+	resolvedTmp := resolveExistingAncestors(tmpDir)
+	cleanPath := absClean(path)
+	var rel string
+	var matched bool
+	for _, base := range []string{absClean(tmpDir), resolvedTmp} {
+		r, err := filepath.Rel(base, cleanPath)
+		if err == nil && r != "." && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+			rel = r
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return false
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	return len(parts) >= 2 && strings.HasPrefix(parts[0], "go-build")
+}
+
 // Kind erkennt die Installationsart des laufenden Binaries:
 // "binary" für installierte Release-Binaries (unter <core.Home()>/bin bzw. außerhalb
-// eines Git-/Go-Checkouts) oder "" im lokalen Dev-Checkout.
+// eines Git-/Go-Checkouts) oder "" im lokalen Dev-Checkout sowie bei temporären
+// `go run`-/`go test`-Builds unter $TMPDIR/go-build*.
+// Für das reale Prozess-Binary (ExecutableFunc == nil) wird das Ergebnis pro Home-Pfad gecacht.
 func (e *Extension) Kind() string {
+	useCache := e != nil && e.ExecutableFunc == nil
+	home := core.Home()
+	if useCache {
+		e.mu.Lock()
+		if e.kindCached && e.kindCachedHome == home {
+			val := e.kindCachedVal
+			e.mu.Unlock()
+			return val
+		}
+		e.mu.Unlock()
+	}
+
+	kind := e.detectKind(home)
+	if useCache {
+		e.mu.Lock()
+		e.kindCached = true
+		e.kindCachedHome = home
+		e.kindCachedVal = kind
+		e.mu.Unlock()
+	}
+	return kind
+}
+
+func (e *Extension) detectKind(home string) string {
 	exe, err := e.executablePath()
 	if err != nil || strings.TrimSpace(exe) == "" {
 		return ""
@@ -480,10 +585,14 @@ func (e *Extension) Kind() string {
 	absExe := absClean(exe)
 	resolvedExe := resolveExistingAncestors(absExe)
 
-	binDir := filepath.Join(core.Home(), "bin")
+	binDir := filepath.Join(home, "bin")
 	resolvedBinDir := resolveExistingAncestors(binDir)
 	if isUnderDir(absExe, binDir) || isUnderDir(resolvedExe, binDir) || isUnderDir(resolvedExe, resolvedBinDir) {
 		return KindBinary
+	}
+
+	if isEphemeralGoBuildBinary(absExe) || isEphemeralGoBuildBinary(resolvedExe) {
+		return ""
 	}
 
 	if hasDevCheckoutMarker(filepath.Dir(absExe)) || hasDevCheckoutMarker(filepath.Dir(resolvedExe)) {
@@ -493,7 +602,8 @@ func (e *Extension) Kind() string {
 }
 
 // Mode liest den Konfigurationswert "update" ("on" als Default oder "off") und
-// liefert im lokalen Dev-Checkout (Kind() == "") immer "off".
+// liefert im lokalen Dev-Checkout (Kind() == "") sowie bei unbekannten Konfigurationswerten
+// fail-closed "off".
 func (e *Extension) Mode() string {
 	if e.Kind() == "" {
 		return ModeOff
@@ -515,7 +625,11 @@ func (e *Extension) Mode() string {
 				return ModeOff
 			case ModeOn, "true", "1", "yes", "":
 				return ModeOn
+			default:
+				return ModeOff
 			}
+		default:
+			return ModeOff
 		}
 	}
 	return ModeOn
@@ -586,7 +700,15 @@ func assetNameMatchesPlatform(name, targetOS, targetArch string) bool {
 		return false
 	}
 	lower := strings.ToLower(trimmed)
-	for _, ignoreExt := range []string{".sha256", ".sha256sum", ".sig", ".asc", ".txt", ".json"} {
+	if idx := strings.IndexAny(lower, "?#"); idx >= 0 {
+		lower = lower[:idx]
+	}
+	for _, ignoreExt := range []string{
+		".sha256", ".sha256sum", ".sha512", ".sig", ".asc", ".txt", ".json", ".sbom",
+		".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar.zst", ".tar",
+		".zip", ".7z", ".rar", ".gz", ".xz", ".bz2", ".zst",
+		".deb", ".rpm", ".apk", ".dmg", ".pkg", ".msi", ".appimage",
+	} {
 		if strings.HasSuffix(lower, ignoreExt) {
 			return false
 		}
@@ -597,6 +719,10 @@ func assetNameMatchesPlatform(name, targetOS, targetArch string) bool {
 	return slices.Contains(tokens, strings.ToLower(targetOS)) && slices.Contains(tokens, strings.ToLower(targetArch))
 }
 
+// resolveRelativeAssetURL löst relative Asset-Pfade gegen manifestURL auf, erlaubt
+// ausschließlich HTTP(S)-URLs und verbietet HTTPS->HTTP-Downgrades bei HTTPS-Manifesten.
+// Sicherheitshinweis: Asset-URL und SHA-256-Prüfsumme stammen spezifikationsgemäß aus demselben
+// Release-Manifest; die Integrität setzt daher einen vertrauenswürdigen HTTPS-Release-Kanal voraus.
 func resolveRelativeAssetURL(manifestURL, rawAssetURL, assetName string) (string, error) {
 	candidate := strings.TrimSpace(rawAssetURL)
 	if candidate == "" {
@@ -605,18 +731,26 @@ func resolveRelativeAssetURL(manifestURL, rawAssetURL, assetName string) (string
 	if candidate == "" {
 		return "", errors.New("Asset-URL im Release-Manifest fehlt")
 	}
-	parsedAsset, err := url.Parse(candidate)
-	if err != nil {
-		return "", fmt.Errorf("ungültige Asset-URL %q: %w", candidate, err)
-	}
-	if parsedAsset.IsAbs() {
-		return parsedAsset.String(), nil
-	}
 	parsedBase, err := url.Parse(manifestURL)
 	if err != nil {
 		return "", err
 	}
-	return parsedBase.ResolveReference(parsedAsset).String(), nil
+	parsedAsset, err := url.Parse(candidate)
+	if err != nil {
+		return "", fmt.Errorf("ungültige Asset-URL %q: %w", candidate, err)
+	}
+	resolved := parsedAsset
+	if !parsedAsset.IsAbs() {
+		resolved = parsedBase.ResolveReference(parsedAsset)
+	}
+	scheme := strings.ToLower(resolved.Scheme)
+	if scheme != "https" && scheme != "http" {
+		return "", fmt.Errorf("nicht unterstütztes Asset-URL-Schema %q", resolved.Scheme)
+	}
+	if strings.EqualFold(parsedBase.Scheme, "https") && scheme != "https" {
+		return "", fmt.Errorf("unsichere Asset-URL %q bei HTTPS-Manifest abgelehnt (HTTPS erforderlich)", resolved.String())
+	}
+	return resolved.String(), nil
 }
 
 func pickAsset(raw rawReleaseManifest, targetOS, targetArch string) (string, rawReleaseAsset, bool, error) {
@@ -702,12 +836,12 @@ func (e *Extension) Latest(ctx context.Context) (Release, error) {
 
 	resp, err := e.httpClient().Do(req)
 	if err != nil {
-		return Release{}, fmt.Errorf("Release-Manifest abrufen fehlgeschlagen: %w", err)
+		return Release{}, fmt.Errorf("Release-Manifest (%s) abrufen fehlgeschlagen (Netzwerk prüfen oder `/update check` erneut ausführen): %w", targetURL, err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return Release{}, fmt.Errorf("Release-Manifest nicht abrufbar (HTTP %d)", resp.StatusCode)
+		return Release{}, fmt.Errorf("Release-Manifest (%s) nicht abrufbar (HTTP %d; Netzwerk/Release-URL prüfen oder `/update check` erneut ausführen)", targetURL, resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxManifestBytes+1))
@@ -777,6 +911,7 @@ func (e *Extension) Stop() {
 		return
 	}
 	e.mu.Lock()
+	e.stopped = true
 	cancel := e.bgCancel
 	e.bgCancel = nil
 	e.mu.Unlock()
@@ -803,7 +938,7 @@ func (e *Extension) onKernelStart(call *core.Call) error {
 	if !e.isPluginActive() {
 		return nil
 	}
-	if e.Kind() == "" || e.Mode() != ModeOn {
+	if e.Mode() != ModeOn {
 		return nil
 	}
 	var ctx context.Context
@@ -815,16 +950,16 @@ func (e *Extension) onKernelStart(call *core.Call) error {
 	}
 
 	e.mu.Lock()
-	if e.startedOnce {
+	if e.startedOnce || e.stopped {
 		e.mu.Unlock()
 		return nil
 	}
 	e.startedOnce = true
 	checkCtx, cancel := context.WithTimeout(context.Background(), bgCheckTimeout)
 	e.bgCancel = cancel
+	e.bgWG.Add(1)
 	e.mu.Unlock()
 
-	e.bgWG.Add(1)
 	go func() {
 		defer e.bgWG.Done()
 		defer cancel()
@@ -853,12 +988,12 @@ func (e *Extension) onInputNotes(call *core.Call) error {
 	rel := e.available
 	e.mu.Unlock()
 
-	if !has || e.Kind() == "" || e.Mode() != ModeOn || !e.IsNewer(rel.Version) {
+	if !has || e.Mode() != ModeOn || !e.IsNewer(rel.Version) {
 		return nil
 	}
 
-	thisVer := core.SanitizeTerminalText(stripVersionPrefix(e.currentVersion()))
-	newVer := core.SanitizeTerminalText(stripVersionPrefix(rel.Version))
+	thisVer := sanitizeSingleLineVersion(e.currentVersion())
+	newVer := sanitizeSingleLineVersion(rel.Version)
 	line := fmt.Sprintf("▲ Update available: v%s -> v%s, run /update (F8 dismiss)", thisVer, newVer)
 	painted := e.ui().Paint(line, "warning", false)
 
@@ -907,11 +1042,16 @@ func (e *Extension) installRelease(ctx context.Context, rel Release) error {
 		return errors.New("Update abgebrochen: Asset-URL fehlt")
 	}
 
+	parsedAssetURL, err := url.Parse(strings.TrimSpace(rel.AssetURL))
+	if err != nil || (strings.ToLower(parsedAssetURL.Scheme) != "https" && strings.ToLower(parsedAssetURL.Scheme) != "http") {
+		return fmt.Errorf("Update abgebrochen: ungültige Asset-URL %q", rel.AssetURL)
+	}
+
 	exePath, err := e.executablePath()
 	if err != nil || strings.TrimSpace(exePath) == "" {
 		return fmt.Errorf("Ziel-Binary ermitteln fehlgeschlagen: %w", err)
 	}
-	targetPath := absClean(exePath)
+	targetPath := resolveExistingAncestors(exePath)
 	if info, statErr := os.Stat(targetPath); statErr == nil && info.IsDir() {
 		return fmt.Errorf("Zielpfad %q ist ein Verzeichnis", targetPath)
 	}
@@ -944,11 +1084,6 @@ func (e *Extension) installRelease(ctx context.Context, rel Release) error {
 			_ = os.Remove(tmpPath)
 		}
 	}()
-
-	if err := tmp.Chmod(0o755); err != nil {
-		_ = tmp.Close()
-		return err
-	}
 
 	hasher := sha256.New()
 	n, copyErr := io.Copy(io.MultiWriter(tmp, hasher), io.LimitReader(resp.Body, maxBinaryBytes+1))
@@ -993,22 +1128,29 @@ func (e *Extension) installRelease(ctx context.Context, rel Release) error {
 	e.mu.Unlock()
 	e.refresh()
 
-	cleanNew := core.SanitizeTerminalText(stripVersionPrefix(rel.Version))
+	cleanNew := sanitizeSingleLineVersion(rel.Version)
 	e.ui().Write(fmt.Sprintf("Aktualisiert auf s0lite v%s\n", cleanNew), core.WriteOptions{Color: "success"})
 
+	var reloadErr error
 	if e.ReloadFunc != nil {
-		return e.ReloadFunc(ctx)
+		reloadErr = e.ReloadFunc(ctx)
+	} else {
+		reloadErr = extensions.ReloadProcess(
+			ctx,
+			e.config(),
+			e.hooks(),
+			e.Store,
+			e.Agent,
+			e.ExecutableFunc,
+			e.ExecFunc,
+			e.turnActive(),
+		)
 	}
-	return extensions.ReloadProcess(
-		ctx,
-		e.config(),
-		e.hooks(),
-		e.Store,
-		e.Agent,
-		e.ExecutableFunc,
-		e.ExecFunc,
-		e.turnActive(),
-	)
+	if reloadErr != nil {
+		e.ui().Write("Binary wurde ersetzt; automatischer Neustart fehlgeschlagen — bitte s0lite manuell neu starten.\n", core.WriteOptions{Color: "warning"})
+		return fmt.Errorf("Binary ersetzt (v%s), aber Neustart fehlgeschlagen (bitte s0lite manuell neu starten): %w", cleanNew, reloadErr)
+	}
+	return nil
 }
 
 func (e *Extension) setMode(mode string) (int, error) {
@@ -1064,8 +1206,8 @@ func (e *Extension) runUpdateCommand(ctx context.Context, args string) (int, err
 		return 1, err
 	}
 
-	cleanThis := core.SanitizeTerminalText(stripVersionPrefix(e.currentVersion()))
-	cleanNew := core.SanitizeTerminalText(stripVersionPrefix(rel.Version))
+	cleanThis := sanitizeSingleLineVersion(e.currentVersion())
+	cleanNew := sanitizeSingleLineVersion(rel.Version)
 
 	if !e.IsNewer(rel.Version) {
 		ui.Write(fmt.Sprintf("s0lite v%s ist aktuell (neueste Version: v%s)\n", cleanThis, cleanNew), core.WriteOptions{})
@@ -1073,11 +1215,11 @@ func (e *Extension) runUpdateCommand(ctx context.Context, args string) (int, err
 	}
 
 	ui.Write(fmt.Sprintf("Update verfügbar: v%s -> v%s\n", cleanThis, cleanNew), core.WriteOptions{Color: "highlight"})
-	if strings.TrimSpace(rel.Published) != "" {
-		ui.Write(fmt.Sprintf("Veröffentlicht: %s\n", core.SanitizeTerminalText(rel.Published)), core.WriteOptions{Color: "muted"})
+	if published := sanitizeSingleLineText(rel.Published, 64); published != "" {
+		ui.Write(fmt.Sprintf("Veröffentlicht: %s\n", published), core.WriteOptions{Color: "muted"})
 	}
-	if strings.TrimSpace(rel.Notice) != "" {
-		ui.Write(fmt.Sprintf("Hinweis: %s\n", core.SanitizeTerminalText(rel.Notice)), core.WriteOptions{})
+	if notice := sanitizeSingleLineText(rel.Notice, maxDisplayNoticeRunes); notice != "" {
+		ui.Write(fmt.Sprintf("Hinweis: %s\n", notice), core.WriteOptions{})
 	}
 
 	if e.Kind() == "" {
@@ -1097,12 +1239,12 @@ func (e *Extension) runUpdateCommand(ctx context.Context, args string) (int, err
 		box := extensions.NewBox()
 		box.Label = "Update now?"
 		box.Note = fmt.Sprintf("v%s -> v%s", cleanThis, cleanNew)
-		if strings.TrimSpace(rel.Notice) != "" {
-			box.Note += " — " + core.SanitizeTerminalText(rel.Notice)
+		if dialogNotice := sanitizeSingleLineText(rel.Notice, maxDialogNoticeRunes); dialogNotice != "" {
+			box.Note += " — " + dialogNotice
 		}
 		box.Choices = []extensions.Choice{
-			{Value: "Update", Label: "Update", Description: fmt.Sprintf("v%s installieren und neu starten", cleanNew)},
-			{Value: "Not now", Label: "Not now", Description: "Aktuelle Version behalten", Current: true},
+			{Value: "Update", Label: "Update", Description: fmt.Sprintf("Install v%s and restart", cleanNew)},
+			{Value: "Not now", Label: "Not now", Description: "Keep current version", Current: true},
 		}
 		chosen, cancelled, dlgErr := extensions.RunDialog(ctx, e.hooks(), ui, box)
 		if dlgErr != nil {

@@ -363,6 +363,11 @@ func TestParityBootTrustConfigHierarchyEnvAgentsSkillsAndRenew(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Cleanup vor t.Setenv registrieren (LIFO): nach Wiederherstellung der Prozess-Umgebung
+	// wird core.StartedEnv wieder auf den ursprünglichen Prozesszustand zurückgesetzt.
+	t.Cleanup(func() {
+		core.CaptureStartedEnv()
+	})
 	t.Setenv("HOME", userHome)
 	t.Setenv("S0LITE_HOME", home)
 	t.Setenv("NO_COLOR", "1")

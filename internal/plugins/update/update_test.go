@@ -85,6 +85,16 @@ func TestKindAndModeDetection(t *testing.T) {
 	if got := ext.Mode(); got != ModeOn {
 		t.Fatalf("Mode() nach config update=on = %q, erwartet %q", got, ModeOn)
 	}
+	// Unbekannter Wert in config.json -> fail-closed ModeOff.
+	if err := cfg.Save(map[string]any{"update": "auto"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := ext.Mode(); got != ModeOff {
+		t.Fatalf("Mode() bei unbekanntem Wert \"auto\" = %q, erwartet %q", got, ModeOff)
+	}
+	if err := cfg.Save(map[string]any{"update": "on"}, true); err != nil {
+		t.Fatal(err)
+	}
 
 	// 2. Binary außerhalb eines Git-/Go-Checkouts -> "binary".
 	outsideBin := filepath.Join(base, "opt", "s0lite")
@@ -139,7 +149,17 @@ func TestKindAndModeDetection(t *testing.T) {
 		t.Fatalf("Mode() im .git-Checkout = %q, erwartet %q", got, ModeOff)
 	}
 
-	// 5. Fehler bei ExecutableFunc -> "".
+	// 5. Temporäres go run / go test Binary unter $TMPDIR/go-build* -> "" und ModeOff.
+	goBuildBin := filepath.Join(os.TempDir(), "go-build999999", "b001", "exe", "s0lite")
+	ext.ExecutableFunc = func() (string, error) { return goBuildBin, nil }
+	if got := ext.Kind(); got != "" {
+		t.Fatalf("Kind() für go-build-Binary = %q, erwartet \"\"", got)
+	}
+	if got := ext.Mode(); got != ModeOff {
+		t.Fatalf("Mode() für go-build-Binary = %q, erwartet %q", got, ModeOff)
+	}
+
+	// 6. Fehler bei ExecutableFunc -> "".
 	ext.ExecutableFunc = func() (string, error) { return "", errors.New("boom") }
 	if got := ext.Kind(); got != "" {
 		t.Fatalf("Kind() bei Executable-Fehler = %q, erwartet \"\"", got)
@@ -167,6 +187,26 @@ func TestSemVerComparison(t *testing.T) {
 		if got := IsNewerVersion(tc.current, tc.latest); got != tc.wantNew {
 			t.Errorf("IsNewerVersion(%q, %q) = %v, erwartet %v", tc.current, tc.latest, got, tc.wantNew)
 		}
+	}
+
+	// Strikte SemVer-Zeichenklassenprüfung für Pre-Release- und Build-Identifier.
+	invalidVersions := []string{
+		"0.2.0-rc\n1",
+		"0.2.0-rc1\x1b[31m",
+		"0.2.0-rc\t1",
+		"0.2.0-",
+		"0.2.0+",
+		"0.2.0+build\n1",
+		"0.2.0+build_1",
+		"0.2.0-alpha..1",
+	}
+	for _, raw := range invalidVersions {
+		if _, err := ParseSemVer(raw); err == nil {
+			t.Errorf("ParseSemVer(%q) hätte Fehler liefern müssen", raw)
+		}
+	}
+	if got := sanitizeSingleLineVersion("v0.2.0-rc\n\r\t1\x1b[31m"); got != "0.2.0-rc1" {
+		t.Fatalf("sanitizeSingleLineVersion = %q, erwartet %q", got, "0.2.0-rc1")
 	}
 }
 
@@ -204,6 +244,16 @@ func TestLatestManifestFormatsAndValidation(t *testing.T) {
 						"digest":               "sha256:" + sumHex,
 					},
 					{
+						"name":                 "s0lite-" + runtime.GOOS + "-" + runtime.GOARCH + ".tar.gz",
+						"browser_download_url": "https://example.invalid/ignore.tar.gz",
+						"digest":               "sha256:" + sumHex,
+					},
+					{
+						"name":                 "s0lite-" + runtime.GOOS + "-" + runtime.GOARCH + ".zip",
+						"browser_download_url": "https://example.invalid/ignore.zip",
+						"digest":               "sha256:" + sumHex,
+					},
+					{
 						"name":                 "s0lite-" + runtime.GOOS + "-" + runtime.GOARCH,
 						"browser_download_url": "https://example.invalid/bin",
 						"digest":               "sha256:" + sumHex,
@@ -217,6 +267,25 @@ func TestLatestManifestFormatsAndValidation(t *testing.T) {
 					platformKey: map[string]any{
 						"url":    "https://example.invalid/bin",
 						"sha256": "abc",
+					},
+				},
+			})
+		case "/missing-checksum/releases/latest/download/release.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"version": "0.2.0",
+				"assets": map[string]any{
+					platformKey: map[string]any{
+						"url": "https://example.invalid/bin",
+					},
+				},
+			})
+		case "/bad-version/releases/latest/download/release.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"version": "0.2.0-rc\n1",
+				"assets": map[string]any{
+					platformKey: map[string]any{
+						"url":    "https://example.invalid/bin",
+						"sha256": sumHex,
 					},
 				},
 			})
@@ -266,6 +335,33 @@ func TestLatestManifestFormatsAndValidation(t *testing.T) {
 	if _, err := ext.Latest(context.Background()); err == nil {
 		t.Fatal("Latest() hätte ungültige SHA-256-Checksumme ablehnen müssen")
 	}
+
+	// 4. Fehlende Checksumme im Manifest wird strikt abgelehnt.
+	ext.ReleaseBaseURL = srv.URL + "/missing-checksum"
+	if _, err := ext.Latest(context.Background()); err == nil {
+		t.Fatal("Latest() hätte fehlende SHA-256-Checksumme ablehnen müssen")
+	}
+
+	// 5. Ungültige Version mit Steuerzeichen/Zeilenumbruch wird abgelehnt.
+	ext.ReleaseBaseURL = srv.URL + "/bad-version"
+	if _, err := ext.Latest(context.Background()); err == nil {
+		t.Fatal("Latest() hätte Version mit Zeilenumbruch ablehnen müssen")
+	}
+
+	// 6. HTTP-Fehler nennt abgefragte Manifest-URL und Handlungsempfehlung.
+	ext.ReleaseBaseURL = srv.URL + "/not-found"
+	_, err = ext.Latest(context.Background())
+	if err == nil || !strings.Contains(err.Error(), srv.URL+"/not-found") || !strings.Contains(err.Error(), "/update check") {
+		t.Fatalf("HTTP-Fehler sollte URL und Handlungsempfehlung enthalten, bekam: %v", err)
+	}
+
+	// 7. HTTPS-Manifest darf nicht auf unsichere HTTP- oder Nicht-HTTP(S)-Asset-URLs herabstufen.
+	if _, err := resolveRelativeAssetURL("https://example.invalid/releases/latest/download/release.json", "http://example.invalid/bin", ""); err == nil {
+		t.Fatal("HTTPS->HTTP-Downgrade in Asset-URL hätte abgelehnt werden müssen")
+	}
+	if _, err := resolveRelativeAssetURL("http://127.0.0.1/release.json", "file:///etc/passwd", ""); err == nil {
+		t.Fatal("file://-Asset-URL hätte abgelehnt werden müssen")
+	}
 }
 
 func TestUpdateCommandsModesDialogChecksumAndAtomicReload(t *testing.T) {
@@ -295,7 +391,7 @@ func TestUpdateCommandsModesDialogChecksumAndAtomicReload(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"version":   "0.2.0",
 				"published": "2026-03-01",
-				"notice":    "Sicherheitsupdate",
+				"notice":    "Sicherheitsupdate\nZeile 2\t\x1b[31mrot\x1b[0m",
 				"assets": map[string]any{
 					platformKey: map[string]any{
 						"url":    "/releases/latest/download/s0lite-bin",
@@ -348,8 +444,11 @@ func TestUpdateCommandsModesDialogChecksumAndAtomicReload(t *testing.T) {
 	if code, err := cmds.Run(context.Background(), "/update check"); err != nil || code != 0 {
 		t.Fatalf("/update check Fehler (%d, %v)", code, err)
 	}
-	if !strings.Contains(stdout.String(), "0.2.0") || !strings.Contains(stdout.String(), "Sicherheitsupdate") {
-		t.Fatalf("/update check Ausgabe fehlt Version/Notice: %q", stdout.String())
+	if !strings.Contains(stdout.String(), "0.2.0") || !strings.Contains(stdout.String(), "Sicherheitsupdate Zeile 2 rot") {
+		t.Fatalf("/update check Ausgabe fehlt normalisierte Version/Notice: %q", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "\x1b") {
+		t.Fatalf("/update check Ausgabe enthält unbereinigte ANSI-Sequenz: %q", stdout.String())
 	}
 	if downloadHits.Load() != 0 || reloadCalls.Load() != 0 {
 		t.Fatalf("/update check darf nichts herunterladen oder neu laden (dl=%d reload=%d)", downloadHits.Load(), reloadCalls.Load())
@@ -402,10 +501,12 @@ func TestUpdateCommandsModesDialogChecksumAndAtomicReload(t *testing.T) {
 	})
 	var dialogAnswer string
 	var seenDialogLabel string
+	var seenDialogNote string
 	var seenDialogChoices []string
 	hooks.Before("input.run", 0, func(c *core.Call) error {
 		box := c.Args[0].(*extensions.Box)
 		seenDialogLabel = box.Label
+		seenDialogNote = box.Note
 		seenDialogChoices = nil
 		for _, ch := range box.Choices {
 			seenDialogChoices = append(seenDialogChoices, ch.Label)
@@ -421,6 +522,9 @@ func TestUpdateCommandsModesDialogChecksumAndAtomicReload(t *testing.T) {
 	if seenDialogLabel != "Update now?" {
 		t.Fatalf("Dialog Label = %q, erwartet %q", seenDialogLabel, "Update now?")
 	}
+	if strings.ContainsAny(seenDialogNote, "\r\n\t\x1b") || !strings.Contains(seenDialogNote, "Sicherheitsupdate Zeile 2 rot") {
+		t.Fatalf("Dialog Note nicht einzeilig bereinigt: %q", seenDialogNote)
+	}
 	if !slices.Equal(seenDialogChoices, []string{"Update", "Not now"}) {
 		t.Fatalf("Dialog Choices = %v, erwartet [Update, Not now]", seenDialogChoices)
 	}
@@ -428,7 +532,19 @@ func TestUpdateCommandsModesDialogChecksumAndAtomicReload(t *testing.T) {
 		t.Fatal("Not now darf Binary nicht tauschen")
 	}
 
-	// 6. Checksum-Fehler verhindert Austausch und hinterlässt keine Temp-Datei.
+	// 6a. Fehlende Checksumme direkt in installRelease verhindert Download und Binary-Änderung.
+	if err := ext.installRelease(context.Background(), Release{
+		Version:  "0.2.0",
+		AssetURL: srv.URL + "/releases/latest/download/s0lite-bin",
+		SHA256:   "",
+	}); err == nil {
+		t.Fatal("installRelease hätte leere SHA-256-Checksumme ablehnen müssen")
+	}
+	if downloadHits.Load() != 0 {
+		t.Fatal("installRelease darf bei fehlender Checksumme keinen Download starten")
+	}
+
+	// 6b. Checksum-Fehler verhindert Austausch und hinterlässt keine Temp-Datei.
 	serveSum.Store(badSum)
 	code, err := cmds.Run(context.Background(), "/update -y")
 	if err == nil || code == 0 {
@@ -491,6 +607,43 @@ func TestUpdateCommandsModesDialogChecksumAndAtomicReload(t *testing.T) {
 	if execExe != binPath || len(execArgv) == 0 || execArgv[0] != binPath {
 		t.Fatalf("ReloadProcess Exec = (%q, %v), erwartet %q", execExe, execArgv, binPath)
 	}
+
+	// 9. Symlink-Ziel wird aktualisiert ohne den Symlink selbst zu überschreiben.
+	realBin := filepath.Join(home, "bin", "s0lite-real")
+	linkBin := filepath.Join(home, "bin", "s0lite-link")
+	if err := os.WriteFile(realBin, oldBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realBin, linkBin); err != nil {
+		t.Fatal(err)
+	}
+	ext.ExecutableFunc = func() (string, error) { return linkBin, nil }
+	ext.ReloadFunc = func(_ context.Context) error { return nil }
+	if code, err := cmds.Run(context.Background(), "/update -y"); err != nil || code != 0 {
+		t.Fatalf("/update -y über Symlink Fehler (%d, %v)", code, err)
+	}
+	linkInfo, err := os.Lstat(linkBin)
+	if err != nil || linkInfo.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("Symlink %q wurde ersetzt statt Ziel zu aktualisieren: info=%v err=%v", linkBin, linkInfo, err)
+	}
+	gotReal, err := os.ReadFile(realBin)
+	if err != nil || !bytes.Equal(gotReal, newBytes) {
+		t.Fatalf("Symlink-Ziel wurde nicht aktualisiert: got=%q err=%v", string(gotReal), err)
+	}
+
+	// 10. Reload-Fehler nach erfolgreichem Tausch nennt manuellen Neustart.
+	if err := os.WriteFile(realBin, oldBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ext.ReloadFunc = func(_ context.Context) error { return errors.New("exec fehlgeschlagen") }
+	stdout.Reset()
+	code, err = cmds.Run(context.Background(), "/update -y")
+	if err == nil || code == 0 {
+		t.Fatal("Reload-Fehler hätte als Fehler zurückgegeben werden müssen")
+	}
+	if !strings.Contains(err.Error(), "manuell neu starten") || !strings.Contains(stdout.String(), "manuell neu starten") {
+		t.Fatalf("Hinweis auf manuellen Neustart fehlt: err=%v stdout=%q", err, stdout.String())
+	}
 }
 
 func TestBackgroundCheckNotesSanitizationAndF8Passthrough(t *testing.T) {
@@ -512,7 +665,7 @@ func TestBackgroundCheckNotesSanitizationAndF8Passthrough(t *testing.T) {
 		}
 		manifestHits.Add(1)
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"version": "0.2.0-rc1\x1b[31m",
+			"version": "0.2.0-rc1",
 			"assets": map[string]any{
 				runtime.GOOS + "/" + runtime.GOARCH: map[string]any{
 					"url":    "https://example.invalid/bin",

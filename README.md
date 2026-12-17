@@ -143,7 +143,7 @@ Einzelbefehle können auch direkt beim Start übergeben werden, z. B. `s0lite in
 | `/wait <minutes>` | — | Startet oder löscht (`0`) einen Hintergrund-Timer |
 | `/terminals [kill ...]` | `/terminal` | Listet laufende PTY-Sessions auf oder beendet einzelne/`all` |
 | `/image <pfad>` | — | Hängt ein Bild (`png`, `jpg`, `jpeg`, `gif`, `webp`) an den nächsten Turn an |
-| `/verbosity [<level>]` | — | Zeigt oder setzt das Ausgabedetail (`minimal`, `compact`, `default`, `preview`) |
+| `/verbosity [<level>]` | `/verbose` | Zeigt oder setzt das Ausgabedetail (`minimal`, `compact`, `default`, `preview`) |
 | `/statusline [<args>]` | — | Konfiguriert Elemente und Reihenfolge der Statusleiste |
 | `/plugins [<subcmd>]` | `/plugin` | Verwaltet Plugins (`list`, `on`, `off`, `check`, `install`, `update`, `remove`) |
 | `/tips` | — | Gibt alle geladenen Nutzungstipps zeilenweise aus |
