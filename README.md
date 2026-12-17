@@ -26,7 +26,7 @@ internal/
                             Model/Params/Reasoning/Cache, Compact/Context, Header/Info, Trust, Cwd, Today,
                             Title, Wait, Steer, Session-IPC, Plugins-Manager, GitHub-Quelle, Background)
   plugins/                  Gebündelte s0lite/*-Plugins (acp, pipe, goal, transcript, image, heal,
-                            tips, update, voice, anthropic, gemini, codex, kimi)
+                            tips, update, voice, anthropic, gemini, codex)
   integration/              Offline-End-to-End-Paritätstests (Mock-LLM, temporäres S0LITE_HOME, Single-Binary)
 ```
 

@@ -1424,3 +1424,62 @@ func TestParseKeysKittyRepeatAndReleaseAndHookPriority(t *testing.T) {
 		t.Fatalf("Reihenfolge bei input.key=false = %v, erwartet [box hook map]", order)
 	}
 }
+
+func TestProcessKeyNonVoiceHookCompatibilityWithKeyMap(t *testing.T) {
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	ui := core.NewUI(strings.NewReader(""), io.Discard, io.Discard, func() bool { return false })
+	inp := NewInputExtension(nil, hooks, cmds, nil, nil, ui)
+	paste := NewPasteExtension(nil, hooks, nil, nil, ui)
+	paste.RegisterHooks(hooks)
+
+	var events []string
+	// Pass-through-Hook auf f8 (analog s0lite/update) darf keyHandler-Map nicht blockieren.
+	hooks.Before("input.key", 0, func(c *core.Call) error {
+		if len(c.Args) >= 2 {
+			if k, ok := c.Args[1].(KeyEvent); ok && k.Name == "f8" {
+				events = append(events, "hook:f8")
+			}
+		}
+		return nil
+	})
+	inp.On("f8", func(_ context.Context, _ *Box, _ KeyEvent) bool {
+		events = append(events, "map:f8")
+		return true
+	})
+	inp.On("f5", func(_ context.Context, _ *Box, _ KeyEvent) bool {
+		events = append(events, "map:f5")
+		return true
+	})
+
+	box := NewBox()
+	box.Session = true
+	marker := paste.RegisterTextPaste(strings.Repeat("a", PasteCharThreshold+10))
+	box.Text = "vor " + marker
+	box.Pos = len([]rune(box.Text))
+
+	// Paste-Hook konsumiert Backspace auf Paste-Marker atomar.
+	_, _, err := inp.ProcessKey(context.Background(), box, KeyEvent{Name: "backspace"}, 80)
+	if err != nil {
+		t.Fatalf("ProcessKey(backspace) Fehler: %v", err)
+	}
+	if box.Text != "vor " {
+		t.Fatalf("Paste-Marker nach Backspace nicht atomar entfernt: %q", box.Text)
+	}
+
+	// Nicht von Paste behandelte Taste (f5) fällt an die keyHandler-Map durch.
+	_, _, err = inp.ProcessKey(context.Background(), box, KeyEvent{Name: "f5"}, 80)
+	if err != nil {
+		t.Fatalf("ProcessKey(f5) Fehler: %v", err)
+	}
+	// Pass-through-Hook (f8) läuft vor der keyHandler-Map und reicht durch.
+	_, _, err = inp.ProcessKey(context.Background(), box, KeyEvent{Name: "f8"}, 80)
+	if err != nil {
+		t.Fatalf("ProcessKey(f8) Fehler: %v", err)
+	}
+
+	want := []string{"map:f5", "hook:f8", "map:f8"}
+	if !slices.Equal(events, want) {
+		t.Fatalf("Event-Reihenfolge = %v, erwartet %v", events, want)
+	}
+}

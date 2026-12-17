@@ -60,9 +60,10 @@ const (
 	defaultSigIntWait   = 1500 * time.Millisecond
 	defaultPollTimeout  = 10 * time.Second
 	defaultFinalTimeout = 30 * time.Second
+	defaultErrorNoteTTL = 8 * time.Second
 	maxResponseBytes    = 1 << 20
 	maxStderrBytes      = 4096
-	maxNoteRunes        = 240
+	maxNoteCols         = 160
 )
 
 // Config enthält die aufgelöste und validierte Voice-Konfiguration.
@@ -118,24 +119,29 @@ type Extension struct {
 	SigIntWait   time.Duration
 	PollTimeout  time.Duration
 	FinalTimeout time.Duration
+	ErrorNoteTTL time.Duration
 	IsTurnActive func() bool
 
 	registeredAsPlugin atomic.Bool
 
-	mu              sync.Mutex
-	stopped         bool
-	state           dictState
-	sessionID       uint64
-	draft           string
-	prefix          string
-	box             *extensions.Box
-	rec             Recorder
-	cancelFunc      context.CancelFunc
-	finalCancel     context.CancelFunc
-	finishCh        chan struct{}
-	errorNote       string
-	enterGuardUntil time.Time
-	wg              sync.WaitGroup
+	mu                sync.Mutex
+	stopped           bool
+	state             dictState
+	sessionID         uint64
+	draft             string
+	prefix            string
+	box               *extensions.Box
+	rec               Recorder
+	cancelFunc        context.CancelFunc
+	finalCancel       context.CancelFunc
+	finishCh          chan struct{}
+	errorNote         string
+	errorNoteUntil    time.Time
+	errorNoteIsConfig bool
+	errorNoteGen      uint64
+	errorNoteTimer    *time.Timer
+	enterGuardUntil   time.Time
+	wg                sync.WaitGroup
 }
 
 // NewExtension erzeugt eine konfigurierte Voice-Extension.
@@ -229,6 +235,62 @@ func (e *Extension) sigIntWait() time.Duration {
 		return e.SigIntWait
 	}
 	return defaultSigIntWait
+}
+
+func (e *Extension) errorNoteTTL() time.Duration {
+	if e != nil && e.ErrorNoteTTL > 0 {
+		return e.ErrorNoteTTL
+	}
+	return defaultErrorNoteTTL
+}
+
+func (e *Extension) clearErrorNoteLocked() {
+	e.errorNote = ""
+	e.errorNoteUntil = time.Time{}
+	e.errorNoteIsConfig = false
+	e.errorNoteGen++
+	if e.errorNoteTimer != nil {
+		e.errorNoteTimer.Stop()
+		e.errorNoteTimer = nil
+	}
+}
+
+func (e *Extension) setErrorNoteLocked(note string, isConfig bool) {
+	clean := sanitizeNote(note)
+	if clean == "" {
+		e.clearErrorNoteLocked()
+		return
+	}
+	e.errorNoteGen++
+	gen := e.errorNoteGen
+	ttl := e.errorNoteTTL()
+	e.errorNote = clean
+	e.errorNoteIsConfig = isConfig
+	e.errorNoteUntil = e.now().Add(ttl)
+	if e.errorNoteTimer != nil {
+		e.errorNoteTimer.Stop()
+		e.errorNoteTimer = nil
+	}
+	if e.Now == nil && !e.stopped {
+		e.errorNoteTimer = time.AfterFunc(ttl, func() {
+			e.expireErrorNote(gen)
+		})
+	}
+}
+
+func (e *Extension) expireErrorNote(gen uint64) {
+	e.mu.Lock()
+	if e.stopped || e.errorNoteGen != gen || e.errorNote == "" {
+		e.mu.Unlock()
+		return
+	}
+	if !e.errorNoteUntil.IsZero() && e.now().Before(e.errorNoteUntil) {
+		e.mu.Unlock()
+		return
+	}
+	e.clearErrorNoteLocked()
+	e.mu.Unlock()
+	e.refresh()
 }
 
 func (e *Extension) isPluginActive() bool {
@@ -499,6 +561,44 @@ func sanitizeTranscript(raw string) string {
 	return strings.TrimSpace(b.String())
 }
 
+func truncateDisplayWidth(s string, maxCols int) string {
+	if maxCols <= 0 || s == "" {
+		return ""
+	}
+	totalWidth := 0
+	for _, r := range s {
+		if w := core.RuneDisplayWidth(r); w > 0 {
+			totalWidth += w
+		}
+	}
+	if totalWidth <= maxCols {
+		return s
+	}
+	if maxCols == 1 {
+		return "…"
+	}
+	limit := maxCols - 1
+	var out strings.Builder
+	out.Grow(len(s))
+	used := 0
+	for _, r := range s {
+		w := core.RuneDisplayWidth(r)
+		if w < 0 {
+			w = 0
+		}
+		if w > 0 && used+w > limit {
+			break
+		}
+		if w == 0 && used >= limit {
+			break
+		}
+		out.WriteRune(r)
+		used += w
+	}
+	out.WriteRune('…')
+	return out.String()
+}
+
 func sanitizeNote(raw string) string {
 	cleaned := core.SanitizeTerminalText(raw)
 	var b strings.Builder
@@ -514,11 +614,7 @@ func sanitizeNote(raw string) string {
 		b.WriteRune(r)
 	}
 	collapsed := strings.Join(strings.Fields(b.String()), " ")
-	runes := []rune(collapsed)
-	if len(runes) > maxNoteRunes {
-		return string(runes[:maxNoteRunes-1]) + "…"
-	}
-	return collapsed
+	return truncateDisplayWidth(collapsed, maxNoteCols)
 }
 
 func computePrefix(draft string) string {
@@ -544,6 +640,50 @@ func buildTranscribeURL(baseURL, language string, beam int) (string, error) {
 	return u.String(), nil
 }
 
+type httpStatusError struct {
+	code int
+}
+
+func (e httpStatusError) Error() string {
+	return fmt.Sprintf("Transkriptionsdienst meldet Fehler (HTTP %d) – bitte erneut versuchen", e.code)
+}
+
+var errInvalidTranscribeResponse = errors.New("ungültige Antwort vom Transkriptionsdienst")
+
+func formatTranscribeError(err error) string {
+	if err == nil {
+		return ""
+	}
+	var statusErr httpStatusError
+	if errors.As(err, &statusErr) {
+		return statusErr.Error()
+	}
+	if errors.Is(err, errInvalidTranscribeResponse) {
+		return "Ungültige Antwort vom Transkriptionsdienst (voice.url prüfen)"
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		if errors.Is(err, context.DeadlineExceeded) || urlErr.Timeout() {
+			return "Transkriptionsdienst antwortet nicht rechtzeitig (voice.url prüfen)"
+		}
+		return "Transkriptionsdienst nicht erreichbar (voice.url prüfen)"
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "Transkription hat zu lange gedauert (Zeitlimit überschritten) – bitte erneut versuchen"
+	}
+	return "Transkription fehlgeschlagen: " + err.Error()
+}
+
+func formatRecorderStartError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+		return "Audio-Aufnahme fehlgeschlagen: ffmpeg nicht gefunden (voice.ffmpeg prüfen)"
+	}
+	return "Audio-Aufnahme fehlgeschlagen: " + err.Error()
+}
+
 func (e *Extension) transcribe(ctx context.Context, cfg Config, pcm []byte, beam int) (string, error) {
 	targetURL, err := buildTranscribeURL(cfg.URL, cfg.Language, beam)
 	if err != nil {
@@ -566,17 +706,17 @@ func (e *Extension) transcribe(ctx context.Context, cfg Config, pcm []byte, beam
 		return "", readErr
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("Transkription HTTP %d", resp.StatusCode)
+		return "", httpStatusError{code: resp.StatusCode}
 	}
 	if len(body) > maxResponseBytes {
-		return "", errors.New("Transkriptionsantwort überschreitet Größenlimit")
+		return "", errInvalidTranscribeResponse
 	}
 
 	var payload struct {
 		Text string `json:"text"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return "", fmt.Errorf("ungültige Transkriptionsantwort: %w", err)
+		return "", fmt.Errorf("%w: %v", errInvalidTranscribeResponse, err)
 	}
 	return payload.Text, nil
 }
@@ -782,6 +922,15 @@ func (e *Extension) startRecorder(ctx context.Context, cfg Config) (Recorder, er
 	return startFFmpegRecorder(cfg, e.sigIntWait())
 }
 
+func killRecorder(rec Recorder) {
+	if rec == nil {
+		return
+	}
+	killCtx, killCancel := context.WithCancel(context.Background())
+	killCancel()
+	_, _ = rec.Stop(killCtx)
+}
+
 func (e *Extension) startRecording(box *extensions.Box, cfg Config) {
 	draft := box.Text
 	prefix := computePrefix(draft)
@@ -801,7 +950,7 @@ func (e *Extension) startRecording(box *extensions.Box, cfg Config) {
 	e.box = box
 	e.cancelFunc = cancelFn
 	e.finishCh = finishCh
-	e.errorNote = ""
+	e.clearErrorNoteLocked()
 	e.enterGuardUntil = time.Time{}
 	e.wg.Add(1)
 	e.mu.Unlock()
@@ -809,7 +958,7 @@ func (e *Extension) startRecording(box *extensions.Box, cfg Config) {
 	rec, err := e.startRecorder(cancelCtx, cfg)
 	if err != nil {
 		cancelFn()
-		note := sanitizeNote("Audio-Aufnahme fehlgeschlagen: " + err.Error())
+		note := formatRecorderStartError(err)
 		e.mu.Lock()
 		if e.sessionID == sid {
 			e.state = stateIdle
@@ -817,7 +966,7 @@ func (e *Extension) startRecording(box *extensions.Box, cfg Config) {
 			e.rec = nil
 			e.cancelFunc = nil
 			e.finishCh = nil
-			e.errorNote = note
+			e.setErrorNoteLocked(note, false)
 		}
 		e.mu.Unlock()
 		e.wg.Done()
@@ -829,9 +978,7 @@ func (e *Extension) startRecording(box *extensions.Box, cfg Config) {
 	if e.stopped || e.sessionID != sid || e.state != stateRecording {
 		e.mu.Unlock()
 		cancelFn()
-		killCtx, killCancel := context.WithCancel(context.Background())
-		killCancel()
-		_, _ = rec.Stop(killCtx)
+		killRecorder(rec)
 		e.wg.Done()
 		return
 	}
@@ -872,31 +1019,45 @@ func (e *Extension) runRecordingSession(
 		liveCancel()
 		liveWG.Wait()
 		stopMax()
-		killCtx, killCancel := context.WithCancel(context.Background())
-		killCancel()
-		_, _ = rec.Stop(killCtx)
+		killRecorder(rec)
 		return
 
 	case <-finishCh:
 		liveCancel()
 		liveWG.Wait()
 		stopMax()
+		if !e.isPluginActive() {
+			killRecorder(rec)
+			e.discardInactiveSession(sid, box, draft)
+			return
+		}
 		e.runFinalization(sid, rec, box, draft, prefix, cfg)
 		return
 
 	case <-maxCh:
 		liveCancel()
 		liveWG.Wait()
+		if !e.isPluginActive() {
+			killRecorder(rec)
+			e.discardInactiveSession(sid, box, draft)
+			return
+		}
 		if e.transitionToFinalizingFromWatcher(sid) {
 			e.refresh()
 			e.runFinalization(sid, rec, box, draft, prefix, cfg)
+			return
 		}
+		killRecorder(rec)
 		return
 
 	case <-rec.Done():
 		liveCancel()
 		liveWG.Wait()
 		stopMax()
+		if !e.isPluginActive() {
+			e.discardInactiveSession(sid, box, draft)
+			return
+		}
 		e.mu.Lock()
 		alreadyFinalizing := e.sessionID == sid && e.state == stateFinalizing && !e.stopped
 		e.mu.Unlock()
@@ -933,6 +1094,11 @@ func (e *Extension) runLivePollLoop(
 		case <-tickCh:
 		}
 
+		if !e.isPluginActive() {
+			e.cancelActiveSession(true)
+			return
+		}
+
 		pcm := rec.Snapshot()
 		if len(pcm) < MinAudioBytes {
 			continue
@@ -946,6 +1112,11 @@ func (e *Extension) runLivePollLoop(
 			continue
 		}
 
+		if !e.isPluginActive() {
+			e.cancelActiveSession(true)
+			return
+		}
+
 		clean := sanitizeTranscript(rawText)
 		if clean == "" || clean == lastText {
 			continue
@@ -953,13 +1124,16 @@ func (e *Extension) runLivePollLoop(
 
 		e.mu.Lock()
 		stillActive := !e.stopped && e.sessionID == sid && e.state == stateRecording && liveCtx.Err() == nil
+		if stillActive {
+			lastText = clean
+			if box != nil {
+				box.SetText(prefix + clean)
+			}
+		}
 		e.mu.Unlock()
 		if !stillActive {
 			return
 		}
-
-		lastText = clean
-		box.SetText(prefix + clean)
 	}
 }
 
@@ -977,8 +1151,38 @@ func (e *Extension) transitionToFinalizingFromWatcher(sid uint64) bool {
 	return e.state == stateFinalizing
 }
 
+func (e *Extension) discardInactiveSession(sid uint64, box *extensions.Box, draft string) {
+	e.mu.Lock()
+	if e.stopped || e.sessionID != sid {
+		e.mu.Unlock()
+		return
+	}
+	cancel := e.cancelFunc
+	fc := e.finalCancel
+	e.state = stateIdle
+	e.sessionID++
+	e.rec = nil
+	e.cancelFunc = nil
+	e.finalCancel = nil
+	e.finishCh = nil
+	e.box = nil
+	e.clearErrorNoteLocked()
+	e.enterGuardUntil = time.Time{}
+	if box != nil {
+		box.SetText(draft)
+	}
+	e.mu.Unlock()
+
+	if fc != nil {
+		fc()
+	}
+	if cancel != nil {
+		cancel()
+	}
+	e.refresh()
+}
+
 func (e *Extension) failSession(sid uint64, box *extensions.Box, draft, reason string) {
-	note := sanitizeNote(reason)
 	e.mu.Lock()
 	if e.stopped || e.sessionID != sid {
 		e.mu.Unlock()
@@ -990,12 +1194,12 @@ func (e *Extension) failSession(sid uint64, box *extensions.Box, draft, reason s
 	e.finalCancel = nil
 	e.finishCh = nil
 	e.box = nil
-	e.errorNote = note
-	e.mu.Unlock()
-
+	e.setErrorNoteLocked(reason, false)
 	if box != nil {
 		box.SetText(draft)
 	}
+	e.mu.Unlock()
+
 	e.refresh()
 }
 
@@ -1007,22 +1211,33 @@ func (e *Extension) runFinalization(
 	prefix string,
 	cfg Config,
 ) {
+	if !e.isPluginActive() {
+		killRecorder(rec)
+		e.discardInactiveSession(sid, box, draft)
+		return
+	}
+
 	finalCtx, finalCancel := context.WithTimeout(context.Background(), e.finalTimeout())
 	defer finalCancel()
 
 	e.mu.Lock()
 	if e.stopped || e.sessionID != sid || e.state != stateFinalizing {
 		e.mu.Unlock()
-		killCtx, killCancel := context.WithCancel(context.Background())
-		killCancel()
-		_, _ = rec.Stop(killCtx)
+		killRecorder(rec)
 		return
 	}
 	e.finalCancel = finalCancel
 	e.mu.Unlock()
 
 	pcm, stopErr := rec.Stop(finalCtx)
-	if finalCtx.Err() != nil {
+	if !e.isPluginActive() {
+		e.discardInactiveSession(sid, box, draft)
+		return
+	}
+	if ctxErr := finalCtx.Err(); ctxErr != nil {
+		if errors.Is(ctxErr, context.DeadlineExceeded) {
+			e.failSession(sid, box, draft, "Aufnahme konnte nicht rechtzeitig beendet werden – bitte erneut versuchen")
+		}
 		return
 	}
 	if stopErr != nil {
@@ -1030,28 +1245,47 @@ func (e *Extension) runFinalization(
 		return
 	}
 	if len(pcm) < MinAudioBytes {
-		e.failSession(sid, box, draft, "Aufnahme zu kurz (< 3200 Bytes)")
+		e.failSession(sid, box, draft, "Aufnahme zu kurz (mindestens ca. 0,1 s Sprache nötig) – bitte länger sprechen")
 		return
 	}
 
 	rawText, err := e.transcribe(finalCtx, cfg, pcm, 3)
-	if finalCtx.Err() != nil {
+	if !e.isPluginActive() {
+		e.discardInactiveSession(sid, box, draft)
+		return
+	}
+	if ctxErr := finalCtx.Err(); ctxErr != nil {
+		if errors.Is(ctxErr, context.DeadlineExceeded) {
+			e.failSession(sid, box, draft, "Transkription hat zu lange gedauert (Zeitlimit überschritten) – bitte erneut versuchen")
+		}
 		return
 	}
 	if err != nil {
-		e.failSession(sid, box, draft, "Transkription fehlgeschlagen: "+err.Error())
+		e.failSession(sid, box, draft, formatTranscribeError(err))
 		return
 	}
 
 	clean := sanitizeTranscript(rawText)
 	if clean == "" {
-		e.failSession(sid, box, draft, "Kein Transkript erkannt")
+		e.failSession(sid, box, draft, "Keine Sprache erkannt – bitte deutlicher sprechen oder Mikrofon prüfen")
+		return
+	}
+
+	if !e.isPluginActive() {
+		e.discardInactiveSession(sid, box, draft)
 		return
 	}
 
 	e.mu.Lock()
-	if e.stopped || e.sessionID != sid || e.state != stateFinalizing || finalCtx.Err() != nil {
+	if e.stopped || e.sessionID != sid || e.state != stateFinalizing {
 		e.mu.Unlock()
+		return
+	}
+	if ctxErr := finalCtx.Err(); ctxErr != nil {
+		e.mu.Unlock()
+		if errors.Is(ctxErr, context.DeadlineExceeded) {
+			e.failSession(sid, box, draft, "Transkription hat zu lange gedauert (Zeitlimit überschritten) – bitte erneut versuchen")
+		}
 		return
 	}
 	e.state = stateIdle
@@ -1060,13 +1294,13 @@ func (e *Extension) runFinalization(
 	e.finalCancel = nil
 	e.finishCh = nil
 	e.box = nil
-	e.errorNote = ""
+	e.clearErrorNoteLocked()
 	e.enterGuardUntil = e.now().Add(EnterGuardDuration)
-	e.mu.Unlock()
-
 	if box != nil {
 		box.SetText(prefix + clean)
 	}
+	e.mu.Unlock()
+
 	e.refresh()
 }
 
@@ -1104,8 +1338,11 @@ func (e *Extension) cancelActiveSession(restoreDraft bool) bool {
 	e.finalCancel = nil
 	e.finishCh = nil
 	e.box = nil
-	e.errorNote = ""
+	e.clearErrorNoteLocked()
 	e.enterGuardUntil = time.Time{}
+	if restoreDraft && box != nil {
+		box.SetText(draft)
+	}
 	e.mu.Unlock()
 
 	if fc != nil {
@@ -1113,9 +1350,6 @@ func (e *Extension) cancelActiveSession(restoreDraft bool) bool {
 	}
 	if cancel != nil {
 		cancel()
-	}
-	if restoreDraft && box != nil {
-		box.SetText(draft)
 	}
 	e.refresh()
 	return true
@@ -1137,7 +1371,7 @@ func (e *Extension) Stop() {
 	e.finalCancel = nil
 	e.finishCh = nil
 	e.box = nil
-	e.errorNote = ""
+	e.clearErrorNoteLocked()
 	e.enterGuardUntil = time.Time{}
 	e.mu.Unlock()
 
@@ -1150,6 +1384,17 @@ func (e *Extension) Stop() {
 	e.wg.Wait()
 }
 
+func shouldClearErrorNoteOnKey(keyName string) bool {
+	switch keyName {
+	case "char", "paste", "enter", "backspace", "delete",
+		"ctrl+backspace", "alt+backspace", "ctrl+w",
+		"ctrl+delete", "alt+d", "ctrl+c", "ctrl+d":
+		return true
+	default:
+		return false
+	}
+}
+
 func (e *Extension) onInputKey(call *core.Call) error {
 	if call == nil || call.HasResult() || !e.isPluginActive() {
 		return nil
@@ -1160,7 +1405,7 @@ func (e *Extension) onInputKey(call *core.Call) error {
 	box, _ := call.Args[0].(*extensions.Box)
 	key, _ := call.Args[1].(extensions.KeyEvent)
 
-	if box == nil || !box.Session || box.KeysOnly || e.turnActive() {
+	if box == nil || !box.Session || box.KeysOnly {
 		return nil
 	}
 
@@ -1170,6 +1415,13 @@ func (e *Extension) onInputKey(call *core.Call) error {
 	st := e.state
 	guardUntil := e.enterGuardUntil
 	stopped := e.stopped
+	hasErrNote := e.errorNote != ""
+	errIsConfig := e.errorNoteIsConfig
+	if hasErrNote && !e.errorNoteUntil.IsZero() && !e.now().Before(e.errorNoteUntil) {
+		e.clearErrorNoteLocked()
+		hasErrNote = false
+		errIsConfig = false
+	}
 	e.mu.Unlock()
 	if stopped {
 		return nil
@@ -1203,7 +1455,26 @@ func (e *Extension) onInputKey(call *core.Call) error {
 		return nil
 
 	default: // stateIdle
+		if e.turnActive() {
+			return nil
+		}
 		switch keyName {
+		case "esc":
+			if hasErrNote {
+				vcfg, cfgErr := e.LoadConfig()
+				visible := cfgErr != nil || (vcfg.Enabled && !errIsConfig)
+				e.mu.Lock()
+				if e.state == stateIdle && e.errorNote != "" {
+					e.clearErrorNoteLocked()
+				}
+				e.mu.Unlock()
+				if visible {
+					e.refresh()
+					call.SetResult(true)
+				}
+			}
+			return nil
+
 		case "f5":
 			vcfg, cfgErr := e.LoadConfig()
 			if cfgErr != nil {
@@ -1213,7 +1484,7 @@ func (e *Extension) onInputKey(call *core.Call) error {
 				}
 				e.mu.Lock()
 				if e.state == stateIdle && !e.stopped {
-					e.errorNote = sanitizeNote("Voice-Konfiguration ungültig: " + cfgErr.Error())
+					e.setErrorNoteLocked("Voice-Konfiguration ungültig: "+cfgErr.Error()+" (config.json / S0LITE_VOICE_* prüfen)", true)
 				}
 				e.mu.Unlock()
 				e.refresh()
@@ -1238,6 +1509,25 @@ func (e *Extension) onInputKey(call *core.Call) error {
 					return nil
 				}
 			}
+			if hasErrNote {
+				e.mu.Lock()
+				if e.state == stateIdle && e.errorNote != "" {
+					e.clearErrorNoteLocked()
+				}
+				e.mu.Unlock()
+				e.refresh()
+			}
+			return nil
+
+		default:
+			if hasErrNote && shouldClearErrorNoteOnKey(keyName) {
+				e.mu.Lock()
+				if e.state == stateIdle && e.errorNote != "" {
+					e.clearErrorNoteLocked()
+				}
+				e.mu.Unlock()
+				e.refresh()
+			}
 		}
 		return nil
 	}
@@ -1247,13 +1537,24 @@ func (e *Extension) onInputNotes(call *core.Call) error {
 	if call == nil || !e.isPluginActive() {
 		return nil
 	}
-	if vcfg, err := e.LoadConfig(); err == nil && !vcfg.Enabled {
+	vcfg, cfgErr := e.LoadConfig()
+	if cfgErr == nil && !vcfg.Enabled {
 		return nil
 	}
 
 	e.mu.Lock()
 	st := e.state
 	errNote := e.errorNote
+	errIsConfig := e.errorNoteIsConfig
+	if errNote != "" && !e.errorNoteUntil.IsZero() && !e.now().Before(e.errorNoteUntil) {
+		e.clearErrorNoteLocked()
+		errNote = ""
+		errIsConfig = false
+	} else if st == stateIdle && errNote != "" && errIsConfig && cfgErr == nil {
+		e.clearErrorNoteLocked()
+		errNote = ""
+		errIsConfig = false
+	}
 	e.mu.Unlock()
 
 	var line string
@@ -1290,15 +1591,33 @@ func (e *Extension) onInputNotes(call *core.Call) error {
 
 func (e *Extension) onKernelConfigure(_ *core.Call) error {
 	vcfg, err := e.LoadConfig()
-	if err == nil && !vcfg.Enabled {
-		e.cancelActiveSession(true)
+	if err == nil {
+		if !vcfg.Enabled {
+			e.cancelActiveSession(true)
+			e.mu.Lock()
+			if e.errorNote != "" {
+				e.clearErrorNoteLocked()
+			}
+			e.mu.Unlock()
+			return nil
+		}
+		e.mu.Lock()
+		cleared := false
+		if e.errorNoteIsConfig && e.errorNote != "" {
+			e.clearErrorNoteLocked()
+			cleared = true
+		}
+		e.mu.Unlock()
+		if cleared {
+			e.refresh()
+		}
 	}
 	return nil
 }
 
 func (e *Extension) onChatEnd(_ *core.Call) error {
 	e.mu.Lock()
-	e.errorNote = ""
+	e.clearErrorNoteLocked()
 	e.enterGuardUntil = time.Time{}
 	e.mu.Unlock()
 	e.cancelActiveSession(false)

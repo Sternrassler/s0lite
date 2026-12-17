@@ -131,6 +131,13 @@ func (ct *controllableTimers) NewTimer(d time.Duration) (<-chan time.Time, func(
 	return ch, func() bool { return true }
 }
 
+func (ct *controllableTimers) reset() {
+	ct.mu.Lock()
+	ct.pollChs = nil
+	ct.maxChs = nil
+	ct.mu.Unlock()
+}
+
 func (ct *controllableTimers) firePoll(t *testing.T) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
@@ -796,11 +803,54 @@ func TestVoiceErrorsShortAudioEmptyTranscriptCrashAndStopCleanup(t *testing.T) {
 		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
 
 		waitForCondition(t, 2*time.Second, "Fehlerhinweis nach HTTP 500", func() bool {
-			return len(h.inp.Notes()) > 0
+			h.ext.mu.Lock()
+			st := h.ext.state
+			h.ext.mu.Unlock()
+			return st == stateIdle && len(h.inp.Notes()) > 0
 		})
+		notes := strings.Join(h.inp.Notes(), "\n")
+		if !strings.Contains(notes, "HTTP 500") {
+			t.Fatalf("HTTP-500-Hinweis unerwartet: %q", notes)
+		}
 		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5", Repeat: true}, 80)
 		if box.Text != "entwurf" {
 			t.Fatalf("Draft nach HTTP-Fehler nicht wiederhergestellt: %q", box.Text)
+		}
+	})
+
+	// 1b. Nicht erreichbarer Transkriptionsdienst liefert verständlichen Hinweis ohne rohe Go-Fehlermeldung
+	t.Run("network_unreachable", func(t *testing.T) {
+		h := setupVoiceHarness(t, false)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		closedURL := srv.URL
+		srv.Close()
+		_ = h.cfg.Save(map[string]any{"voice": map[string]any{"url": closedURL}}, false)
+		h.ext.NewRecorder = func(_ context.Context, _ Config) (Recorder, error) {
+			return newMockRecorder(make([]byte, 4000)), nil
+		}
+
+		box := extensions.NewBox()
+		box.Session = true
+		box.Text = "netz-draft"
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+
+		waitForCondition(t, 2*time.Second, "Netzwerkfehler-Hinweis", func() bool {
+			h.ext.mu.Lock()
+			st := h.ext.state
+			h.ext.mu.Unlock()
+			return st == stateIdle && len(h.inp.Notes()) > 0
+		})
+		notes := strings.Join(h.inp.Notes(), "\n")
+		if !strings.Contains(notes, "Transkriptionsdienst nicht erreichbar") || !strings.Contains(notes, "voice.url") {
+			t.Fatalf("Netzwerk-Hinweis unerwartet: %q", notes)
+		}
+		if strings.Contains(notes, "dial tcp") || strings.Contains(notes, "Post ") {
+			t.Fatalf("Netzwerk-Hinweis enthält rohe Go-Fehlermeldung: %q", notes)
+		}
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5", Repeat: true}, 80)
+		if box.Text != "netz-draft" {
+			t.Fatalf("Draft nach Netzwerkfehler nicht wiederhergestellt: %q", box.Text)
 		}
 	})
 
@@ -817,8 +867,18 @@ func TestVoiceErrorsShortAudioEmptyTranscriptCrashAndStopCleanup(t *testing.T) {
 		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
 
 		waitForCondition(t, 2*time.Second, "Hinweis bei zu kurzem Audio", func() bool {
-			return len(h.inp.Notes()) > 0
+			h.ext.mu.Lock()
+			st := h.ext.state
+			h.ext.mu.Unlock()
+			return st == stateIdle && len(h.inp.Notes()) > 0
 		})
+		notes := strings.Join(h.inp.Notes(), "\n")
+		if !strings.Contains(notes, "Aufnahme zu kurz") || !strings.Contains(notes, "länger sprechen") {
+			t.Fatalf("Kurz-Audio-Hinweis unerwartet: %q", notes)
+		}
+		if strings.Contains(notes, "3200 Bytes") {
+			t.Fatalf("Kurz-Audio-Hinweis soll keine technische Byte-Angabe enthalten: %q", notes)
+		}
 		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5", Repeat: true}, 80)
 		if box.Text != "kurz-draft" {
 			t.Fatalf("Draft nach kurzem Audio nicht wiederhergestellt: %q", box.Text)
@@ -845,8 +905,15 @@ func TestVoiceErrorsShortAudioEmptyTranscriptCrashAndStopCleanup(t *testing.T) {
 		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
 
 		waitForCondition(t, 2*time.Second, "Hinweis bei leerem Transkript", func() bool {
-			return len(h.inp.Notes()) > 0
+			h.ext.mu.Lock()
+			st := h.ext.state
+			h.ext.mu.Unlock()
+			return st == stateIdle && len(h.inp.Notes()) > 0
 		})
+		notes := strings.Join(h.inp.Notes(), "\n")
+		if !strings.Contains(notes, "Keine Sprache erkannt") || !strings.Contains(notes, "sprechen") {
+			t.Fatalf("Leer-Transkript-Hinweis unerwartet: %q", notes)
+		}
 		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5", Repeat: true}, 80)
 		if box.Text != "leer-draft" {
 			t.Fatalf("Draft nach leerem Transkript nicht wiederhergestellt: %q", box.Text)
@@ -862,8 +929,9 @@ func TestVoiceErrorsShortAudioEmptyTranscriptCrashAndStopCleanup(t *testing.T) {
 		box.Session = true
 		box.Text = "bleibt"
 		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
-		if box.Text != "bleibt" || len(h.inp.Notes()) == 0 {
-			t.Fatalf("Fehlendes ffmpeg muss Draft bewahren und Hinweis zeigen: text=%q notes=%v", box.Text, h.inp.Notes())
+		missingNotes := strings.Join(h.inp.Notes(), "\n")
+		if box.Text != "bleibt" || !strings.Contains(missingNotes, "ffmpeg") || !strings.Contains(missingNotes, "voice.ffmpeg") {
+			t.Fatalf("Fehlendes ffmpeg muss Draft bewahren und Hinweis zeigen: text=%q notes=%q", box.Text, missingNotes)
 		}
 
 		_ = h.cfg.Save(map[string]any{"voice": map[string]any{}}, false)
@@ -1218,4 +1286,572 @@ func TestVoiceEndToEndInputRunWithPipeAndSteerPriority(t *testing.T) {
 
 func notifyVoiceSIGINT(ch chan<- os.Signal) {
 	signal.Notify(ch, syscall.SIGINT)
+}
+
+func TestVoiceErrorNoteLifecycle(t *testing.T) {
+	h := setupVoiceHarness(t, false)
+	clk := newFakeClock(time.Unix(1700000000, 0))
+	h.ext.Now = clk.Now
+	h.ext.ErrorNoteTTL = 5 * time.Second
+	h.ext.NewRecorder = func(_ context.Context, _ Config) (Recorder, error) {
+		return newMockRecorder(make([]byte, 1000)), nil
+	}
+
+	triggerShortError := func(box *extensions.Box) {
+		t.Helper()
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+		waitForCondition(t, 2*time.Second, "Fehlerhinweis gesetzt", func() bool {
+			h.ext.mu.Lock()
+			st := h.ext.state
+			h.ext.mu.Unlock()
+			return st == stateIdle && len(h.inp.Notes()) > 0
+		})
+	}
+
+	// 1. Esc im Leerlauf verwirft den Fehlerhinweis.
+	box := extensions.NewBox()
+	box.Session = true
+	box.Text = "text"
+	triggerShortError(box)
+	done, _, err := h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "esc"}, 80)
+	if err != nil || done {
+		t.Fatalf("Esc zum Schließen des Hinweises = (done=%v, err=%v)", done, err)
+	}
+	if notes := h.inp.Notes(); len(notes) != 0 {
+		t.Fatalf("Fehlerhinweis nach Esc nicht gelöscht: %v", notes)
+	}
+
+	// 2. Nächste Texteingabe löscht den Fehlerhinweis ohne die Taste zu schlucken.
+	triggerShortError(box)
+	done, _, err = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "char", Rune: '!'}, 80)
+	if err != nil || done {
+		t.Fatalf("Tippen bei Fehlerhinweis = (done=%v, err=%v)", done, err)
+	}
+	if box.Text != "text!" {
+		t.Fatalf("Eingabezeichen wurde verschluckt: got %q, erwartet %q", box.Text, "text!")
+	}
+	if notes := h.inp.Notes(); len(notes) != 0 {
+		t.Fatalf("Fehlerhinweis nach Texteingabe nicht gelöscht: %v", notes)
+	}
+
+	// 3. Absenden per Enter löscht den Fehlerhinweis ohne Enter zu blockieren.
+	triggerShortError(box)
+	done, res, err := h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+	if err != nil || !done || res != "text!" {
+		t.Fatalf("Enter bei Fehlerhinweis = (done=%v, res=%q, err=%v)", done, res, err)
+	}
+	if notes := h.inp.Notes(); len(notes) != 0 {
+		t.Fatalf("Fehlerhinweis nach Enter-Submit nicht gelöscht: %v", notes)
+	}
+
+	// 4. Zeitlicher Ablauf (TTL) blendet den Fehlerhinweis automatisch aus.
+	triggerShortError(box)
+	clk.Advance(4 * time.Second)
+	if len(h.inp.Notes()) == 0 {
+		t.Fatal("Fehlerhinweis darf vor Ablauf der TTL nicht verschwinden")
+	}
+	clk.Advance(1 * time.Second)
+	if notes := h.inp.Notes(); len(notes) != 0 {
+		t.Fatalf("Fehlerhinweis nach Ablauf der TTL noch sichtbar: %v", notes)
+	}
+
+	// 5. Konfigurationsfehler-Hinweis verschwindet automatisch, sobald Konfiguration korrigiert wurde.
+	if err := h.cfg.Save(map[string]any{"voice": map[string]any{"url": "ftp://invalid"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+	if notes := strings.Join(h.inp.Notes(), "\n"); !strings.Contains(notes, "Voice-Konfiguration ungültig") {
+		t.Fatalf("Konfigurationsfehler-Hinweis fehlt: %q", notes)
+	}
+	if err := h.cfg.Save(map[string]any{"voice": map[string]any{"url": "http://127.0.0.1:8178/transcribe"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if notes := h.inp.Notes(); len(notes) != 0 {
+		t.Fatalf("Konfigurationsfehler-Hinweis blieb trotz korrigierter Konfiguration stehen: %v", notes)
+	}
+}
+
+func TestVoiceFinalizationTimeoutRestoresDraftAndResetsState(t *testing.T) {
+	t.Run("transcribe_timeout", func(t *testing.T) {
+		h := setupVoiceHarness(t, false)
+		h.ext.FinalTimeout = 40 * time.Millisecond
+
+		var beam3Hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.ReadAll(r.Body)
+			if r.URL.Query().Get("beam") == "3" && beam3Hits.Add(1) == 1 {
+				<-r.Context().Done()
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"text": "zweiter versuch"})
+		}))
+		defer srv.Close()
+
+		_ = h.cfg.Save(map[string]any{"voice": map[string]any{"url": srv.URL}}, false)
+		h.ext.HTTPClient = srv.Client()
+		h.ext.NewRecorder = func(_ context.Context, _ Config) (Recorder, error) {
+			return newMockRecorder(make([]byte, 4000)), nil
+		}
+
+		box := extensions.NewBox()
+		box.Session = true
+		box.Text = "timeout-draft"
+
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+
+		waitForCondition(t, 2*time.Second, "stateIdle nach Finalisierungs-Timeout", func() bool {
+			h.ext.mu.Lock()
+			st := h.ext.state
+			h.ext.mu.Unlock()
+			return st == stateIdle && len(h.inp.Notes()) > 0
+		})
+		notes := strings.Join(h.inp.Notes(), "\n")
+		if strings.Contains(notes, NoteFinalizing) {
+			t.Fatalf("Finalisierungs-Status blieb nach Timeout stehen: %q", notes)
+		}
+		if !strings.Contains(notes, "Zeitlimit überschritten") {
+			t.Fatalf("Timeout-Hinweis unerwartet: %q", notes)
+		}
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5", Repeat: true}, 80)
+		if box.Text != "timeout-draft" {
+			t.Fatalf("Draft nach Finalisierungs-Timeout nicht wiederhergestellt: %q", box.Text)
+		}
+
+		// Nach dem Timeout muss ein neuer F5-Start sofort wieder funktionieren.
+		h.ext.FinalTimeout = 2 * time.Second
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+		waitForCondition(t, 2*time.Second, "zweiter Versuch nach Timeout", func() bool {
+			h.ext.mu.Lock()
+			st := h.ext.state
+			h.ext.mu.Unlock()
+			return beam3Hits.Load() == 2 && st == stateIdle
+		})
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5", Repeat: true}, 80)
+		if box.Text != "timeout-draft zweiter versuch" {
+			t.Fatalf("Zweiter Versuch nach Timeout unerwartet: %q", box.Text)
+		}
+	})
+
+	t.Run("recorder_stop_timeout", func(t *testing.T) {
+		h := setupVoiceHarness(t, false)
+		h.ext.FinalTimeout = 40 * time.Millisecond
+
+		rec := newMockRecorder(make([]byte, 4000))
+		rec.stopHook = func(ctx context.Context) {
+			<-ctx.Done()
+		}
+		h.ext.NewRecorder = func(_ context.Context, _ Config) (Recorder, error) {
+			return rec, nil
+		}
+
+		box := extensions.NewBox()
+		box.Session = true
+		box.Text = "stop-timeout-draft"
+
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+
+		waitForCondition(t, 2*time.Second, "stateIdle nach Recorder-Stop-Timeout", func() bool {
+			h.ext.mu.Lock()
+			st := h.ext.state
+			h.ext.mu.Unlock()
+			return st == stateIdle && len(h.inp.Notes()) > 0
+		})
+		notes := strings.Join(h.inp.Notes(), "\n")
+		if !strings.Contains(notes, "nicht rechtzeitig beendet") {
+			t.Fatalf("Recorder-Stop-Timeout-Hinweis unerwartet: %q", notes)
+		}
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5", Repeat: true}, 80)
+		if box.Text != "stop-timeout-draft" {
+			t.Fatalf("Draft nach Recorder-Stop-Timeout nicht wiederhergestellt: %q", box.Text)
+		}
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestVoiceMaxSecondsRaceWithCancelAndStopStopsRecorder(t *testing.T) {
+	for _, mode := range []string{"esc", "stop"} {
+		t.Run(mode, func(t *testing.T) {
+			h := setupVoiceHarness(t, false)
+			timers := newControllableTimers()
+			h.ext.NewTimer = timers.NewTimer
+
+			pollEntered := make(chan struct{})
+			liveCanceledInMax := make(chan struct{})
+			releasePoll := make(chan struct{})
+			var beam3Hits atomic.Int32
+
+			_ = h.cfg.Save(map[string]any{"voice": map[string]any{"url": "http://127.0.0.1:8178/transcribe"}}, false)
+			h.ext.HTTPClient = &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					_, _ = io.ReadAll(r.Body)
+					if r.URL.Query().Get("beam") == "1" {
+						close(pollEntered)
+						<-r.Context().Done()
+						close(liveCanceledInMax)
+						<-releasePoll
+						return nil, r.Context().Err()
+					}
+					beam3Hits.Add(1)
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     make(http.Header),
+						Body:       io.NopCloser(strings.NewReader(`{"text":"darf-nicht-laufen"}`)),
+					}, nil
+				}),
+			}
+
+			rec := newMockRecorder(make([]byte, 4000))
+			h.ext.NewRecorder = func(_ context.Context, _ Config) (Recorder, error) {
+				return rec, nil
+			}
+
+			box := extensions.NewBox()
+			box.Session = true
+			box.Text = "race-draft"
+
+			_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+			timers.firePoll(t)
+			select {
+			case <-pollEntered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("Live-Poll wurde nicht gestartet")
+			}
+
+			// maxSeconds feuert -> runRecordingSession betritt case <-maxCh und wartet in liveWG.Wait().
+			timers.fireMax(t)
+			select {
+			case <-liveCanceledInMax:
+			case <-time.After(2 * time.Second):
+				t.Fatal("case <-maxCh hat liveCtx nicht abgebrochen")
+			}
+
+			// Während runRecordingSession in case <-maxCh auf liveWG.Wait() blockiert, bricht Esc oder Stop() ab.
+			var stopDone chan struct{}
+			if mode == "esc" {
+				_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "esc"}, 80)
+			} else {
+				stopDone = make(chan struct{})
+				go func() {
+					h.ext.Stop()
+					close(stopDone)
+				}()
+				waitForCondition(t, 2*time.Second, "Stop() markiert stopped=true", func() bool {
+					h.ext.mu.Lock()
+					s := h.ext.stopped
+					h.ext.mu.Unlock()
+					return s
+				})
+			}
+
+			close(releasePoll)
+
+			waitForCondition(t, 2*time.Second, "Recorder trotz maxSeconds/Abbruch-Rennen gestoppt", func() bool {
+				return rec.stopped.Load()
+			})
+			if stopDone != nil {
+				select {
+				case <-stopDone:
+				case <-time.After(2 * time.Second):
+					t.Fatal("Stop() beendete nicht rechtzeitig")
+				}
+			}
+			if beam3Hits.Load() != 0 {
+				t.Fatalf("Nach Abbruch durfte keine Finalisierung laufen (beam3=%d)", beam3Hits.Load())
+			}
+		})
+	}
+}
+
+func TestVoiceLivePollCancelRacePreservesDraft(t *testing.T) {
+	h := setupVoiceHarness(t, false)
+	timers := newControllableTimers()
+	h.ext.NewTimer = timers.NewTimer
+
+	pollStarted := make(chan struct{}, 1)
+	_ = h.cfg.Save(map[string]any{"voice": map[string]any{"url": "http://127.0.0.1:8178/transcribe"}}, false)
+	h.ext.HTTPClient = &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			_, _ = io.ReadAll(r.Body)
+			select {
+			case pollStarted <- struct{}{}:
+			default:
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(`{"text":"live-ueberschreibung"}`)),
+			}, nil
+		}),
+	}
+
+	for i := 0; i < 25; i++ {
+		timers.reset()
+		select {
+		case <-pollStarted:
+		default:
+		}
+		rec := newMockRecorder(make([]byte, 4000))
+		h.ext.NewRecorder = func(_ context.Context, _ Config) (Recorder, error) {
+			return rec, nil
+		}
+
+		box := extensions.NewBox()
+		box.Session = true
+		box.Text = "mein-entwurf"
+
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+		timers.firePoll(t)
+		select {
+		case <-pollStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("Iteration %d: Live-Poll nicht gestartet", i)
+		}
+		// Gleichzeitiger Abbruch per Esc während der Live-Poll-Antwort.
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "esc"}, 80)
+		waitForCondition(t, 2*time.Second, "Recorder nach Esc gestoppt", func() bool {
+			return rec.stopped.Load()
+		})
+		// Pending-Text synchronisieren (z. B. nächstes Event / Render).
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "right"}, 80)
+		if box.Text != "mein-entwurf" {
+			t.Fatalf("Iteration %d: Live-Poll hat wiederhergestellten Entwurf überschrieben: got %q", i, box.Text)
+		}
+	}
+}
+
+func TestVoiceDeactivatePluginDuringActiveSession(t *testing.T) {
+	t.Run("deactivate_during_recording", func(t *testing.T) {
+		h := setupVoiceHarness(t, true)
+		timers := newControllableTimers()
+		h.ext.NewTimer = timers.NewTimer
+
+		var beam3Hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.ReadAll(r.Body)
+			if r.URL.Query().Get("beam") == "3" {
+				beam3Hits.Add(1)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"text": "darf-nicht-erscheinen"})
+		}))
+		defer srv.Close()
+
+		_ = h.cfg.Save(map[string]any{"voice": map[string]any{"url": srv.URL}}, false)
+		h.ext.HTTPClient = srv.Client()
+
+		rec := newMockRecorder(make([]byte, 4000))
+		h.ext.NewRecorder = func(_ context.Context, _ Config) (Recorder, error) {
+			return rec, nil
+		}
+
+		box := extensions.NewBox()
+		box.Session = true
+		box.Text = "bleibt-entwurf"
+
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+
+		// Plugin während laufender Aufnahme per /plugins off deaktivieren.
+		if err := h.cfg.Save(map[string]any{"plugins": map[string]any{PluginName: false}}, true); err != nil {
+			t.Fatal(err)
+		}
+		h.plugins.Load(h.cfg.Cwd, h.cfg)
+
+		timers.firePoll(t)
+		waitForCondition(t, 2*time.Second, "Session nach Plugin-Deaktivierung abgebrochen", func() bool {
+			h.ext.mu.Lock()
+			st := h.ext.state
+			h.ext.mu.Unlock()
+			return st == stateIdle && rec.stopped.Load()
+		})
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "right"}, 80)
+		if box.Text != "bleibt-entwurf" {
+			t.Fatalf("Box-Text nach Plugin-Deaktivierung unerwartet: %q", box.Text)
+		}
+		if beam3Hits.Load() != 0 {
+			t.Fatalf("Nach Plugin-Deaktivierung durfte keine Finalisierung laufen (beam3=%d)", beam3Hits.Load())
+		}
+	})
+
+	t.Run("deactivate_during_finalizing", func(t *testing.T) {
+		h := setupVoiceHarness(t, true)
+		finalEntered := make(chan struct{})
+		releaseFinal := make(chan struct{})
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.ReadAll(r.Body)
+			if r.URL.Query().Get("beam") == "3" {
+				close(finalEntered)
+				<-releaseFinal
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"text": "soll-verworfen-werden"})
+		}))
+		defer srv.Close()
+
+		_ = h.cfg.Save(map[string]any{"voice": map[string]any{"url": srv.URL}}, false)
+		h.ext.HTTPClient = srv.Client()
+		h.ext.NewRecorder = func(_ context.Context, _ Config) (Recorder, error) {
+			return newMockRecorder(make([]byte, 4000)), nil
+		}
+
+		box := extensions.NewBox()
+		box.Session = true
+		box.Text = "final-entwurf"
+
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+		select {
+		case <-finalEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("beam=3 Finalisierung nicht gestartet")
+		}
+
+		// Plugin während laufender Finalisierung deaktivieren.
+		if err := h.cfg.Save(map[string]any{"plugins": map[string]any{PluginName: false}}, true); err != nil {
+			t.Fatal(err)
+		}
+		h.plugins.Load(h.cfg.Cwd, h.cfg)
+		close(releaseFinal)
+
+		waitForCondition(t, 2*time.Second, "Finalisierung nach Plugin-Deaktivierung verworfen", func() bool {
+			h.ext.mu.Lock()
+			st := h.ext.state
+			h.ext.mu.Unlock()
+			return st == stateIdle
+		})
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "right"}, 80)
+		if box.Text != "final-entwurf" {
+			t.Fatalf("Final-Transkript durfte nach Plugin-Deaktivierung nicht übernommen werden: %q", box.Text)
+		}
+	})
+}
+
+func TestVoiceActiveSessionAbortableDuringTurn(t *testing.T) {
+	h := setupVoiceHarness(t, false)
+	var turnRunning atomic.Bool
+	h.ext.IsTurnActive = func() bool { return turnRunning.Load() }
+
+	finalStarted := make(chan struct{})
+	finalCanceled := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		if r.URL.Query().Get("beam") == "3" {
+			close(finalStarted)
+			<-r.Context().Done()
+			close(finalCanceled)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"text": "live"})
+	}))
+	defer srv.Close()
+
+	_ = h.cfg.Save(map[string]any{"voice": map[string]any{"url": srv.URL}}, false)
+	h.ext.HTTPClient = srv.Client()
+
+	// 1. Laufender Turn im Leerlauf verhindert F5-Start weiterhin.
+	var startCount atomic.Int32
+	var curRec *mockRecorder
+	h.ext.NewRecorder = func(_ context.Context, _ Config) (Recorder, error) {
+		startCount.Add(1)
+		curRec = newMockRecorder(make([]byte, 4000))
+		return curRec, nil
+	}
+
+	box := extensions.NewBox()
+	box.Session = true
+	box.Text = "entwurf"
+	turnRunning.Store(true)
+	_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+	if startCount.Load() != 0 {
+		t.Fatal("Bei laufendem Turn darf im Leerlauf keine Aufnahme starten")
+	}
+
+	// 2. Startet ein Turn während aktiver Aufnahme, bricht Esc die Aufnahme trotzdem ab.
+	turnRunning.Store(false)
+	_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+	rec1 := curRec
+	turnRunning.Store(true)
+	done, _, err := h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "esc"}, 80)
+	if err != nil || done {
+		t.Fatalf("Esc während Aufnahme + aktivem Turn = (done=%v, err=%v)", done, err)
+	}
+	waitForCondition(t, 2*time.Second, "Recorder bei Esc während aktivem Turn gestoppt", func() bool {
+		return rec1.stopped.Load()
+	})
+	if box.Text != "entwurf" {
+		t.Fatalf("Draft nicht wiederhergestellt: %q", box.Text)
+	}
+
+	// 3. Startet ein Turn während aktiver Finalisierung, bricht Ctrl+C die Finalisierung trotzdem ab.
+	turnRunning.Store(false)
+	_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+	_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+	select {
+	case <-finalStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("beam=3 Finalisierung nicht gestartet")
+	}
+	turnRunning.Store(true)
+	done, _, err = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "ctrl+c"}, 80)
+	if err != nil || done {
+		t.Fatalf("Ctrl+C während Finalisierung + aktivem Turn = (done=%v, err=%v)", done, err)
+	}
+	select {
+	case <-finalCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Finalisierungs-HTTP-Request wurde bei Ctrl+C während aktivem Turn nicht abgebrochen")
+	}
+	if box.Text != "entwurf" {
+		t.Fatalf("Draft nach Ctrl+C während aktivem Turn nicht wiederhergestellt: %q", box.Text)
+	}
+}
+
+func TestVoiceSanitizeNoteDisplayWidth(t *testing.T) {
+	// CJK-Zeichen (je 2 Spalten) werden nach Terminal-Anzeigebreite gekürzt, nicht nach Runenanzahl.
+	cjk := strings.Repeat("漢", 120) // 120 Runen, 240 Spalten
+	gotCJK := sanitizeNote(cjk)
+	if !strings.HasSuffix(gotCJK, "…") {
+		t.Fatalf("Langer CJK-Hinweis muss mit Auslassungspunkten enden: %q", gotCJK)
+	}
+	if cols := extensions.Cells(gotCJK); cols > maxNoteCols {
+		t.Fatalf("CJK-Hinweis überschreitet Display-Breite: got %d, max %d", cols, maxNoteCols)
+	}
+
+	// Emojis (je 2 Spalten) werden ebenfalls nach Display-Breite gekürzt.
+	emojis := strings.Repeat("🎤", 120)
+	gotEmoji := sanitizeNote(emojis)
+	if !strings.HasSuffix(gotEmoji, "…") {
+		t.Fatalf("Langer Emoji-Hinweis muss mit Auslassungspunkten enden: %q", gotEmoji)
+	}
+	if cols := extensions.Cells(gotEmoji); cols > maxNoteCols {
+		t.Fatalf("Emoji-Hinweis überschreitet Display-Breite: got %d, max %d", cols, maxNoteCols)
+	}
+
+	// Randfälle für truncateDisplayWidth.
+	if got := truncateDisplayWidth("漢漢", 3); got != "漢…" || extensions.Cells(got) > 3 {
+		t.Fatalf("truncateDisplayWidth(漢漢, 3) = %q (cols=%d)", got, extensions.Cells(got))
+	}
+	if got := truncateDisplayWidth("漢漢", 2); got != "…" || extensions.Cells(got) > 2 {
+		t.Fatalf("truncateDisplayWidth(漢漢, 2) = %q (cols=%d)", got, extensions.Cells(got))
+	}
+	if got := truncateDisplayWidth("漢漢", 1); got != "…" {
+		t.Fatalf("truncateDisplayWidth(漢漢, 1) = %q", got)
+	}
+
+	// Steuerzeichen und Zeilenumbrüche werden weiterhin zuverlässig bereinigt.
+	dirty := "\x1b[31mFehler\x07\n\t" + strings.Repeat("a", 300)
+	clean := sanitizeNote(dirty)
+	if strings.ContainsAny(clean, "\x1b\x07\n\t") {
+		t.Fatalf("sanitizeNote enthält Steuerzeichen: %q", clean)
+	}
+	if cols := extensions.Cells(clean); cols > maxNoteCols {
+		t.Fatalf("ASCII-Hinweis überschreitet Display-Breite: got %d, max %d", cols, maxNoteCols)
+	}
 }
