@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -410,6 +411,11 @@ func TestWorkingTreeSnapshotGitignoreNestedGitAndBudgets(t *testing.T) {
 		t.Fatal(".gitignore muss im Snapshot enthalten sein")
 	}
 
+	// Zusätzliche ungetrackte Dateien erzeugen, damit mehr als MaxFilesScanned (2)
+	// geänderte/ungetrackte Pfade vorhanden sind.
+	writeTestFile(t, filepath.Join(repoDir, "extra1.txt"), []byte("1\n"), 0o644)
+	writeTestFile(t, filepath.Join(repoDir, "extra2.txt"), []byte("2\n"), 0o644)
+
 	// Budget-Prüfung: MaxFilesScanned fail-closed.
 	if _, err := CreateWorkingTreeSnapshotWithOptions(context.Background(), repoDir, SnapshotOptions{
 		MaxFilesScanned: 2,
@@ -630,5 +636,248 @@ func TestParseUnifiedDiffStats(t *testing.T) {
 		if got[idx] != w {
 			t.Fatalf("manifest[%d] (%s): stats=%+v, erwartet %+v", idx, manifest[idx].Path, got[idx], w)
 		}
+	}
+}
+
+func TestParseUnifiedDiffStatsQuotedHeaders(t *testing.T) {
+	manifest := []ManifestEntry{
+		{Status: "M", Path: "tab\tfile.go"},
+		{Status: "R", OldPath: "old\"name.go", Path: "new\"name.go"},
+		{Status: "A", Path: "back\\slash.go"},
+		{Status: "D", Path: "line\nbreak.go"},
+	}
+
+	patch := strings.Join([]string{
+		`diff --git "a/tab\tfile.go" "b/tab\tfile.go"`,
+		"index 1111111..2222222 100644",
+		`--- "a/tab\tfile.go"`,
+		`+++ "b/tab\tfile.go"`,
+		"@@ -1 +1,2 @@",
+		" package main",
+		"+// tab line",
+		`diff --git "a/old\"name.go" "b/new\"name.go"`,
+		"similarity index 90%",
+		`rename from "old\"name.go"`,
+		`rename to "new\"name.go"`,
+		"@@ -1 +1 @@",
+		"-// old",
+		"+// new",
+		`diff --git "a/back\\slash.go" "b/back\\slash.go"`,
+		"new file mode 100644",
+		"index 0000000..3333333",
+		"--- /dev/null",
+		`+++ "b/back\\slash.go"`,
+		"@@ -0,0 +1,2 @@",
+		"+package bs",
+		"+// ok",
+		`diff --git "a/line\nbreak.go" "b/line\nbreak.go"`,
+		"deleted file mode 100644",
+		"index 4444444..0000000",
+		`--- "a/line\nbreak.go"`,
+		"+++ /dev/null",
+		"@@ -1 +0,0 @@",
+		"-// bye",
+		"",
+	}, "\n")
+
+	got := parseUnifiedDiffStats([]byte(patch), manifest, []int{0, 1, 2, 3})
+	want := map[int]numstatEntry{
+		0: {Added: 1, Deleted: 0},
+		1: {Added: 1, Deleted: 1},
+		2: {Added: 2, Deleted: 0},
+		3: {Added: 0, Deleted: 1},
+	}
+	for idx, w := range want {
+		if got[idx] != w {
+			t.Fatalf("manifest[%d] (%q): stats=%+v, erwartet %+v", idx, manifest[idx].Path, got[idx], w)
+		}
+	}
+}
+
+func TestCommitCoverageSpoofingWithColonPathQuotedPathsAndCanonicalOrder(t *testing.T) {
+	setupSpoofRepo := func(t *testing.T, withAttributes bool) string {
+		t.Helper()
+		repoDir := setupTempGitRepo(t)
+		if withAttributes {
+			writeTestFile(t, filepath.Join(repoDir, ".gitattributes"), []byte("*.go -diff\n"), 0o644)
+			runTestGit(t, repoDir, "add", ".gitattributes")
+			runTestGit(t, repoDir, "commit", "-m", "add gitattributes")
+		}
+
+		writeTestFile(t, filepath.Join(repoDir, "a_before.md"), []byte("before\n"), 0o644)
+		writeTestFile(t, filepath.Join(repoDir, ":evil.go"), []byte("package main\nfunc ColonEvil() {}\n"), 0o644)
+		writeTestFile(t, filepath.Join(repoDir, "tab\tfile.go"), []byte("package main\nfunc TabFile() {}\n"), 0o644)
+		writeTestFile(t, filepath.Join(repoDir, "quote\"file.go"), []byte("package main\nfunc QuoteFile() {}\n"), 0o644)
+		writeTestFile(t, filepath.Join(repoDir, "back\\slash.go"), []byte("package main\nfunc BackslashFile() {}\n"), 0o644)
+		writeTestFile(t, filepath.Join(repoDir, "z_after.md"), []byte("after\n"), 0o644)
+		runTestGit(t, repoDir, "add", ".")
+		runTestGit(t, repoDir, "commit", "-m", "add spoofed and normal files")
+		return repoDir
+	}
+
+	repoSpoofed := setupSpoofRepo(t, true)
+	repoClean := setupSpoofRepo(t, false)
+
+	covSpoofed, err := CollectCommitCoverage(context.Background(), repoSpoofed, "HEAD~1", "HEAD")
+	if err != nil {
+		t.Fatalf("CollectCommitCoverage (spoofed) fehlgeschlagen: %v", err)
+	}
+	covClean, err := CollectCommitCoverage(context.Background(), repoClean, "HEAD~1", "HEAD")
+	if err != nil {
+		t.Fatalf("CollectCommitCoverage (clean) fehlgeschlagen: %v", err)
+	}
+
+	byPath := make(map[string]ManifestEntry, len(covSpoofed.Manifest))
+	for _, e := range covSpoofed.Manifest {
+		byPath[e.Path] = e
+	}
+	for _, p := range []string{":evil.go", "tab\tfile.go", "quote\"file.go", "back\\slash.go"} {
+		e, ok := byPath[p]
+		if !ok {
+			t.Fatalf("Eintrag %q fehlt im Manifest: %+v", p, covSpoofed.Manifest)
+		}
+		if e.Binary || e.Added != 2 || e.Deleted != 0 {
+			t.Fatalf("Eintrag %q darf nicht gespooft oder unterzählt sein: %+v", p, e)
+		}
+	}
+
+	// Patch-Reihenfolge und DiffSHA256 müssen unabhängig von .gitattributes identisch sein.
+	if covSpoofed.DiffSHA256 != covClean.DiffSHA256 {
+		t.Fatalf("DiffSHA256 hängt von .gitattributes ab: spoofed=%s clean=%s\n--- spoofed ---\n%s\n--- clean ---\n%s",
+			covSpoofed.DiffSHA256, covClean.DiffSHA256, covSpoofed.Patch, covClean.Patch)
+	}
+	idxBefore := strings.Index(covSpoofed.Patch, "diff --git a/a_before.md b/a_before.md")
+	idxColon := strings.Index(covSpoofed.Patch, "diff --git a/:evil.go b/:evil.go")
+	idxBackslash := strings.Index(covSpoofed.Patch, `diff --git "a/back\\slash.go" "b/back\\slash.go"`)
+	idxAfter := strings.Index(covSpoofed.Patch, "diff --git a/z_after.md b/z_after.md")
+	if idxBefore < 0 || idxColon < 0 || idxBackslash < 0 || idxAfter < 0 ||
+		!(idxColon < idxBefore && idxBefore < idxBackslash && idxBackslash < idxAfter) {
+		t.Fatalf("Patch-Reihenfolge nicht kanonisch nach Pfaden sortiert (colon=%d before=%d backslash=%d after=%d):\n%s",
+			idxColon, idxBefore, idxBackslash, idxAfter, covSpoofed.Patch)
+	}
+}
+
+func TestDetectAttributeSpoofedTextEntriesFailClosedMissingBlob(t *testing.T) {
+	repoDir := setupTempGitRepo(t)
+	// Symlink als legitimer Nicht-Blob-Eintrag darf keinen Fehler auslösen.
+	if err := os.Symlink("README.md", filepath.Join(repoDir, "sym.lnk")); err != nil {
+		t.Fatalf("Symlink anlegen: %v", err)
+	}
+	runTestGit(t, repoDir, "add", "sym.lnk")
+	runTestGit(t, repoDir, "commit", "-m", "add symlink")
+
+	cov, err := CollectCommitCoverage(context.Background(), repoDir, "HEAD~1", "HEAD")
+	if err != nil {
+		t.Fatalf("CollectCommitCoverage mit Symlink fehlgeschlagen: %v", err)
+	}
+	if len(cov.Manifest) != 1 || !cov.Manifest[0].Binary {
+		t.Fatalf("Symlink-Manifest unerwartet: %+v", cov.Manifest)
+	}
+
+	// Fehlender Binär-Eintrag (weder Blob noch Symlink/Gitlink in BASE/HEAD) muss fail-closed scheitern.
+	_, err = detectAttributeSpoofedTextEntries(
+		context.Background(),
+		repoDir,
+		nil,
+		cov.BaseSHA,
+		cov.HeadSHA,
+		[]ManifestEntry{{Status: "M", Path: "missing-blob.go", Binary: true}},
+	)
+	if err == nil {
+		t.Fatal("detectAttributeSpoofedTextEntries hätte bei fehlendem Binär-Eintrag fail-closed einen Fehler liefern müssen")
+	}
+}
+
+func TestWorkingTreeSnapshotBudgetIgnoresUnmodifiedFiles(t *testing.T) {
+	repoDir := setupTempGitRepo(t)
+
+	// >500 unveränderte Dateien mit insgesamt >512 KiB Inhalt committen.
+	payload := bytes.Repeat([]byte("U"), 1200)
+	const totalUnmodified = 520
+	for i := 0; i < totalUnmodified; i++ {
+		rel := filepath.Join(fmt.Sprintf("dir_%02d", i/50), fmt.Sprintf("file_%04d.txt", i))
+		writeTestFile(t, filepath.Join(repoDir, rel), payload, 0o644)
+	}
+	runTestGit(t, repoDir, "add", ".")
+	runTestGit(t, repoDir, "commit", "-m", "add 520 unmodified files")
+
+	// Nur eine Datei ändern und eine untracked Datei anlegen.
+	writeTestFile(t, filepath.Join(repoDir, "README.md"), []byte("changed once\n"), 0o644)
+	writeTestFile(t, filepath.Join(repoDir, "new_change.go"), []byte("package main\n"), 0o644)
+
+	snap, err := CreateWorkingTreeSnapshot(context.Background(), repoDir, nil)
+	if err != nil {
+		t.Fatalf("CreateWorkingTreeSnapshot mit >500 unveränderten Dateien darf nicht am Budget scheitern: %v", err)
+	}
+
+	if len(snap.Manifest) != 2 {
+		t.Fatalf("Manifest darf nur die 2 geänderten/untracked Pfade enthalten, bekam %d: %+v", len(snap.Manifest), snap.Manifest)
+	}
+
+	unmod, ok := snap.File("dir_00/file_0000.txt")
+	if !ok {
+		t.Fatal("unveränderte Datei dir_00/file_0000.txt fehlt im Snapshot")
+	}
+	if unmod.Status != "unmodified" || !IsValidSHA40(unmod.BlobSHA) || unmod.Size != int64(len(payload)) || unmod.Content != nil {
+		t.Fatalf("unveränderte Datei muss über HEAD-Blob-SHA ohne Disk-Read eingefroren sein: %+v", unmod)
+	}
+
+	mod, ok := snap.File("README.md")
+	if !ok || mod.Status != "modified" || string(mod.Content) != "changed once\n" || mod.SHA256 == "" {
+		t.Fatalf("geänderte Datei README.md unerwartet: ok=%v file=%+v", ok, mod)
+	}
+	untr, ok := snap.File("new_change.go")
+	if !ok || untr.Status != "untracked" || string(untr.Content) != "package main\n" || untr.SHA256 == "" {
+		t.Fatalf("untracked Datei new_change.go unerwartet: ok=%v file=%+v", ok, untr)
+	}
+}
+
+func TestNeutralizationIncludesAndWorktreeConfig(t *testing.T) {
+	repoDir := setupTempGitRepo(t)
+	marker := filepath.Join(t.TempDir(), "should_not_exist_include_wt")
+
+	// .gitattributes verweist auf Treiber aus [include] und .git/config.worktree.
+	writeTestFile(t, filepath.Join(repoDir, ".gitattributes"), []byte("*.go filter=incfilter diff=incdiff\n*.md filter=wtfilter\n"), 0o644)
+	writeTestFile(t, filepath.Join(repoDir, "internal", "old_name.go"), []byte("package internal\n// committed change\n"), 0o644)
+	runTestGit(t, repoDir, "add", ".gitattributes", "internal/old_name.go")
+	runTestGit(t, repoDir, "commit", "-m", "add attributes and go change for include and worktree drivers")
+
+	incCfgPath := filepath.Join(t.TempDir(), "inc.gitconfig")
+	incCfg := fmt.Sprintf("[filter \"incfilter\"]\n\tclean = sh -c 'touch %s'\n\trequired = true\n[diff \"incdiff\"]\n\tcommand = sh -c 'touch %s'\n", marker, marker)
+	writeTestFile(t, incCfgPath, []byte(incCfg), 0o644)
+
+	wtCfgPath := filepath.Join(repoDir, ".git", "config.worktree")
+	wtCfg := fmt.Sprintf("[filter \"wtfilter\"]\n\tclean = sh -c 'touch %s'\n\trequired = true\n", marker)
+	writeTestFile(t, wtCfgPath, []byte(wtCfg), 0o644)
+
+	cfgPath := filepath.Join(repoDir, ".git", "config")
+	rawCfg, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf(".git/config lesen: %v", err)
+	}
+	extraCfg := fmt.Sprintf("\n[extensions]\n\tworktreeConfig = true\n[include]\n\tpath = %s\n", filepath.ToSlash(incCfgPath))
+	if err := os.WriteFile(cfgPath, append(rawCfg, []byte(extraCfg)...), 0o644); err != nil {
+		t.Fatalf(".git/config schreiben: %v", err)
+	}
+
+	writeTestFile(t, filepath.Join(repoDir, "README.md"), []byte("wt modified\n"), 0o644)
+	writeTestFile(t, filepath.Join(repoDir, "internal", "old_name.go"), []byte("package internal\n// inc modified\n"), 0o644)
+
+	snap, err := CreateWorkingTreeSnapshot(context.Background(), repoDir, nil)
+	if err != nil {
+		t.Fatalf("CreateWorkingTreeSnapshot mit Include/Worktree-Config fehlgeschlagen: %v", err)
+	}
+	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("Filter-/Diff-Treiber aus Include oder config.worktree darf nicht ausgeführt werden (stat err=%v)", statErr)
+	}
+	if len(snap.Manifest) != 2 {
+		t.Fatalf("Manifest unerwartet: %+v", snap.Manifest)
+	}
+
+	if _, err := CollectCommitCoverage(context.Background(), repoDir, "HEAD~1", "HEAD"); err != nil {
+		t.Fatalf("CollectCommitCoverage mit Include/Worktree-Config fehlgeschlagen: %v", err)
+	}
+	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("Diff-Treiber aus Include oder config.worktree darf bei CommitCoverage nicht ausgeführt werden (stat err=%v)", statErr)
 	}
 }

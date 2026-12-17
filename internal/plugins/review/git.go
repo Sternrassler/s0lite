@@ -98,6 +98,7 @@ type SnapshotFile struct {
 	Mode    os.FileMode `json:"mode"`
 	Size    int64       `json:"size"`
 	SHA256  string      `json:"sha256"`
+	BlobSHA string      `json:"blob_sha,omitempty"`
 	Content []byte      `json:"-"`
 	Binary  bool        `json:"binary,omitempty"`
 	Bundle  string      `json:"bundle"`
@@ -236,15 +237,16 @@ func runGit(ctx context.Context, repoDir string, args ...string) ([]byte, error)
 }
 
 // collectLocalConfigNeutralizationArgs liest lokal konfigurierte Filter- und
-// Diff-Treiber aus .git/config (ohne Arbeitsbaum- oder Filterausführung) und
-// erzeugt -c-Overrides, um deren Ausführung zuverlässig zu neutralisieren.
+// Diff-Treiber aus allen aktiven Repo-Scopes (inkl. [include]/[includeIf] und
+// .git/config.worktree, ohne System-/Global-Config durch GitEnv) und erzeugt
+// -c-Overrides, um deren Ausführung zuverlässig zu neutralisieren.
 func collectLocalConfigNeutralizationArgs(ctx context.Context, repoDir string) ([]string, error) {
 	out, err := runGitRaw(
 		ctx,
 		repoDir,
 		nil,
 		"config",
-		"--local",
+		"--includes",
 		"--null",
 		"--get-regexp",
 		`^(filter|diff)\..*\.(clean|smudge|process|required|textconv|command|binary)$`,
@@ -654,11 +656,12 @@ func DeriveBundles(entries []ManifestEntry) []Bundle {
 
 // isCommitBlobBinary prüft inhaltsbasiert (NUL-Byte in den ersten 8000 Bytes),
 // ob der Git-Eintrag unter commitSHA:repoPath ein regulärer binärer Blob ist.
-// Nicht-Blob-Einträge (z. B. Symlinks 120000 oder Submodul-Gitlinks 160000) liefern isRegularBlob=false.
-func isCommitBlobBinary(ctx context.Context, repoDir string, extraCfgArgs []string, commitSHA, repoPath string) (isBinary bool, isRegularBlob bool, err error) {
-	treeRaw, err := runGitRaw(ctx, repoDir, extraCfgArgs, "ls-tree", "-z", "-r", commitSHA, "--", repoPath)
+// Nicht-Blob-Einträge (z. B. Symlinks 120000 oder Submodul-Gitlinks 160000) liefern
+// found=true, isRegularBlob=false. Fehlt der Eintrag im Commit, ist found=false.
+func isCommitBlobBinary(ctx context.Context, repoDir string, extraCfgArgs []string, commitSHA, repoPath string) (isBinary bool, isRegularBlob bool, found bool, err error) {
+	treeRaw, err := runGitRaw(ctx, repoDir, extraCfgArgs, "--literal-pathspecs", "ls-tree", "-z", "-r", commitSHA, "--", repoPath)
 	if err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	for _, tok := range splitNulTokens(treeRaw) {
 		meta, entryPath, ok := strings.Cut(tok, "\t")
@@ -667,19 +670,19 @@ func isCommitBlobBinary(ctx context.Context, repoDir string, extraCfgArgs []stri
 		}
 		fields := strings.Fields(meta)
 		if len(fields) < 3 {
-			return false, false, fmt.Errorf("unvollständige ls-tree-Metadaten für %q", repoPath)
+			return false, false, false, fmt.Errorf("unvollständige ls-tree-Metadaten für %q", repoPath)
 		}
 		mode, objType, blobSHA := fields[0], fields[1], fields[2]
 		if objType != "blob" || (mode != "100644" && mode != "100755") {
-			return false, false, nil
+			return false, false, true, nil
 		}
 		blobData, err := runGitRaw(ctx, repoDir, extraCfgArgs, "cat-file", "blob", blobSHA)
 		if err != nil {
-			return false, false, err
+			return false, false, true, err
 		}
-		return isBinaryContent(blobData), true, nil
+		return isBinaryContent(blobData), true, true, nil
 	}
-	return false, false, nil
+	return false, false, false, nil
 }
 
 func detectAttributeSpoofedTextEntries(
@@ -696,11 +699,15 @@ func detectAttributeSpoofedTextEntries(
 		}
 		checkedBlob := false
 		actuallyBinary := false
+		foundAny := false
 
 		if entry.Status != "D" {
-			bin, isBlob, err := isCommitBlobBinary(ctx, repoDir, extraCfgArgs, headSHA, entry.Path)
+			bin, isBlob, found, err := isCommitBlobBinary(ctx, repoDir, extraCfgArgs, headSHA, entry.Path)
 			if err != nil {
 				return nil, err
+			}
+			if found {
+				foundAny = true
 			}
 			if isBlob {
 				checkedBlob = true
@@ -714,9 +721,12 @@ func detectAttributeSpoofedTextEntries(
 			if entry.OldPath != "" {
 				basePath = entry.OldPath
 			}
-			bin, isBlob, err := isCommitBlobBinary(ctx, repoDir, extraCfgArgs, baseSHA, basePath)
+			bin, isBlob, found, err := isCommitBlobBinary(ctx, repoDir, extraCfgArgs, baseSHA, basePath)
 			if err != nil {
 				return nil, err
+			}
+			if found {
+				foundAny = true
 			}
 			if isBlob {
 				checkedBlob = true
@@ -726,12 +736,20 @@ func detectAttributeSpoofedTextEntries(
 			}
 		}
 
+		if !foundAny {
+			return nil, fmt.Errorf("Binär-Eintrag %q (Status %q) weder als Blob noch als Symlink/Gitlink in BASE/HEAD gefunden", entry.Path, entry.Status)
+		}
 		if checkedBlob && !actuallyBinary {
 			spoofed = append(spoofed, i)
 		}
 	}
 	return spoofed, nil
 }
+
+const (
+	spoofedBatchMaxPaths = 128
+	spoofedBatchMaxBytes = 32 * 1024
+)
 
 func repairSpoofedTextStatsAndPatch(
 	ctx context.Context,
@@ -742,73 +760,433 @@ func repairSpoofedTextStatsAndPatch(
 	spoofedIndices []int,
 	patchRaw *[]byte,
 ) error {
-	spoofedSet := make(map[int]struct{}, len(spoofedIndices))
-	spoofedPathSeen := make(map[string]struct{}, len(spoofedIndices)*2)
-	var spoofedPaths []string
-	addUniquePath := func(dst *[]string, seen map[string]struct{}, p string) {
-		if p == "" {
-			return
-		}
-		if _, exists := seen[p]; exists {
-			return
-		}
-		seen[p] = struct{}{}
-		*dst = append(*dst, p)
+	if len(spoofedIndices) == 0 {
+		return nil
 	}
+
+	allIndices := make([]int, len(manifest))
+	for i := range manifest {
+		allIndices[i] = i
+	}
+	origSections, prefix := parseDiffSections(*patchRaw)
+	origMatched := matchDiffSections(origSections, manifest, allIndices)
+
+	var renameIndices []int
+	var plainIndices []int
 	for _, idx := range spoofedIndices {
-		spoofedSet[idx] = struct{}{}
-		e := manifest[idx]
-		addUniquePath(&spoofedPaths, spoofedPathSeen, e.OldPath)
-		addUniquePath(&spoofedPaths, spoofedPathSeen, e.Path)
-	}
-
-	normalPathSeen := make(map[string]struct{}, len(manifest))
-	var normalPaths []string
-	for i, e := range manifest {
-		if _, isSpoofed := spoofedSet[i]; isSpoofed {
-			continue
+		if manifest[idx].Status == "R" || manifest[idx].Status == "C" {
+			renameIndices = append(renameIndices, idx)
+		} else {
+			plainIndices = append(plainIndices, idx)
 		}
-		addUniquePath(&normalPaths, normalPathSeen, e.OldPath)
-		addUniquePath(&normalPaths, normalPathSeen, e.Path)
 	}
 
-	// Hinweis: git diff --numstat ignoriert --text bei .gitattributes (-diff/binary),
-	// während git diff --text (Patch-Ausgabe) den echten Text-Diff erzeugt.
-	// Deshalb werden die Zeilenstatistiken direkt aus dem kanonischen --text-Patch bestimmt.
-	textPatchArgs := append([]string{"--literal-pathspecs"}, buildDiffArgs("--text", baseSHA, headSHA, "--")...)
-	textPatchArgs = append(textPatchArgs, spoofedPaths...)
-	textPatchRaw, err := runGitRaw(ctx, repoDir, extraCfgArgs, textPatchArgs...)
-	if err != nil {
+	repairedSections := make(map[int][]byte, len(spoofedIndices))
+	repairedStats := make(map[int]numstatEntry, len(spoofedIndices))
+
+	runBatch := func(batch []int, useNoRenames bool) error {
+		seen := make(map[string]struct{}, len(batch)*2)
+		var paths []string
+		addPath := func(p string) {
+			if p == "" {
+				return
+			}
+			if _, ok := seen[p]; ok {
+				return
+			}
+			seen[p] = struct{}{}
+			paths = append(paths, p)
+		}
+		for _, idx := range batch {
+			e := manifest[idx]
+			addPath(e.OldPath)
+			addPath(e.Path)
+		}
+		if len(paths) == 0 {
+			return fmt.Errorf("leere Pfadliste für --text-Reparatur")
+		}
+
+		extra := make([]string, 0, 4+len(paths))
+		if useNoRenames {
+			extra = append(extra, "--no-renames")
+		}
+		extra = append(extra, "--text", baseSHA, headSHA, "--")
+		extra = append(extra, paths...)
+
+		args := append([]string{"--literal-pathspecs"}, buildDiffArgs(extra...)...)
+		raw, err := runGitRaw(ctx, repoDir, extraCfgArgs, args...)
+		if err != nil {
+			return err
+		}
+
+		secs, _ := parseDiffSections(raw)
+		matched := matchDiffSections(secs, manifest, batch)
+		for secPos, sec := range secs {
+			idx := matched[secPos]
+			if idx < 0 {
+				continue
+			}
+			repairedSections[idx] = append(repairedSections[idx], sec.raw...)
+			st := repairedStats[idx]
+			st.Added += sec.added
+			st.Deleted += sec.deleted
+			repairedStats[idx] = st
+		}
+		return nil
+	}
+
+	processBatches := func(indices []int, useNoRenames bool) error {
+		if len(indices) == 0 {
+			return nil
+		}
+		var batch []int
+		batchBytes := 0
+		for _, idx := range indices {
+			e := manifest[idx]
+			entryBytes := len(e.Path) + len(e.OldPath) + 2
+			if len(batch) > 0 && (len(batch) >= spoofedBatchMaxPaths || batchBytes+entryBytes > spoofedBatchMaxBytes) {
+				if err := runBatch(batch, useNoRenames); err != nil {
+					return err
+				}
+				batch = batch[:0]
+				batchBytes = 0
+			}
+			batch = append(batch, idx)
+			batchBytes += entryBytes
+		}
+		if len(batch) > 0 {
+			if err := runBatch(batch, useNoRenames); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	if err := processBatches(plainIndices, true); err != nil {
+		return err
+	}
+	if err := processBatches(renameIndices, false); err != nil {
 		return err
 	}
 
-	textStats := parseUnifiedDiffStats(textPatchRaw, manifest, spoofedIndices)
 	for _, idx := range spoofedIndices {
+		if len(repairedSections[idx]) == 0 {
+			return fmt.Errorf("gespoofter Text-Eintrag %q lieferte keinen --text-Patch", manifest[idx].Path)
+		}
 		manifest[idx].Binary = false
-		st := textStats[idx]
+		st := repairedStats[idx]
 		manifest[idx].Added = st.Added
 		manifest[idx].Deleted = st.Deleted
 	}
 
 	var combined bytes.Buffer
-	if len(normalPaths) > 0 {
-		normalArgs := append([]string{"--literal-pathspecs"}, buildDiffArgs(baseSHA, headSHA, "--")...)
-		normalArgs = append(normalArgs, normalPaths...)
-		normalRaw, err := runGitRaw(ctx, repoDir, extraCfgArgs, normalArgs...)
-		if err != nil {
-			return err
+	combined.Write(prefix)
+	emittedRepaired := make(map[int]bool, len(spoofedIndices))
+	for secPos, sec := range origSections {
+		idx := origMatched[secPos]
+		if idx >= 0 {
+			if rep, isSpoofed := repairedSections[idx]; isSpoofed {
+				if !emittedRepaired[idx] {
+					combined.Write(rep)
+					emittedRepaired[idx] = true
+				}
+				continue
+			}
 		}
-		combined.Write(normalRaw)
+		combined.Write(sec.raw)
 	}
-	combined.Write(textPatchRaw)
+
+	for _, idx := range spoofedIndices {
+		if !emittedRepaired[idx] {
+			return fmt.Errorf("gespoofter Text-Eintrag %q konnte im kanonischen Patch nicht ersetzt werden", manifest[idx].Path)
+		}
+	}
 
 	*patchRaw = combined.Bytes()
 	return nil
 }
 
-// parseUnifiedDiffStats zählt hinzugefügte und gelöschte Zeilen je Ziel-Manifesteintrag
-// anhand der Hunk-Kopfzeilen (@@ -a,b +c,d @@) eines kanonischen Unified-Diff-Patches.
-func parseUnifiedDiffStats(patch []byte, manifest []ManifestEntry, targetIndices []int) map[int]numstatEntry {
+type parsedDiffSection struct {
+	raw        []byte
+	headerLine string
+	renameTo   string
+	copyTo     string
+	plusPath   string
+	minusPath  string
+	added      int
+	deleted    int
+}
+
+// unquoteGitCPath entquotiert einen C-Style-quotierten Git-Pfad ("..."),
+// wie ihn git diff auch bei core.quotePath=false für Tab, Zeilenumbruch,
+// Anführungszeichen, Backslash oder Steuerzeichen ausgibt.
+func unquoteGitCPath(s string) (string, bool) {
+	if len(s) < 2 || s[0] != '"' || s[len(s)-1] != '"' {
+		return s, false
+	}
+	var b strings.Builder
+	b.Grow(len(s) - 2)
+	for i := 1; i < len(s)-1; i++ {
+		ch := s[i]
+		if ch != '\\' {
+			b.WriteByte(ch)
+			continue
+		}
+		if i+1 >= len(s)-1 {
+			return s, false
+		}
+		i++
+		esc := s[i]
+		switch esc {
+		case 'a':
+			b.WriteByte('\a')
+		case 'b':
+			b.WriteByte('\b')
+		case 'f':
+			b.WriteByte('\f')
+		case 'n':
+			b.WriteByte('\n')
+		case 'r':
+			b.WriteByte('\r')
+		case 't':
+			b.WriteByte('\t')
+		case 'v':
+			b.WriteByte('\v')
+		case '\\':
+			b.WriteByte('\\')
+		case '"':
+			b.WriteByte('"')
+		case '0', '1', '2', '3', '4', '5', '6', '7':
+			if i+2 >= len(s)-1 {
+				return s, false
+			}
+			d1, d2, d3 := s[i], s[i+1], s[i+2]
+			if d1 < '0' || d1 > '7' || d2 < '0' || d2 > '7' || d3 < '0' || d3 > '7' {
+				return s, false
+			}
+			val := int(d1-'0')*64 + int(d2-'0')*8 + int(d3-'0')
+			if val > 255 {
+				return s, false
+			}
+			b.WriteByte(byte(val))
+			i += 2
+		default:
+			return s, false
+		}
+	}
+	return b.String(), true
+}
+
+func findClosingGitQuote(s string) int {
+	if len(s) < 2 || s[0] != '"' {
+		return -1
+	}
+	for i := 1; i < len(s); i++ {
+		if s[i] == '\\' {
+			i++
+			continue
+		}
+		if s[i] == '"' {
+			return i
+		}
+	}
+	return -1
+}
+
+func parseDiffGitQuotedPair(line string) (oldPath, newPath string, ok bool) {
+	rest, hasPrefix := strings.CutPrefix(line, "diff --git ")
+	if !hasPrefix {
+		return "", "", false
+	}
+
+	var aUnq, bUnq string
+	if strings.HasPrefix(rest, "\"") {
+		endA := findClosingGitQuote(rest)
+		if endA <= 0 || endA+1 >= len(rest) || rest[endA+1] != ' ' {
+			return "", "", false
+		}
+		aRaw := rest[:endA+1]
+		bRaw := rest[endA+2:]
+		var okA bool
+		aUnq, okA = unquoteGitCPath(aRaw)
+		if !okA {
+			return "", "", false
+		}
+		if strings.HasPrefix(bRaw, "\"") {
+			var okB bool
+			bUnq, okB = unquoteGitCPath(bRaw)
+			if !okB {
+				return "", "", false
+			}
+		} else {
+			bUnq = bRaw
+		}
+	} else if idx := strings.Index(rest, " \"b/"); idx >= 0 {
+		aUnq = rest[:idx]
+		bRaw := rest[idx+1:]
+		var okB bool
+		bUnq, okB = unquoteGitCPath(bRaw)
+		if !okB {
+			return "", "", false
+		}
+	} else {
+		return "", "", false
+	}
+
+	aStripped, okA := strings.CutPrefix(aUnq, "a/")
+	bStripped, okB := strings.CutPrefix(bUnq, "b/")
+	if !okA || !okB {
+		return "", "", false
+	}
+	return aStripped, bStripped, true
+}
+
+func extractDiffHeaderPath(raw, prefix string) string {
+	if raw == "" || raw == "/dev/null" {
+		return ""
+	}
+	if strings.HasPrefix(raw, "\"") {
+		trimmed := raw
+		if strings.HasSuffix(trimmed, "\"\t") {
+			trimmed = strings.TrimSuffix(trimmed, "\t")
+		}
+		if unq, ok := unquoteGitCPath(trimmed); ok {
+			if p, hasPrefix := strings.CutPrefix(unq, prefix); hasPrefix {
+				return p
+			}
+		}
+		return ""
+	}
+	if p, hasPrefix := strings.CutPrefix(raw, prefix); hasPrefix {
+		return p
+	}
+	return ""
+}
+
+func unquoteOptionalHeaderPath(raw string) string {
+	if strings.HasPrefix(raw, "\"") {
+		if unq, ok := unquoteGitCPath(raw); ok {
+			return unq
+		}
+	}
+	return raw
+}
+
+func parseDiffSections(patch []byte) ([]parsedDiffSection, []byte) {
+	var sections []parsedDiffSection
+	secStart := -1
+	inFileHeader := false
+	oldRemaining := 0
+	newRemaining := 0
+
+	var cur parsedDiffSection
+	var prefix []byte
+
+	for pos := 0; pos < len(patch); {
+		relNL := bytes.IndexByte(patch[pos:], '\n')
+		lineEnd := len(patch)
+		nextPos := len(patch)
+		if relNL >= 0 {
+			lineEnd = pos + relNL
+			nextPos = lineEnd + 1
+		}
+		lineBytes := patch[pos:lineEnd]
+
+		if oldRemaining > 0 || newRemaining > 0 {
+			if len(lineBytes) == 0 {
+				if oldRemaining > 0 {
+					oldRemaining--
+				}
+				if newRemaining > 0 {
+					newRemaining--
+				}
+				pos = nextPos
+				continue
+			}
+			switch lineBytes[0] {
+			case ' ':
+				if oldRemaining > 0 {
+					oldRemaining--
+				}
+				if newRemaining > 0 {
+					newRemaining--
+				}
+			case '+':
+				if newRemaining > 0 {
+					newRemaining--
+				}
+				if secStart >= 0 {
+					cur.added++
+				}
+			case '-':
+				if oldRemaining > 0 {
+					oldRemaining--
+				}
+				if secStart >= 0 {
+					cur.deleted++
+				}
+			case '\\':
+				// "\ No newline at end of file" ändert keinen Hunk-Zeilenzähler.
+			}
+			pos = nextPos
+			continue
+		}
+
+		if bytes.HasPrefix(lineBytes, []byte("diff --git ")) {
+			if secStart >= 0 {
+				cur.raw = patch[secStart:pos]
+				sections = append(sections, cur)
+			} else if pos > 0 {
+				prefix = patch[:pos]
+			}
+			secStart = pos
+			inFileHeader = true
+			cur = parsedDiffSection{
+				headerLine: string(lineBytes),
+			}
+			pos = nextPos
+			continue
+		}
+
+		line := string(lineBytes)
+		if inFileHeader {
+			switch {
+			case strings.HasPrefix(line, "rename to "):
+				cur.renameTo = unquoteOptionalHeaderPath(strings.TrimPrefix(line, "rename to "))
+			case strings.HasPrefix(line, "copy to "):
+				cur.copyTo = unquoteOptionalHeaderPath(strings.TrimPrefix(line, "copy to "))
+			case strings.HasPrefix(line, "+++ "):
+				cur.plusPath = extractDiffHeaderPath(strings.TrimPrefix(line, "+++ "), "b/")
+			case strings.HasPrefix(line, "--- "):
+				cur.minusPath = extractDiffHeaderPath(strings.TrimPrefix(line, "--- "), "a/")
+			}
+			if oldCnt, newCnt, ok := parseHunkHeader(line); ok {
+				inFileHeader = false
+				oldRemaining = oldCnt
+				newRemaining = newCnt
+			}
+			pos = nextPos
+			continue
+		}
+
+		if oldCnt, newCnt, ok := parseHunkHeader(line); ok {
+			oldRemaining = oldCnt
+			newRemaining = newCnt
+		}
+		pos = nextPos
+	}
+
+	if secStart >= 0 {
+		cur.raw = patch[secStart:]
+		sections = append(sections, cur)
+	} else if len(patch) > 0 {
+		prefix = patch
+	}
+
+	return sections, prefix
+}
+
+func matchDiffSections(sections []parsedDiffSection, manifest []ManifestEntry, targetIndices []int) []int {
 	headerToIdx := make(map[string]int, len(targetIndices))
 	pathToIdx := make(map[string]int, len(targetIndices))
 	for _, idx := range targetIndices {
@@ -823,14 +1201,10 @@ func parseUnifiedDiffStats(patch []byte, manifest []ManifestEntry, targetIndices
 		}
 	}
 
-	stats := make(map[int]numstatEntry, len(targetIndices))
-	lines := strings.Split(string(patch), "\n")
-	currentIdx := -1
-	inFileHeader := false
-	oldRemaining := 0
-	newRemaining := 0
-
 	lookupPath := func(raw string) (int, bool) {
+		if raw == "" {
+			return -1, false
+		}
 		if idx, ok := pathToIdx[raw]; ok {
 			return idx, true
 		}
@@ -842,93 +1216,55 @@ func parseUnifiedDiffStats(patch []byte, manifest []ManifestEntry, targetIndices
 		return -1, false
 	}
 
-	for _, line := range lines {
-		if oldRemaining > 0 || newRemaining > 0 {
-			if len(line) == 0 {
-				if oldRemaining > 0 {
-					oldRemaining--
-				}
-				if newRemaining > 0 {
-					newRemaining--
-				}
+	matched := make([]int, len(sections))
+	for i, sec := range sections {
+		if idx, ok := headerToIdx[sec.headerLine]; ok {
+			matched[i] = idx
+			continue
+		}
+		if oldP, newP, ok := parseDiffGitQuotedPair(sec.headerLine); ok {
+			if idx, found := headerToIdx["diff --git a/"+oldP+" b/"+newP]; found {
+				matched[i] = idx
 				continue
 			}
-			switch line[0] {
-			case ' ':
-				if oldRemaining > 0 {
-					oldRemaining--
-				}
-				if newRemaining > 0 {
-					newRemaining--
-				}
-			case '+':
-				if newRemaining > 0 {
-					newRemaining--
-				}
-				if currentIdx >= 0 {
-					st := stats[currentIdx]
-					st.Added++
-					stats[currentIdx] = st
-				}
-			case '-':
-				if oldRemaining > 0 {
-					oldRemaining--
-				}
-				if currentIdx >= 0 {
-					st := stats[currentIdx]
-					st.Deleted++
-					stats[currentIdx] = st
-				}
-			case '\\':
-				// "\ No newline at end of file" ändert keinen Hunk-Zeilenzähler.
-			}
+		}
+		if idx, ok := lookupPath(sec.renameTo); ok {
+			matched[i] = idx
 			continue
 		}
-
-		if strings.HasPrefix(line, "diff --git ") {
-			currentIdx = -1
-			inFileHeader = true
-			if idx, ok := headerToIdx[line]; ok {
-				currentIdx = idx
-			}
+		if idx, ok := lookupPath(sec.copyTo); ok {
+			matched[i] = idx
 			continue
 		}
-
-		if inFileHeader {
-			if currentIdx < 0 {
-				switch {
-				case strings.HasPrefix(line, "rename to "):
-					if idx, ok := lookupPath(strings.TrimPrefix(line, "rename to ")); ok {
-						currentIdx = idx
-					}
-				case strings.HasPrefix(line, "copy to "):
-					if idx, ok := lookupPath(strings.TrimPrefix(line, "copy to ")); ok {
-						currentIdx = idx
-					}
-				case strings.HasPrefix(line, "+++ b/"):
-					if idx, ok := lookupPath(strings.TrimPrefix(line, "+++ b/")); ok {
-						currentIdx = idx
-					}
-				case strings.HasPrefix(line, "--- a/"):
-					if idx, ok := lookupPath(strings.TrimPrefix(line, "--- a/")); ok {
-						currentIdx = idx
-					}
-				}
-			}
-			if oldCnt, newCnt, ok := parseHunkHeader(line); ok {
-				inFileHeader = false
-				oldRemaining = oldCnt
-				newRemaining = newCnt
-			}
+		if idx, ok := lookupPath(sec.plusPath); ok {
+			matched[i] = idx
 			continue
 		}
-
-		if oldCnt, newCnt, ok := parseHunkHeader(line); ok {
-			oldRemaining = oldCnt
-			newRemaining = newCnt
+		if idx, ok := lookupPath(sec.minusPath); ok {
+			matched[i] = idx
+			continue
 		}
+		matched[i] = -1
 	}
+	return matched
+}
 
+// parseUnifiedDiffStats zählt hinzugefügte und gelöschte Zeilen je Ziel-Manifesteintrag
+// anhand der Hunk-Kopfzeilen (@@ -a,b +c,d @@) eines kanonischen Unified-Diff-Patches.
+func parseUnifiedDiffStats(patch []byte, manifest []ManifestEntry, targetIndices []int) map[int]numstatEntry {
+	sections, _ := parseDiffSections(patch)
+	matched := matchDiffSections(sections, manifest, targetIndices)
+	stats := make(map[int]numstatEntry, len(targetIndices))
+	for i, sec := range sections {
+		idx := matched[i]
+		if idx < 0 {
+			continue
+		}
+		st := stats[idx]
+		st.Added += sec.added
+		st.Deleted += sec.deleted
+		stats[idx] = st
+	}
 	return stats
 }
 
@@ -1025,10 +1361,11 @@ type headTreeEntry struct {
 	Mode string
 	Type string
 	SHA  string
+	Size int64
 }
 
 func loadHeadTree(ctx context.Context, repoDir string, extraCfgArgs []string, headSHA string) (map[string]headTreeEntry, error) {
-	raw, err := runGitRaw(ctx, repoDir, extraCfgArgs, "ls-tree", "-z", "-r", headSHA, "--")
+	raw, err := runGitRaw(ctx, repoDir, extraCfgArgs, "ls-tree", "-z", "-r", "-l", headSHA, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -1039,8 +1376,16 @@ func loadHeadTree(ctx context.Context, repoDir string, extraCfgArgs []string, he
 			return nil, fmt.Errorf("unerwartetes ls-tree-Format: %q", tok)
 		}
 		fields := strings.Fields(meta)
-		if len(fields) < 3 {
+		if len(fields) < 4 {
 			return nil, fmt.Errorf("unvollständige ls-tree-Metadaten: %q", tok)
+		}
+		var size int64
+		if fields[1] == "blob" && fields[3] != "-" {
+			parsedSize, sizeErr := strconv.ParseInt(fields[3], 10, 64)
+			if sizeErr != nil {
+				return nil, fmt.Errorf("ungültige ls-tree-Größe für %q: %w", p, sizeErr)
+			}
+			size = parsedSize
 		}
 		normPath := normalizeRepoPath(p)
 		if normPath != "" {
@@ -1048,6 +1393,7 @@ func loadHeadTree(ctx context.Context, repoDir string, extraCfgArgs []string, he
 				Mode: fields[0],
 				Type: fields[1],
 				SHA:  strings.ToLower(fields[2]),
+				Size: size,
 			}
 		}
 	}
@@ -1173,7 +1519,7 @@ func CreateWorkingTreeSnapshotWithOptions(ctx context.Context, repoDir string, o
 			continue
 		}
 		trackedPaths[p] = struct{}{}
-		if tag == 'h' || tag == 'S' {
+		if tag == 'S' || (tag >= 'a' && tag <= 'z') {
 			flaggedTracked[p] = struct{}{}
 		}
 	}
@@ -1204,7 +1550,7 @@ func CreateWorkingTreeSnapshotWithOptions(ctx context.Context, repoDir string, o
 	}
 
 	var headTree map[string]headTreeEntry
-	if headSHA != "" && len(flaggedTracked) > 0 {
+	if headSHA != "" {
 		headTree, err = loadHeadTree(ctx, cleanDir, extraCfgArgs, headSHA)
 		if err != nil {
 			return nil, err
@@ -1244,6 +1590,35 @@ func CreateWorkingTreeSnapshotWithOptions(ctx context.Context, repoDir string, o
 			continue
 		}
 
+		_, isUntracked := untrackedPaths[relSlash]
+		_, isChanged := statusByPath[relSlash]
+		_, isFlagged := flaggedTracked[relSlash]
+		_, isDeleted := deletedSet[relSlash]
+		if headSHA != "" && !isUntracked && !isChanged && !isFlagged && !isDeleted {
+			if headEntry, inHead := headTree[relSlash]; inHead {
+				if headEntry.Type == "blob" && headEntry.Mode == "120000" {
+					skippedSymlinks = append(skippedSymlinks, relSlash)
+					continue
+				}
+				if headEntry.Type != "blob" || (headEntry.Mode != "100644" && headEntry.Mode != "100755") {
+					continue
+				}
+				var mode os.FileMode = 0o644
+				if headEntry.Mode == "100755" {
+					mode = 0o755
+				}
+				files = append(files, SnapshotFile{
+					Path:    relSlash,
+					Status:  "unmodified",
+					Mode:    mode,
+					Size:    headEntry.Size,
+					BlobSHA: headEntry.SHA,
+					Bundle:  TopLevelBundle(relSlash),
+				})
+				continue
+			}
+		}
+
 		fullPath := filepath.Join(cleanDir, filepath.FromSlash(relSlash))
 		linfo, lerr := os.Lstat(fullPath)
 		if lerr != nil {
@@ -1264,7 +1639,7 @@ func CreateWorkingTreeSnapshotWithOptions(ctx context.Context, repoDir string, o
 		}
 
 		scannedFiles++
-		if scannedFiles > maxFilesScanned {
+		if scannedFiles+len(deletedSet) > maxFilesScanned {
 			return nil, fmt.Errorf("Working-Tree-Snapshot überschreitet maxFilesScanned-Budget (%d Dateien)", maxFilesScanned)
 		}
 		remainingBytes := int64(maxReadBytesTotal) - totalReadBytes
@@ -1322,7 +1697,7 @@ func CreateWorkingTreeSnapshotWithOptions(ctx context.Context, repoDir string, o
 				if st, hasSt := statusByPath[relSlash]; hasSt && st.OldPath != "" {
 					headPath = st.OldPath
 				}
-				headBin, isBlob, binErr := isCommitBlobBinary(ctx, cleanDir, extraCfgArgs, headSHA, headPath)
+				headBin, isBlob, _, binErr := isCommitBlobBinary(ctx, cleanDir, extraCfgArgs, headSHA, headPath)
 				if binErr != nil {
 					return nil, binErr
 				}
@@ -1342,6 +1717,10 @@ func CreateWorkingTreeSnapshotWithOptions(ctx context.Context, repoDir string, o
 			Binary:  isBin,
 			Bundle:  TopLevelBundle(relSlash),
 		})
+	}
+
+	if scannedFiles+len(deletedSet) > maxFilesScanned {
+		return nil, fmt.Errorf("Working-Tree-Snapshot überschreitet maxFilesScanned-Budget (%d Dateien)", maxFilesScanned)
 	}
 
 	slices.SortFunc(files, func(a, b SnapshotFile) int {
@@ -1510,7 +1889,11 @@ func isBinaryContent(data []byte) bool {
 func computeSnapshotSHA256(files []SnapshotFile, deleted []string) string {
 	h := sha256.New()
 	for _, f := range files {
-		_, _ = fmt.Fprintf(h, "F\x00%s\x00%04o\x00%s\n", f.Path, f.Mode, f.SHA256)
+		if f.SHA256 != "" {
+			_, _ = fmt.Fprintf(h, "F\x00%s\x00%04o\x00%s\n", f.Path, f.Mode, f.SHA256)
+			continue
+		}
+		_, _ = fmt.Fprintf(h, "B\x00%s\x00%04o\x00%s\n", f.Path, f.Mode, f.BlobSHA)
 	}
 	for _, p := range deleted {
 		_, _ = fmt.Fprintf(h, "D\x00%s\n", p)
