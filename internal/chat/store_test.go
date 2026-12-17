@@ -688,3 +688,95 @@ func TestCleanupChatOldHookFiltersActiveAndResumeHookAbortsBeforeMutation(t *tes
 	default:
 	}
 }
+
+func TestChatChangeHookBlocksClearContextAndResumeBeforeMutation(t *testing.T) {
+	cfg, hooks, cmds, ui, _, _ := setupChatTestEnv(t)
+
+	other := NewStore(cfg, hooks, cmds, ui)
+	if err := other.AppendMessage(llm.Message{Role: "user", Content: "ziel-chat"}); err != nil {
+		t.Fatal(err)
+	}
+	otherID := other.ID()
+
+	store := NewStore(cfg, hooks, cmds, ui)
+	store.Register(hooks, cmds)
+	if err := store.AppendMessage(llm.Message{Role: "user", Content: "ursprung"}); err != nil {
+		t.Fatal(err)
+	}
+	origID := store.ID()
+
+	workerCanceled := make(chan struct{}, 1)
+	workerStarted := make(chan struct{})
+	store.Start(func(ctx context.Context) {
+		close(workerStarted)
+		<-ctx.Done()
+		workerCanceled <- struct{}{}
+	})
+	<-workerStarted
+	t.Cleanup(func() {
+		store.End()
+	})
+
+	var endHookCalled atomic.Bool
+	hooks.After("chat.end", 0, func(_ *core.Call) error {
+		endHookCalled.Store(true)
+		return nil
+	})
+	var resumeHookCalled atomic.Bool
+	hooks.Before("chat.resume", 0, func(_ *core.Call) error {
+		resumeHookCalled.Store(true)
+		return nil
+	})
+	var readyHookCalled atomic.Bool
+	hooks.Before("agent.ready", 0, func(_ *core.Call) error {
+		readyHookCalled.Store(true)
+		return nil
+	})
+
+	var seenOps []string
+	blockErr := errors.New("chat.change verweigert")
+	hooks.Before("chat.change", 0, func(c *core.Call) error {
+		if len(c.Args) > 0 {
+			if op, ok := c.Args[0].(string); ok {
+				seenOps = append(seenOps, op)
+			}
+		}
+		return blockErr
+	})
+
+	if err := store.ClearContext(context.Background()); !errors.Is(err, blockErr) {
+		t.Fatalf("ClearContext = %v, erwartet %v", err, blockErr)
+	}
+	if code, err := cmds.Run(context.Background(), "/clear"); code == 0 || !errors.Is(err, blockErr) {
+		t.Fatalf("/clear = (%d, %v), erwartet (!=0, %v)", code, err, blockErr)
+	}
+	if code, err := cmds.Run(context.Background(), "/new"); code == 0 || !errors.Is(err, blockErr) {
+		t.Fatalf("/new = (%d, %v), erwartet (!=0, %v)", code, err, blockErr)
+	}
+	if err := store.Resume(context.Background(), otherID); !errors.Is(err, blockErr) {
+		t.Fatalf("Resume = %v, erwartet %v", err, blockErr)
+	}
+	if code, err := cmds.Run(context.Background(), "/resume "+otherID); code == 0 || !errors.Is(err, blockErr) {
+		t.Fatalf("/resume = (%d, %v), erwartet (!=0, %v)", code, err, blockErr)
+	}
+
+	if store.ID() != origID || !store.Persisted() {
+		t.Fatalf("Store-Identität mutiert: ID=%q Persisted=%v (erwartet %q, true)", store.ID(), store.Persisted(), origID)
+	}
+	if msgs := store.Messages(); len(msgs) != 1 || msgs[0].Text() != "ursprung" {
+		t.Fatalf("Store.Messages mutiert: %#v", msgs)
+	}
+	if endHookCalled.Load() || resumeHookCalled.Load() || readyHookCalled.Load() {
+		t.Fatalf("Hooks nach blockiertem chat.change ausgelöst: end=%v resume=%v ready=%v",
+			endHookCalled.Load(), resumeHookCalled.Load(), readyHookCalled.Load())
+	}
+	select {
+	case <-workerCanceled:
+		t.Fatal("laufender Chat-Worker wurde trotz blockiertem chat.change beendet")
+	default:
+	}
+	wantOps := []string{"clear", "clear", "clear", "resume", "resume"}
+	if !slices.Equal(seenOps, wantOps) {
+		t.Fatalf("seenOps = %v, erwartet %v", seenOps, wantOps)
+	}
+}

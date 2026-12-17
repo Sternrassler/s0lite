@@ -18,9 +18,11 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/plugins/acp"
 	"github.com/Sternrassler/s0lite/internal/plugins/anthropic"
 	"github.com/Sternrassler/s0lite/internal/plugins/codex"
 	"github.com/Sternrassler/s0lite/internal/plugins/gemini"
+	"github.com/Sternrassler/s0lite/internal/plugins/pipe"
 	"github.com/Sternrassler/s0lite/internal/terminal"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
@@ -97,6 +99,17 @@ func shouldEnterSessionAfterCLI(argv []string) bool {
 	}
 	sub := strings.ToLower(strings.TrimLeft(strings.TrimSpace(argv[2]), "-/"))
 	return sub == "continue"
+}
+
+func isResumeWithID(argv []string) bool {
+	if len(argv) < 2 {
+		return false
+	}
+	head := strings.ToLower(strings.TrimLeft(strings.TrimSpace(argv[0]), "-/"))
+	if head != "resume" {
+		return false
+	}
+	return strings.TrimSpace(argv[1]) != ""
 }
 
 // streamedCursorUpLines berechnet anhand des bereinigten Anzeigetexts und der
@@ -320,7 +333,7 @@ func executeWithSignalStop(
 
 	store := chat.NewStore(nil, hooks, cmds, ui)
 	var initialCfg *core.Config
-	if isolated {
+	if isolated && !isResumeWithID(runArgv) {
 		if err := store.SetIsolated(true); err != nil {
 			ui.Fail(err)
 			return 1
@@ -368,6 +381,8 @@ func executeWithSignalStop(
 	sessionExt := extensions.NewSessionExtension(initialCfg, kernel.Hooks, kernel.Commands, kernel, store, inputExt, ui)
 	sessionExt.DisableForward = true
 	steerExt := extensions.NewSteerExtension(initialCfg, kernel.Hooks, kernel.Commands, kernel, store, ag, inputExt, sessionExt, ui)
+	acpExt := acp.NewExtension(initialCfg, kernel.Hooks, kernel.Commands, kernel, store, sessionExt, ui)
+	pipeExt := pipe.NewExtension(initialCfg, kernel.Hooks, kernel.Commands, kernel, store, sessionExt, ui)
 	cmdsExt.Header = headerExt
 
 	var cleanExit atomic.Bool
@@ -441,6 +456,8 @@ func executeWithSignalStop(
 			pluginsExt.Config = kernel.Config
 			sessionExt.Config = kernel.Config
 			steerExt.Config = kernel.Config
+			acpExt.Config = kernel.Config
+			pipeExt.Config = kernel.Config
 			mgr.SetDir(kernel.Config.Cwd)
 		}
 		return nil
@@ -604,6 +621,8 @@ func executeWithSignalStop(
 	kernel.Plugins.RegisterBundled(githubExt.Plugin())
 	kernel.Plugins.RegisterBundled(steerExt.Plugin())
 	kernel.Plugins.RegisterBundled(sessionExt.Plugin())
+	kernel.Plugins.RegisterBundled(acpExt.Plugin())
+	kernel.Plugins.RegisterBundled(pipeExt.Plugin())
 	kernel.Plugins.RegisterBundled(anthropic.Plugin())
 	kernel.Plugins.RegisterBundled(gemini.Plugin())
 	kernel.Plugins.RegisterBundled(codex.Plugin())
