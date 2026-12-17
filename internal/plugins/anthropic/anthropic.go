@@ -66,6 +66,7 @@ type Adapter struct {
 	authMu         sync.Mutex
 	cfgMu          sync.RWMutex
 	observedCfg    *core.Config
+	loginTimeout   time.Duration
 }
 
 // NewAdapter erzeugt einen neuen Anthropic-Provider-Adapter mit leerem max_tokens-Cache.
@@ -133,6 +134,9 @@ func (a *Adapter) onLLMAuth(call *core.Call) error {
 	cfg := a.config()
 	toks := readTokensFromEnv(cfg)
 	if isSubscriptionAuthActive(prov, cfg, req, resolvedKey, toks) {
+		if err := validateOAuthTargetURL(req.URL); err != nil {
+			return err
+		}
 		ctx := call.Context
 		if ctx == nil {
 			ctx = context.Background()

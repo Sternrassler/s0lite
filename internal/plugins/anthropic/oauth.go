@@ -47,8 +47,9 @@ const (
 	// LoginTimeout ist die maximale Wartezeit für einen interaktiven OAuth-Loopback-Login.
 	LoginTimeout = 10 * time.Minute
 
-	authModeAPIKey = "api-key"
-	authModeOAuth  = "oauth"
+	authModeAPIKey   = "api-key"
+	authModeOAuth    = "oauth"
+	maxOAuthErrorLen = 300
 )
 
 // DefaultScopes sind die Standard-OAuth-Scopes für Claude Pro/Max Subscription-Auth.
@@ -109,6 +110,13 @@ func (a *Adapter) now() time.Time {
 		return a.Now()
 	}
 	return time.Now()
+}
+
+func (a *Adapter) effectiveLoginTimeout() time.Duration {
+	if a != nil && a.loginTimeout > 0 {
+		return a.loginTimeout
+	}
+	return LoginTimeout
 }
 
 func (a *Adapter) authHTTPClient() *http.Client {
@@ -263,7 +271,26 @@ func isAnthropicAPIURL(u *url.URL) bool {
 		return false
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" || strings.HasPrefix(host, ".") {
+		return false
+	}
 	return host == "anthropic.com" || strings.HasSuffix(host, ".anthropic.com")
+}
+
+func validateOAuthTargetURL(u *url.URL) error {
+	if isAnthropicAPIURL(u) {
+		return nil
+	}
+	target := "<leer>"
+	if u != nil {
+		raw := strings.TrimSpace(u.String())
+		if u.Scheme != "" || u.Host != "" {
+			target = core.SanitizeTerminalText(u.Scheme + "://" + u.Host)
+		} else if raw != "" {
+			target = core.SanitizeTerminalText(raw)
+		}
+	}
+	return fmt.Errorf("Anthropic-OAuth-Subscription-Token darf aus Sicherheitsgründen nur an HTTPS-Endpoints unter *.anthropic.com gesendet werden (Ziel: %s) – bitte Ziel-URL prüfen oder auf API-Key-Auth wechseln", target)
 }
 
 func isSubscriptionAuthActive(prov llm.Provider, cfg *core.Config, req *http.Request, resolvedKey string, toks oauthTokens) bool {
@@ -341,14 +368,23 @@ func (a *Adapter) computeExpiresAt(expiresIn int64) time.Time {
 	return a.now().Add(time.Duration(expiresIn) * time.Second)
 }
 
+func truncateOAuthErrorText(raw string) string {
+	clean := core.SanitizeTerminalText(strings.TrimSpace(raw))
+	runes := []rune(clean)
+	if len(runes) > maxOAuthErrorLen {
+		return string(runes[:maxOAuthErrorLen]) + "…"
+	}
+	return clean
+}
+
 func parseOAuthErrorMessage(parsed tokenResponse, raw []byte) string {
 	if desc := strings.TrimSpace(parsed.ErrorDesc); desc != "" {
-		return core.SanitizeTerminalText(desc)
+		return truncateOAuthErrorText(desc)
 	}
 	if len(parsed.Error) > 0 {
 		var errStr string
 		if err := json.Unmarshal(parsed.Error, &errStr); err == nil && strings.TrimSpace(errStr) != "" {
-			return core.SanitizeTerminalText(strings.TrimSpace(errStr))
+			return truncateOAuthErrorText(errStr)
 		}
 		var errObj struct {
 			Type    string `json:"type"`
@@ -356,14 +392,14 @@ func parseOAuthErrorMessage(parsed tokenResponse, raw []byte) string {
 		}
 		if err := json.Unmarshal(parsed.Error, &errObj); err == nil {
 			if msg := strings.TrimSpace(errObj.Message); msg != "" {
-				return core.SanitizeTerminalText(msg)
+				return truncateOAuthErrorText(msg)
 			}
 			if typ := strings.TrimSpace(errObj.Type); typ != "" {
-				return core.SanitizeTerminalText(typ)
+				return truncateOAuthErrorText(typ)
 			}
 		}
 	}
-	return core.SanitizeTerminalText(strings.TrimSpace(string(raw)))
+	return truncateOAuthErrorText(string(raw))
 }
 
 func (a *Adapter) exchangeJSONToken(ctx context.Context, payload map[string]any) (tokenResponse, error) {
@@ -509,6 +545,7 @@ type pkceLoginSession struct {
 	cfg          *core.Config
 	authURL      string
 	redirectURI  string
+	expectedHost string
 	state        string
 	codeVerifier string
 	ln           net.Listener
@@ -543,7 +580,8 @@ func (a *Adapter) startPKCELogin(cfg *core.Config) (*pkceLoginSession, error) {
 		_ = ln.Close()
 		return nil, errors.New("unerwarteter Loopback-Adresstyp")
 	}
-	redirectURI := fmt.Sprintf("http://127.0.0.1:%d/callback", tcpAddr.Port)
+	expectedHost := fmt.Sprintf("127.0.0.1:%d", tcpAddr.Port)
+	redirectURI := "http://" + expectedHost + "/callback"
 
 	authURL, err := buildAuthURL(
 		a.authURL(),
@@ -563,6 +601,7 @@ func (a *Adapter) startPKCELogin(cfg *core.Config) (*pkceLoginSession, error) {
 		cfg:          cfg,
 		authURL:      authURL,
 		redirectURI:  redirectURI,
+		expectedHost: expectedHost,
 		state:        state,
 		codeVerifier: verifier,
 		ln:           ln,
@@ -583,9 +622,28 @@ func (a *Adapter) startPKCELogin(cfg *core.Config) (*pkceLoginSession, error) {
 	return sess, nil
 }
 
+func (s *pkceLoginSession) isValidCallbackHost(hostHeader string) bool {
+	h := strings.TrimSpace(hostHeader)
+	if h == "" {
+		return false
+	}
+	if s.expectedHost != "" && strings.EqualFold(h, s.expectedHost) {
+		return true
+	}
+	return h == "127.0.0.1"
+}
+
 func (s *pkceLoginSession) handleCallback(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "Methode nicht erlaubt", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.isValidCallbackHost(r.Host) {
+		http.Error(w, "Ungültiger Callback-Host", http.StatusForbidden)
+		return
+	}
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && !strings.EqualFold(origin, "null") {
+		http.Error(w, "Ungültiger Callback-Origin", http.StatusForbidden)
 		return
 	}
 
@@ -627,7 +685,7 @@ func (s *pkceLoginSession) handleCallback(w http.ResponseWriter, r *http.Request
 	})
 }
 
-func (s *pkceLoginSession) waitAndExchange(ctx context.Context) (tokenResponse, error) {
+func (s *pkceLoginSession) exchangeCallback(ctx context.Context) (tokenResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -641,7 +699,11 @@ func (s *pkceLoginSession) waitAndExchange(ctx context.Context) (tokenResponse, 
 		return tokenResponse{}, res.err
 	}
 
-	tok, err := s.adapter.exchangeAuthCode(ctx, s.cfg, res.code, s.state, s.redirectURI, s.codeVerifier)
+	return s.adapter.exchangeAuthCode(ctx, s.cfg, res.code, s.state, s.redirectURI, s.codeVerifier)
+}
+
+func (s *pkceLoginSession) waitAndExchange(ctx context.Context) (tokenResponse, error) {
+	tok, err := s.exchangeCallback(ctx)
 	if err != nil {
 		return tokenResponse{}, err
 	}
@@ -921,23 +983,26 @@ func (a *Adapter) handleOAuthLogin(ctx context.Context, call *core.Call, cfg *co
 		safeURL,
 	))
 
-	loginCtx, loginCancel := context.WithTimeout(ctx, LoginTimeout)
+	loginCtx, loginCancel := context.WithTimeout(ctx, a.effectiveLoginTimeout())
 	defer loginCancel()
 	dialogCtx, dialogCancel := context.WithCancel(ctx)
 	defer dialogCancel()
 
 	loginDone := make(chan struct{})
 	var (
+		loginTok tokenResponse
 		loginOK  bool
 		loginErr error
 	)
 	go func() {
 		defer close(loginDone)
-		if _, err := sess.waitAndExchange(loginCtx); err != nil {
+		tok, err := sess.exchangeCallback(loginCtx)
+		if err != nil {
 			loginErr = err
 			dialogCancel()
 			return
 		}
+		loginTok = tok
 		loginOK = true
 		dialogCancel()
 	}()
@@ -952,6 +1017,9 @@ func (a *Adapter) handleOAuthLogin(ctx context.Context, call *core.Call, cfg *co
 		return nil
 	}
 	if loginOK {
+		if err := saveTokens(cfg, loginTok.AccessToken, loginTok.RefreshToken, a.computeExpiresAt(loginTok.ExpiresIn)); err != nil {
+			return err
+		}
 		return setAnthropicAuthMode(cfg, authModeOAuth)
 	}
 	if dlgErr != nil && !errors.Is(dlgErr, context.Canceled) && !errors.Is(dlgErr, context.DeadlineExceeded) {

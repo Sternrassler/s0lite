@@ -32,6 +32,28 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
 
+func newAnthropicTestClient(t *testing.T, cfg *core.Config, hooks *core.HookRegistry, srv *httptest.Server) *llm.Client {
+	t.Helper()
+	srvURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			cloned := r.Clone(r.Context())
+			cloned.URL.Scheme = srvURL.Scheme
+			cloned.URL.Host = srvURL.Host
+			cloned.Host = srvURL.Host
+			tr := srv.Client().Transport
+			if tr == nil {
+				tr = http.DefaultTransport
+			}
+			return tr.RoundTrip(cloned)
+		}),
+	}
+	return llm.NewClient(cfg, hooks, httpClient)
+}
+
 func setupAnthropicOAuthTestPlugin(t *testing.T, adapter *Adapter) (*core.Config, *core.HookRegistry, *core.CommandRegistry, *core.PluginRegistry) {
 	t.Helper()
 	home := filepath.Join(t.TempDir(), "s0home")
@@ -182,12 +204,48 @@ func TestAnthropicOAuthPKCELoopbackStateAndEnvPersistence(t *testing.T) {
 		t.Fatalf("Falscher State darf keinen Token-Exchange auslösen (hits=%d)", tokenHits.Load())
 	}
 
-	// 3. Gültiger Callback liefert Code an Loopback-Server -> Exchange mit S256-Verifier.
+	// 3. Fremder Host- oder Origin-Header wird auch bei gültigem Code/State mit HTTP 403 abgelehnt.
 	goodCB, _ := url.Parse(q.Get("redirect_uri"))
 	goodQ := goodCB.Query()
 	goodQ.Set("code", "auth-code-pkce")
 	goodQ.Set("state", q.Get("state"))
 	goodCB.RawQuery = goodQ.Encode()
+
+	badHostReq, err := http.NewRequest(http.MethodGet, goodCB.String(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badHostReq.Host = "evil.example"
+	badHostResp, err := httpClient.Do(badHostReq)
+	if err != nil {
+		t.Fatalf("Callback mit fremdem Host Fehler: %v", err)
+	}
+	_ = badHostResp.Body.Close()
+	if badHostResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("Fremder Host HTTP-Status = %d, erwartet 403", badHostResp.StatusCode)
+	}
+	if tokenHits.Load() != 0 {
+		t.Fatalf("Fremder Host darf keinen Token-Exchange auslösen (hits=%d)", tokenHits.Load())
+	}
+
+	badOriginReq, err := http.NewRequest(http.MethodGet, goodCB.String(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badOriginReq.Header.Set("Origin", "https://evil.example")
+	badOriginResp, err := httpClient.Do(badOriginReq)
+	if err != nil {
+		t.Fatalf("Callback mit fremdem Origin Fehler: %v", err)
+	}
+	_ = badOriginResp.Body.Close()
+	if badOriginResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("Fremder Origin HTTP-Status = %d, erwartet 403", badOriginResp.StatusCode)
+	}
+	if tokenHits.Load() != 0 {
+		t.Fatalf("Fremder Origin darf keinen Token-Exchange auslösen (hits=%d)", tokenHits.Load())
+	}
+
+	// 4. Gültiger Callback liefert Code an Loopback-Server -> Exchange mit S256-Verifier.
 	goodResp, err := httpClient.Get(goodCB.String())
 	if err != nil {
 		t.Fatalf("Gültiger Callback Fehler: %v", err)
@@ -272,7 +330,7 @@ func TestAnthropicOAuthAutoRefreshSkipMissingAndConcurrency(t *testing.T) {
 				"refresh_token": "sk-ant-ort01-rotated-" + strconv.Itoa(int(n)),
 				"expires_in":    3600,
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/models":
+		case r.Method == http.MethodGet && (r.URL.Path == "/models" || r.URL.Path == "/v1/models"):
 			headerMu.Lock()
 			seenHeaders = append(seenHeaders, seenHeader{
 				auth:    r.Header.Get("Authorization"),
@@ -301,7 +359,6 @@ func TestAnthropicOAuthAutoRefreshSkipMissingAndConcurrency(t *testing.T) {
 	if !ok {
 		t.Fatal("anthropic Preset fehlt")
 	}
-	prov.URL = srv.URL
 
 	// 1. Ablauf in 30s (< 60s) -> Auto-Refresh + Rotation + 0600 Persistenz.
 	if err := cfg.SetEnv(EnvAccessToken, "sk-ant-oat01-expiring"); err != nil {
@@ -314,7 +371,7 @@ func TestAnthropicOAuthAutoRefreshSkipMissingAndConcurrency(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	client := llm.NewClient(cfg, hooks, srv.Client())
+	client := newAnthropicTestClient(t, cfg, hooks, srv)
 	models, err := client.Models(context.Background(), prov)
 	if err != nil {
 		t.Fatalf("Models Fehler: %v", err)
@@ -433,6 +490,7 @@ func TestAnthropicOAuthBearerVsAPIKeyHeaders(t *testing.T) {
 	}
 
 	client := llm.NewClient(cfg, hooks, srv.Client())
+	anthropicClient := newAnthropicTestClient(t, cfg, hooks, srv)
 
 	// 1. Standard anthropic Preset mit ANTHROPIC_API_KEY -> x-api-key (auch wenn OAuth-Tokens in .env stehen).
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-api-key")
@@ -442,11 +500,11 @@ func TestAnthropicOAuthBearerVsAPIKeyHeaders(t *testing.T) {
 		t.Fatalf("API-Key Models Fehler: %v", err)
 	}
 
-	// 2. Extras["auth"] == "oauth" -> Bearer Token, anthropic-version Default, x-api-key entfernt (auch wenn gesetzt).
-	oauthProv := apiProv.Clone()
+	// 2. Extras["auth"] == "oauth" gegen DefaultURL -> Bearer Token, anthropic-version Default, x-api-key entfernt (auch wenn gesetzt).
+	oauthProv, _ := llm.ProviderFromConfig(cfg, PresetName)
 	oauthProv.Headers = map[string]string{"x-api-key": "should-be-stripped"}
 	oauthProv.Extras = map[string]any{"auth": "oauth"}
-	if _, err := client.Models(context.Background(), oauthProv); err != nil {
+	if _, err := anthropicClient.Models(context.Background(), oauthProv); err != nil {
 		t.Fatalf("OAuth Models Fehler: %v", err)
 	}
 
@@ -455,8 +513,7 @@ func TestAnthropicOAuthBearerVsAPIKeyHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	reloadedProv, _ := llm.ProviderFromConfig(cfg, PresetName)
-	reloadedProv.URL = srv.URL
-	if _, err := client.Models(context.Background(), reloadedProv); err != nil {
+	if _, err := anthropicClient.Models(context.Background(), reloadedProv); err != nil {
 		t.Fatalf("Persistierter OAuth-Modus Models Fehler: %v", err)
 	}
 
@@ -475,24 +532,6 @@ func TestAnthropicOAuthBearerVsAPIKeyHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("ANTHROPIC_API_KEY", "")
-	srvURL, err := url.Parse(srv.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	anthropicHTTP := &http.Client{
-		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			cloned := r.Clone(r.Context())
-			cloned.URL.Scheme = srvURL.Scheme
-			cloned.URL.Host = srvURL.Host
-			cloned.Host = srvURL.Host
-			tr := srv.Client().Transport
-			if tr == nil {
-				tr = http.DefaultTransport
-			}
-			return tr.RoundTrip(cloned)
-		}),
-	}
-	anthropicClient := llm.NewClient(cfg, hooks, anthropicHTTP)
 	defaultProv, _ := llm.ProviderFromConfig(cfg, PresetName)
 	if _, err := anthropicClient.Models(context.Background(), defaultProv); err != nil {
 		t.Fatalf("Leerer API-Key + Anthropic-Host OAuth Models Fehler: %v", err)
@@ -511,6 +550,23 @@ func TestAnthropicOAuthBearerVsAPIKeyHeaders(t *testing.T) {
 	}
 	if _, err := client.Models(context.Background(), apiProv); err != nil {
 		t.Fatalf("anthropic Preset mit überschriebener Nicht-Anthropic-URL Fehler: %v", err)
+	}
+
+	// 7. Auch im expliziten OAuth-Modus (extras.auth="oauth") dürfen Fremdhosts oder HTTP-URLs kein Bearer-Token erhalten.
+	for _, tc := range []struct {
+		name string
+		url  string
+	}{
+		{name: "Fremdhost HTTPS", url: "https://evil.example/v1"},
+		{name: "Anthropic HTTP", url: "http://api.anthropic.com/v1"},
+		{name: "Lokaler Proxy HTTP", url: srv.URL},
+	} {
+		badOAuthProv := oauthProv.Clone()
+		badOAuthProv.URL = tc.url
+		badOAuthProv.Extras = map[string]any{"auth": authModeOAuth}
+		if _, err := anthropicClient.Models(context.Background(), badOAuthProv); err == nil || !strings.Contains(err.Error(), "*.anthropic.com") {
+			t.Fatalf("Expliziter OAuth-Modus auf %s (%s) hätte mit Host-Fehler abbrechen müssen, bekam: %v", tc.name, tc.url, err)
+		}
 	}
 
 	seenMu.Lock()
@@ -846,6 +902,78 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 			t.Fatalf("Nach Esc bei %s darf Provider nicht gewechselt werden: %q", cancelAt, prov)
 		}
 	}
+
+	// 9. Race-Absicherung: Selbst wenn der Callback + Token-Exchange vor dem Esc-Abbruch abschließen,
+	// überschreibt ein Esc-Abbruch weder bestehende Tokens noch den Auth-Modus oder Provider.
+	if err := setAnthropicAuthMode(cfg, authModeAPIKey); err != nil {
+		t.Fatal(err)
+	}
+	var raceCBErr atomic.Value
+	onInputRun = func(c *core.Call) error {
+		box := c.Args[0].(*extensions.Box)
+		if box.Label == "Provider" {
+			c.SetResult(PresetName)
+			return nil
+		}
+		if box.Label == "Anthropic Auth" {
+			c.SetResult(authModeOAuth)
+			return nil
+		}
+		if len(box.Choices) == 2 && box.Choices[0].Value == "keep" {
+			c.SetResult("new")
+			return nil
+		}
+		_, note := box.Snapshot()
+		var authURLStr string
+		for _, field := range strings.Fields(note) {
+			if strings.HasPrefix(field, "https://") || strings.HasPrefix(field, "http://") {
+				authURLStr = field
+				break
+			}
+		}
+		if authURLStr != "" {
+			u, parseErr := url.Parse(authURLStr)
+			if parseErr != nil {
+				raceCBErr.Store(parseErr.Error())
+				return extensions.ErrDialogCancelled
+			}
+			cbURL, parseErr := url.Parse(u.Query().Get("redirect_uri"))
+			if parseErr != nil {
+				raceCBErr.Store(parseErr.Error())
+				return extensions.ErrDialogCancelled
+			}
+			cq := cbURL.Query()
+			cq.Set("code", "race-auth-code")
+			cq.Set("state", u.Query().Get("state"))
+			cbURL.RawQuery = cq.Encode()
+			resp, getErr := (&http.Client{Timeout: 5 * time.Second}).Get(cbURL.String())
+			if getErr != nil {
+				raceCBErr.Store(getErr.Error())
+				return extensions.ErrDialogCancelled
+			}
+			_ = resp.Body.Close()
+			// Warten bis der Exchange-Goroutine dialogCancel() auslöst, danach trotzdem Esc melden.
+			<-c.Context.Done()
+		}
+		return extensions.ErrDialogCancelled
+	}
+	raceCtx, raceCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer raceCancel()
+	if code, err := cmds.Run(raceCtx, "/provider"); err != nil || code != 0 {
+		t.Fatalf("Esc-Race-Test hätte (0, nil) liefern müssen, bekam (%d, %v)", code, err)
+	}
+	if v := raceCBErr.Load(); v != nil {
+		t.Fatalf("Race-Test Callback Fehler: %v", v)
+	}
+	if prov, _ := modelExt.ActiveSelection(); prov != "openai" {
+		t.Fatalf("Nach Esc-Race darf Provider nicht gewechselt werden: %q", prov)
+	}
+	if mode, _ := cfg.Get("providers", PresetName, "extras", "auth"); mode != authModeAPIKey {
+		t.Fatalf("Nach Esc-Race darf Auth-Modus nicht gewechselt werden: %v", mode)
+	}
+	if envMap := cfg.Env(); envMap[EnvAccessToken] != "sk-ant-oat01-dialog-1" || envMap[EnvRefreshToken] != "sk-ant-ort01-dialog-1" {
+		t.Fatalf("Nach Esc-Race dürfen bestehende Tokens nicht überschrieben werden: %#v", envMap)
+	}
 }
 
 func TestAnthropicOAuthErrorPathsSuppressionAndConfigConsistency(t *testing.T) {
@@ -876,7 +1004,7 @@ func TestAnthropicOAuthErrorPathsSuppressionAndConfigConsistency(t *testing.T) {
 				"refresh_token": "sk-ant-ort01-recovered",
 				"expires_in":    3600,
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/models":
+		case r.Method == http.MethodGet && (r.URL.Path == "/models" || r.URL.Path == "/v1/models"):
 			apiHits.Add(1)
 			_, _ = io.WriteString(w, `{"data":[{"id":"claude-sonnet-4-5"}]}`)
 		default:
@@ -896,9 +1024,8 @@ func TestAnthropicOAuthErrorPathsSuppressionAndConfigConsistency(t *testing.T) {
 	if err := setAnthropicAuthMode(cfg, authModeOAuth); err != nil {
 		t.Fatal(err)
 	}
-	client := llm.NewClient(cfg, hooks, srv.Client())
+	client := newAnthropicTestClient(t, cfg, hooks, srv)
 	oauthProv, _ := llm.ProviderFromConfig(cfg, PresetName)
-	oauthProv.URL = srv.URL
 
 	// 2. Aktive Subscription-Auth ohne Tokens -> klarer Fehler mit /provider, kein anonymer Request.
 	_, err := client.Models(context.Background(), oauthProv)
@@ -1032,7 +1159,7 @@ func TestAnthropicOAuthErrorPathsSuppressionAndConfigConsistency(t *testing.T) {
 		t.Fatalf("Callback-Fehler hätte bereinigt werden müssen, bekam: %v", cbErr)
 	}
 
-	// 9. Login-Timeout liefert verständliche deutsche Meldung.
+	// 9. Login-Timeout (startet erst ab dem OAuth-Login-Dialog) liefert verständliche deutsche Meldung.
 	_ = cfg.SetEnv(EnvAccessToken, "")
 	_ = cfg.SetEnv(EnvRefreshToken, "")
 	_ = cfg.SetEnv(EnvExpiresAt, "")
@@ -1053,13 +1180,22 @@ func TestAnthropicOAuthErrorPathsSuppressionAndConfigConsistency(t *testing.T) {
 		<-c.Context.Done()
 		return c.Context.Err()
 	}
-	timeoutCtx, timeoutCancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	adapter.loginTimeout = 25 * time.Millisecond
+	defer func() { adapter.loginTimeout = 0 }()
+	timeoutCtx, timeoutCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer timeoutCancel()
 	_, err = hooks.InvokeContext(timeoutCtx, "model.choose_provider", func(_ context.Context, _ *core.Call) (any, error) {
 		return PresetName, nil
 	}, llm.ListProviders(cfg), cfg, hooks, ui)
 	if err == nil || !strings.Contains(err.Error(), "Zeitüberschreitung beim Warten auf die Browser-Anmeldung") {
 		t.Fatalf("Login-Timeout hätte verständliche deutsche Meldung liefern müssen, bekam: %v", err)
+	}
+
+	// 10. Lange Token-Endpoint-Fehlerbodies werden bereinigt und auf maxOAuthErrorLen gekürzt.
+	longRaw := []byte("<html>" + strings.Repeat("A", 1024) + "\x1b[31m</html>")
+	truncated := parseOAuthErrorMessage(tokenResponse{}, longRaw)
+	if strings.Contains(truncated, "\x1b") || !strings.HasSuffix(truncated, "…") || len([]rune(truncated)) != maxOAuthErrorLen+1 {
+		t.Fatalf("parseOAuthErrorMessage hätte langen Body bereinigen und kürzen müssen: len=%d val=%q", len([]rune(truncated)), truncated)
 	}
 }
 
@@ -1077,7 +1213,7 @@ func TestAnthropicOAuthConfigConsistencyWithoutInjectedConfig(t *testing.T) {
 				"refresh_token": "sk-ant-ort01-localdir-" + strconv.Itoa(int(n)),
 				"expires_in":    3600,
 			})
-		case r.Method == http.MethodGet && r.URL.Path == "/models":
+		case r.Method == http.MethodGet && (r.URL.Path == "/models" || r.URL.Path == "/v1/models"):
 			gotAuth.Store(r.Header.Get("Authorization"))
 			_, _ = io.WriteString(w, `{"data":[{"id":"claude-sonnet-4-5"}]}`)
 		default:
@@ -1144,8 +1280,7 @@ func TestAnthropicOAuthConfigConsistencyWithoutInjectedConfig(t *testing.T) {
 	}
 
 	prov, _ := llm.ProviderFromConfig(cfg, PresetName)
-	prov.URL = srv.URL
-	client := llm.NewClient(cfg, hooks, srv.Client())
+	client := newAnthropicTestClient(t, cfg, hooks, srv)
 	if _, err := client.Models(context.Background(), prov); err != nil {
 		t.Fatalf("Models im Produktionsmodus (Adapter.Config == nil) Fehler: %v", err)
 	}
