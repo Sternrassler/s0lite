@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
@@ -386,6 +387,11 @@ func (m *ModelExtension) runProviderCommand(ctx context.Context, args string) (i
 		ui.Write("Keine Provider konfiguriert.\n", core.WriteOptions{})
 		return 0, nil
 	}
+
+	if asking(ctx, m.hooks(), ui) {
+		return m.runProviderDialog(ctx, cfg, ui, activeProv, providers)
+	}
+
 	for _, p := range providers {
 		marker := "  "
 		if p.Name == activeProv {
@@ -397,6 +403,150 @@ func (m *ModelExtension) runProviderCommand(ctx context.Context, args string) (i
 		}
 		ui.Write(fmt.Sprintf("%s%s\n", marker, label), core.WriteOptions{})
 	}
+	return 0, nil
+}
+
+func displayKeyExpr(keyExpr string) string {
+	if strings.HasPrefix(keyExpr, "$") {
+		return keyExpr
+	}
+	return "configured"
+}
+
+func (m *ModelExtension) runProviderDialog(ctx context.Context, cfg *core.Config, ui *core.UI, activeProv string, providers []llm.Provider) (int, error) {
+	choices := make([]Choice, len(providers))
+	for idx, p := range providers {
+		lbl := p.Name
+		if p.Title != "" && p.Title != p.Name {
+			lbl = fmt.Sprintf("%s (%s)", p.Name, p.Title)
+		}
+		choices[idx] = Choice{
+			Value:       p.Name,
+			Label:       lbl,
+			Description: p.Description,
+			Current:     p.Name == activeProv,
+		}
+	}
+	box := NewBox()
+	box.Label = "Provider"
+	box.Choices = choices
+
+	selected, cancelled, err := runDialog(ctx, m.hooks(), ui, box)
+	if err != nil {
+		return 1, err
+	}
+	if cancelled || strings.TrimSpace(selected) == "" {
+		return 0, nil
+	}
+
+	_, prov, ok := resolveProviderKey(cfg, selected)
+	if !ok {
+		return 1, fmt.Errorf("unbekannter Provider %q", selected)
+	}
+
+	for _, field := range prov.Ask {
+		curVal := ""
+		if field == "url" {
+			curVal = prov.URL
+		} else if v, exists := cfg.Get("providers", prov.Name, field); exists && v != nil {
+			curVal = fmt.Sprint(v)
+		}
+		askBox := NewBox()
+		askBox.Label = fmt.Sprintf("%s %s", prov.Name, field)
+		askBox.Text = curVal
+		askBox.Pos = utf8.RuneCountInString(curVal)
+		askBox.AllowEmpty = true
+
+		val, askCancelled, askErr := runDialog(ctx, m.hooks(), ui, askBox)
+		if askErr != nil {
+			return 1, askErr
+		}
+		if askCancelled {
+			return 0, nil
+		}
+		patch := map[string]any{
+			"providers": map[string]any{
+				prov.Name: map[string]any{
+					field: val,
+				},
+			},
+		}
+		if err := cfg.Save(patch, true); err != nil {
+			return 1, err
+		}
+		if field == "url" {
+			prov.URL = val
+		}
+	}
+
+	keyExpr := prov.EffectiveKey()
+	if keyExpr != "" {
+		keyDisplay := displayKeyExpr(keyExpr)
+		resolved := keyExpr
+		envName := strings.TrimPrefix(llm.DefaultKeyEnv(prov.Name), "$")
+		if strings.HasPrefix(keyExpr, "$") {
+			resolved = core.Resolve(keyExpr)
+			envName = keyExpr[1:]
+		}
+		if resolved != "" {
+			actBox := NewBox()
+			actBox.Label = fmt.Sprintf("API Key (%s)", keyDisplay)
+			actBox.Choices = []Choice{
+				{Value: "use", Label: "use", Description: fmt.Sprintf("Use existing key (%s)", keyDisplay)},
+				{Value: "change", Label: "change", Description: "Enter a new API key"},
+			}
+			act, actCancelled, actErr := runDialog(ctx, m.hooks(), ui, actBox)
+			if actErr != nil {
+				return 1, actErr
+			}
+			if actCancelled {
+				return 0, nil
+			}
+			if act == "change" {
+				secBox := NewBox()
+				secBox.Label = fmt.Sprintf("API Key (%s)", keyDisplay)
+				secBox.Secret = true
+				newKey, secCancelled, secErr := runDialog(ctx, m.hooks(), ui, secBox)
+				if secErr != nil {
+					return 1, secErr
+				}
+				if secCancelled {
+					return 0, nil
+				}
+				if strings.TrimSpace(newKey) != "" {
+					if err := cfg.SetEnv(envName, newKey); err != nil {
+						return 1, err
+					}
+					if !strings.HasPrefix(keyExpr, "$") {
+						_ = cfg.Save(map[string]any{"providers": map[string]any{prov.Name: map[string]any{"key": "$" + envName}}}, true)
+					}
+				}
+			}
+		} else {
+			secBox := NewBox()
+			secBox.Label = fmt.Sprintf("API Key (%s)", keyDisplay)
+			secBox.Secret = true
+			secBox.AllowEmpty = prov.Name == "custom"
+			newKey, secCancelled, secErr := runDialog(ctx, m.hooks(), ui, secBox)
+			if secErr != nil {
+				return 1, secErr
+			}
+			if secCancelled {
+				return 0, nil
+			}
+			if strings.TrimSpace(newKey) != "" {
+				if err := cfg.SetEnv(envName, newKey); err != nil {
+					return 1, err
+				}
+			}
+		}
+	}
+
+	canonical, err := m.setProvider(prov.Name)
+	if err != nil {
+		return 1, err
+	}
+	ui.Write(fmt.Sprintf("Provider: %s\n", canonical), core.WriteOptions{})
 	return 0, nil
 }
 
@@ -438,6 +588,10 @@ func (m *ModelExtension) runModelCommand(ctx context.Context, args string) (int,
 		return 0, nil
 	}
 
+	if asking(ctx, m.hooks(), ui) {
+		return m.runModelDialog(ctx, ui, prov, activeModel)
+	}
+
 	if strings.TrimSpace(prov.URL) == "" {
 		if activeModel != "" {
 			ui.Write(fmt.Sprintf("Model: %s\n", activeModel), core.WriteOptions{})
@@ -462,6 +616,54 @@ func (m *ModelExtension) runModelCommand(ctx context.Context, args string) (int,
 		}
 		ui.Write(fmt.Sprintf("%s%s\n", marker, id), core.WriteOptions{})
 	}
+	return 0, nil
+}
+
+func (m *ModelExtension) runModelDialog(ctx context.Context, ui *core.UI, prov llm.Provider, activeModel string) (int, error) {
+	box := NewBox()
+	box.Label = fmt.Sprintf("Model (%s)", prov.Name)
+	box.FreeInput = true
+
+	var fetchCancel context.CancelFunc = func() {}
+	if strings.TrimSpace(prov.URL) != "" {
+		box.Note = "Loading models..."
+		var fetchCtx context.Context
+		fetchCtx, fetchCancel = context.WithCancel(ctx)
+		go func() {
+			ids, fetchErr := m.client().Models(fetchCtx, prov)
+			if fetchCtx.Err() != nil {
+				return
+			}
+			if fetchErr != nil {
+				box.SetUpdate(nil, fmt.Sprintf("Modelle konnten nicht geladen werden: %s – Modell-ID manuell eingeben", fetchErr.Error()))
+				return
+			}
+			slices.Sort(ids)
+			choices := make([]Choice, len(ids))
+			for idx, id := range ids {
+				choices[idx] = Choice{
+					Value:   id,
+					Label:   id,
+					Current: id == activeModel,
+				}
+			}
+			box.SetUpdate(choices, "")
+		}()
+	}
+	defer fetchCancel()
+
+	selected, cancelled, err := runDialog(ctx, m.hooks(), ui, box)
+	if err != nil {
+		return 1, err
+	}
+	if cancelled || strings.TrimSpace(selected) == "" {
+		return 0, nil
+	}
+	chosen := strings.TrimSpace(selected)
+	if err := m.setModel(chosen); err != nil {
+		return 1, err
+	}
+	ui.Write(fmt.Sprintf("Model: %s\n", chosen), core.WriteOptions{})
 	return 0, nil
 }
 

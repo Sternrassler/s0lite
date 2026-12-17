@@ -373,13 +373,17 @@ type WriteOptions struct {
 
 // UI kapselt Terminal-Ein- und Ausgabe mit injizierbaren Streams für Tests.
 type UI struct {
-	mu      sync.Mutex
-	readMu  sync.Mutex
-	pending *pendingRead
-	Stdin   io.Reader
-	Stdout  io.Writer
-	Stderr  io.Writer
-	IsTTY   func() bool
+	mu              sync.Mutex
+	readMu          sync.Mutex
+	pending         *pendingRead
+	Stdin           io.Reader
+	Stdout          io.Writer
+	Stderr          io.Writer
+	IsTTY           func() bool
+	IsStdinTTY      func() bool
+	Marked          bool
+	ReadFunc        func(ctx context.Context) (string, error)
+	InputActiveFunc func() bool
 }
 
 // DefaultUI ist die globale Standard-Terminal-UI über os.Stdin/os.Stdout/os.Stderr.
@@ -405,7 +409,7 @@ func NewUI(stdin io.Reader, stdout, stderr io.Writer, isTTY func() bool) *UI {
 	}
 	if u.IsTTY == nil {
 		u.IsTTY = func() bool {
-			f, ok := u.Stdout.(*os.File)
+			f, ok := u.StdoutFile()
 			if !ok {
 				return false
 			}
@@ -417,6 +421,184 @@ func NewUI(stdin io.Reader, stdout, stderr io.Writer, isTTY func() bool) *UI {
 		}
 	}
 	return u
+}
+
+// StdoutFile liefert das zugrundeliegende *os.File von Stdout, sofern vorhanden.
+func (u *UI) StdoutFile() (*os.File, bool) {
+	if u == nil {
+		return nil, false
+	}
+	u.mu.Lock()
+	w := u.Stdout
+	u.mu.Unlock()
+	for w != nil {
+		if f, ok := w.(*os.File); ok {
+			return f, true
+		}
+		unwrapper, ok := w.(interface{ Unwrap() io.Writer })
+		if !ok {
+			return nil, false
+		}
+		next := unwrapper.Unwrap()
+		if next == w {
+			return nil, false
+		}
+		w = next
+	}
+	return nil, false
+}
+
+// Writers liefert die aktuellen Ausgabe-Streams (Stdout, Stderr) threadsicher.
+func (u *UI) Writers() (stdout, stderr io.Writer) {
+	if u == nil {
+		return nil, nil
+	}
+	u.mu.Lock()
+	stdout, stderr = u.Stdout, u.Stderr
+	u.mu.Unlock()
+	return stdout, stderr
+}
+
+// SwapWriters ersetzt Stdout und/oder Stderr (sofern nicht nil) unter dem UI-Mutex
+// und gibt die vorherigen Writer zurück.
+func (u *UI) SwapWriters(stdout, stderr io.Writer) (prevStdout, prevStderr io.Writer) {
+	if u == nil {
+		return nil, nil
+	}
+	u.mu.Lock()
+	prevStdout, prevStderr = u.Stdout, u.Stderr
+	if stdout != nil {
+		u.Stdout = stdout
+	}
+	if stderr != nil {
+		u.Stderr = stderr
+	}
+	u.mu.Unlock()
+	return prevStdout, prevStderr
+}
+
+// WrapWriters führt wrap atomar unter dem UI-Mutex mit den aktuellen Writers aus
+// und übernimmt die zurückgegebenen (nicht-nil) Writer als neues Stdout/Stderr.
+func (u *UI) WrapWriters(wrap func(stdout, stderr io.Writer) (newStdout, newStderr io.Writer)) {
+	if u == nil || wrap == nil {
+		return
+	}
+	u.mu.Lock()
+	newOut, newErr := wrap(u.Stdout, u.Stderr)
+	if newOut != nil {
+		u.Stdout = newOut
+	}
+	if newErr != nil {
+		u.Stderr = newErr
+	}
+	u.mu.Unlock()
+}
+
+// SetMarked setzt das Marked-Flag threadsicher unter dem UI-Mutex.
+func (u *UI) SetMarked(marked bool) {
+	if u == nil {
+		return
+	}
+	u.mu.Lock()
+	u.Marked = marked
+	u.mu.Unlock()
+}
+
+// StdinFile liefert das zugrundeliegende *os.File von Stdin, sofern vorhanden.
+func (u *UI) StdinFile() (*os.File, bool) {
+	if u == nil {
+		return nil, false
+	}
+	u.readMu.Lock()
+	r := u.Stdin
+	u.readMu.Unlock()
+	for r != nil {
+		unwrapped := unwrapReader(r)
+		if f, ok := unwrapped.(*os.File); ok {
+			return f, true
+		}
+		if unwrapped != r {
+			r = unwrapped
+			continue
+		}
+		unwrapper, ok := r.(interface{ Unwrap() io.Reader })
+		if !ok {
+			return nil, false
+		}
+		next := unwrapper.Unwrap()
+		if next == r {
+			return nil, false
+		}
+		r = next
+	}
+	return nil, false
+}
+
+// StdinIsTTY prüft, ob Stdin an ein interaktives Terminal gebunden ist.
+func (u *UI) StdinIsTTY() bool {
+	if u == nil {
+		return false
+	}
+	if u.IsStdinTTY != nil {
+		return u.IsStdinTTY()
+	}
+	f, ok := u.StdinFile()
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return (info.Mode() & os.ModeCharDevice) != 0
+}
+
+// SetReadFunc setzt eine benutzerdefinierte Eingabe-Funktion (z. B. durch input.go) threadsicher.
+func (u *UI) SetReadFunc(fn func(ctx context.Context) (string, error)) {
+	if u == nil {
+		return
+	}
+	u.readMu.Lock()
+	u.ReadFunc = fn
+	u.readMu.Unlock()
+}
+
+// HasReadFunc meldet, ob UI.Read durch eine benutzerdefinierte ReadFunc übernommen wurde.
+func (u *UI) HasReadFunc() bool {
+	if u == nil {
+		return false
+	}
+	u.readMu.Lock()
+	has := u.ReadFunc != nil
+	u.readMu.Unlock()
+	return has
+}
+
+// SetInputActiveFunc setzt eine benutzerdefinierte Prüfung für InputActive threadsicher.
+func (u *UI) SetInputActiveFunc(fn func() bool) {
+	if u == nil {
+		return
+	}
+	u.readMu.Lock()
+	u.InputActiveFunc = fn
+	u.readMu.Unlock()
+}
+
+// InputActive meldet, ob eine interaktive Input-UI (z. B. Marked oder ReadFunc) aktiv ist.
+func (u *UI) InputActive() bool {
+	if u == nil {
+		return false
+	}
+	u.readMu.Lock()
+	fn := u.InputActiveFunc
+	u.readMu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	u.mu.Lock()
+	marked := u.Marked
+	u.mu.Unlock()
+	return marked || u.HasReadFunc()
 }
 
 // SetStdin ersetzt den Eingabe-Stream threadsicher und verpackt ihn mit stabiler Pointer-Identität.
@@ -434,6 +616,11 @@ func (u *UI) tty() bool {
 		return u.IsTTY()
 	}
 	return false
+}
+
+// TTY meldet, ob Stdout an ein interaktives Terminal gebunden ist.
+func (u *UI) TTY() bool {
+	return u.tty()
 }
 
 func (u *UI) colorEnabled() bool {
@@ -635,22 +822,51 @@ type uiWinsize struct {
 	Ypixel uint16
 }
 
-// Columns ermittelt die aktuelle Terminal-Breite (TIOCGWINSZ, COLUMNS oder Fallback 80).
-func (u *UI) Columns() int {
+// Size ermittelt die aktuelle Terminal-Größe (Spalten, Zeilen) per TIOCGWINSZ
+// mit Fallback auf COLUMNS/LINES und Standardwert 80x24.
+func (u *UI) Size() (cols, rows int) {
 	if u != nil && u.tty() {
-		if f, ok := u.Stdout.(*os.File); ok {
+		if f, ok := u.StdoutFile(); ok {
 			var ws uiWinsize
-			if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TIOCGWINSZ, uintptr(unsafe.Pointer(&ws))); errno == 0 && ws.Col > 0 {
-				return int(ws.Col)
+			if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TIOCGWINSZ, uintptr(unsafe.Pointer(&ws))); errno == 0 {
+				cols = int(ws.Col)
+				rows = int(ws.Row)
 			}
 		}
 	}
-	if raw, ok := os.LookupEnv("COLUMNS"); ok {
-		if cols, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && cols > 0 {
-			return cols
+	if cols <= 0 {
+		if raw, ok := os.LookupEnv("COLUMNS"); ok {
+			if parsed, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && parsed > 0 {
+				cols = parsed
+			}
 		}
 	}
-	return 80
+	if rows <= 0 {
+		if raw, ok := os.LookupEnv("LINES"); ok {
+			if parsed, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && parsed > 0 {
+				rows = parsed
+			}
+		}
+	}
+	if cols <= 0 {
+		cols = 80
+	}
+	if rows <= 0 {
+		rows = 24
+	}
+	return cols, rows
+}
+
+// Columns ermittelt die aktuelle Terminal-Breite (TIOCGWINSZ, COLUMNS oder Fallback 80).
+func (u *UI) Columns() int {
+	cols, _ := u.Size()
+	return cols
+}
+
+// Rows ermittelt die aktuelle Terminal-Höhe (TIOCGWINSZ, LINES oder Fallback 24).
+func (u *UI) Rows() int {
+	_, rows := u.Size()
+	return rows
 }
 
 // Cut kürzt jede Zeile von text unter Erhalt von ANSI-Sequenzen auf höchstens width sichtbare Zeichen
@@ -695,14 +911,14 @@ func (u *UI) Write(text string, opts WriteOptions) {
 	if opts.Color != "" || opts.Bold {
 		out = u.Paint(out, opts.Color, opts.Bold)
 	}
-	if opts.Marked {
+
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.Marked || opts.Marked {
 		if cleanMark := sanitizeMark(opts.Mark); cleanMark != "" {
 			out = "\x1b_" + cleanMark + "\x1b\\" + out + "\x1b_\x1b\\"
 		}
 	}
-
-	u.mu.Lock()
-	defer u.mu.Unlock()
 	_, _ = io.WriteString(u.Stdout, out)
 }
 
@@ -758,8 +974,27 @@ func (u *UI) resolveStdinLocked() io.Reader {
 	return u.Stdin
 }
 
-// Read liest exakt eine Zeile von Stdin ohne Vorauspuffern nachfolgender Zeilen bei Pipes.
+// Read liest eine Eingabe über eine gesetzte ReadFunc (z. B. interaktive Box)
+// oder fällt andernfalls auf den zeilenweisen Plain-Line-Reader (ReadLine) zurück.
 func (u *UI) Read(ctx context.Context) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
+	u.readMu.Lock()
+	rf := u.ReadFunc
+	u.readMu.Unlock()
+	if rf != nil {
+		return rf(ctx)
+	}
+	return u.ReadLine(ctx)
+}
+
+// ReadLine liest exakt eine Zeile von Stdin ohne Vorauspuffern nachfolgender Zeilen bei Pipes.
+func (u *UI) ReadLine(ctx context.Context) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}

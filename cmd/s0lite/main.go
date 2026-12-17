@@ -278,6 +278,8 @@ func executeWithSignalStop(
 	compactExt := extensions.NewCompactExtension(initialCfg, kernel.Hooks, store, llmClient, ag, ui, contextExt, skillsExt)
 	headerExt := extensions.NewHeaderExtension(initialCfg, kernel.Hooks, kernel.Plugins, ui, contextExt, skillsExt)
 	infoExt := extensions.NewInfoExtension(initialCfg, kernel.Hooks, kernel.Plugins, store, llmClient, ui, headerExt, contextExt, skillsExt, modelExt)
+	inputExt := extensions.NewInputExtension(initialCfg, kernel.Hooks, kernel.Commands, kernel, store, ui)
+	pasteExt := extensions.NewPasteExtension(initialCfg, kernel.Hooks, store, ag, ui)
 	cmdsExt.Header = headerExt
 
 	var cleanExit atomic.Bool
@@ -319,6 +321,8 @@ func executeWithSignalStop(
 			compactExt.Config = kernel.Config
 			headerExt.Config = kernel.Config
 			infoExt.Config = kernel.Config
+			inputExt.Config = kernel.Config
+			pasteExt.Config = kernel.Config
 			mgr.SetDir(kernel.Config.Cwd)
 		}
 		return nil
@@ -461,6 +465,8 @@ func executeWithSignalStop(
 	kernel.Plugins.RegisterBundled(compactExt.Plugin())
 	kernel.Plugins.RegisterBundled(headerExt.Plugin())
 	kernel.Plugins.RegisterBundled(infoExt.Plugin())
+	kernel.Plugins.RegisterBundled(inputExt.Plugin())
+	kernel.Plugins.RegisterBundled(pasteExt.Plugin())
 
 	defer func() {
 		waitExt.Stop()

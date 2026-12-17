@@ -343,20 +343,22 @@ func (k *Kernel) Session(ctx context.Context) error {
 			return nil, err
 		}
 		interactive := k.UI != nil && k.UI.tty()
-		if interactive {
+		inputUI := k.UI != nil && k.UI.InputActive()
+		if interactive && !inputUI {
 			k.UI.Write(fmt.Sprintf("s0lite %s (/help für Befehle, Strg+D oder Strg+C zum Beenden)\n", Version), WriteOptions{Color: "muted"})
 		}
 		for {
 			if err := callCtx.Err(); err != nil {
 				return nil, err
 			}
-			if interactive {
+			inputUI = k.UI != nil && k.UI.InputActive()
+			if interactive && !inputUI {
 				k.UI.Write("> ", WriteOptions{Color: "highlight"})
 			}
 			line, readErr := k.UI.Read(callCtx)
 			if readErr != nil {
 				if errors.Is(readErr, io.EOF) {
-					if interactive {
+					if interactive && !inputUI {
 						k.UI.Write("\n", WriteOptions{})
 					}
 					return nil, nil
