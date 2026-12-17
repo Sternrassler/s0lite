@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -885,16 +886,17 @@ type Box struct {
 	Note       string
 	OnKey      func(ctx context.Context, box *Box, key KeyEvent) bool
 
-	mu         sync.Mutex
-	refreshCh  chan struct{}
-	undo       []undoSnapshot
-	redo       []undoSnapshot
-	undoKind   string
-	menuIdx    int
-	menuScroll int
-	histIdx    int
-	draft      string
-	histLoaded bool
+	mu                sync.Mutex
+	refreshCh         chan struct{}
+	pendingChoiceSync bool
+	undo              []undoSnapshot
+	redo              []undoSnapshot
+	undoKind          string
+	menuIdx           int
+	menuScroll        int
+	histIdx           int
+	draft             string
+	histLoaded        bool
 }
 
 // NewBox erzeugt eine initialisierte Box-Instanz.
@@ -937,14 +939,7 @@ func (b *Box) SetUpdate(choices []Choice, note string) {
 		cp := make([]Choice, len(choices))
 		copy(cp, choices)
 		b.Choices = cp
-		b.menuIdx = 0
-		b.menuScroll = 0
-		for idx, ch := range cp {
-			if ch.Current {
-				b.menuIdx = idx
-				break
-			}
-		}
+		b.pendingChoiceSync = true
 	}
 	b.Note = note
 	ch := b.refreshCh
@@ -954,6 +949,30 @@ func (b *Box) SetUpdate(choices []Choice, note string) {
 		select {
 		case ch <- struct{}{}:
 		default:
+		}
+	}
+}
+
+func (b *Box) syncPendingChoices() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	if !b.pendingChoiceSync {
+		b.mu.Unlock()
+		return
+	}
+	b.pendingChoiceSync = false
+	choices := make([]Choice, len(b.Choices))
+	copy(choices, b.Choices)
+	b.mu.Unlock()
+
+	b.menuIdx = 0
+	b.menuScroll = 0
+	for idx, ch := range choices {
+		if ch.Current {
+			b.menuIdx = idx
+			break
 		}
 	}
 }
@@ -1568,12 +1587,12 @@ func (s *Screen) Write(p []byte) (int, error) {
 		return len(p), nil
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if bytesContainsClear(p) {
 		s.trace = nil
 		s.drawnLines = 0
-		return s.out.Write(p)
+		n, err := s.out.Write(p)
+		s.mu.Unlock()
+		return n, err
 	}
 
 	s.flushTraceLocked()
@@ -1583,10 +1602,33 @@ func (s *Screen) Write(p []byte) (int, error) {
 		s.eraseDrawnLocked()
 	}
 	n, err := s.out.Write(p)
-	if wasDrawn && s.onRedraw != nil {
-		s.onRedraw()
+	redraw := s.onRedraw
+	s.mu.Unlock()
+	if wasDrawn && redraw != nil {
+		redraw()
 	}
 	return n, err
+}
+
+// WriteRaw schreibt eine Terminal-Steuersequenz threadsicher direkt an den zugrundeliegenden Writer.
+func (s *Screen) WriteRaw(seq string) {
+	if s == nil || seq == "" {
+		return
+	}
+	s.mu.Lock()
+	_, _ = io.WriteString(s.out, seq)
+	s.mu.Unlock()
+}
+
+// DrawnLines liefert die Anzahl zuletzt gezeichneter Box-Zeilen.
+func (s *Screen) DrawnLines() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	n := s.drawnLines
+	s.mu.Unlock()
+	return n
 }
 
 func bytesContainsClear(p []byte) bool {
@@ -1692,6 +1734,7 @@ type InputExtension struct {
 	lastRows   int
 	winchStop  func()
 	refreshCh  chan struct{}
+	pump       *stdinPump
 }
 
 // NewInputExtension erzeugt eine konfigurierte InputExtension.
@@ -1790,7 +1833,7 @@ func (i *InputExtension) Asking() bool {
 		return i.AskingFunc()
 	}
 	u := i.ui()
-	return u != nil && u.tty() && u.StdinIsTTY()
+	return u != nil && u.TTY() && u.StdinIsTTY()
 }
 
 // Screen gibt den aktiven Screen-Wrapper zurück (oder legt ihn bei Bedarf an).
@@ -1826,9 +1869,14 @@ func (i *InputExtension) Notes() []string {
 // Hints liefert Hinweiszeilen unter der Box über den Hook "input.hints".
 func (i *InputExtension) Hints(box *Box) []string {
 	var defaults []string
+	var hasChoices bool
+	if box != nil {
+		choices, _ := box.Snapshot()
+		hasChoices = len(choices) > 0
+	}
 	if box != nil && box.Session {
 		defaults = []string{"↵ Send  ⇧↵ Line  / Commands  ↑ Previous  ^Z Undo  ^Y Redo"}
-	} else if box != nil && len(box.Choices) > 0 {
+	} else if hasChoices {
 		defaults = []string{"↵ Select  ↑↓ Navigate  Esc Cancel"}
 	} else {
 		defaults = []string{"↵ Confirm  Esc Cancel"}
@@ -1856,14 +1904,17 @@ func (i *InputExtension) collectHookLines(hookName string, arg any) []string {
 		args = []any{&initial}
 	}
 	res, err := i.hooks().Invoke(hookName, func(_ *core.Call) (any, error) {
-		return initial, nil
+		return nil, nil
 	}, args...)
 	if err != nil {
 		return initial
 	}
 	lines := coerceStringSlice(res)
-	if len(lines) == 0 && len(initial) > 0 {
+	if len(lines) == 0 {
 		return initial
+	}
+	if len(initial) > 0 {
+		return append(initial, lines...)
 	}
 	return lines
 }
@@ -1912,13 +1963,6 @@ func (i *InputExtension) Resized() {
 	if i == nil {
 		return
 	}
-	u := i.ui()
-	cols, rows := u.Size()
-	i.mu.Lock()
-	i.lastCols = cols
-	i.lastRows = rows
-	i.mu.Unlock()
-
 	if i.Store != nil {
 		i.Store.Redraw()
 	}
@@ -2167,14 +2211,14 @@ func (i *InputExtension) renderBoxLines(box *Box, cols int, final bool) []string
 }
 
 func renderCursorCell(u *core.UI, cell string) string {
-	if u != nil && u.tty() && !strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") && os.Getenv("NO_COLOR") == "" {
+	if u != nil && u.TTY() && !strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") && os.Getenv("NO_COLOR") == "" {
 		return "\x1b[7;" + core.Colors["highlight"] + "m" + cell + "\x1b[0m"
 	}
 	return cell
 }
 
 func renderSelectionCell(u *core.UI, cell string) string {
-	if u != nil && u.tty() && !strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") && os.Getenv("NO_COLOR") == "" {
+	if u != nil && u.TTY() && !strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") && os.Getenv("NO_COLOR") == "" {
 		return "\x1b[7m" + cell + "\x1b[0m"
 	}
 	return cell
@@ -2324,6 +2368,7 @@ func RenderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int,
 }
 
 func (i *InputExtension) renderAllLines(box *Box, cols, rows int) []string {
+	box.syncPendingChoices()
 	u := i.ui()
 	var lines []string
 
@@ -2435,6 +2480,7 @@ func (i *InputExtension) invokePasteHook(ctx context.Context, text string) (stri
 // ProcessKey wendet ein KeyEvent auf box an und liefert (done, submittedText, err).
 func (i *InputExtension) ProcessKey(ctx context.Context, box *Box, key KeyEvent, cols int) (done bool, result string, err error) {
 	box.ensureInit()
+	box.syncPendingChoices()
 	contentWidth := cols - 2
 	if contentWidth < 1 {
 		contentWidth = 1
@@ -2530,7 +2576,8 @@ func (i *InputExtension) ProcessKey(ctx context.Context, box *Box, key KeyEvent,
 		return true, box.Text, nil
 
 	case "shift+enter", "alt+enter", "ctrl+j":
-		if box.Session || len(box.Choices) == 0 {
+		choices, _ := box.Snapshot()
+		if box.Session || len(choices) == 0 {
 			box.Insert("\n")
 		}
 
@@ -2662,34 +2709,115 @@ type readChunk struct {
 	err  error
 }
 
-func startByteReader(ctx context.Context, r io.Reader) <-chan readChunk {
-	ch := make(chan readChunk, 8)
+type stdinPump struct {
+	mu       sync.Mutex
+	r        io.Reader
+	reqCh    chan struct{}
+	resCh    chan readChunk
+	inFlight bool
+	closed   bool
+	leftover []byte
+}
+
+func sameReader(a, b io.Reader) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb || !ta.Comparable() {
+		return false
+	}
+	return a == b
+}
+
+func newStdinPump(r io.Reader) *stdinPump {
+	p := &stdinPump{
+		r:     r,
+		reqCh: make(chan struct{}, 1),
+		resCh: make(chan readChunk, 1),
+	}
 	go func() {
-		defer close(ch)
+		defer close(p.resCh)
+		if r == nil {
+			return
+		}
 		buf := make([]byte, 256)
-		for {
+		for range p.reqCh {
 			n, err := r.Read(buf)
+			var cp []byte
 			if n > 0 {
-				cp := make([]byte, n)
+				cp = make([]byte, n)
 				copy(cp, buf[:n])
-				select {
-				case ch <- readChunk{data: cp, err: err}:
-				case <-ctx.Done():
-					return
-				}
 			}
+			p.resCh <- readChunk{data: cp, err: err}
 			if err != nil {
-				if n == 0 {
-					select {
-					case ch <- readChunk{err: err}:
-					case <-ctx.Done():
-					}
-				}
 				return
 			}
 		}
 	}()
-	return ch
+	return p
+}
+
+func (p *stdinPump) requestRead() {
+	p.mu.Lock()
+	if !p.inFlight && !p.closed {
+		p.inFlight = true
+		p.reqCh <- struct{}{}
+	}
+	p.mu.Unlock()
+}
+
+func (p *stdinPump) markReceived(err error) {
+	p.mu.Lock()
+	p.inFlight = false
+	if err != nil {
+		p.closed = true
+	}
+	p.mu.Unlock()
+}
+
+func (p *stdinPump) isClosed() bool {
+	p.mu.Lock()
+	c := p.closed
+	p.mu.Unlock()
+	return c
+}
+
+func (p *stdinPump) hasLeftover() bool {
+	p.mu.Lock()
+	has := len(p.leftover) > 0
+	p.mu.Unlock()
+	return has
+}
+
+func (p *stdinPump) takeLeftover() []byte {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.leftover) == 0 {
+		return nil
+	}
+	out := p.leftover
+	p.leftover = nil
+	return out
+}
+
+func (p *stdinPump) putLeftover(data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	p.mu.Lock()
+	p.leftover = append(append([]byte(nil), data...), p.leftover...)
+	p.mu.Unlock()
+}
+
+func (i *InputExtension) getPump(r io.Reader) *stdinPump {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.pump != nil && (!i.pump.isClosed() || i.pump.hasLeftover()) && sameReader(i.pump.r, r) {
+		return i.pump
+	}
+	i.pump = newStdinPump(r)
+	return i.pump
 }
 
 // Run führt einen universellen interaktiven Dialog für box aus.
@@ -2701,8 +2829,9 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 		return "", nil
 	}
 	box.ensureInit()
-	if len(box.Choices) > 0 && box.menuIdx == 0 {
-		for idx, ch := range box.Choices {
+	box.syncPendingChoices()
+	if choices, _ := box.Snapshot(); len(choices) > 0 && box.menuIdx == 0 {
+		for idx, ch := range choices {
 			if ch.Current {
 				box.menuIdx = idx
 				break
@@ -2717,9 +2846,9 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 	var restoreFn func()
 	if f, ok := u.StdinFile(); ok && u.StdinIsTTY() {
 		if st, err := enableRawMode(f.Fd()); err == nil {
-			_, _ = io.WriteString(scr.out, "\x1b[?2004h")
+			scr.WriteRaw("\x1b[?2004h")
 			restoreFn = func() {
-				_, _ = io.WriteString(scr.out, "\x1b[?2004l\x1b[?25h")
+				scr.WriteRaw("\x1b[?2004l\x1b[?25h")
 				_ = restoreTermios(f.Fd(), st)
 			}
 		}
@@ -2743,8 +2872,7 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 	}()
 
 	stopWinch := i.startResizeWatcher(ctx, func() int {
-		c, r := u.Size()
-		return len(i.renderAllLines(box, c, r))
+		return scr.DrawnLines()
 	})
 	defer stopWinch()
 
@@ -2754,9 +2882,7 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 	}
 	drawCurrent()
 
-	readCtx, cancelRead := context.WithCancel(ctx)
-	defer cancelRead()
-	byteCh := startByteReader(readCtx, u.Stdin)
+	pump := i.getPump(u.Stdin)
 
 	var pending []byte
 	var escTimer *time.Timer
@@ -2769,9 +2895,17 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 
 	handleEvents := func(events []KeyEvent) (bool, string, error) {
 		c, _ := u.Size()
-		for _, ev := range events {
+		for idx, ev := range events {
 			done, res, err := i.ProcessKey(ctx, box, ev, c)
 			if done {
+				var remBytes []byte
+				for _, remEv := range events[idx+1:] {
+					remBytes = append(remBytes, remEv.Raw...)
+				}
+				remBytes = append(remBytes, pending...)
+				pending = nil
+				pump.putLeftover(remBytes)
+
 				if err != nil {
 					scr.Clear()
 					return true, "", err
@@ -2794,9 +2928,27 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 		return false, "", nil
 	}
 
+	if leftover := pump.takeLeftover(); len(leftover) > 0 {
+		pending = append(pending, leftover...)
+		events, n := ParseKeys(pending, false)
+		pending = pending[n:]
+		if len(events) > 0 {
+			if done, res, err := handleEvents(events); done {
+				return res, err
+			}
+		}
+		if len(pending) > 0 {
+			escTimer = time.NewTimer(30 * time.Millisecond)
+			escC = escTimer.C
+		}
+	}
+
+	pump.requestRead()
+
 	for {
 		select {
 		case <-ctx.Done():
+			pump.putLeftover(pending)
 			scr.Clear()
 			return "", ctx.Err()
 
@@ -2819,13 +2971,14 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 				}
 			}
 
-		case chunk, ok := <-byteCh:
+		case chunk, ok := <-pump.resCh:
 			if escTimer != nil {
 				escTimer.Stop()
 				escTimer = nil
 				escC = nil
 			}
 			if !ok {
+				pump.markReceived(io.EOF)
 				if len(pending) > 0 {
 					events, _ := ParseKeys(pending, true)
 					pending = nil
@@ -2836,6 +2989,7 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 				scr.Clear()
 				return "", io.EOF
 			}
+			pump.markReceived(chunk.err)
 			if len(chunk.data) > 0 {
 				pending = append(pending, chunk.data...)
 				events, n := ParseKeys(pending, false)
@@ -2861,6 +3015,7 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 				scr.Clear()
 				return "", chunk.err
 			}
+			pump.requestRead()
 		}
 	}
 }
@@ -2889,7 +3044,7 @@ func (i *InputExtension) install() {
 	u.SetReadFunc(i.Read)
 
 	i.mu.Lock()
-	if !i.installed && u.tty() && u.StdinIsTTY() {
+	if !i.installed && u.TTY() && u.StdinIsTTY() {
 		i.origStdout = u.Stdout
 		i.origStderr = u.Stderr
 		scr := NewScreen(u.Stdout)
@@ -3073,7 +3228,7 @@ func (i *InputExtension) Plugin() core.Plugin {
 
 func asking(ctx context.Context, hooks *core.HookRegistry, ui *core.UI) bool {
 	if hooks == nil {
-		return ui != nil && ui.tty() && ui.StdinIsTTY()
+		return ui != nil && ui.TTY() && ui.StdinIsTTY()
 	}
 	if ctx == nil {
 		ctx = context.Background()

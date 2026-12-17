@@ -540,6 +540,11 @@ func (u *UI) tty() bool {
 	return false
 }
 
+// TTY meldet, ob Stdout an ein interaktives Terminal gebunden ist.
+func (u *UI) TTY() bool {
+	return u.tty()
+}
+
 func (u *UI) colorEnabled() bool {
 	if !u.tty() {
 		return false

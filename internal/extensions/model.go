@@ -541,6 +541,7 @@ func (m *ModelExtension) runProviderDialog(ctx context.Context, cfg *core.Config
 	ui.Write(fmt.Sprintf("Provider: %s\n", canonical), core.WriteOptions{})
 	return 0, nil
 }
+
 func (m *ModelExtension) runModelCommand(ctx context.Context, args string) (int, error) {
 	cfg := m.config()
 	if cfg == nil {
