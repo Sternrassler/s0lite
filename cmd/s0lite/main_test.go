@@ -364,6 +364,7 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 		"terminal", "background", "params", "reasoning", "cache", "model",
 		"chat", "agent", "cwd", "today", "title", "wait", "commands",
 		"trust", "context", "skills", "compact", "header", "info",
+		"input", "paste",
 	} {
 		if !loadedNames[wantPlugin] {
 			t.Errorf("Plugin %q wurde nicht geladen: %v", wantPlugin, plugins.Loaded())
@@ -986,5 +987,38 @@ func TestExecuteCompactPluginContextCommandsAndLimitRejection(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "compacts at 50 · limit 100") {
 		t.Fatalf("stdout fehlt /context-Ausgabe: %q", stdout.String())
+	}
+}
+
+func TestExecuteRegistersInputAndPastePluginsWithNonTTYFallback(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("HOME", filepath.Join(t.TempDir(), "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		nil,
+		strings.NewReader("/info\n/exit\n"),
+		&stdout,
+		&stderr,
+		nil,
+		hooks,
+		cmds,
+		plugins,
+	)
+	if code != 0 {
+		t.Fatalf("Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	out := stdout.String()
+	for _, want := range []string{"input (on)", "paste (on)"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("/info fehlt Plugin %q:\n%s", want, out)
+		}
 	}
 }

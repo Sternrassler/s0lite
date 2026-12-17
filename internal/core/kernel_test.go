@@ -1055,3 +1055,41 @@ func TestKernelConcurrentHandlePreservesBusyAndCancelTurn(t *testing.T) {
 		t.Fatal("Kernel.Busy() muss nach Abschluss aller Handles false sein")
 	}
 }
+
+func TestKernelSessionSuppressesPromptWhenInputUIActive(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+
+	hooks := NewHookRegistry()
+	cmds := NewCommandRegistry()
+	plugins := NewPluginRegistry()
+	var stdout, stderr bytes.Buffer
+	ui := NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return true })
+
+	calls := 0
+	hooks.After("kernel.start", -1, func(_ *Call) error {
+		ui.Marked = true
+		ui.SetReadFunc(func(_ context.Context) (string, error) {
+			calls++
+			if calls == 1 {
+				return "/version", nil
+			}
+			return "", io.EOF
+		})
+		return nil
+	})
+
+	k := NewKernel(nil, hooks, cmds, plugins, ui)
+	code, err := k.Run(context.Background(), nil)
+	if err != nil || code != 0 {
+		t.Fatalf("Run mit aktivem Input-UI = (%d, %v), erwartet (0, nil)", code, err)
+	}
+	out := stdout.String()
+	if strings.Contains(out, "> ") || strings.Contains(out, "Strg+D oder Strg+C") {
+		t.Fatalf("Bei aktivem Input-UI darf Kernel.Session weder Banner noch '> '-Prompt schreiben: %q", out)
+	}
+	if !strings.Contains(out, Version) {
+		t.Fatalf("/version-Ausgabe fehlt: %q", out)
+	}
+}

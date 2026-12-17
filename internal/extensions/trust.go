@@ -299,6 +299,30 @@ func isTrustChoice(res any) bool {
 	}
 }
 
+func (t *TrustExtension) promptChooseDialog(ctx context.Context, dirs []string) (string, error) {
+	ui := t.ui()
+	safeDirs := make([]string, len(dirs))
+	for i, dir := range dirs {
+		safeDirs[i] = core.SanitizeTerminalText(dir)
+	}
+	box := NewBox()
+	box.Label = "Untrusted project folders"
+	box.Note = strings.Join(safeDirs, ", ")
+	box.Choices = []Choice{
+		{Value: "trust", Label: "trust", Description: "Trust project folders and reload"},
+		{Value: "skip", Label: "skip", Description: "Skip – run /trust to trust later"},
+	}
+	chosen, cancelled, err := runDialog(ctx, t.hooks(), ui, box)
+	if err != nil {
+		return "", err
+	}
+	if cancelled || chosen != "trust" {
+		ui.Write("Skipped – run /trust to trust later\n", core.WriteOptions{Color: "muted"})
+		return "skip", nil
+	}
+	return "trust", nil
+}
+
 func (t *TrustExtension) promptChooseStdin(ctx context.Context, dirs []string) (string, error) {
 	ui := t.ui()
 	ui.Write("Untrusted project folders:\n", core.WriteOptions{Color: "warning"})
@@ -407,6 +431,9 @@ func (t *TrustExtension) onKernelRun(call *core.Call) error {
 		if t.ChooseFunc != nil {
 			return t.ChooseFunc(callCtx, unasked)
 		}
+		if asking(callCtx, t.hooks(), ui) {
+			return t.promptChooseDialog(callCtx, unasked)
+		}
 		return t.promptChooseStdin(callCtx, unasked)
 	}, unasked)
 	if chooseErr != nil {
@@ -432,8 +459,25 @@ func (t *TrustExtension) onKernelRun(call *core.Call) error {
 
 func (t *TrustExtension) runTrustCommand(ctx context.Context, args string) (int, error) {
 	fields := commandFieldArgs(ctx, args)
+	_, fromArgv := core.CommandArgsFromContext(ctx)
+	ui := t.ui()
 	trusted := true
-	if len(fields) == 1 {
+	if len(fields) == 0 && !fromArgv && asking(ctx, t.hooks(), ui) {
+		box := NewBox()
+		box.Label = "Trust project folders"
+		box.Choices = []Choice{
+			{Value: "trust", Label: "trust", Description: "Trust project folders ab CWD"},
+			{Value: "off", Label: "off", Description: "Take the trust back"},
+		}
+		chosen, cancelled, err := runDialog(ctx, t.hooks(), ui, box)
+		if err != nil {
+			return 1, err
+		}
+		if cancelled || chosen == "" {
+			return 0, nil
+		}
+		trusted = chosen != "off"
+	} else if len(fields) == 1 {
 		opt := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(fields[0])), "--")
 		if opt != "off" {
 			return 1, errors.New("Usage: /trust [off]")
@@ -445,7 +489,6 @@ func (t *TrustExtension) runTrustCommand(ctx context.Context, args string) (int,
 
 	cwd := t.currentCwd()
 	projects := core.Projects(cwd)
-	ui := t.ui()
 	if len(projects) == 0 {
 		ui.Write("No project folders found\n", core.WriteOptions{})
 		return 0, nil
@@ -467,7 +510,6 @@ func (t *TrustExtension) runTrustCommand(ctx context.Context, args string) (int,
 		ui.Write(fmt.Sprintf("Untrusted: %s\n", strings.Join(safeProjects, ", ")), core.WriteOptions{})
 	}
 
-	_, fromArgv := core.CommandArgsFromContext(ctx)
 	if fromArgv && !t.inSession.Load() {
 		return 0, nil
 	}

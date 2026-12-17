@@ -166,8 +166,32 @@ func (r *ReasoningExtension) runReasoningCommand(ctx context.Context, args strin
 
 	if len(fields) == 0 {
 		cur := currentReasoningLevel(cfg, prov.Name, modelID, fieldPath)
-		ui.Write(fmt.Sprintf("Reasoning (%s): %s (Optionen: %s)\n", strings.Join(fieldPath, "/"), cur, strings.Join(allowed, ", ")), core.WriteOptions{})
-		return 0, nil
+		if asking(ctx, r.hooks(), ui) {
+			opts := r.reasoningCommand().Options
+			choices := make([]Choice, len(allowed))
+			for idx, lvl := range allowed {
+				choices[idx] = Choice{
+					Value:       lvl,
+					Label:       lvl,
+					Description: opts[lvl],
+					Current:     lvl == cur,
+				}
+			}
+			box := NewBox()
+			box.Label = fmt.Sprintf("Reasoning (%s)", strings.Join(fieldPath, "/"))
+			box.Choices = choices
+			selected, cancelled, dlgErr := runDialog(ctx, r.hooks(), ui, box)
+			if dlgErr != nil {
+				return 1, dlgErr
+			}
+			if cancelled || strings.TrimSpace(selected) == "" {
+				return 0, nil
+			}
+			fields = []string{selected}
+		} else {
+			ui.Write(fmt.Sprintf("Reasoning (%s): %s (Optionen: %s)\n", strings.Join(fieldPath, "/"), cur, strings.Join(allowed, ", ")), core.WriteOptions{})
+			return 0, nil
+		}
 	}
 
 	level := strings.ToLower(strings.TrimSpace(fields[0]))

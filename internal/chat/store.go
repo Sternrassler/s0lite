@@ -1279,25 +1279,28 @@ func (s *Store) Cleanup(days int) (int, error) {
 	return deleted, nil
 }
 
-func (s *Store) chooseChat(ctx context.Context, chats []ChatSummary) (string, error) {
+func (s *Store) chooseChat(ctx context.Context, chats []ChatSummary) (string, bool, error) {
 	hooks := s.hooks()
 	if hooks != nil {
+		var aborted bool
 		res, err := hooks.InvokeContext(ctx, "chat.choose", func(callCtx context.Context, _ *core.Call) (any, error) {
 			if s.ChooseChatFunc != nil {
 				return s.ChooseChatFunc(callCtx, chats)
 			}
 			return "", nil
-		}, chats)
+		}, chats, &aborted)
 		if err != nil {
-			return "", err
+			return "", aborted, err
 		}
 		if id, ok := res.(string); ok {
-			return strings.TrimSpace(id), nil
+			return strings.TrimSpace(id), aborted, nil
 		}
+		return "", aborted, nil
 	} else if s.ChooseChatFunc != nil {
-		return s.ChooseChatFunc(ctx, chats)
+		id, err := s.ChooseChatFunc(ctx, chats)
+		return id, false, err
 	}
-	return "", nil
+	return "", false, nil
 }
 
 func (s *Store) runClearCommand(ctx context.Context, _ string) (int, error) {
@@ -1333,9 +1336,12 @@ func (s *Store) runResumeCommand(ctx context.Context, args string) (int, error) 
 			return 0, nil
 		}
 
-		chosen, err := s.chooseChat(ctx, chats)
+		chosen, aborted, err := s.chooseChat(ctx, chats)
 		if err != nil {
 			return 1, err
+		}
+		if aborted {
+			return 0, nil
 		}
 		if chosen != "" {
 			if err := s.Resume(ctx, chosen); err != nil {

@@ -807,3 +807,80 @@ func TestUIEraseLinesTTYAndNonTTY(t *testing.T) {
 		t.Fatal("EraseLines bei TERM=dumb muss false liefern")
 	}
 }
+
+type testUnwrapWriter struct {
+	w io.Writer
+}
+
+func (u testUnwrapWriter) Write(p []byte) (int, error) {
+	return u.w.Write(p)
+}
+
+func (u testUnwrapWriter) Unwrap() io.Writer {
+	return u.w
+}
+
+func TestUIMarkedSizeStdinTTYAndReadFuncTakeover(t *testing.T) {
+	t.Setenv("COLUMNS", "105")
+	t.Setenv("LINES", "33")
+
+	var stdout, stderr bytes.Buffer
+	ui := NewUI(strings.NewReader("fallback-line\n"), &stdout, &stderr, func() bool { return false })
+
+	// Terminal-Größe via ENV-Fallback und Rows/Columns/Size
+	cols, rows := ui.Size()
+	if cols != 105 || rows != 33 || ui.Columns() != 105 || ui.Rows() != 33 {
+		t.Fatalf("Size = (%d, %d), Columns=%d Rows=%d, erwartet (105, 33)", cols, rows, ui.Columns(), ui.Rows())
+	}
+
+	// Non-TTY Stdin-Prüfung und injizierbares IsStdinTTY
+	if ui.StdinIsTTY() {
+		t.Fatal("strings.NewReader darf nicht als Stdin-TTY gelten")
+	}
+	ui.IsStdinTTY = func() bool { return true }
+	if !ui.StdinIsTTY() {
+		t.Fatal("injiziertes IsStdinTTY=true sollte true liefern")
+	}
+
+	// UI.Marked aktiviert Mark-Framing auch bei opts.Marked == false
+	ui.Marked = true
+	ui.Write("msg", WriteOptions{Mark: "box"})
+	if got := stdout.String(); got != "\x1b_box\x1b\\msg\x1b_\x1b\\" {
+		t.Fatalf("Write mit UI.Marked=true = %q", got)
+	}
+	if !ui.InputActive() {
+		t.Fatal("InputActive() muss bei UI.Marked=true true liefern")
+	}
+
+	// StdoutFile erkennt *os.File auch über Unwrap()
+	tmpFile, err := os.CreateTemp(t.TempDir(), "stdout-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tmpFile.Close()
+	ui.Stdout = testUnwrapWriter{w: tmpFile}
+	if f, ok := ui.StdoutFile(); !ok || f != tmpFile {
+		t.Fatalf("StdoutFile über Unwrap = (%v, %v), erwartet (%v, true)", f, ok, tmpFile)
+	}
+
+	// ReadFunc-Übernahme und ReadLine-Fallback
+	line, err := ui.ReadLine(context.Background())
+	if err != nil || line != "fallback-line" {
+		t.Fatalf("ReadLine = (%q, %v), erwartet (\"fallback-line\", nil)", line, err)
+	}
+
+	ui.Marked = false
+	if ui.InputActive() {
+		t.Fatal("InputActive() sollte false sein vor SetReadFunc")
+	}
+	ui.SetReadFunc(func(_ context.Context) (string, error) {
+		return "via-read-func", nil
+	})
+	if !ui.HasReadFunc() || !ui.InputActive() {
+		t.Fatal("HasReadFunc/InputActive muss nach SetReadFunc true sein")
+	}
+	got, err := ui.Read(context.Background())
+	if err != nil || got != "via-read-func" {
+		t.Fatalf("Read nach SetReadFunc = (%q, %v), erwartet (\"via-read-func\", nil)", got, err)
+	}
+}

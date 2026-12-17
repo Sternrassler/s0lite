@@ -291,6 +291,23 @@ func (c *CommandsExtension) runCleanupCommand(ctx context.Context, args string) 
 			return 1, fmt.Errorf("ungültige Tagesanzahl %q", fields[0])
 		}
 		days = parsed
+	} else if asking(ctx, c.hooks(), c.ui()) {
+		box := NewBox()
+		box.Label = "Cleanup inactive chats older than (days)"
+		box.Text = "7"
+		box.Pos = 1
+		entered, cancelled, err := runDialog(ctx, c.hooks(), c.ui(), box)
+		if err != nil {
+			return 1, err
+		}
+		if cancelled {
+			return 0, nil
+		}
+		parsed, err := strconv.Atoi(strings.TrimSpace(entered))
+		if err != nil || parsed < 0 {
+			return 1, fmt.Errorf("ungültige Tagesanzahl %q", entered)
+		}
+		days = parsed
 	}
 
 	if _, err := c.hooks().InvokeContext(ctx, "commands.cleanup", nil, days); err != nil {
