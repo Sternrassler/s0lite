@@ -719,3 +719,122 @@ func TestInputSanitizationCursorAccessibilityAndScreenEdgeCases(t *testing.T) {
 		t.Fatalf("Bei Stdout=TTY und Non-TTY-Stdin muss Kernel.Session im Fallback Banner und '> '-Prompt anzeigen: %q", sessOut.String())
 	}
 }
+
+func TestInputTabNormalizationColDirtyChunkedWritesAndDumbMarker(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("TERM", "xterm-256color")
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	cfg, err := core.NewConfigWithHooks(base, "", hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var outBuf, errBuf bytes.Buffer
+	ui := core.NewUI(strings.NewReader(""), &outBuf, &errBuf, func() bool { return true })
+	store := chat.NewStore(cfg, hooks, cmds, ui)
+	if err := store.AddInput("a\tb\x1b[31m\n123456"); err != nil {
+		t.Fatal(err)
+	}
+	inp := NewInputExtension(cfg, hooks, cmds, nil, store, ui)
+
+	// 1. History-Eintrag und direkter Box.Text mit Tab/Escape werden einheitlich normalisiert (ID 5c988e06655c / ae046820fe90)
+	histBox := NewBox()
+	histBox.Session = true
+	_, _, _ = inp.ProcessKey(context.Background(), histBox, KeyEvent{Name: "up"}, 40)
+	if histBox.Text != "a    b\n123456" || histBox.Pos != 13 {
+		t.Fatalf("History Up mit Tab = (%q, %d), erwartet (\"a    b\\n123456\", 13)", histBox.Text, histBox.Pos)
+	}
+	if !histBox.MoveUp(20, false) || histBox.Pos != 6 {
+		t.Fatalf("MoveUp mit normalisiertem Tab-Text = Pos %d, erwartet 6", histBox.Pos)
+	}
+	histBox.MoveLeft(false) // Pos 5 (auf 'b')
+	if !histBox.MoveDown(20, false) || histBox.Pos != 12 {
+		t.Fatalf("MoveDown nach MoveLeft = Pos %d, erwartet 12", histBox.Pos)
+	}
+	histBox.Insert("X")
+	if histBox.Text != "a    b\n12345X6" || histBox.Pos != 13 {
+		t.Fatalf("Insert nach Tab-Navigation = (%q, %d), erwartet (\"a    b\\n12345X6\", 13)", histBox.Text, histBox.Pos)
+	}
+
+	tabBox := NewBox()
+	tabBox.Text = "a\tb\n123456"
+	tabBox.Pos = 2 // vor 'b' in Roh-Indizes
+	if !tabBox.MoveDown(20, false) || tabBox.Text != "a    b\n123456" || tabBox.Pos != 12 {
+		t.Fatalf("Direkt gesetzter Tab-Text nach MoveDown = (%q, %d), erwartet (\"a    b\\n123456\", 12)", tabBox.Text, tabBox.Pos)
+	}
+	if !tabBox.MoveUp(20, false) || tabBox.Pos != 5 {
+		t.Fatalf("MoveUp zurück in Tab-Zeile = Pos %d, erwartet 5", tabBox.Pos)
+	}
+	tabLines := inp.renderBoxLines(tabBox, 40, false)
+	if tabLines[1] != "> a    \x1b[7mb\x1b[0m" {
+		t.Fatalf("Gerenderte Cursor-Zelle bei Tab-Text = %q, erwartet %q", tabLines[1], "> a    \x1b[7mb\x1b[0m")
+	}
+
+	// 2. Screen.Write ignoriert abschließende ANSI-/APC-Sequenzen bei colDirty (ID 925725e69f3e)
+	var ansiOut bytes.Buffer
+	ansiScr := NewScreen(&ansiOut)
+	if _, err := ansiScr.Write([]byte("\x1b_warn\x1b\\\x1b[33mwarnung\n\x1b[0m\x1b_\x1b\\")); err != nil {
+		t.Fatal(err)
+	}
+	ansiOut.Reset()
+	ansiScr.Draw([]string{"box1"}, false)
+	if strings.HasPrefix(ansiOut.String(), "\r\n") {
+		t.Fatalf("Nach Newline + SGR/APC darf Draw keine Leerzeile (\\r\\n) voranstellen: %q", ansiOut.String())
+	}
+	if !strings.HasPrefix(ansiOut.String(), "box1\x1b[K") {
+		t.Fatalf("Draw nach Newline + SGR/APC unerwartet: %q", ansiOut.String())
+	}
+	ansiScr.Clear()
+	ansiOut.Reset()
+	if _, err := ansiScr.Write([]byte("\x1b[33mteil\x1b[0m")); err != nil {
+		t.Fatal(err)
+	}
+	ansiOut.Reset()
+	ansiScr.Draw([]string{"box1"}, false)
+	if !strings.HasPrefix(ansiOut.String(), "\r\nbox1\x1b[K") {
+		t.Fatalf("Teilzeile mit SGR-Reset muss vor Draw per \\r\\n getrennt werden: %q", ansiOut.String())
+	}
+
+	// 3. Stückweise Ausgabe während aktiver Box bleibt auf derselben Scrollback-Zeile (ID 4ab570263693)
+	var chunkOut bytes.Buffer
+	chunkScr := NewScreen(&chunkOut)
+	chunkScr.onRedraw = func() {
+		chunkScr.Draw([]string{"box1", "box2"}, false)
+	}
+	chunkScr.Draw([]string{"box1", "box2"}, false)
+	chunkOut.Reset()
+	if _, err := chunkScr.Write([]byte("Hel")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := chunkScr.Write([]byte("lo\n")); err != nil {
+		t.Fatal(err)
+	}
+	gotChunk := chunkOut.String()
+	if !strings.Contains(gotChunk, "\x1b[1A\r\x1b[JHello\nbox1\x1b[K\r\nbox2\x1b[K") {
+		t.Fatalf("Stückweise Ausgabe \"Hel\" + \"lo\\n\" während aktiver Box unerwartet: %q", gotChunk)
+	}
+
+	// 4. TERM=dumb zeigt textuelle Cursor-/Selektionsmarkierung in renderBoxLines (ID 55e2f1c2e0c3)
+	t.Setenv("TERM", "dumb")
+	dumbBox := NewBox()
+	dumbBox.Text = "hello"
+	dumbBox.Pos = 2
+	dumbLines := inp.renderBoxLines(dumbBox, 40, false)
+	if dumbLines[1] != "> he|llo" {
+		t.Fatalf("TERM=dumb Cursor-Markierung = %q, erwartet \"> he|llo\"", dumbLines[1])
+	}
+	dumbBox.Anchor = 1
+	dumbBox.Pos = 4
+	dumbSelLines := inp.renderBoxLines(dumbBox, 40, false)
+	if dumbSelLines[1] != "> h[ell]|o" {
+		t.Fatalf("TERM=dumb Selektions-Markierung = %q, erwartet \"> h[ell]|o\"", dumbSelLines[1])
+	}
+	dumbFinalLines := inp.renderBoxLines(dumbBox, 40, true)
+	if dumbFinalLines[1] != "> hello" {
+		t.Fatalf("TERM=dumb final=true darf keine Marker enthalten: %q", dumbFinalLines[1])
+	}
+}

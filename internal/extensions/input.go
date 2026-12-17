@@ -941,7 +941,20 @@ func NewBox() *Box {
 	}
 }
 
+func sanitizeRuneOffset(raw []rune, idx int) int {
+	if idx <= 0 {
+		return 0
+	}
+	if idx > len(raw) {
+		idx = len(raw)
+	}
+	return utf8.RuneCountInString(sanitizeBoxText(string(raw[:idx])))
+}
+
 func (b *Box) ensureInit() {
+	if b == nil {
+		return
+	}
 	if b.Anchor == 0 && b.Pos == 0 && b.undoKind == "" && !b.histLoaded && b.refreshCh == nil {
 		b.Anchor = -1
 		b.GoalCol = -1
@@ -949,6 +962,16 @@ func (b *Box) ensureInit() {
 	}
 	if b.refreshCh == nil {
 		b.refreshCh = make(chan struct{}, 1)
+	}
+	if norm := sanitizeBoxText(b.Text); norm != b.Text {
+		rawRunes := []rune(b.Text)
+		if b.Pos > 0 {
+			b.Pos = sanitizeRuneOffset(rawRunes, b.Pos)
+		}
+		if b.Anchor >= 0 {
+			b.Anchor = sanitizeRuneOffset(rawRunes, b.Anchor)
+		}
+		b.Text = norm
 	}
 	rsLen := utf8.RuneCountInString(b.Text)
 	if b.Pos < 0 {
@@ -1429,10 +1452,14 @@ func (b *Box) MoveFinish(sel bool) {
 }
 
 func (b *Box) displayText() string {
+	if b == nil {
+		return ""
+	}
+	b.ensureInit()
 	if b.Secret {
 		return strings.Repeat("•", utf8.RuneCountInString(b.Text))
 	}
-	return sanitizeBoxText(b.Text)
+	return b.Text
 }
 
 func (b *Box) visualCursor(width int) (row, col int, spans []wrappedSpan) {
@@ -1559,12 +1586,14 @@ func FilterChoices(choices []Choice, query string) []Choice {
 // Screen verwaltet das flickerfreie Scrollback-only-Rendering am unteren Terminalrand
 // und puffert abgegebene Slash-Commands via Trace bis zum ersten Output.
 type Screen struct {
-	mu         sync.Mutex
-	out        io.Writer
-	drawnLines int
-	colDirty   bool
-	trace      []string
-	onRedraw   func()
+	mu                  sync.Mutex
+	out                 io.Writer
+	drawnLines          int
+	colDirty            bool
+	partialLine         string
+	boxSeparatedPartial bool
+	trace               []string
+	onRedraw            func()
 }
 
 // NewScreen erzeugt einen Screen-Wrapper um out.
@@ -1627,6 +1656,8 @@ func (s *Screen) flushTraceLocked() {
 		buf.WriteString("\r\n")
 		s.colDirty = false
 	}
+	s.partialLine = ""
+	s.boxSeparatedPartial = false
 	for _, line := range s.trace {
 		buf.WriteString(line)
 		buf.WriteString("\x1b[K\r\n")
@@ -1652,6 +1683,47 @@ func (s *Screen) eraseDrawnLocked() {
 	s.drawnLines = 0
 }
 
+func (s *Screen) advanceWriteStateLocked(written []byte) {
+	str := string(written)
+	for i := 0; i < len(str); {
+		if str[i] == 0x1b {
+			i = scanEscape(str, i)
+			continue
+		}
+		if str[i] == 0xc2 && i+1 < len(str) && str[i+1] >= 0x80 && str[i+1] <= 0x9f {
+			i = scanC1(str, i)
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(str[i:])
+		if r == '\n' {
+			s.colDirty = false
+			s.partialLine = ""
+			s.boxSeparatedPartial = false
+			i += size
+			continue
+		}
+		if (r < 0x20 && r != '\t') || r == 0x7f {
+			i += size
+			continue
+		}
+		s.colDirty = true
+		i += size
+	}
+	if s.colDirty {
+		if idx := strings.LastIndexByte(str, '\n'); idx >= 0 {
+			s.partialLine = str[idx+1:]
+		} else {
+			s.partialLine += str
+		}
+		const maxPartialLineBytes = 16384
+		if len(s.partialLine) > maxPartialLineBytes {
+			s.partialLine = s.partialLine[len(s.partialLine)-maxPartialLineBytes:]
+		}
+	} else {
+		s.partialLine = ""
+	}
+}
+
 // Write implementiert io.Writer für UI.Stdout, flusht ausstehende Traces und hält eine
 // aktuell angezeigte Eingabebox sauber unterhalb neuer Scrollback-Ausgaben.
 func (s *Screen) Write(p []byte) (int, error) {
@@ -1663,6 +1735,8 @@ func (s *Screen) Write(p []byte) (int, error) {
 		s.trace = nil
 		s.drawnLines = 0
 		s.colDirty = false
+		s.partialLine = ""
+		s.boxSeparatedPartial = false
 		n, err := s.out.Write(p)
 		s.mu.Unlock()
 		return n, err
@@ -1674,9 +1748,17 @@ func (s *Screen) Write(p []byte) (int, error) {
 	if wasDrawn {
 		s.eraseDrawnLocked()
 	}
+	if s.boxSeparatedPartial && s.partialLine != "" && len(p) > 0 {
+		if _, err := io.WriteString(s.out, "\x1b[1A\r\x1b[J"+s.partialLine); err != nil {
+			s.mu.Unlock()
+			return 0, err
+		}
+		s.boxSeparatedPartial = false
+		s.colDirty = true
+	}
 	n, err := s.out.Write(p)
-	if len(p) > 0 {
-		s.colDirty = p[len(p)-1] != '\n'
+	if n > 0 {
+		s.advanceWriteStateLocked(p[:n])
 	}
 	redraw := s.onRedraw
 	s.mu.Unlock()
@@ -1734,6 +1816,9 @@ func (s *Screen) Draw(lines []string, final bool) {
 	} else if s.colDirty {
 		buf.WriteString("\r\n")
 		s.colDirty = false
+		if !final && s.partialLine != "" {
+			s.boxSeparatedPartial = true
+		}
 	}
 
 	for i, line := range lines {
@@ -1754,6 +1839,8 @@ func (s *Screen) Draw(lines []string, final bool) {
 			buf.WriteString("\x1b[?25h")
 		}
 		s.drawnLines = 0
+		s.partialLine = ""
+		s.boxSeparatedPartial = false
 	} else {
 		buf.WriteByte('\r')
 		if !isDumbTerm() {
@@ -2254,6 +2341,9 @@ func (i *InputExtension) renderBoxLines(box *Box, cols int, final bool) []string
 	spans := wrapWithSpans(disp, contentWidth)
 	selStart, selEnd, hasSel := box.Selection()
 	cursorRow, _, _ := box.visualCursor(contentWidth)
+	dumbMode := !final && !box.KeysOnly && u != nil && u.TTY() && isDumbTerm()
+	selOpened := false
+	selClosed := false
 
 	var bodyLines []string
 	for rowIdx, sp := range spans {
@@ -2265,6 +2355,21 @@ func (i *InputExtension) renderBoxLines(box *Box, cols int, final bool) []string
 		}
 		for rIdx := sp.runeStart; rIdx < sp.runeEnd && rIdx < len(rs); rIdx++ {
 			chStr := string(rs[rIdx])
+			if dumbMode {
+				if rIdx == box.Pos {
+					lineBuf.WriteByte('|')
+				}
+				if hasSel && !selOpened && rIdx >= selStart {
+					lineBuf.WriteByte('[')
+					selOpened = true
+				}
+				lineBuf.WriteString(chStr)
+				if hasSel && selOpened && !selClosed && rIdx >= selEnd-1 {
+					lineBuf.WriteByte(']')
+					selClosed = true
+				}
+				continue
+			}
 			isCur := !final && !box.KeysOnly && rIdx == box.Pos
 			inSel := !final && hasSel && rIdx >= selStart && rIdx < selEnd
 			switch {
@@ -2276,8 +2381,16 @@ func (i *InputExtension) renderBoxLines(box *Box, cols int, final bool) []string
 				lineBuf.WriteString(chStr)
 			}
 		}
+		if dumbMode && hasSel && selOpened && !selClosed && rowIdx == len(spans)-1 {
+			lineBuf.WriteByte(']')
+			selClosed = true
+		}
 		if !final && !box.KeysOnly && rowIdx == cursorRow && box.Pos >= sp.runeEnd {
-			lineBuf.WriteString(renderCursorCell(u, " "))
+			if dumbMode {
+				lineBuf.WriteByte('|')
+			} else {
+				lineBuf.WriteString(renderCursorCell(u, " "))
+			}
 		}
 		bodyLines = append(bodyLines, Cut(lineBuf.String(), cols))
 	}
@@ -2511,7 +2624,7 @@ func (i *InputExtension) historyUp(box *Box) bool {
 	} else {
 		return false
 	}
-	box.Text = inputs[box.histIdx]
+	box.Text = sanitizeBoxText(inputs[box.histIdx])
 	box.Pos = utf8.RuneCountInString(box.Text)
 	box.Anchor = -1
 	box.GoalCol = -1
@@ -2525,10 +2638,10 @@ func (i *InputExtension) historyDown(box *Box) bool {
 	}
 	if box.histIdx < len(inputs)-1 {
 		box.histIdx++
-		box.Text = inputs[box.histIdx]
+		box.Text = sanitizeBoxText(inputs[box.histIdx])
 	} else {
 		box.histIdx = -1
-		box.Text = box.draft
+		box.Text = sanitizeBoxText(box.draft)
 	}
 	box.Pos = utf8.RuneCountInString(box.Text)
 	box.Anchor = -1
@@ -2671,7 +2784,7 @@ func (i *InputExtension) ProcessKey(ctx context.Context, box *Box, key KeyEvent,
 
 	case "tab":
 		if len(items) > 0 {
-			ins := items[box.menuIdx].insertText
+			ins := sanitizeBoxText(items[box.menuIdx].insertText)
 			box.pushUndo("complete")
 			box.Text = ins
 			box.Pos = utf8.RuneCountInString(ins)
