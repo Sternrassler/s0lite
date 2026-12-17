@@ -831,13 +831,11 @@ func (a *Agent) runLoop(ctx context.Context) error {
 				continued = true
 			}
 		}
-		if b, ok := moreRes.(bool); ok && b {
-			if attached := a.drainAttachments(); len(attached) > 0 {
-				if err := a.Keep(ctx, llm.Message{Role: "user", Content: attached}); err != nil {
-					return err
-				}
-				continued = true
+		if attached := a.drainAttachments(); len(attached) > 0 {
+			if err := a.Keep(ctx, llm.Message{Role: "user", Content: attached}); err != nil {
+				return err
 			}
+			continued = true
 		}
 		if continued {
 			continue

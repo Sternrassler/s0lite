@@ -422,3 +422,27 @@ func TestModelExtensionCommandsAndHooksAndCompleteIntegration(t *testing.T) {
 		t.Fatalf("Hook-Auswahl unerwartet: provider=%q model=%q", prov, mod)
 	}
 }
+
+func TestCacheExtensionIgnoresErrorInLLMComplete(t *testing.T) {
+	cfg, hooks, _, _, _ := setupExtensionTestEnv(t)
+	cacheExt := NewCacheExtension(cfg, hooks)
+	cacheExt.RegisterHooks(hooks)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"error":"rejected"}`, http.StatusBadRequest)
+	}))
+	defer srv.Close()
+
+	client := llm.NewClient(cfg, hooks, nil)
+	if _, err := client.Complete(context.Background(), llm.Request{
+		Provider: llm.Provider{Name: "p", URL: srv.URL, HasKey: true, API: "chat"},
+		Model:    "m",
+		Messages: []llm.Message{{Role: "user", Content: "hi"}},
+	}); err == nil {
+		t.Fatal("Complete hätte HTTP-400-Fehler liefern müssen")
+	}
+
+	if st := cacheExt.Stats(); st.Requests != 0 || st.Known != 0 || st.Cached != 0 {
+		t.Fatalf("CacheExtension darf bei Fehler-Complete nichts zählen: %+v", st)
+	}
+}

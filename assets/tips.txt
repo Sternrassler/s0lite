@@ -1,0 +1,20 @@
+Nutze /help für alle verfügbaren Befehle und Optionen.
+Mit /goal <text> arbeitet der Agent selbstständig über mehrere Runden an einem Ziel.
+Mit /transcript zeigst du den vollständigen Verlauf inkl. Thinking und Tool-Argumenten.
+Mit /image <pfad> hängst du Bilder (png, jpg, jpeg, gif, webp) an die nächste Nachricht an.
+Mit Strg+V fügst du Bilder direkt aus der Zwischenablage ein.
+Mit Tab im laufenden Turn stellst du eine Nachricht in die Follow-up-Warteschlange; Enter sendet als Steering-Nachricht.
+Mit F2 sendest du Steering-Nachrichten sofort, mit F3 holst du sie zurück ins Eingabefeld.
+Mit F6 pausierst oder setzt du einen laufenden Turn fort, F7 bricht den Turn sofort ab.
+Mit /wait <minuten> pausiert der Agent und setzt nach Ablauf der Zeit automatisch fort.
+Mit /compact fasst du die Unterhaltung zusammen; /context zeigt die Token-Verteilung.
+Mit /model und /provider wechselst du Modell und Anbieter jederzeit im laufenden Chat.
+Mit /reasoning <stufe> steuerst du den Reasoning-Aufwand des Modells.
+Mit /verbosity steuerst du, wie detailliert Tool-Schritte angezeigt werden.
+Mit /statusline passt du Reihenfolge und Sichtbarkeit der Statusleiste an.
+Mit /plugins aktivierst, deaktivierst oder installierst du Erweiterungen.
+Mit /skills und /<skill> bindest du wiederverwendbare Anweisungen ein.
+Mit /resume <id> setzt du gespeicherte Unterhaltungen nahtlos fort.
+Mit /cwd <pfad> wechselst du das Arbeitsverzeichnis für Chat und Terminal-Sessions.
+Mit /trust verwaltest du vertrauenswürdige Projektverzeichnisse für lokale Konfigurationen.
+Mit /tips zeigst du alle geladenen Tipps aus Konfiguration, Plugins und Standard-Tipps an.

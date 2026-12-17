@@ -754,6 +754,53 @@ type liveStepSnapshot struct {
 	groupSize int
 }
 
+func isSafeLiveSGR(seq string) bool {
+	if len(seq) < 3 || seq[0] != 0x1b || seq[1] != '[' || seq[len(seq)-1] != 'm' {
+		return false
+	}
+	for i := 2; i < len(seq)-1; i++ {
+		if (seq[i] < '0' || seq[i] > '9') && seq[i] != ';' {
+			return false
+		}
+	}
+	return true
+}
+
+func sanitizeLiveHookRow(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			end := scanEscape(s, i)
+			seq := s[i:end]
+			if isSafeLiveSGR(seq) {
+				b.WriteString(seq)
+			}
+			i = end
+			continue
+		}
+		if s[i] == 0xc2 && i+1 < len(s) && s[i+1] >= 0x80 && s[i+1] <= 0x9f {
+			i = scanC1(s, i)
+			continue
+		}
+		if s[i] == '\t' {
+			b.WriteByte(' ')
+			i++
+			continue
+		}
+		if s[i] < 0x20 || s[i] == 0x7f {
+			i++
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
 func (p *ProgressExtension) updateLive(pendingMD string) {
 	if p.Input == nil || !p.ui().TTY() {
 		return
@@ -818,6 +865,22 @@ func (p *ProgressExtension) updateLive(pendingMD string) {
 	turnLine := p.Line(now)
 	if turnLine != "" {
 		lines = append(lines, turnLine)
+	}
+
+	var extraRows []string
+	res, err := p.hooks().Invoke("progress.rows", func(_ *core.Call) (any, error) {
+		return &extraRows, nil
+	}, &extraRows, now, width)
+	if err == nil {
+		if len(extraRows) == 0 {
+			extraRows = coerceStringSlice(res)
+		}
+		for _, row := range extraRows {
+			cleaned := sanitizeLiveHookRow(row)
+			if strings.TrimSpace(cleaned) != "" {
+				lines = append(lines, cleaned)
+			}
+		}
 	}
 	p.Input.SetLive(lines)
 }

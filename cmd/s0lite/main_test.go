@@ -368,6 +368,7 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 		"input", "paste", "markdown", "progress", "statusline",
 		"plugins", "github",
 		"s0lite/acp", "s0lite/pipe",
+		"s0lite/goal", "s0lite/transcript", "s0lite/image", "s0lite/heal", "s0lite/tips",
 		"s0lite/anthropic", "s0lite/gemini", "s0lite/codex",
 	} {
 		if !loadedNames[wantPlugin] {
@@ -377,9 +378,9 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 
 	out := stdout.String()
 	for _, wantCmd := range []string{
-		"acp", "cleanup", "clear", "compact", "context", "continue", "cwd", "exit", "help", "info", "init",
+		"acp", "cleanup", "clear", "compact", "context", "continue", "cwd", "exit", "goal", "help", "image", "info", "init",
 		"model", "params", "pipe", "plugins", "provider", "reasoning", "redraw", "reload",
-		"resume", "statusline", "terminals", "title", "trust", "verbosity", "version", "wait",
+		"resume", "statusline", "terminals", "tips", "title", "transcript", "trust", "verbosity", "version", "wait",
 	} {
 		if !strings.Contains(out, wantCmd) {
 			t.Errorf("--help Ausgabe fehlt Befehl %q:\n%s", wantCmd, out)
@@ -1818,5 +1819,136 @@ func TestExecuteACPAndPipeCheckAndIsolatedResumeNoOrphanDir(t *testing.T) {
 	entriesAfter, err := os.ReadDir(filepath.Join(home, "chats"))
 	if err != nil || len(entriesAfter) != 1 || entriesAfter[0].Name() != chatID {
 		t.Fatalf("--isolated resume legte verwaisten Chat-Ordner an: %v (err=%v)", entriesAfter, err)
+	}
+}
+
+func TestExecuteUtilityPluginsToggleOnOff(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+
+	utilityPlugins := []string{
+		"s0lite/goal",
+		"s0lite/transcript",
+		"s0lite/image",
+		"s0lite/heal",
+		"s0lite/tips",
+	}
+
+	var offScript strings.Builder
+	for _, name := range utilityPlugins {
+		offScript.WriteString("/plugins off ")
+		offScript.WriteString(name)
+		offScript.WriteByte('\n')
+	}
+	offScript.WriteString("/exit\n")
+
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		nil,
+		strings.NewReader(offScript.String()),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("/plugins off Session Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+
+	offCmds := core.NewCommandRegistry()
+	offPlugins := core.NewPluginRegistry()
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		[]string{"--help"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		offCmds,
+		offPlugins,
+	)
+	if code != 0 {
+		t.Fatalf("--help nach /plugins off Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	loadedOff := make(map[string]bool)
+	for _, p := range offPlugins.Loaded() {
+		loadedOff[p.Name] = true
+	}
+	for _, name := range utilityPlugins {
+		if loadedOff[name] {
+			t.Fatalf("deaktiviertes Plugin %q wurde trotzdem geladen", name)
+		}
+	}
+	for _, cmd := range []string{"goal", "transcript", "image", "tips"} {
+		if offCmds.Get(cmd) != nil {
+			t.Fatalf("Befehl /%s dürfte bei deaktiviertem Plugin nicht registriert sein", cmd)
+		}
+	}
+
+	var onScript strings.Builder
+	for _, name := range utilityPlugins {
+		onScript.WriteString("/plugins on ")
+		onScript.WriteString(name)
+		onScript.WriteByte('\n')
+	}
+	onScript.WriteString("/exit\n")
+
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		nil,
+		strings.NewReader(onScript.String()),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("/plugins on Session Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+
+	onCmds := core.NewCommandRegistry()
+	onPlugins := core.NewPluginRegistry()
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		[]string{"--help"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		onCmds,
+		onPlugins,
+	)
+	if code != 0 {
+		t.Fatalf("--help nach /plugins on Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	loadedOn := make(map[string]bool)
+	for _, p := range onPlugins.Loaded() {
+		loadedOn[p.Name] = true
+	}
+	for _, name := range utilityPlugins {
+		if !loadedOn[name] {
+			t.Fatalf("wieder aktiviertes Plugin %q wurde nicht geladen", name)
+		}
+	}
+	for _, cmd := range []string{"goal", "transcript", "image", "tips"} {
+		if onCmds.Get(cmd) == nil {
+			t.Fatalf("Befehl /%s fehlt nach /plugins on", cmd)
+		}
 	}
 }

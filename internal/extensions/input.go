@@ -289,7 +289,10 @@ func Cut(line string, width int) string {
 	}
 	avail := width - tailWidth
 	if avail <= 0 {
-		return Cut(tail, width)
+		if strings.HasPrefix(tail, CutSequence) {
+			return CutSequence + Cut(tail[len(CutSequence):], width)
+		}
+		return ""
 	}
 	if avail == 1 {
 		return "…" + tail
@@ -953,16 +956,20 @@ type Box struct {
 	Secret     bool
 	KeysOnly   bool
 	AllowEmpty bool
+	AnyKey     bool
 	FreeInput  bool
 	Session    bool
 	Choices    []Choice
 	Note       string
 	OnKey      func(ctx context.Context, box *Box, key KeyEvent) bool
+	OnResize   func(cols, rows int)
 	Validate   func(value string) string
 
 	mu                sync.Mutex
 	refreshCh         chan struct{}
 	pendingChoiceSync bool
+	pendingText       string
+	hasPendingText    bool
 	validationActive  bool
 	savedNote         string
 	undo              []undoSnapshot
@@ -1026,6 +1033,49 @@ func (b *Box) ensureInit() {
 	if b.Anchor > rsLen {
 		b.Anchor = rsLen
 	}
+}
+
+// SetText aktualisiert den Eingabetext einer laufenden Box threadsicher und stößt ein Refresh an.
+func (b *Box) SetText(text string) {
+	if b == nil {
+		return
+	}
+	clean := sanitizeBoxText(text)
+	b.mu.Lock()
+	b.pendingText = clean
+	b.hasPendingText = true
+	ch := b.refreshCh
+	b.mu.Unlock()
+
+	if ch != nil {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (b *Box) syncPendingText() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	if !b.hasPendingText {
+		b.mu.Unlock()
+		return
+	}
+	b.hasPendingText = false
+	text := b.pendingText
+	b.pendingText = ""
+	b.mu.Unlock()
+
+	b.ensureInit()
+	b.pushUndo("prefill")
+	b.Text = text
+	b.Pos = utf8.RuneCountInString(text)
+	b.Anchor = -1
+	b.GoalCol = -1
+	b.histIdx = -1
 }
 
 // SetUpdate aktualisiert Choices und Note einer laufenden Dialog-Box threadsicher und stößt ein Refresh an.
@@ -2104,6 +2154,8 @@ type InputExtension struct {
 	rawModeEnable  func(uintptr) (*termiosState, error)
 	rawModeRestore func(uintptr, *termiosState) error
 	suppressAsking atomic.Int32
+	prefillText    string
+	hasPrefill     bool
 }
 
 // NewInputExtension erzeugt eine konfigurierte InputExtension.
@@ -2371,6 +2423,8 @@ func (i *InputExtension) Hints(box *Box) []string {
 	}
 	if box != nil && box.Session {
 		defaults = []string{"↵ Send  ⇧↵ Line  / Commands  ↑ Previous  ^Z Undo  ^Y Redo"}
+	} else if box != nil && box.KeysOnly && box.AnyKey {
+		defaults = []string{"Press any key to exit"}
 	} else if box != nil && box.FreeInput {
 		if hasChoices {
 			defaults = []string{"↵ Select  ↑↓ Navigate  Type custom ID  Esc Cancel"}
@@ -2459,9 +2513,34 @@ func (i *InputExtension) Refresh() {
 	}
 }
 
-// Resized zeichnet den gespeicherten Scrollback via Store.Redraw neu und aktualisiert die Box.
+// Prefill setzt text als Vorbelegung für die laufende oder nächste Session-Eingabebox.
+func (i *InputExtension) Prefill(text string) {
+	if i == nil {
+		return
+	}
+	clean := sanitizeBoxText(text)
+	i.mu.Lock()
+	ab := i.activeBox
+	if ab != nil && ab.Session {
+		i.mu.Unlock()
+		ab.SetText(clean)
+		i.Refresh()
+		return
+	}
+	i.prefillText = clean
+	i.hasPrefill = true
+	i.mu.Unlock()
+}
+
+// Resized zeichnet den gespeicherten Scrollback via Store.Redraw (oder box.OnResize) neu und aktualisiert die Box.
 func (i *InputExtension) Resized() {
 	if i == nil {
+		return
+	}
+	if ab := i.ActiveBox(); ab != nil && ab.OnResize != nil {
+		cols, rows := i.ui().Size()
+		ab.OnResize(cols, rows)
+		i.Refresh()
 		return
 	}
 	if i.Store != nil {
@@ -2481,13 +2560,22 @@ func (i *InputExtension) HandleResize(newCols, newRows, boxHeight int) (didRedra
 	prevRows := i.lastRows
 	i.lastCols = newCols
 	i.lastRows = newRows
+	ab := i.activeBox
 	i.mu.Unlock()
 
 	if prevCols != newCols || (newRows > 0 && boxHeight > newRows) {
+		if ab != nil && ab.OnResize != nil {
+			ab.OnResize(newCols, newRows)
+			i.Refresh()
+			return true
+		}
 		i.Resized()
 		return true
 	}
 	if prevRows != newRows {
+		if ab != nil && ab.OnResize != nil {
+			ab.OnResize(newCols, newRows)
+		}
 		i.Refresh()
 	}
 	return false
@@ -2976,6 +3064,7 @@ func RenderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int,
 
 func (i *InputExtension) renderAllLines(box *Box, cols, rows int) []string {
 	box.syncPendingChoices()
+	box.syncPendingText()
 	u := i.ui()
 	var lines []string
 
@@ -3090,6 +3179,7 @@ func (i *InputExtension) invokePasteHook(ctx context.Context, text string) (stri
 func (i *InputExtension) ProcessKey(ctx context.Context, box *Box, key KeyEvent, cols int) (done bool, result string, err error) {
 	box.ensureInit()
 	box.syncPendingChoices()
+	box.syncPendingText()
 	contentWidth := boxContentWidth(cols)
 
 	if box.OnKey != nil && box.OnKey(ctx, box, key) {
@@ -3119,10 +3209,12 @@ func (i *InputExtension) ProcessKey(ctx context.Context, box *Box, key KeyEvent,
 		case "up":
 			if len(items) > 0 && box.menuIdx > 0 {
 				box.menuIdx--
+				return false, "", nil
 			}
 		case "down":
 			if len(items) > 0 && box.menuIdx < len(items)-1 {
 				box.menuIdx++
+				return false, "", nil
 			}
 		case "enter":
 			if len(items) > 0 {
@@ -3131,6 +3223,9 @@ func (i *InputExtension) ProcessKey(ctx context.Context, box *Box, key KeyEvent,
 			if box.AllowEmpty {
 				return true, box.Text, nil
 			}
+		}
+		if box.AnyKey && key.Name != "" {
+			return true, key.Name, nil
 		}
 		return false, "", nil
 	}
@@ -3715,6 +3810,14 @@ func (i *InputExtension) Read(ctx context.Context) (string, error) {
 	}
 	box := NewBox()
 	box.Session = true
+	i.mu.Lock()
+	if i.hasPrefill {
+		box.Text = i.prefillText
+		box.Pos = utf8.RuneCountInString(box.Text)
+		i.prefillText = ""
+		i.hasPrefill = false
+	}
+	i.mu.Unlock()
 	return i.Run(ctx, box)
 }
 

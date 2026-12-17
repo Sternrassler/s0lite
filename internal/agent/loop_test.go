@@ -839,3 +839,49 @@ func TestWorkPanicRunsAfterHookAndResetsState(t *testing.T) {
 		t.Fatalf("Folge-Work Hook-Zähler = (%d, %d), erwartet (2, 2)", beforeCount, afterCount)
 	}
 }
+
+func TestAgentDrainsAttachmentDuringActiveToolTurn(t *testing.T) {
+	var round atomic.Int32
+	var secondReqMsgs []llm.Message
+	var ag *Agent
+
+	ag, _, toolsReg, _, _ := setupLoopTestAgent(t, func(_ context.Context, _ *llm.Client, req llm.Request) (llm.Response, error) {
+		r := round.Add(1)
+		if r == 1 {
+			return llm.Response{
+				Message: llm.Message{
+					Role: "assistant",
+					ToolCalls: []llm.ToolCall{
+						{ID: "call_attach", Type: "function", Function: llm.ToolCallFunction{Name: "attach_later", Arguments: `{}`}},
+					},
+				},
+			}, nil
+		}
+		secondReqMsgs = append([]llm.Message(nil), req.Messages...)
+		return llm.Response{
+			Message: llm.Message{Role: "assistant", Content: "attachment gesehen"},
+		}, nil
+	})
+
+	toolsReg.Register(tools.Tool{
+		Name: "attach_later",
+		Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
+			ag.Attach(llm.Message{Role: "user", Content: "waehrend tool-turn angehaengt"})
+			return tools.Result{Text: "tool ok", OK: tools.BoolPtr(true)}, nil
+		},
+	})
+
+	if err := ag.Turn(context.Background(), "start"); err != nil {
+		t.Fatalf("Turn Fehler: %v", err)
+	}
+	found := false
+	for _, msg := range secondReqMsgs {
+		if msg.Role == "user" && msg.Text() == "waehrend tool-turn angehaengt" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("Attachment aus laufendem Tool-Turn wurde nicht vor Runde 2 gedraint: %+v", secondReqMsgs)
+	}
+}

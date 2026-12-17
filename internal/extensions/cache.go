@@ -202,6 +202,9 @@ func extractUsageFromCall(call *core.Call) (llm.Usage, bool) {
 }
 
 func (c *CacheExtension) onLLMComplete(call *core.Call) error {
+	if call == nil || call.Err != nil {
+		return nil
+	}
 	if usage, ok := extractUsageFromCall(call); ok {
 		c.Record(usage)
 	}
@@ -338,7 +341,7 @@ func (c *CacheExtension) RegisterHooks(hooks *core.HookRegistry) {
 	if hooks == nil {
 		return
 	}
-	hooks.After("llm.complete", 0, c.onLLMComplete)
+	hooks.After("llm.complete", 10, c.onLLMComplete)
 	for _, name := range []string{
 		"chat.start",
 		"chat.new",
@@ -363,7 +366,7 @@ func (c *CacheExtension) Plugin() core.Plugin {
 			Description: "Prompt-Cache-Tracking für /context und Statusline",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.After("llm.complete", 0, c.onLLMComplete)
+			reg.After("llm.complete", 10, c.onLLMComplete)
 			for _, name := range []string{
 				"chat.start",
 				"chat.new",

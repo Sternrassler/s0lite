@@ -315,6 +315,16 @@ func (w *WaitExtension) waitCommand() core.Command {
 	}
 }
 
+// Active meldet, ob aktuell ein Wait-Timer auf seinen Ablauf bzw. Turn-Start wartet.
+func (w *WaitExtension) Active() bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.cancel != nil && w.turnCancel == nil
+}
+
 // StatusItem liefert "⏳ <m>m", solange ein Timer aktiv wartet, sonst "".
 func (w *WaitExtension) StatusItem() string {
 	if w == nil {

@@ -1334,3 +1334,51 @@ func TestClientHooksAPIModelsFetchCallingAndPluginDisable(t *testing.T) {
 		t.Fatalf("Nach Deaktivierung unerwartet: models=%v hdr=%q", modelsAfter, gotFetchHdr)
 	}
 }
+
+func TestClientCompleteInvokesAfterHookOnError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"error":{"message":"bad image"}}`, http.StatusBadRequest)
+	}))
+	defer srv.Close()
+
+	hooks := core.NewHookRegistry()
+	var afterCalls int
+	var gotErr error
+	var gotResp Response
+	var gotModel string
+	hooks.After("llm.complete", 0, func(call *core.Call) error {
+		afterCalls++
+		gotErr = call.Err
+		if resp, ok := call.Result.(Response); ok {
+			gotResp = resp
+		}
+		if len(call.Args) > 1 {
+			if req, ok := call.Args[1].(Request); ok {
+				gotModel = req.Model
+			}
+		}
+		return nil
+	})
+
+	client := NewClient(nil, hooks, nil)
+	_, err := client.Complete(context.Background(), Request{
+		Provider: Provider{Name: "errprov", URL: srv.URL, HasKey: true, API: "chat"},
+		Model:    "m-err",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if err == nil {
+		t.Fatal("Complete hätte HTTP-400-Fehler liefern müssen")
+	}
+	if afterCalls != 1 {
+		t.Fatalf("After(llm.complete) Aufrufe = %d, erwartet 1", afterCalls)
+	}
+	if gotErr == nil || !strings.Contains(gotErr.Error(), "bad image") {
+		t.Fatalf("call.Err im After-Hook = %v, erwartet 'bad image'", gotErr)
+	}
+	if gotResp.Message.Text() != "" || len(gotResp.Message.ToolCalls) != 0 {
+		t.Fatalf("erwartete leere Response im Fehlerfall, bekam %+v", gotResp)
+	}
+	if gotModel != "m-err" {
+		t.Fatalf("erwartete prepared Request mit Model m-err, bekam %q", gotModel)
+	}
+}

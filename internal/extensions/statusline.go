@@ -70,6 +70,11 @@ func (s *StatuslineExtension) config() *core.Config {
 	return cfg
 }
 
+// AppendItem hängt ein Statusline-Item an einen "statusline.items"-Hook-Call an.
+func AppendItem(call *core.Call, item Item) {
+	appendStatuslineItem(call, item)
+}
+
 func appendStatuslineItem(call *core.Call, item Item) {
 	if call == nil || len(call.Args) == 0 {
 		return

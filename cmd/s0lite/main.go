@@ -22,7 +22,12 @@ import (
 	"github.com/Sternrassler/s0lite/internal/plugins/anthropic"
 	"github.com/Sternrassler/s0lite/internal/plugins/codex"
 	"github.com/Sternrassler/s0lite/internal/plugins/gemini"
+	"github.com/Sternrassler/s0lite/internal/plugins/goal"
+	"github.com/Sternrassler/s0lite/internal/plugins/heal"
+	"github.com/Sternrassler/s0lite/internal/plugins/image"
 	"github.com/Sternrassler/s0lite/internal/plugins/pipe"
+	"github.com/Sternrassler/s0lite/internal/plugins/tips"
+	"github.com/Sternrassler/s0lite/internal/plugins/transcript"
 	"github.com/Sternrassler/s0lite/internal/terminal"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
@@ -383,6 +388,11 @@ func executeWithSignalStop(
 	steerExt := extensions.NewSteerExtension(initialCfg, kernel.Hooks, kernel.Commands, kernel, store, ag, inputExt, sessionExt, ui)
 	acpExt := acp.NewExtension(initialCfg, kernel.Hooks, kernel.Commands, kernel, store, sessionExt, ui)
 	pipeExt := pipe.NewExtension(initialCfg, kernel.Hooks, kernel.Commands, kernel, store, sessionExt, ui)
+	goalExt := goal.NewExtension(initialCfg, kernel.Hooks, kernel, store, ag, inputExt, waitExt, steerExt, ui)
+	transcriptExt := transcript.NewExtension(initialCfg, kernel.Hooks, store, inputExt, ui)
+	imageExt := image.NewExtension(initialCfg, kernel.Hooks, store, ag, llmClient, ui)
+	healExt := heal.NewExtension(initialCfg, kernel.Hooks, llmClient)
+	tipsExt := tips.NewExtension(initialCfg, kernel.Hooks, kernel.Plugins, ui)
 	cmdsExt.Header = headerExt
 
 	var cleanExit atomic.Bool
@@ -458,6 +468,11 @@ func executeWithSignalStop(
 			steerExt.Config = kernel.Config
 			acpExt.Config = kernel.Config
 			pipeExt.Config = kernel.Config
+			goalExt.Config = kernel.Config
+			transcriptExt.Config = kernel.Config
+			imageExt.Config = kernel.Config
+			healExt.Config = kernel.Config
+			tipsExt.Config = kernel.Config
 			mgr.SetDir(kernel.Config.Cwd)
 		}
 		return nil
@@ -623,11 +638,17 @@ func executeWithSignalStop(
 	kernel.Plugins.RegisterBundled(sessionExt.Plugin())
 	kernel.Plugins.RegisterBundled(acpExt.Plugin())
 	kernel.Plugins.RegisterBundled(pipeExt.Plugin())
+	kernel.Plugins.RegisterBundled(goalExt.Plugin())
+	kernel.Plugins.RegisterBundled(transcriptExt.Plugin())
+	kernel.Plugins.RegisterBundled(imageExt.Plugin())
+	kernel.Plugins.RegisterBundled(healExt.Plugin())
+	kernel.Plugins.RegisterBundled(tipsExt.Plugin())
 	kernel.Plugins.RegisterBundled(anthropic.Plugin())
 	kernel.Plugins.RegisterBundled(gemini.Plugin())
 	kernel.Plugins.RegisterBundled(codex.Plugin())
 
 	defer func() {
+		goalExt.Stop()
 		steerExt.Stop()
 		waitExt.Stop()
 		store.End()

@@ -827,3 +827,53 @@ func TestProgressPanicInBeforeHookDoesNotLeakWorkDepth(t *testing.T) {
 		t.Fatalf("Nachfolgender Turn nach Hook-Panic hat keine FinishLine geschrieben: %q", stdout.String())
 	}
 }
+
+func TestProgressRowsHookInvokedAndSanitized(t *testing.T) {
+	cfg, hooks, cmds, ui, inp, _ := setupProgressTestEnv(t, true)
+	curNow := time.Date(2026, 5, 1, 15, 0, 20, 0, time.UTC)
+	prog := NewProgressExtension(cfg, hooks, nil, nil, inp, ui)
+	prog.Now = func() time.Time { return curNow }
+	prog.TickInterval = time.Hour
+	prog.Register(hooks, cmds)
+
+	var seenWidth int
+	var seenNow time.Time
+	hooks.After("progress.rows", 0, func(call *core.Call) error {
+		if len(call.Args) >= 3 {
+			if rows, ok := call.Args[0].(*[]string); ok && rows != nil {
+				*rows = append(*rows,
+					"\x1b[2m└ Tip: nutze /goal\x1b[0m\x1b[2J\x1b]0;evil\x07\x1b_apc\x1b\\\xc2\x9b31m\x07",
+					"\x1b[2J\x07",
+				)
+			}
+			if tm, ok := call.Args[1].(time.Time); ok {
+				seenNow = tm
+			}
+			if w, ok := call.Args[2].(int); ok {
+				seenWidth = w
+			}
+		}
+		return nil
+	})
+
+	if _, err := hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
+		prog.updateLive("")
+		return nil, nil
+	}, "turn"); err != nil {
+		t.Fatal(err)
+	}
+
+	if !seenNow.Equal(curNow) || seenWidth <= 0 {
+		t.Fatalf("progress.rows Argumente unerwartet: now=%v width=%d", seenNow, seenWidth)
+	}
+	live := inp.LiveLines()
+	joined := strings.Join(live, "\n")
+	if !strings.Contains(joined, "\x1b[2m└ Tip: nutze /goal\x1b[0m") {
+		t.Fatalf("Sicheres SGR + Tip-Text fehlt in Live-Zeilen: %#v", live)
+	}
+	for _, forbidden := range []string{"\x1b[2J", "\x1b]0;", "\x1b_apc", "\xc2\x9b", "\x07"} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("Unsichere Steuersequenz %q wurde nicht aus progress.rows entfernt: %q", forbidden, joined)
+		}
+	}
+}
