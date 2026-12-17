@@ -19,6 +19,7 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
 const (
@@ -55,6 +56,133 @@ func (a *Adapter) now() time.Time {
 		return a.Now()
 	}
 	return time.Now()
+}
+
+func (a *Adapter) rememberConfig(cfg *core.Config) {
+	if a == nil || cfg == nil {
+		return
+	}
+	a.cfgMu.Lock()
+	a.observedCfg = cfg
+	a.cfgMu.Unlock()
+}
+
+func (a *Adapter) config() *core.Config {
+	if a != nil {
+		if a.Config != nil {
+			return a.Config
+		}
+		a.cfgMu.RLock()
+		cfg := a.observedCfg
+		a.cfgMu.RUnlock()
+		if cfg != nil {
+			return cfg
+		}
+	}
+	cfg, _ := core.DefaultConfig()
+	return cfg
+}
+
+func (a *Adapter) resolveEffectiveConfig(client *llm.Client) *core.Config {
+	if a != nil && a.Config != nil {
+		return a.Config
+	}
+	if client != nil && client.Config != nil {
+		return client.Config
+	}
+	return a.config()
+}
+
+func effectiveAuthMode(prov llm.Provider, cfg *core.Config) string {
+	if prov.Extras != nil {
+		if auth, ok := prov.Extras["auth"].(string); ok && strings.TrimSpace(auth) != "" {
+			return strings.ToLower(strings.TrimSpace(auth))
+		}
+	}
+	if cfg != nil && strings.TrimSpace(prov.Name) != "" {
+		if v, ok := cfg.Get("providers", prov.Name, "extras", "auth"); ok {
+			if auth, ok := v.(string); ok && strings.TrimSpace(auth) != "" {
+				return strings.ToLower(strings.TrimSpace(auth))
+			}
+		}
+	}
+	return ""
+}
+
+func (a *Adapter) isCodexAPIKeyMode(prov llm.Provider, cfg *core.Config, req *http.Request) bool {
+	switch effectiveAuthMode(prov, cfg) {
+	case "api-key", "apikey", "api_key":
+		return true
+	case "oauth":
+		return false
+	}
+	if _, resolvedKey := llm.ResolveProviderKey(cfg, prov); resolvedKey != "" {
+		return true
+	}
+	if _, _, hasHdr := llm.ResolveProviderAuthHeader(cfg, prov.Headers, "authorization", "api-key"); hasHdr {
+		return true
+	}
+	if req != nil && (strings.TrimSpace(req.Header.Get("Authorization")) != "" || strings.TrimSpace(req.Header.Get("api-key")) != "") {
+		return true
+	}
+	return false
+}
+
+func validateCodexOAuthURL(rawURL string) error {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return errors.New("Codex-Provider-URL darf nicht leer sein")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u == nil || strings.TrimSpace(u.Host) == "" {
+		return errors.New("ungültige Codex-OAuth-Ziel-URL")
+	}
+	if !strings.EqualFold(u.Scheme, "https") && !strings.EqualFold(u.Scheme, "http") {
+		return errors.New("ungültiges Schema für Codex-OAuth-Ziel-URL")
+	}
+	return nil
+}
+
+func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthReadiness {
+	prov.Normalize()
+	if a.isCodexAPIKeyMode(prov, cfg, nil) {
+		return llm.EvaluateAPIKeyReadiness(cfg, prov, "authorization", "api-key")
+	}
+	accessToken, refreshToken := readTokensFromEnv(cfg)
+	urlErr := validateCodexOAuthURL(prov.URL)
+	urlReason := ""
+	if urlErr != nil {
+		urlReason = urlErr.Error()
+	}
+	expUnix, accountID := ParseJWTClaims(accessToken)
+	var expTime time.Time
+	hasExp := false
+	if expUnix > 0 {
+		expTime = time.Unix(expUnix, 0)
+		hasExp = true
+	}
+	accountSource := "oauth:env"
+	if accountID != "" {
+		accountSource = "oauth:account:" + accountID
+	}
+	hash := llm.BuildAuthContextHash(
+		prov.Name,
+		prov.EffectiveAPI(),
+		prov.URL,
+		llm.AuthModeOAuth,
+		accountSource,
+		accessToken+"\x00"+refreshToken,
+	)
+	return llm.EvaluateOAuthReadiness(llm.OAuthTokenState{
+		AccessToken:  accessToken,
+		RefreshToken: refreshToken,
+		ExpiresAt:    expTime,
+		HasExpiresAt: hasExp,
+		Now:          a.now(),
+		RefreshSkew:  RefreshSkew,
+		URLValid:     urlErr == nil,
+		URLReason:    urlReason,
+	}, hash)
 }
 
 func (a *Adapter) sleep(ctx context.Context, d time.Duration) error {

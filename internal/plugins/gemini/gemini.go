@@ -100,6 +100,7 @@ func (a *Adapter) Plugin() core.Plugin {
 		InitWith: func(reg *core.PluginRegistrar) {
 			reg.After("core.config.load", 0, a.onConfigLoad)
 			reg.Before("llm.auth", 0, a.onLLMAuth)
+			reg.Before("llm.auth_ready", 0, a.onLLMAuthReady)
 			reg.Before("llm.models", 0, a.onLLMModels)
 			reg.Before("llm.api", 0, a.onLLMAPI)
 			reg.After("model.choose_provider", 0, a.onChooseProvider)
@@ -142,7 +143,7 @@ func (a *Adapter) onLLMAuth(call *core.Call) error {
 
 	cfg := a.config()
 	toks := readTokensFromEnv(cfg)
-	if isOAuthActive(prov, req, resolvedKey, toks) {
+	if isOAuthActive(prov, cfg, req, resolvedKey, toks) {
 		ctx := call.Context
 		if ctx == nil {
 			ctx = context.Background()
@@ -164,6 +165,41 @@ func (a *Adapter) onLLMAuth(call *core.Call) error {
 		req.Header.Set("x-goog-api-key", resolvedKey)
 	}
 	call.SetResult(req)
+	return nil
+}
+
+func (a *Adapter) onLLMAuthReady(call *core.Call) error {
+	if call == nil || len(call.Args) < 1 {
+		return nil
+	}
+	var handled *bool
+	if len(call.Args) > 1 {
+		handled, _ = call.Args[1].(*bool)
+	}
+	if handled != nil && *handled {
+		return nil
+	}
+	prov, ok := call.Args[0].(llm.Provider)
+	if !ok || prov.EffectiveAPI() != "gemini" {
+		return nil
+	}
+	var out *llm.AuthReadiness
+	if len(call.Args) > 2 {
+		out, _ = call.Args[2].(*llm.AuthReadiness)
+	}
+	var client *llm.Client
+	if len(call.Args) > 3 {
+		client, _ = call.Args[3].(*llm.Client)
+	}
+
+	res := a.checkAuthReady(prov, a.resolveEffectiveConfig(client))
+	if handled != nil {
+		*handled = true
+	}
+	if out != nil {
+		*out = res
+	}
+	call.SetResult(res)
 	return nil
 }
 

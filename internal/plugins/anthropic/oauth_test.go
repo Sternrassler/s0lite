@@ -1294,3 +1294,159 @@ func TestAnthropicOAuthConfigConsistencyWithoutInjectedConfig(t *testing.T) {
 		t.Fatalf("Rotiertes Refresh-Token fehlt in localDir/.env: %#v", envMap)
 	}
 }
+
+func TestAnthropicCheckAuthReadyScenarios(t *testing.T) {
+	fakeNow := time.Unix(1_750_000_000, 0)
+	adapter := NewAdapter()
+	adapter.Now = func() time.Time { return fakeNow }
+	cfg, hooks, _, _ := setupAnthropicOAuthTestPlugin(t, adapter)
+
+	failHTTP := &http.Client{
+		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			t.Fatal("CheckAuthReady darf keinen Netzwerkaufruf auslösen")
+			return nil, nil
+		}),
+	}
+	client := llm.NewClient(cfg, hooks, failHTTP)
+
+	baseProv, ok := llm.ProviderFromConfig(cfg, PresetName)
+	if !ok {
+		t.Fatal("anthropic Preset fehlt")
+	}
+
+	// 1. Fehlender API-Key und keine OAuth-Tokens -> excluded (api-key).
+	res := client.CheckAuthReady(context.Background(), baseProv)
+	if res.Status != llm.AuthStatusExcluded || res.Mode != llm.AuthModeAPIKey || len(res.AuthContextHash) != 64 {
+		t.Fatalf("Ohne Credentials unerwartet: %+v", res)
+	}
+
+	// 2. API-Key hat Vorrang vor OAuth, wenn beide vorhanden sind und kein expliziter OAuth-Modus gewählt wurde.
+	const secretOAuth = "sk-ant-oat01-secret-token"
+	const secretRefresh = "sk-ant-ort01-secret-refresh"
+	const secretAPIKey = "sk-ant-api-secret-key"
+	if err := cfg.SetEnv(EnvAccessToken, secretOAuth); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetEnv(EnvRefreshToken, secretRefresh); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetEnv(EnvExpiresAt, strconv.FormatInt(fakeNow.Add(1*time.Hour).Unix(), 10)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTHROPIC_API_KEY", secretAPIKey)
+
+	apiWins := client.CheckAuthReady(context.Background(), baseProv)
+	if apiWins.Status != llm.AuthStatusAvailable || apiWins.Mode != llm.AuthModeAPIKey {
+		t.Fatalf("API-Key-Vorrang vor OAuth unerwartet: %+v", apiWins)
+	}
+	if strings.Contains(apiWins.AuthContextHash, secretAPIKey) || strings.Contains(apiWins.Reason, secretAPIKey) {
+		t.Fatalf("API-Key Secret darf nicht im Hash/Reason stehen: %+v", apiWins)
+	}
+
+	// Expliziter x-api-key-Header hat ebenfalls Vorrang vor OAuth.
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	hdrProv := baseProv.Clone()
+	hdrProv.Headers = map[string]string{"x-api-key": "sk-ant-hdr-secret"}
+	hdrWins := client.CheckAuthReady(context.Background(), hdrProv)
+	if hdrWins.Status != llm.AuthStatusAvailable || hdrWins.Mode != llm.AuthModeAPIKey {
+		t.Fatalf("x-api-key Header-Vorrang vor OAuth unerwartet: %+v", hdrWins)
+	}
+
+	// 3. Gültiges OAuth-Access-Token (exp > now + RefreshSkew) -> available (oauth).
+	oauthValid := client.CheckAuthReady(context.Background(), baseProv)
+	if oauthValid.Status != llm.AuthStatusAvailable || oauthValid.Mode != llm.AuthModeOAuth || len(oauthValid.AuthContextHash) != 64 {
+		t.Fatalf("Gültiges OAuth-Token unerwartet: %+v", oauthValid)
+	}
+	if strings.Contains(oauthValid.AuthContextHash, secretOAuth) || strings.Contains(oauthValid.AuthContextHash, secretRefresh) {
+		t.Fatal("OAuth-Tokens dürfen nicht im AuthContextHash stehen")
+	}
+
+	// 4. Baldig ablaufendes Token (< RefreshSkew) mit Refresh-Token -> unknown.
+	if err := cfg.SetEnv(EnvExpiresAt, strconv.FormatInt(fakeNow.Add(30*time.Second).Unix(), 10)); err != nil {
+		t.Fatal(err)
+	}
+	expiringRes := client.CheckAuthReady(context.Background(), baseProv)
+	if expiringRes.Status != llm.AuthStatusUnknown || expiringRes.Mode != llm.AuthModeOAuth {
+		t.Fatalf("Baldig ablaufendes Token + Refresh-Token muss unknown liefern: %+v", expiringRes)
+	}
+
+	// 5. Abgelaufenes Token mit lokalem Refresh-Token -> unknown.
+	if err := cfg.SetEnv(EnvExpiresAt, strconv.FormatInt(fakeNow.Add(-5*time.Minute).Unix(), 10)); err != nil {
+		t.Fatal(err)
+	}
+	expiredWithRT := client.CheckAuthReady(context.Background(), baseProv)
+	if expiredWithRT.Status != llm.AuthStatusUnknown || expiredWithRT.Mode != llm.AuthModeOAuth {
+		t.Fatalf("Abgelaufenes Token + Refresh-Token muss unknown liefern: %+v", expiredWithRT)
+	}
+
+	// 6. Fehlendes Access-Token mit Refresh-Token -> unknown.
+	_ = cfg.SetEnv(EnvAccessToken, "")
+	_ = os.Unsetenv(EnvAccessToken)
+	missingAT := client.CheckAuthReady(context.Background(), baseProv)
+	if missingAT.Status != llm.AuthStatusUnknown || missingAT.Mode != llm.AuthModeOAuth {
+		t.Fatalf("Fehlendes Access-Token + Refresh-Token muss unknown liefern: %+v", missingAT)
+	}
+
+	// 7. Unbekannte Ablaufzeit -> unknown.
+	if err := cfg.SetEnv(EnvAccessToken, secretOAuth); err != nil {
+		t.Fatal(err)
+	}
+	_ = cfg.SetEnv(EnvExpiresAt, "")
+	_ = os.Unsetenv(EnvExpiresAt)
+	unknownExp := client.CheckAuthReady(context.Background(), baseProv)
+	if unknownExp.Status != llm.AuthStatusUnknown || unknownExp.Mode != llm.AuthModeOAuth {
+		t.Fatalf("Unbekannte Ablaufzeit muss unknown liefern: %+v", unknownExp)
+	}
+
+	// 8. Abgelaufenes Token ohne Refresh-Token -> excluded.
+	_ = cfg.SetEnv(EnvRefreshToken, "")
+	_ = os.Unsetenv(EnvRefreshToken)
+	if err := cfg.SetEnv(EnvExpiresAt, strconv.FormatInt(fakeNow.Add(-5*time.Minute).Unix(), 10)); err != nil {
+		t.Fatal(err)
+	}
+	expiredNoRT := client.CheckAuthReady(context.Background(), baseProv)
+	if expiredNoRT.Status != llm.AuthStatusExcluded || expiredNoRT.Mode != llm.AuthModeOAuth {
+		t.Fatalf("Abgelaufenes Token ohne Refresh-Token muss excluded liefern: %+v", expiredNoRT)
+	}
+
+	// 9. Fehlende Credentials im expliziten OAuth-Modus -> excluded.
+	_ = cfg.SetEnv(EnvAccessToken, "")
+	_ = os.Unsetenv(EnvAccessToken)
+	explicitOAuth := baseProv.Clone()
+	explicitOAuth.Extras = map[string]any{"auth": authModeOAuth}
+	missingCreds := client.CheckAuthReady(context.Background(), explicitOAuth)
+	if missingCreds.Status != llm.AuthStatusExcluded || missingCreds.Mode != llm.AuthModeOAuth {
+		t.Fatalf("Fehlende OAuth-Credentials müssen excluded liefern: %+v", missingCreds)
+	}
+
+	// 10. Ungültige OAuth-URL -> excluded.
+	if err := cfg.SetEnv(EnvAccessToken, secretOAuth); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetEnv(EnvExpiresAt, strconv.FormatInt(fakeNow.Add(1*time.Hour).Unix(), 10)); err != nil {
+		t.Fatal(err)
+	}
+	for _, badURL := range []string{"https://evil.example/v1", "http://api.anthropic.com/v1", ""} {
+		badOAuth := explicitOAuth.Clone()
+		badOAuth.URL = badURL
+		badRes := client.CheckAuthReady(context.Background(), badOAuth)
+		if badRes.Status != llm.AuthStatusExcluded || badRes.Mode != llm.AuthModeOAuth {
+			t.Fatalf("Ungültige OAuth-URL %q muss excluded liefern: %+v", badURL, badRes)
+		}
+	}
+
+	// 11. *handled == true wird respektiert.
+	hooks.Before("llm.auth_ready", -10, func(c *core.Call) error {
+		if h, ok := c.Args[1].(*bool); ok && h != nil {
+			*h = true
+		}
+		if out, ok := c.Args[2].(*llm.AuthReadiness); ok && out != nil {
+			*out = llm.AuthReadiness{Status: llm.AuthStatusExcluded, Mode: llm.AuthModeNone, Reason: "preempted"}
+		}
+		return nil
+	})
+	preempted := client.CheckAuthReady(context.Background(), baseProv)
+	if preempted.Status != llm.AuthStatusExcluded || preempted.Reason != "preempted" {
+		t.Fatalf("*handled == true wurde nicht respektiert: %+v", preempted)
+	}
+}

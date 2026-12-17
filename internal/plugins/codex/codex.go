@@ -50,9 +50,12 @@ type Adapter struct {
 	HTTPClient  *http.Client
 	Now         func() time.Time
 	Sleep       func(context.Context, time.Duration) error
+	Config      *core.Config
 
-	authMu    sync.Mutex
-	sessionID string
+	authMu      sync.Mutex
+	cfgMu       sync.RWMutex
+	observedCfg *core.Config
+	sessionID   string
 }
 
 // NewAdapter erzeugt einen neuen Codex-Provider-Adapter.
@@ -76,6 +79,7 @@ func (a *Adapter) Plugin() core.Plugin {
 		InitWith: func(reg *core.PluginRegistrar) {
 			reg.After("core.config.load", 0, a.onConfigLoad)
 			reg.Before("llm.fetch", 0, a.onLLMFetch)
+			reg.Before("llm.auth_ready", 0, a.onLLMAuthReady)
 			reg.Before("llm.models", 0, a.onLLMModels)
 			reg.Before("llm.api", 0, a.onLLMAPI)
 			reg.After("model.choose_provider", 0, a.onChooseProvider)
@@ -86,6 +90,11 @@ func (a *Adapter) Plugin() core.Plugin {
 func (a *Adapter) onConfigLoad(call *core.Call) error {
 	if call == nil {
 		return nil
+	}
+	if len(call.Args) > 0 {
+		if cfg, ok := call.Args[0].(*core.Config); ok && cfg != nil {
+			a.rememberConfig(cfg)
+		}
 	}
 	m, _ := call.Result.(map[string]any)
 	call.Result = llm.MergeProviderPreset(m, Preset())
@@ -109,14 +118,15 @@ func (a *Adapter) onLLMFetch(call *core.Call) error {
 	if len(call.Args) > 2 {
 		client, _ = call.Args[2].(*llm.Client)
 	}
-	var cfg *core.Config
+	cfg := a.resolveEffectiveConfig(client)
 	var httpClient *http.Client
 	if client != nil {
-		cfg = client.Config
 		httpClient = client.HTTPClient
 	}
-	if cfg == nil {
-		cfg, _ = core.DefaultConfig()
+
+	if a.isCodexAPIKeyMode(prov, cfg, req) {
+		req.Header.Set("session-id", a.getSessionID())
+		return nil
 	}
 
 	ctx := call.Context
@@ -135,6 +145,41 @@ func (a *Adapter) onLLMFetch(call *core.Call) error {
 		}
 	}
 	req.Header.Set("session-id", a.getSessionID())
+	return nil
+}
+
+func (a *Adapter) onLLMAuthReady(call *core.Call) error {
+	if call == nil || len(call.Args) < 1 {
+		return nil
+	}
+	var handled *bool
+	if len(call.Args) > 1 {
+		handled, _ = call.Args[1].(*bool)
+	}
+	if handled != nil && *handled {
+		return nil
+	}
+	prov, ok := call.Args[0].(llm.Provider)
+	if !ok || prov.EffectiveAPI() != "codex" {
+		return nil
+	}
+	var out *llm.AuthReadiness
+	if len(call.Args) > 2 {
+		out, _ = call.Args[2].(*llm.AuthReadiness)
+	}
+	var client *llm.Client
+	if len(call.Args) > 3 {
+		client, _ = call.Args[3].(*llm.Client)
+	}
+
+	res := a.checkAuthReady(prov, a.resolveEffectiveConfig(client))
+	if handled != nil {
+		*handled = true
+	}
+	if out != nil {
+		*out = res
+	}
+	call.SetResult(res)
 	return nil
 }
 
@@ -862,11 +907,32 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 	}
 
 	rateLimits := headerLimits
+	evidenceSource := "codex-headers"
 	if rateLimits == nil {
 		rateLimits = eventLimits
+		evidenceSource = "codex-event"
 	}
-	if rateLimits != nil && model != "" {
-		rateLimits.Model = model
+	if rateLimits != nil {
+		if model != "" {
+			rateLimits.Model = model
+		}
+		endpointURL := strings.TrimRight(strings.TrimSpace(req.Provider.URL), "/") + "/responses"
+		if resp.Request != nil && resp.Request.URL != nil {
+			endpointURL = resp.Request.URL.String()
+		}
+		authHash := a.checkAuthReady(req.Provider, a.resolveEffectiveConfig(client)).AuthContextHash
+		observedAt := a.now()
+		if (a == nil || a.Now == nil) && client != nil && client.Now != nil {
+			observedAt = client.Now()
+		}
+		rateLimits.PopulateEvidence(
+			observedAt,
+			llm.DefaultRateLimitMaxAgeSeconds,
+			evidenceSource,
+			endpointURL,
+			authHash,
+			rateLimits.Model,
+		)
 	}
 
 	return llm.Response{

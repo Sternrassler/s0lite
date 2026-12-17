@@ -99,6 +99,16 @@ func (a *Adapter) config() *core.Config {
 	return cfg
 }
 
+func (a *Adapter) resolveEffectiveConfig(client *llm.Client) *core.Config {
+	if a != nil && a.Config != nil {
+		return a.Config
+	}
+	if client != nil && client.Config != nil {
+		return client.Config
+	}
+	return a.config()
+}
+
 func (a *Adapter) now() time.Time {
 	if a != nil && a.Now != nil {
 		return a.Now()
@@ -222,16 +232,33 @@ func saveTokens(cfg *core.Config, accessToken, refreshToken string, expiresAt ti
 	return nil
 }
 
-func isOAuthProvider(prov llm.Provider) bool {
-	if strings.EqualFold(strings.TrimSpace(prov.Name), OAuthPresetName) {
-		return true
-	}
+func effectiveAuthMode(prov llm.Provider, cfg *core.Config) string {
 	if prov.Extras != nil {
-		if auth, ok := prov.Extras["auth"].(string); ok && strings.EqualFold(strings.TrimSpace(auth), "oauth") {
-			return true
+		if auth, ok := prov.Extras["auth"].(string); ok && strings.TrimSpace(auth) != "" {
+			return strings.ToLower(strings.TrimSpace(auth))
 		}
 	}
-	return false
+	if cfg != nil && strings.TrimSpace(prov.Name) != "" {
+		if v, ok := cfg.Get("providers", prov.Name, "extras", "auth"); ok {
+			if auth, ok := v.(string); ok && strings.TrimSpace(auth) != "" {
+				return strings.ToLower(strings.TrimSpace(auth))
+			}
+		}
+	}
+	return ""
+}
+
+func explicitGeminiAuthMode(prov llm.Provider, cfg *core.Config) string {
+	switch effectiveAuthMode(prov, cfg) {
+	case "oauth":
+		return "oauth"
+	case "api-key", "apikey", "api_key":
+		return "api-key"
+	}
+	if strings.EqualFold(strings.TrimSpace(prov.Name), OAuthPresetName) {
+		return "oauth"
+	}
+	return ""
 }
 
 func isGoogleAPIURL(u *url.URL) bool {
@@ -245,17 +272,93 @@ func isGoogleAPIURL(u *url.URL) bool {
 	return host == "googleapis.com" || strings.HasSuffix(host, ".googleapis.com")
 }
 
-func isOAuthActive(prov llm.Provider, req *http.Request, resolvedKey string, toks oauthTokens) bool {
-	if isOAuthProvider(prov) {
+func isOAuthActive(prov llm.Provider, cfg *core.Config, req *http.Request, resolvedKey string, toks oauthTokens) bool {
+	switch explicitGeminiAuthMode(prov, cfg) {
+	case "oauth":
 		return true
+	case "api-key":
+		return false
 	}
 	if strings.TrimSpace(resolvedKey) != "" {
+		return false
+	}
+	if req != nil && (strings.TrimSpace(req.Header.Get("x-goog-api-key")) != "" || strings.TrimSpace(req.Header.Get("Authorization")) != "") {
 		return false
 	}
 	if toks.accessToken == "" && toks.refreshToken == "" {
 		return false
 	}
 	return req != nil && isGoogleAPIURL(req.URL)
+}
+
+func validateGeminiOAuthURL(rawURL string) error {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return errors.New("Gemini-Provider-URL darf nicht leer sein")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u == nil || strings.TrimSpace(u.Host) == "" {
+		return errors.New("ungültige Gemini-OAuth-Ziel-URL")
+	}
+	if !strings.EqualFold(u.Scheme, "https") && !strings.EqualFold(u.Scheme, "http") {
+		return errors.New("ungültiges Schema für Gemini-OAuth-Ziel-URL")
+	}
+	return nil
+}
+
+func (a *Adapter) isOAuthMode(prov llm.Provider, cfg *core.Config, targetURL *url.URL, toks oauthTokens) bool {
+	switch explicitGeminiAuthMode(prov, cfg) {
+	case "oauth":
+		return true
+	case "api-key":
+		return false
+	}
+	if _, resolvedKey := llm.ResolveProviderKey(cfg, prov); resolvedKey != "" {
+		return false
+	}
+	if _, _, hasHdr := llm.ResolveProviderAuthHeader(cfg, prov.Headers, "x-goog-api-key", "authorization"); hasHdr {
+		return false
+	}
+	if toks.accessToken == "" && toks.refreshToken == "" {
+		return false
+	}
+	return targetURL != nil && isGoogleAPIURL(targetURL)
+}
+
+func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthReadiness {
+	prov.Normalize()
+	toks := readTokensFromEnv(cfg)
+	parsedURL, parseErr := url.Parse(strings.TrimSpace(prov.URL))
+	if parseErr != nil {
+		parsedURL = nil
+	}
+	if a.isOAuthMode(prov, cfg, parsedURL, toks) {
+		urlErr := validateGeminiOAuthURL(prov.URL)
+		urlReason := ""
+		if urlErr != nil {
+			urlReason = urlErr.Error()
+		}
+		expTime, hasExp := parseExpiresAt(toks.expiresAt)
+		hash := llm.BuildAuthContextHash(
+			prov.Name,
+			prov.EffectiveAPI(),
+			prov.URL,
+			llm.AuthModeOAuth,
+			"oauth:env",
+			toks.accessToken+"\x00"+toks.refreshToken,
+		)
+		return llm.EvaluateOAuthReadiness(llm.OAuthTokenState{
+			AccessToken:  toks.accessToken,
+			RefreshToken: toks.refreshToken,
+			ExpiresAt:    expTime,
+			HasExpiresAt: hasExp,
+			Now:          a.now(),
+			RefreshSkew:  RefreshSkew,
+			URLValid:     urlErr == nil,
+			URLReason:    urlReason,
+		}, hash)
+	}
+	return llm.EvaluateAPIKeyReadiness(cfg, prov, "x-goog-api-key", "authorization")
 }
 
 func parseExpiresAt(raw string) (time.Time, bool) {

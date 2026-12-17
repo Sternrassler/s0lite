@@ -3,6 +3,7 @@ package kimi
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -1473,5 +1474,283 @@ func TestKimiUsagesFailureBackoffPreventsRequestStorm(t *testing.T) {
 	}
 	if hits.Load() != 2 {
 		t.Fatalf("Nach Ablauf des Backoffs muss genau 1 weiterer Versuch erfolgen, bekam %d", hits.Load())
+	}
+}
+
+func makeKimiTestJWT(t *testing.T, expUnix int64) string {
+	t.Helper()
+	hdr, err := json.Marshal(map[string]any{"alg": "none", "typ": "JWT"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(map[string]any{"exp": expUnix})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(hdr) + "." + base64.RawURLEncoding.EncodeToString(payload) + ".sig"
+}
+
+func TestKimiCheckAuthReadyScenarios(t *testing.T) {
+	fakeNow := time.Unix(1_760_000_000, 0)
+	adapter := NewAdapter()
+	adapter.Now = func() time.Time { return fakeNow }
+	cfg, hooks, _, _ := setupKimiTestPlugin(t, adapter)
+
+	failHTTP := &http.Client{
+		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			t.Fatal("CheckAuthReady darf keinen Netzwerkaufruf auslösen")
+			return nil, nil
+		}),
+	}
+	client := llm.NewClient(cfg, hooks, failHTTP)
+	prov, ok := llm.ProviderFromConfig(cfg, PresetName)
+	if !ok {
+		t.Fatal("Kimi-Preset fehlt")
+	}
+
+	// 1. Fehlende Credentials -> excluded (api-key).
+	missing := client.CheckAuthReady(context.Background(), prov)
+	if missing.Status != llm.AuthStatusExcluded || missing.Mode != llm.AuthModeAPIKey || len(missing.AuthContextHash) != 64 {
+		t.Fatalf("Fehlende Credentials unerwartet: %+v", missing)
+	}
+
+	// 2. API-Key hat Vorrang vor OAuth, wenn kein expliziter OAuth-Modus gesetzt ist.
+	const secretOAuth = "kimi-oauth-secret-tok"
+	const secretRefresh = "kimi-oauth-secret-rt"
+	const secretAPIKey = "sk-kimi-secret-api-key"
+	if err := cfg.SetEnv(EnvAccessToken, secretOAuth); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetEnv(EnvRefreshToken, secretRefresh); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetEnv(EnvExpiresAt, strconv.FormatInt(fakeNow.Add(1*time.Hour).Unix(), 10)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KIMI_API_KEY", secretAPIKey)
+
+	apiWins := client.CheckAuthReady(context.Background(), prov)
+	if apiWins.Status != llm.AuthStatusAvailable || apiWins.Mode != llm.AuthModeAPIKey {
+		t.Fatalf("API-Key-Vorrang vor OAuth unerwartet: %+v", apiWins)
+	}
+	if strings.Contains(apiWins.AuthContextHash, secretAPIKey) || strings.Contains(apiWins.Reason, secretAPIKey) {
+		t.Fatal("API-Key Secret darf nicht in AuthReadiness stehen")
+	}
+
+	// Expliziter Authorization-Header hat ebenfalls Vorrang vor OAuth.
+	t.Setenv("KIMI_API_KEY", "")
+	hdrProv := prov.Clone()
+	hdrProv.Headers = map[string]string{"Authorization": "Bearer sk-kimi-hdr-secret"}
+	hdrWins := client.CheckAuthReady(context.Background(), hdrProv)
+	if hdrWins.Status != llm.AuthStatusAvailable || hdrWins.Mode != llm.AuthModeAPIKey {
+		t.Fatalf("Authorization-Header-Vorrang vor OAuth unerwartet: %+v", hdrWins)
+	}
+
+	// 3. Gültiges OAuth-Access-Token (exp > now + RefreshSkew) -> available (oauth).
+	oauthValid := client.CheckAuthReady(context.Background(), prov)
+	if oauthValid.Status != llm.AuthStatusAvailable || oauthValid.Mode != llm.AuthModeOAuth || len(oauthValid.AuthContextHash) != 64 {
+		t.Fatalf("Gültiges OAuth-Token unerwartet: %+v", oauthValid)
+	}
+	if strings.Contains(oauthValid.AuthContextHash, secretOAuth) || strings.Contains(oauthValid.AuthContextHash, secretRefresh) {
+		t.Fatal("OAuth-Tokens dürfen nicht im AuthContextHash stehen")
+	}
+
+	// 4. Abgelaufenes Token + Refresh-Token -> unknown.
+	if err := cfg.SetEnv(EnvExpiresAt, strconv.FormatInt(fakeNow.Add(-5*time.Minute).Unix(), 10)); err != nil {
+		t.Fatal(err)
+	}
+	expiredWithRT := client.CheckAuthReady(context.Background(), prov)
+	if expiredWithRT.Status != llm.AuthStatusUnknown || expiredWithRT.Mode != llm.AuthModeOAuth {
+		t.Fatalf("Abgelaufenes Token + Refresh-Token muss unknown liefern: %+v", expiredWithRT)
+	}
+
+	// 5. Unbekannte Ablaufzeit (kein KIMI_OAUTH_EXPIRES_AT und kein JWT-exp) -> unknown.
+	_ = cfg.SetEnv(EnvExpiresAt, "")
+	_ = os.Unsetenv(EnvExpiresAt)
+	unknownExp := client.CheckAuthReady(context.Background(), prov)
+	if unknownExp.Status != llm.AuthStatusUnknown || unknownExp.Mode != llm.AuthModeOAuth {
+		t.Fatalf("Unbekannte Ablaufzeit muss unknown liefern: %+v", unknownExp)
+	}
+
+	// JWT-exp Fallback ohne KIMI_OAUTH_EXPIRES_AT -> available bei gültigem JWT.
+	if err := cfg.SetEnv(EnvAccessToken, makeKimiTestJWT(t, fakeNow.Add(1*time.Hour).Unix())); err != nil {
+		t.Fatal(err)
+	}
+	jwtValid := client.CheckAuthReady(context.Background(), prov)
+	if jwtValid.Status != llm.AuthStatusAvailable || jwtValid.Mode != llm.AuthModeOAuth {
+		t.Fatalf("Gültiger JWT-exp Fallback unerwartet: %+v", jwtValid)
+	}
+
+	// 6. Abgelaufenes Token ohne Refresh-Token -> excluded.
+	_ = cfg.SetEnv(EnvRefreshToken, "")
+	_ = os.Unsetenv(EnvRefreshToken)
+	if err := cfg.SetEnv(EnvAccessToken, secretOAuth); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetEnv(EnvExpiresAt, strconv.FormatInt(fakeNow.Add(-5*time.Minute).Unix(), 10)); err != nil {
+		t.Fatal(err)
+	}
+	expiredNoRT := client.CheckAuthReady(context.Background(), prov)
+	if expiredNoRT.Status != llm.AuthStatusExcluded || expiredNoRT.Mode != llm.AuthModeOAuth {
+		t.Fatalf("Abgelaufenes Token ohne Refresh-Token muss excluded liefern: %+v", expiredNoRT)
+	}
+
+	// 7. Fehlende Credentials im expliziten OAuth-Modus -> excluded.
+	_ = cfg.SetEnv(EnvAccessToken, "")
+	_ = os.Unsetenv(EnvAccessToken)
+	explicitOAuth := prov.Clone()
+	explicitOAuth.Extras = map[string]any{"auth": authModeOAuth}
+	missingCreds := client.CheckAuthReady(context.Background(), explicitOAuth)
+	if missingCreds.Status != llm.AuthStatusExcluded || missingCreds.Mode != llm.AuthModeOAuth {
+		t.Fatalf("Fehlende OAuth-Credentials müssen excluded liefern: %+v", missingCreds)
+	}
+
+	// 8. Ungültige OAuth-URL -> excluded.
+	if err := cfg.SetEnv(EnvAccessToken, secretOAuth); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetEnv(EnvExpiresAt, strconv.FormatInt(fakeNow.Add(1*time.Hour).Unix(), 10)); err != nil {
+		t.Fatal(err)
+	}
+	for _, badURL := range []string{"https://evil.example/v1", "http://api.kimi.com/coding/v1", ""} {
+		badOAuth := explicitOAuth.Clone()
+		badOAuth.URL = badURL
+		badRes := client.CheckAuthReady(context.Background(), badOAuth)
+		if badRes.Status != llm.AuthStatusExcluded || badRes.Mode != llm.AuthModeOAuth {
+			t.Fatalf("Ungültige OAuth-URL %q muss excluded liefern: %+v", badURL, badRes)
+		}
+	}
+
+	// 9. *handled == true wird respektiert.
+	hooks.Before("llm.auth_ready", -10, func(c *core.Call) error {
+		if h, ok := c.Args[1].(*bool); ok && h != nil {
+			*h = true
+		}
+		if out, ok := c.Args[2].(*llm.AuthReadiness); ok && out != nil {
+			*out = llm.AuthReadiness{Status: llm.AuthStatusExcluded, Mode: llm.AuthModeNone, Reason: "preempted"}
+		}
+		return nil
+	})
+	preempted := client.CheckAuthReady(context.Background(), prov)
+	if preempted.Status != llm.AuthStatusExcluded || preempted.Reason != "preempted" {
+		t.Fatalf("*handled == true wurde nicht respektiert: %+v", preempted)
+	}
+}
+
+func TestKimiRateLimitEvidenceObservedAtImmutableOnCacheHit(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"limits":[{"window":{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"},"detail":{"limit":100,"used":22,"resetTime":"2026-12-17T18:00:00Z"}}],"usages":{"limit_month_total":{"used_ratio":0.51,"reset_time":"2027-01-01T00:00:00Z"}}}`)
+	}))
+	defer srv.Close()
+
+	t0 := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	var nowMu sync.Mutex
+	curNow := t0
+
+	adapter := NewAdapter()
+	adapter.UsagesURL = srv.URL
+	adapter.HTTPClient = srv.Client()
+	adapter.Now = func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return curNow
+	}
+
+	cfg, hooks, _, _ := setupKimiTestPlugin(t, adapter)
+	if err := cfg.SetEnv(EnvAccessToken, "kimi-ev-tok"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetEnv(EnvRefreshToken, "kimi-ev-rt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetEnv(EnvExpiresAt, "2999999999"); err != nil {
+		t.Fatal(err)
+	}
+
+	oauthProv := Preset()
+	oauthProv.Extras = map[string]any{"auth": authModeOAuth}
+	client := llm.NewClient(cfg, hooks, srv.Client())
+	expectedHash := client.CheckAuthReady(context.Background(), oauthProv).AuthContextHash
+
+	// Initialer Abruf stößt Hintergrund-Fetch bei t0 an.
+	_, err := hooks.Invoke("llm.rate_limits", nil, oauthProv, "kimi-k2")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var first *llm.RateLimits
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		r, err := hooks.Invoke("llm.rate_limits", nil, oauthProv, "kimi-k2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rl, ok := r.(*llm.RateLimits); ok && rl != nil {
+			first = rl
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if first == nil || first.Evidence == nil {
+		t.Fatalf("Erster Cache-Treffer muss RateLimitEvidence enthalten: %+v", first)
+	}
+	ev1 := first.Evidence
+	if !ev1.ObservedAt.Equal(t0) || ev1.MaxAgeSeconds != 120 || ev1.Source != "kimi-usages" || ev1.Endpoint != srv.URL || ev1.Model != "kimi-k2" {
+		t.Fatalf("Erste RateLimitEvidence unerwartet: %+v", ev1)
+	}
+	if ev1.AuthContextHash != expectedHash {
+		t.Fatalf("Evidence.AuthContextHash (%q) != CheckAuthReady.AuthContextHash (%q)", ev1.AuthContextHash, expectedHash)
+	}
+	if ev1.RemainingPct == nil || *ev1.RemainingPct < 48.9 || *ev1.RemainingPct > 49.1 {
+		t.Fatalf("RemainingPct = %v, erwartet ~49 (51%% von Monat verbraucht)", ev1.RemainingPct)
+	}
+	wantReset := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	if !ev1.ResetAt.Equal(wantReset) {
+		t.Fatalf("ResetAt = %v, erwartet %v", ev1.ResetAt, wantReset)
+	}
+
+	// Zeit um 30s voranschreiten lassen (Cache-Hit innerhalb TTL) -> ObservedAt muss exakt t0 bleiben.
+	nowMu.Lock()
+	curNow = t0.Add(30 * time.Second)
+	nowMu.Unlock()
+
+	r2, err := hooks.Invoke("llm.rate_limits", nil, oauthProv, "kimi-k2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _ := r2.(*llm.RateLimits)
+	if second == nil || second.Evidence == nil || !second.Evidence.ObservedAt.Equal(t0) {
+		t.Fatalf("ObservedAt darf bei Cache-Hit (llm.rate_limits) nicht verändert werden: %+v", second)
+	}
+
+	// Cache-Hit über llm.complete bei t0 + 45s -> ObservedAt bleibt t0.
+	nowMu.Lock()
+	curNow = t0.Add(45 * time.Second)
+	nowMu.Unlock()
+
+	compRes, err := hooks.Invoke("llm.complete", func(_ *core.Call) (any, error) {
+		return llm.Response{Provider: PresetName, Model: "kimi-k2"}, nil
+	}, llm.Response{Provider: PresetName, Model: "kimi-k2"}, llm.Request{Provider: oauthProv, Model: "kimi-k2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	compResp, ok := compRes.(llm.Response)
+	if !ok || compResp.RateLimits == nil || compResp.RateLimits.Evidence == nil || !compResp.RateLimits.Evidence.ObservedAt.Equal(t0) {
+		t.Fatalf("ObservedAt darf bei Cache-Hit (llm.complete) nicht verändert werden: %+v", compResp.RateLimits)
+	}
+
+	// Auch bei stale-while-revalidate (t0 + 90s) liefert cachedRateLimits exakt ObservedAt == t0.
+	nowMu.Lock()
+	curNow = t0.Add(90 * time.Second)
+	nowMu.Unlock()
+	stale := adapter.cachedRateLimits(oauthProv, "kimi-k2", cfg)
+	if stale == nil || stale.Evidence == nil || !stale.Evidence.ObservedAt.Equal(t0) {
+		t.Fatalf("ObservedAt darf bei Stale-Cache-Hit nicht verändert werden: %+v", stale)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("Erwartete genau 1 /usages-Fetch, bekam %d", hits.Load())
 	}
 }

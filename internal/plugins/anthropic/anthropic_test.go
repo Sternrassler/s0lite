@@ -512,3 +512,91 @@ func TestAnthropicCacheCreationSplitAndRateLimitHeaders(t *testing.T) {
 		t.Fatalf("Utilization 1.05 muss 105%% ergeben, bekam %+v", overLimits)
 	}
 }
+
+func TestAnthropicRateLimitEvidenceAndAPIKeyReadiness(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
+	adapter := NewAdapter()
+	adapter.Now = func() time.Time { return fixedNow }
+
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("HOME", filepath.Join(t.TempDir(), "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("ANTHROPIC_API_KEY", "")
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+	cfg, err := core.NewConfigWithHooks(t.TempDir(), "", hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapter.Config = cfg
+	k := core.NewKernel(cfg, hooks, cmds, plugins, nil)
+	plugins.RegisterBundled(adapter.Plugin())
+	if err := k.Configure(nil); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `{"max_tokens":4096}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("anthropic-ratelimit-unified-5h-utilization", "0.18")
+		w.Header().Set("anthropic-ratelimit-unified-5h-reset", "1792500000")
+		w.Header().Set("anthropic-ratelimit-unified-7d_sonnet-utilization", "0.42")
+		w.Header().Set("anthropic-ratelimit-unified-7d_sonnet-reset", "1793000000")
+		_, _ = io.WriteString(w, "event: message_start\n"+
+			"data: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}\n\n"+
+			"event: content_block_start\n"+
+			"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"ok\"}}\n\n"+
+			"event: message_delta\n"+
+			"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n"+
+			"event: message_stop\n"+
+			"data: {\"type\":\"message_stop\"}\n\n")
+	}))
+	defer srv.Close()
+
+	client := llm.NewClient(cfg, hooks, srv.Client())
+	prov := llm.Provider{Name: "anthropic", URL: srv.URL, API: "anthropic", Key: "sk-ant-ev-secret", HasKey: true}
+
+	ar := client.CheckAuthReady(context.Background(), prov)
+	if ar.Status != llm.AuthStatusAvailable || ar.Mode != llm.AuthModeAPIKey {
+		t.Fatalf("API-Key AuthReadiness unerwartet: %+v", ar)
+	}
+	if strings.Contains(ar.AuthContextHash, "sk-ant-ev-secret") || strings.Contains(ar.Reason, "sk-ant-ev-secret") {
+		t.Fatal("AuthReadiness darf kein Secret enthalten")
+	}
+
+	resp, err := client.Complete(context.Background(), llm.Request{
+		Provider: prov,
+		Model:    "claude-sonnet-4-6",
+		Messages: []llm.Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Complete Fehler: %v", err)
+	}
+	if resp.RateLimits == nil || resp.RateLimits.Evidence == nil {
+		t.Fatalf("RateLimitEvidence fehlt: %+v", resp.RateLimits)
+	}
+	ev := resp.RateLimits.Evidence
+	if !ev.ObservedAt.Equal(fixedNow) {
+		t.Fatalf("ObservedAt = %v, erwartet %v", ev.ObservedAt, fixedNow)
+	}
+	if ev.MaxAgeSeconds != llm.DefaultRateLimitMaxAgeSeconds {
+		t.Fatalf("MaxAgeSeconds = %d, erwartet %d", ev.MaxAgeSeconds, llm.DefaultRateLimitMaxAgeSeconds)
+	}
+	if ev.Source != "anthropic-headers" || ev.Endpoint != srv.URL+"/messages" || ev.Model != "claude-sonnet-4-6" {
+		t.Fatalf("Evidence-Metadaten unerwartet: %+v", ev)
+	}
+	if ev.AuthContextHash != ar.AuthContextHash {
+		t.Fatalf("Evidence.AuthContextHash (%q) != CheckAuthReady.AuthContextHash (%q)", ev.AuthContextHash, ar.AuthContextHash)
+	}
+	if ev.RemainingPct == nil || *ev.RemainingPct != 58 {
+		t.Fatalf("RemainingPct = %v, erwartet 58", ev.RemainingPct)
+	}
+	if !ev.ResetAt.Equal(time.Unix(1793000000, 0).UTC()) {
+		t.Fatalf("ResetAt = %v, erwartet %v", ev.ResetAt, time.Unix(1793000000, 0).UTC())
+	}
+}

@@ -1382,3 +1382,257 @@ func TestClientCompleteInvokesAfterHookOnError(t *testing.T) {
 		t.Fatalf("erwartete prepared Request mit Model m-err, bekam %q", gotModel)
 	}
 }
+
+func isSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		isHex := (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')
+		if !isHex {
+			return false
+		}
+	}
+	return true
+}
+
+func TestRateLimitEvidenceCloneAndHelpers(t *testing.T) {
+	var nilEv *RateLimitEvidence
+	if nilEv.Clone() != nil {
+		t.Fatal("nil.Clone() muss nil liefern")
+	}
+	if nilEv.EffectiveMaxAgeSeconds() != DefaultRateLimitMaxAgeSeconds {
+		t.Fatalf("Default MaxAgeSeconds = %d, erwartet %d", nilEv.EffectiveMaxAgeSeconds(), DefaultRateLimitMaxAgeSeconds)
+	}
+	if got := (&RateLimitEvidence{MaxAgeSeconds: 0}).EffectiveMaxAgeSeconds(); got != 120 {
+		t.Fatalf("MaxAgeSeconds(0) = %d, erwartet 120", got)
+	}
+	if got := (&RateLimitEvidence{MaxAgeSeconds: 45}).EffectiveMaxAgeSeconds(); got != 45 {
+		t.Fatalf("MaxAgeSeconds(45) = %d, erwartet 45", got)
+	}
+
+	var nilRL *RateLimits
+	if nilRL.RemainingPct() != nil || !nilRL.ResetAt().IsZero() {
+		t.Fatal("nil RateLimits muss nil RemainingPct und zero ResetAt liefern")
+	}
+
+	observed := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	rl := &RateLimits{
+		Provider: "anthropic",
+		Model:    "claude-sonnet-4-6",
+		FiveHour: &RateLimitWindow{
+			UsedPercent:   20,
+			WindowMinutes: 300,
+			ResetAt:       1792500000,
+			Label:         "5h",
+		},
+		Secondary: &RateLimitWindow{
+			UsedPercent:   90,
+			WindowMinutes: 7 * 24 * 60,
+			ResetAt:       1793000000,
+			Label:         "Wk",
+		},
+		SecondaryLabel: "Wk",
+	}
+	rl.PopulateEvidence(observed, 0, "anthropic-headers", "https://api.anthropic.com/v1/messages", "hash-1", "")
+	if rl.Evidence == nil {
+		t.Fatal("PopulateEvidence muss Evidence setzen")
+	}
+	if rl.Evidence.EffectiveMaxAgeSeconds() != 120 || rl.Evidence.MaxAgeSeconds != 120 {
+		t.Fatalf("MaxAgeSeconds = %d, erwartet 120", rl.Evidence.MaxAgeSeconds)
+	}
+	if !rl.Evidence.ObservedAt.Equal(observed) {
+		t.Fatalf("ObservedAt = %v, erwartet %v", rl.Evidence.ObservedAt, observed)
+	}
+	if rl.Evidence.RemainingPct == nil || *rl.Evidence.RemainingPct != 10 {
+		t.Fatalf("RemainingPct = %v, erwartet 10 (engstes Fenster Secondary 90%% used)", rl.Evidence.RemainingPct)
+	}
+	wantReset := time.Unix(1793000000, 0).UTC()
+	if !rl.Evidence.ResetAt.Equal(wantReset) {
+		t.Fatalf("ResetAt = %v, erwartet %v", rl.Evidence.ResetAt, wantReset)
+	}
+	if rl.Evidence.Model != "claude-sonnet-4-6" {
+		t.Fatalf("Evidence.Model = %q, erwartet claude-sonnet-4-6", rl.Evidence.Model)
+	}
+
+	// Tiefe Kopie ohne Veränderung von ObservedAt oder Aliasing von RemainingPct.
+	cloned := rl.Clone()
+	if cloned == nil || cloned.Evidence == nil || cloned.Evidence == rl.Evidence {
+		t.Fatal("Clone() muss Evidence tief kopieren")
+	}
+	if !cloned.Evidence.ObservedAt.Equal(observed) {
+		t.Fatalf("Clone() darf ObservedAt nicht verändern: %v != %v", cloned.Evidence.ObservedAt, observed)
+	}
+	*cloned.Evidence.RemainingPct = 99
+	if *rl.Evidence.RemainingPct != 10 {
+		t.Fatalf("Mutation von cloned.Evidence.RemainingPct hat Original verändert: %v", *rl.Evidence.RemainingPct)
+	}
+
+	// JSON-Roundtrip inklusive evidence-Feld.
+	encoded, err := json.Marshal(rl)
+	if err != nil {
+		t.Fatalf("Marshal(RateLimits) Fehler: %v", err)
+	}
+	if !strings.Contains(string(encoded), `"evidence":{`) {
+		t.Fatalf("JSON-Serialisierung muss evidence enthalten: %s", encoded)
+	}
+	var decoded RateLimits
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("Unmarshal(RateLimits) Fehler: %v", err)
+	}
+	if decoded.Evidence == nil || !decoded.Evidence.ObservedAt.Equal(observed) || decoded.Evidence.RemainingPct == nil || *decoded.Evidence.RemainingPct != 10 {
+		t.Fatalf("JSON-Roundtrip Evidence unerwartet: %+v", decoded.Evidence)
+	}
+
+	// Übernutzung (>100%) wird auf 0% verbleibend geklemmt.
+	over := &RateLimits{
+		FiveHour: &RateLimitWindow{UsedPercent: 105, ResetAt: 1792500000},
+	}
+	if rem := over.RemainingPct(); rem == nil || *rem != 0 {
+		t.Fatalf("Übernutzung >100%% muss RemainingPct=0 liefern, bekam %v", rem)
+	}
+}
+
+func TestCheckAuthReadyFallbackAndHook(t *testing.T) {
+	hooks := core.NewHookRegistry()
+	failHTTP := &http.Client{
+		Transport: authReadyTestRoundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			t.Fatal("CheckAuthReady darf niemals Netzwerkaufrufe ausführen")
+			return nil, errors.New("unexpected network call")
+		}),
+	}
+	client := NewClient(nil, hooks, failHTTP)
+
+	// 1. Explizit leerer Key (ollama) -> available, mode none.
+	ollamaRes := client.CheckAuthReady(context.Background(), Provider{
+		Name:   "ollama",
+		URL:    "http://localhost:11434/v1",
+		Key:    "",
+		HasKey: true,
+	})
+	if ollamaRes.Status != AuthStatusAvailable || ollamaRes.Mode != AuthModeNone {
+		t.Fatalf("ollama Readiness unerwartet: %+v", ollamaRes)
+	}
+	if !isSHA256Hex(ollamaRes.AuthContextHash) {
+		t.Fatalf("AuthContextHash ist kein SHA-256-Hex-Digest: %q", ollamaRes.AuthContextHash)
+	}
+
+	// 2. Fehlende Env-Variable -> excluded, mode api-key.
+	t.Setenv("OPENAI_API_KEY", "")
+	excludedRes := client.CheckAuthReady(context.Background(), Provider{
+		Name: "openai",
+		URL:  "https://api.openai.com/v1",
+	})
+	if excludedRes.Status != AuthStatusExcluded || excludedRes.Mode != AuthModeAPIKey {
+		t.Fatalf("Fehlender API-Key Readiness unerwartet: %+v", excludedRes)
+	}
+	if !isSHA256Hex(excludedRes.AuthContextHash) {
+		t.Fatalf("AuthContextHash ist kein SHA-256-Hex-Digest: %q", excludedRes.AuthContextHash)
+	}
+
+	// 3. Gesetzte Env-Variable -> available, mode api-key, Hash deterministisch & geheimnisfrei.
+	const secretKey = "sk-super-secret-openai-value-123"
+	t.Setenv("OPENAI_API_KEY", secretKey)
+	availRes1 := client.CheckAuthReady(context.Background(), Provider{
+		Name: "openai",
+		URL:  "https://api.openai.com/v1",
+	})
+	availRes2 := client.CheckAuthReady(context.Background(), Provider{
+		Name: "openai",
+		URL:  "https://api.openai.com/v1",
+	})
+	if availRes1.Status != AuthStatusAvailable || availRes1.Mode != AuthModeAPIKey {
+		t.Fatalf("Gesetzter API-Key Readiness unerwartet: %+v", availRes1)
+	}
+	if !isSHA256Hex(availRes1.AuthContextHash) || availRes1.AuthContextHash != availRes2.AuthContextHash {
+		t.Fatalf("AuthContextHash muss deterministischer SHA-256-Hex-Digest sein: %q vs %q", availRes1.AuthContextHash, availRes2.AuthContextHash)
+	}
+	if strings.Contains(availRes1.AuthContextHash, secretKey) || strings.Contains(availRes1.Reason, secretKey) {
+		t.Fatal("AuthReadiness darf niemals Klartext-Secrets enthalten")
+	}
+	if availRes1.AuthContextHash == excludedRes.AuthContextHash {
+		t.Fatal("AuthContextHash muss sich bei vorhandenem vs. fehlendem Secret unterscheiden")
+	}
+
+	// 4. Expliziter nicht-leerer Auth-Header -> available, mode api-key.
+	const hdrSecret = "Bearer hdr-secret-token-xyz"
+	hdrRes := client.CheckAuthReady(context.Background(), Provider{
+		Name:    "custom-hdr",
+		URL:     "https://custom.example/v1",
+		Key:     "$MISSING_CUSTOM_HDR_KEY",
+		Headers: map[string]string{"Authorization": hdrSecret},
+	})
+	if hdrRes.Status != AuthStatusAvailable || hdrRes.Mode != AuthModeAPIKey {
+		t.Fatalf("Expliziter Auth-Header Readiness unerwartet: %+v", hdrRes)
+	}
+	if !isSHA256Hex(hdrRes.AuthContextHash) || strings.Contains(hdrRes.AuthContextHash, "hdr-secret-token-xyz") || strings.Contains(hdrRes.Reason, "hdr-secret-token-xyz") {
+		t.Fatalf("Auth-Header Readiness darf kein Klartext-Secret leaken: %+v", hdrRes)
+	}
+
+	// Unaufgelöste $VAR im Header zählt nicht als verfügbar.
+	t.Setenv("MISSING_CUSTOM_HDR_KEY", "")
+	unsetHdrRes := client.CheckAuthReady(context.Background(), Provider{
+		Name:    "custom-hdr",
+		URL:     "https://custom.example/v1",
+		Key:     "$MISSING_CUSTOM_HDR_KEY",
+		Headers: map[string]string{"Authorization": "$MISSING_CUSTOM_HDR_KEY"},
+	})
+	if unsetHdrRes.Status != AuthStatusExcluded || unsetHdrRes.Mode != AuthModeAPIKey {
+		t.Fatalf("Unaufgelöster Auth-Header muss excluded liefern: %+v", unsetHdrRes)
+	}
+
+	// 5. Hook llm.auth_ready mit Args (Provider, *bool handled, *AuthReadiness, *Client) und *handled-Respekt.
+	var secondHookSawHandled bool
+	hooks.Before("llm.auth_ready", 0, func(c *core.Call) error {
+		prov, ok := c.Args[0].(Provider)
+		if !ok || prov.Name != "hooked" {
+			return nil
+		}
+		handled := c.Args[1].(*bool)
+		out := c.Args[2].(*AuthReadiness)
+		if gotClient, ok := c.Args[3].(*Client); !ok || gotClient != client {
+			t.Fatalf("4. Hook-Arg *Client unerwartet: %#v", c.Args[3])
+		}
+		*handled = true
+		*out = AuthReadiness{
+			Status:          AuthStatusUnknown,
+			Mode:            AuthModeOAuth,
+			Reason:          "custom-hook",
+			AuthContextHash: BuildAuthContextHash(prov.Name, prov.EffectiveAPI(), prov.URL, AuthModeOAuth, "custom", "ref"),
+		}
+		return nil
+	})
+	hooks.Before("llm.auth_ready", 10, func(c *core.Call) error {
+		if handled, ok := c.Args[1].(*bool); ok && handled != nil && *handled {
+			secondHookSawHandled = true
+			return nil
+		}
+		return nil
+	})
+
+	hookRes := client.CheckAuthReady(context.Background(), Provider{Name: "hooked", URL: "https://hooked.example/v1"})
+	if hookRes.Status != AuthStatusUnknown || hookRes.Mode != AuthModeOAuth || hookRes.Reason != "custom-hook" {
+		t.Fatalf("llm.auth_ready Hook-Ergebnis unerwartet: %+v", hookRes)
+	}
+	if !secondHookSawHandled {
+		t.Fatal("Nachfolgender Hook hätte *handled == true sehen müssen")
+	}
+
+	// 6. DefaultClient Wrapper CheckAuthReady.
+	defRes := CheckAuthReady(context.Background(), Provider{
+		Name:   "local-default-check",
+		URL:    "http://localhost:11434/v1",
+		Key:    "",
+		HasKey: true,
+	})
+	if defRes.Status != AuthStatusAvailable || defRes.Mode != AuthModeNone {
+		t.Fatalf("DefaultClient CheckAuthReady unerwartet: %+v", defRes)
+	}
+}
+
+type authReadyTestRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f authReadyTestRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}

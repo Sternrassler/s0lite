@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -82,6 +83,7 @@ func (a *Adapter) Plugin() core.Plugin {
 			llm.Presets.Register(Preset())
 			reg.After("core.config.load", 0, a.onConfigLoad)
 			reg.Before("llm.auth", 0, a.onLLMAuth)
+			reg.Before("llm.auth_ready", 0, a.onLLMAuthReady)
 			reg.After("llm.complete", -5, a.onLLMComplete)
 			reg.Before("llm.rate_limits", 0, a.onRateLimits)
 			reg.Wrap("model.choose_provider", 0, a.wrapChooseProvider)
@@ -148,6 +150,49 @@ func (a *Adapter) onLLMAuth(call *core.Call) error {
 		req.Header.Set("Authorization", "Bearer "+resolvedKey)
 	}
 	call.SetResult(req)
+	return nil
+}
+
+func isKimiProvider(prov llm.Provider) bool {
+	if strings.EqualFold(strings.TrimSpace(prov.Name), PresetName) {
+		return true
+	}
+	u, err := url.Parse(strings.TrimSpace(prov.URL))
+	return err == nil && isKimiDomainURL(u)
+}
+
+func (a *Adapter) onLLMAuthReady(call *core.Call) error {
+	if call == nil || len(call.Args) < 1 {
+		return nil
+	}
+	var handled *bool
+	if len(call.Args) > 1 {
+		handled, _ = call.Args[1].(*bool)
+	}
+	if handled != nil && *handled {
+		return nil
+	}
+	prov, ok := call.Args[0].(llm.Provider)
+	if !ok || !isKimiProvider(prov) {
+		return nil
+	}
+	var out *llm.AuthReadiness
+	if len(call.Args) > 2 {
+		out, _ = call.Args[2].(*llm.AuthReadiness)
+	}
+	var client *llm.Client
+	if len(call.Args) > 3 {
+		client, _ = call.Args[3].(*llm.Client)
+	}
+
+	res := a.checkAuthReady(prov, a.resolveEffectiveConfig(client))
+	if handled != nil {
+		*handled = true
+	}
+	if out != nil {
+		*out = res
+	}
+	call.SetResult(res)
 	return nil
 }
 

@@ -105,6 +105,16 @@ func (a *Adapter) config() *core.Config {
 	return cfg
 }
 
+func (a *Adapter) resolveEffectiveConfig(client *llm.Client) *core.Config {
+	if a != nil && a.Config != nil {
+		return a.Config
+	}
+	if client != nil && client.Config != nil {
+		return client.Config
+	}
+	return a.config()
+}
+
 func (a *Adapter) now() time.Time {
 	if a != nil && a.Now != nil {
 		return a.Now()
@@ -303,10 +313,68 @@ func isSubscriptionAuthActive(prov llm.Provider, cfg *core.Config, req *http.Req
 	if strings.TrimSpace(resolvedKey) != "" {
 		return false
 	}
+	if req != nil && (strings.TrimSpace(req.Header.Get("x-api-key")) != "" || strings.TrimSpace(req.Header.Get("Authorization")) != "") {
+		return false
+	}
 	if toks.accessToken == "" && toks.refreshToken == "" {
 		return false
 	}
 	return req != nil && isAnthropicAPIURL(req.URL)
+}
+
+func (a *Adapter) isOAuthMode(prov llm.Provider, cfg *core.Config, targetURL *url.URL, toks oauthTokens) bool {
+	switch effectiveAuthMode(prov, cfg) {
+	case authModeOAuth:
+		return true
+	case authModeAPIKey, "apikey", "api_key":
+		return false
+	}
+	if _, resolvedKey := llm.ResolveProviderKey(cfg, prov); resolvedKey != "" {
+		return false
+	}
+	if _, _, hasHdr := llm.ResolveProviderAuthHeader(cfg, prov.Headers, "x-api-key", "authorization"); hasHdr {
+		return false
+	}
+	if toks.accessToken == "" && toks.refreshToken == "" {
+		return false
+	}
+	return targetURL != nil && isAnthropicAPIURL(targetURL)
+}
+
+func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthReadiness {
+	prov.Normalize()
+	toks := readTokensFromEnv(cfg)
+	parsedURL, parseErr := url.Parse(strings.TrimSpace(prov.URL))
+	if parseErr != nil {
+		parsedURL = nil
+	}
+	if a.isOAuthMode(prov, cfg, parsedURL, toks) {
+		urlErr := validateOAuthTargetURL(parsedURL)
+		urlReason := ""
+		if urlErr != nil {
+			urlReason = urlErr.Error()
+		}
+		expTime, hasExp := parseExpiresAt(toks.expiresAt)
+		hash := llm.BuildAuthContextHash(
+			prov.Name,
+			prov.EffectiveAPI(),
+			prov.URL,
+			llm.AuthModeOAuth,
+			"oauth:env",
+			toks.accessToken+"\x00"+toks.refreshToken,
+		)
+		return llm.EvaluateOAuthReadiness(llm.OAuthTokenState{
+			AccessToken:  toks.accessToken,
+			RefreshToken: toks.refreshToken,
+			ExpiresAt:    expTime,
+			HasExpiresAt: hasExp,
+			Now:          a.now(),
+			RefreshSkew:  RefreshSkew,
+			URLValid:     urlErr == nil,
+			URLReason:    urlReason,
+		}, hash)
+	}
+	return llm.EvaluateAPIKeyReadiness(cfg, prov, "x-api-key", "authorization")
 }
 
 func parseExpiresAt(raw string) (time.Time, bool) {
