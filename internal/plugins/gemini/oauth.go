@@ -57,7 +57,6 @@ const (
 // über Adapter.Scopes oder GOOGLE_OAUTH_SCOPES konfiguriert werden.
 var DefaultScopes = []string{
 	"https://www.googleapis.com/auth/generative-language.retriever",
-	"https://www.googleapis.com/auth/generative-language",
 }
 
 type oauthTokens struct {
