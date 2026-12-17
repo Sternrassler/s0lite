@@ -132,9 +132,15 @@ func (c *CompactExtension) contextExt() *ContextExtension {
 func (c *CompactExtension) skillsExt() *SkillsExtension {
 	if c != nil && c.Skills != nil {
 		if c.Skills.Config == nil {
-			cp := *c.Skills
-			cp.Config = c.config()
-			return &cp
+			ext := NewSkillsExtension(c.config(), c.Skills.Hooks, c.Skills.Plugins)
+			c.Skills.mu.RLock()
+			if c.Skills.discovered {
+				ext.discovered = true
+				ext.lastCwd = c.Skills.lastCwd
+				ext.skills = append([]Skill(nil), c.Skills.skills...)
+			}
+			c.Skills.mu.RUnlock()
+			return ext
 		}
 		return c.Skills
 	}
