@@ -15,6 +15,7 @@ type CacheStats struct {
 	Known       int `json:"known"`
 	Cached      int `json:"cached"`
 	Last        int `json:"last"`
+	LastKnown   int `json:"last_known"`
 	LastPercent int `json:"last_percent"`
 	Percent     int `json:"percent"`
 }
@@ -32,6 +33,7 @@ type CacheExtension struct {
 	known       int
 	cached      int
 	last        int
+	lastKnown   int
 	lastPercent int
 }
 
@@ -80,6 +82,7 @@ func (c *CacheExtension) Record(usage llm.Usage) {
 	c.known += usage.PromptTokens
 	c.cached += usage.CachedTokens
 	c.last = usage.CachedTokens
+	c.lastKnown = usage.PromptTokens
 	c.lastPercent = calcCachePercent(usage.CachedTokens, usage.PromptTokens)
 }
 
@@ -94,6 +97,7 @@ func (c *CacheExtension) Reset() {
 	c.known = 0
 	c.cached = 0
 	c.last = 0
+	c.lastKnown = 0
 	c.lastPercent = 0
 }
 
@@ -109,6 +113,7 @@ func (c *CacheExtension) Stats() CacheStats {
 		Known:       c.known,
 		Cached:      c.cached,
 		Last:        c.last,
+		LastKnown:   c.lastKnown,
 		LastPercent: c.lastPercent,
 		Percent:     calcCachePercent(c.cached, c.known),
 	}
@@ -208,6 +213,50 @@ func (c *CacheExtension) onReset(_ *core.Call) error {
 	return nil
 }
 
+func (c *CacheExtension) onCompactReport(call *core.Call) error {
+	if call == nil {
+		return nil
+	}
+	st := c.Stats()
+	if st.Known <= 0 {
+		return nil
+	}
+	lines := []string{
+		"Prompt cache hits, of the tokens the provider had seen before:",
+		fmt.Sprintf("  Last request  %d%% %s of %s", st.LastPercent, core.Number(st.Last), core.Number(st.LastKnown)),
+		fmt.Sprintf("  Conversation  %d%% %s of %s", st.Percent, core.Number(st.Cached), core.Number(st.Known)),
+	}
+	appendedToSink := false
+	for _, arg := range call.Args {
+		if dst, ok := arg.(*[]string); ok && dst != nil {
+			*dst = append(*dst, lines...)
+			appendedToSink = true
+		}
+	}
+	if !appendedToSink {
+		switch res := call.Result.(type) {
+		case *[]string:
+			if res != nil {
+				*res = append(*res, lines...)
+			}
+		case []string:
+			call.SetResult(append(res, lines...))
+		case string:
+			joined := strings.Join(lines, "\n")
+			if strings.TrimSpace(res) == "" {
+				call.SetResult(joined)
+			} else {
+				call.SetResult(strings.TrimRight(res, "\r\n") + "\n\n" + joined)
+			}
+		default:
+			if !call.HasResult() {
+				call.SetResult(lines)
+			}
+		}
+	}
+	return nil
+}
+
 func (c *CacheExtension) onStatusline(call *core.Call) error {
 	if call == nil {
 		return nil
@@ -288,6 +337,7 @@ func (c *CacheExtension) RegisterHooks(hooks *core.HookRegistry) {
 	}
 	hooks.After("statusline", 0, c.onStatusline)
 	hooks.After("context.info", 0, c.onContextInfo)
+	hooks.After("compact.report", 0, c.onCompactReport)
 }
 
 // Plugin liefert das gebündelte cache-Plugin für die PluginRegistry.
@@ -311,6 +361,7 @@ func (c *CacheExtension) Plugin() core.Plugin {
 			}
 			reg.After("statusline", 0, c.onStatusline)
 			reg.After("context.info", 0, c.onContextInfo)
+			reg.After("compact.report", 0, c.onCompactReport)
 		},
 	}
 }
