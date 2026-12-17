@@ -279,9 +279,6 @@ func isSubscriptionAuthActive(prov llm.Provider, cfg *core.Config, req *http.Req
 	if toks.accessToken == "" && toks.refreshToken == "" {
 		return false
 	}
-	if strings.EqualFold(strings.TrimSpace(prov.Name), PresetName) {
-		return true
-	}
 	return req != nil && isAnthropicAPIURL(req.URL)
 }
 
@@ -731,8 +728,11 @@ func (a *Adapter) wrapChooseProvider(call *core.Call, next func() error) error {
 	call.Context = context.WithValue(origCtx, chooseProviderStateKey{}, state)
 	err := next()
 	call.Context = origCtx
-	if err != nil || call.Err != nil {
+	if err != nil {
 		return err
+	}
+	if call.Err != nil {
+		return call.Err
 	}
 
 	chosen, _ := call.Result.(string)

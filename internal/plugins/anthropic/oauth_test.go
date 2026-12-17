@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -497,7 +498,7 @@ func TestAnthropicOAuthBearerVsAPIKeyHeaders(t *testing.T) {
 		t.Fatalf("Leerer API-Key + Anthropic-Host OAuth Models Fehler: %v", err)
 	}
 
-	// 6. Fremdhost (nicht *.anthropic.com und nicht PresetName) mit leerem API-Key darf OAuth-Token NICHT leaken.
+	// 6. Fremdhost (nicht *.anthropic.com) mit leerem API-Key darf OAuth-Token NICHT leaken.
 	foreignProv := llm.Provider{
 		Name:   "local-proxy",
 		URL:    srv.URL,
@@ -508,13 +509,16 @@ func TestAnthropicOAuthBearerVsAPIKeyHeaders(t *testing.T) {
 	if _, err := client.Models(context.Background(), foreignProv); err != nil {
 		t.Fatalf("Fremdhost Models Fehler: %v", err)
 	}
+	if _, err := client.Models(context.Background(), apiProv); err != nil {
+		t.Fatalf("anthropic Preset mit überschriebener Nicht-Anthropic-URL Fehler: %v", err)
+	}
 
 	seenMu.Lock()
 	snapshot := append([]seenReq(nil), seen...)
 	seenMu.Unlock()
 
-	if len(snapshot) != 6 {
-		t.Fatalf("Erwartete 6 Requests, bekam %d", len(snapshot))
+	if len(snapshot) != 7 {
+		t.Fatalf("Erwartete 7 Requests, bekam %d", len(snapshot))
 	}
 	if snapshot[0].xAPIKey != "sk-ant-api-key" || snapshot[0].auth != "" || snapshot[0].version != DefaultVersion {
 		t.Fatalf("#1 API-Key Header unerwartet: %+v", snapshot[0])
@@ -531,8 +535,10 @@ func TestAnthropicOAuthBearerVsAPIKeyHeaders(t *testing.T) {
 	if snapshot[4].auth != "Bearer sk-ant-oat01-sub-token" || snapshot[4].xAPIKey != "" || snapshot[4].version != DefaultVersion {
 		t.Fatalf("#5 DefaultURL OAuth Header unerwartet: %+v", snapshot[4])
 	}
-	if snapshot[5].auth != "" || snapshot[5].xAPIKey != "" {
-		t.Fatalf("#6 Fremdhost darf keinen Anthropic-OAuth-Token erhalten: %+v", snapshot[5])
+	for i := 5; i <= 6; i++ {
+		if snapshot[i].auth != "" || snapshot[i].xAPIKey != "" {
+			t.Fatalf("#%d Fremdhost darf keinen Anthropic-OAuth-Token erhalten: %+v", i+1, snapshot[i])
+		}
 	}
 }
 
@@ -592,9 +598,18 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 		c.Result = true
 		return nil
 	})
+	// Wichtig: Kein hooks.Clear("input.run") verwenden, da dies den Wrap-Hook des Anthropic-Plugins entfernen würde.
+	var onInputRun core.BeforeFunc
+	hooks.Before("input.run", 0, func(c *core.Call) error {
+		if onInputRun == nil {
+			return extensions.ErrDialogCancelled
+		}
+		return onInputRun(c)
+	})
+
 	var dialogLabels []string
 	var sawAuthChoices bool
-	hooks.Before("input.run", 0, func(c *core.Call) error {
+	onInputRun = func(c *core.Call) error {
 		box := c.Args[0].(*extensions.Box)
 		dialogLabels = append(dialogLabels, box.Label)
 		switch {
@@ -612,7 +627,7 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 			return extensions.ErrDialogCancelled
 		}
 		return nil
-	})
+	}
 	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
 		t.Fatalf("Interaktives /provider anthropic -> API-Key Fehler (%d, %v)", code, err)
 	}
@@ -630,9 +645,8 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 	}
 
 	// 4. Interaktives /provider -> anthropic -> API-Key (bestehender Key: use/change -> change).
-	hooks.Clear("input.run")
 	dialogLabels = nil
-	hooks.Before("input.run", 0, func(c *core.Call) error {
+	onInputRun = func(c *core.Call) error {
 		box := c.Args[0].(*extensions.Box)
 		dialogLabels = append(dialogLabels, box.Label)
 		switch {
@@ -648,20 +662,22 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 			return extensions.ErrDialogCancelled
 		}
 		return nil
-	})
+	}
 	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
 		t.Fatalf("/provider anthropic -> API-Key change Fehler (%d, %v)", code, err)
+	}
+	if !slices.Equal(dialogLabels, []string{"Provider", "Anthropic Auth", "API Key ($ANTHROPIC_API_KEY)", "API Key ($ANTHROPIC_API_KEY)"}) {
+		t.Fatalf("Dialog-Reihenfolge bei bestehendem API-Key unerwartet: %v", dialogLabels)
 	}
 	if cfg.Env()["ANTHROPIC_API_KEY"] != "sk-ant-updated-dialog" {
 		t.Fatalf("Aktualisierter ANTHROPIC_API_KEY unerwartet: %q", cfg.Env()["ANTHROPIC_API_KEY"])
 	}
 
 	// 5. Interaktives /provider -> anthropic -> Claude-Subscription-OAuth -> PKCE-Dialog + SanitizeTerminalText + 0600 .env.
-	hooks.Clear("input.run")
 	var noteMu sync.Mutex
 	var seenNote string
 	var cbErr atomic.Value
-	hooks.Before("input.run", 0, func(c *core.Call) error {
+	onInputRun = func(c *core.Call) error {
 		box := c.Args[0].(*extensions.Box)
 		if box.Label == "Provider" {
 			c.SetResult(PresetName)
@@ -670,6 +686,9 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 		if box.Label == "Anthropic Auth" {
 			c.SetResult(authModeOAuth)
 			return nil
+		}
+		if box.Label != "Claude Subscription OAuth Login" {
+			return fmt.Errorf("unerwarteter Dialog vor OAuth-Login: %q", box.Label)
 		}
 		_, note := box.Snapshot()
 		noteMu.Lock()
@@ -710,9 +729,11 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 
 		<-c.Context.Done()
 		return c.Context.Err()
-	})
+	}
 
-	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
+	loginRunCtx, loginRunCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer loginRunCancel()
+	if code, err := cmds.Run(loginRunCtx, "/provider"); err != nil || code != 0 {
 		t.Fatalf("Interaktives /provider anthropic OAuth Fehler (%d, %v)", code, err)
 	}
 	if v := cbErr.Load(); v != nil {
@@ -749,9 +770,8 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 
 	// 6. Vorhandene Tokens -> keep/new-Dialog -> "keep" behält Tokens ohne neuen Exchange.
 	hitsBeforeKeep := tokenHits.Load()
-	hooks.Clear("input.run")
 	var sawKeepChoice atomic.Bool
-	hooks.Before("input.run", 0, func(c *core.Call) error {
+	onInputRun = func(c *core.Call) error {
 		box := c.Args[0].(*extensions.Box)
 		if box.Label == "Provider" {
 			c.SetResult(PresetName)
@@ -767,7 +787,7 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 			return nil
 		}
 		return extensions.ErrDialogCancelled
-	})
+	}
 	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
 		t.Fatalf("/provider keep Fehler (%d, %v)", code, err)
 	}
@@ -779,8 +799,7 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 	if err := cfg.Save(map[string]any{"provider": "openai"}, true); err != nil {
 		t.Fatal(err)
 	}
-	hooks.Clear("input.run")
-	hooks.Before("input.run", 0, func(c *core.Call) error {
+	onInputRun = func(c *core.Call) error {
 		box := c.Args[0].(*extensions.Box)
 		if box.Label == "Provider" {
 			c.SetResult(PresetName)
@@ -795,7 +814,7 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 			return nil
 		}
 		return extensions.ErrDialogCancelled
-	})
+	}
 	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
 		t.Fatalf("Esc-Abbruch während Login hätte (0, nil) liefern müssen, bekam (%d, %v)", code, err)
 	}
@@ -808,8 +827,7 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 
 	// 8. Esc im keep/new-Dialog und im Anthropic-Auth-Dialog bricht ohne Provider-Wechsel ab.
 	for _, cancelAt := range []string{"keep/new", "auth-mode"} {
-		hooks.Clear("input.run")
-		hooks.Before("input.run", 0, func(c *core.Call) error {
+		onInputRun = func(c *core.Call) error {
 			box := c.Args[0].(*extensions.Box)
 			if box.Label == "Provider" {
 				c.SetResult(PresetName)
@@ -820,7 +838,7 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 				return nil
 			}
 			return extensions.ErrDialogCancelled
-		})
+		}
 		if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
 			t.Fatalf("Esc bei %s hätte (0, nil) liefern müssen, bekam (%d, %v)", cancelAt, code, err)
 		}
@@ -939,11 +957,18 @@ func TestAnthropicOAuthErrorPathsSuppressionAndConfigConsistency(t *testing.T) {
 		c.Result = true
 		return nil
 	})
+	var onInputRun core.BeforeFunc
+	hooks.Before("input.run", 0, func(c *core.Call) error {
+		if onInputRun == nil {
+			return extensions.ErrDialogCancelled
+		}
+		return onInputRun(c)
+	})
 	var dialogRan atomic.Bool
-	hooks.Before("input.run", 0, func(_ *core.Call) error {
+	onInputRun = func(_ *core.Call) error {
 		dialogRan.Store(true)
 		return extensions.ErrDialogCancelled
-	})
+	}
 	var stdout, stderr bytes.Buffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return true })
 	suppressedCtx := extensions.WithAskingSuppressed(context.Background())
@@ -1014,8 +1039,7 @@ func TestAnthropicOAuthErrorPathsSuppressionAndConfigConsistency(t *testing.T) {
 	_ = os.Unsetenv(EnvAccessToken)
 	_ = os.Unsetenv(EnvRefreshToken)
 	_ = os.Unsetenv(EnvExpiresAt)
-	hooks.Clear("input.run")
-	hooks.Before("input.run", 0, func(c *core.Call) error {
+	onInputRun = func(c *core.Call) error {
 		if box, ok := c.Args[0].(*extensions.Box); ok {
 			if box.Label == "Provider" {
 				c.SetResult(PresetName)
@@ -1028,7 +1052,7 @@ func TestAnthropicOAuthErrorPathsSuppressionAndConfigConsistency(t *testing.T) {
 		}
 		<-c.Context.Done()
 		return c.Context.Err()
-	})
+	}
 	timeoutCtx, timeoutCancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer timeoutCancel()
 	_, err = hooks.InvokeContext(timeoutCtx, "model.choose_provider", func(_ context.Context, _ *core.Call) (any, error) {
