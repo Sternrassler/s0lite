@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,7 +58,9 @@ func runPipeSubprocessHelper() int {
 	client := llm.NewClient(cfg, hooks, nil)
 	toolsReg := tools.NewRegistry(hooks)
 	ag := agent.NewAgent(store, client, toolsReg, hooks, cmds, cfg)
+	modelExt := extensions.NewModelExtension(cfg, hooks, client, ui)
 	pipeExt := NewExtension(cfg, hooks, cmds, kernel, store, nil, ui)
+	plugins.RegisterBundled(modelExt.Plugin())
 	plugins.RegisterBundled(store.Plugin())
 	plugins.RegisterBundled(ag.Plugin())
 	plugins.RegisterBundled(pipeExt.Plugin())
@@ -170,6 +171,7 @@ func newPipeHarness(t *testing.T, stdin io.Reader, stdout, stderr io.Writer, moc
 	})
 
 	ag := agent.NewAgent(store, client, toolsReg, hooks, cmds, cfg)
+	paramsExt := extensions.NewParamsExtension(cfg, hooks, ui)
 	reasonExt := extensions.NewReasoningExtension(cfg, hooks, ui)
 	modelExt := extensions.NewModelExtension(cfg, hooks, client, ui)
 	inpExt := extensions.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
@@ -191,6 +193,7 @@ func newPipeHarness(t *testing.T, stdin io.Reader, stdout, stderr io.Writer, moc
 	})
 
 	plugins.RegisterBundled(terminal.Plugin(mgr, ui))
+	plugins.RegisterBundled(paramsExt.Plugin())
 	plugins.RegisterBundled(reasonExt.Plugin())
 	plugins.RegisterBundled(modelExt.Plugin())
 	plugins.RegisterBundled(store.Plugin())
@@ -355,6 +358,12 @@ func TestPipeE2EStreamingToolReasoningSteerStopAndEOF(t *testing.T) {
 
 	turnRound1Started := make(chan struct{})
 	releaseRound1 := make(chan struct{})
+	var closeReleaseOnce sync.Once
+	closeRelease := func() {
+		closeReleaseOnce.Do(func() {
+			close(releaseRound1)
+		})
+	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/chat/completions" {
@@ -385,7 +394,11 @@ func TestPipeE2EStreamingToolReasoningSteerStopAndEOF(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		if curRound == 1 {
 			close(turnRound1Started)
-			<-releaseRound1
+			select {
+			case <-releaseRound1:
+			case <-r.Context().Done():
+				return
+			}
 			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Starte \"},\"finish_reason\":null}]}\n\n")
 			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"arguments\":\"{\\\"command\\\":\\\"echo pipe-tool-ok\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
 			return
@@ -393,8 +406,10 @@ func TestPipeE2EStreamingToolReasoningSteerStopAndEOF(t *testing.T) {
 		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Fertig.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 	}))
 	defer srv.Close()
+	defer closeRelease()
 
 	inR, inW := io.Pipe()
+	defer inW.Close()
 	outR, outW := io.Pipe()
 	var stderr bytes.Buffer
 	h := newPipeHarness(t, inR, outW, &stderr, srv.URL)
@@ -457,7 +472,7 @@ func TestPipeE2EStreamingToolReasoningSteerStopAndEOF(t *testing.T) {
 
 	// stdin EOF während Turn noch läuft -> Turn muss sauber zu Ende laufen!
 	_ = inW.Close()
-	close(releaseRound1)
+	closeRelease()
 
 	var events []map[string]any
 	for {
@@ -511,7 +526,9 @@ func TestPipeE2EStreamingToolReasoningSteerStopAndEOF(t *testing.T) {
 
 func TestPipeE2EStopCommandAndErrorTermination(t *testing.T) {
 	reqStarted := make(chan struct{})
-	var canceledOnServer atomic.Bool
+	serverCanceled := make(chan struct{})
+	serverStop := make(chan struct{})
+	var canceledOnce sync.Once
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		close(reqStarted)
@@ -520,10 +537,16 @@ func TestPipeE2EStopCommandAndErrorTermination(t *testing.T) {
 		if fl, ok := w.(http.Flusher); ok {
 			fl.Flush()
 		}
-		<-r.Context().Done()
-		canceledOnServer.Store(true)
+		select {
+		case <-r.Context().Done():
+			canceledOnce.Do(func() {
+				close(serverCanceled)
+			})
+		case <-serverStop:
+		}
 	}))
 	defer srv.Close()
+	defer close(serverStop)
 
 	inR, inW := io.Pipe()
 	defer inW.Close()
@@ -583,7 +606,9 @@ func TestPipeE2EStopCommandAndErrorTermination(t *testing.T) {
 	if !sawStopCode0 || !sawError {
 		t.Fatalf("erwartete /stop Quittung code=0 und Terminierung mit error: stopCode0=%v error=%v", sawStopCode0, sawError)
 	}
-	if !canceledOnServer.Load() {
+	select {
+	case <-serverCanceled:
+	case <-time.After(2 * time.Second):
 		t.Fatal("HTTP-Request zum Mock-LLM wurde durch /stop nicht abgebrochen")
 	}
 }

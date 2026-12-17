@@ -322,6 +322,26 @@ type pipeLine struct {
 	err  error
 }
 
+// detachedCommandContext erzeugt einen von parent-Cancellation abhängigen Kontext
+// ohne geerbte CLI-Argv-Werte (z. B. CommandArgsFromContext des äußeren pipe-Befehls),
+// damit Session-Kommandos wie /reasoning high oder /message <text> ihre eigenen
+// Argumente korrekt auswerten.
+func detachedCommandContext(parent context.Context) (context.Context, func()) {
+	child, cancel := context.WithCancel(context.Background())
+	if parent == nil {
+		return child, cancel
+	}
+	if parent.Err() != nil {
+		cancel()
+		return child, cancel
+	}
+	stop := context.AfterFunc(parent, cancel)
+	return child, func() {
+		stop()
+		cancel()
+	}
+}
+
 func (e *Extension) runSessionCommand(ctx context.Context, cmdText string) pipeReceipt {
 	trimmed := strings.TrimSpace(cmdText)
 	if trimmed == "" {
@@ -330,7 +350,9 @@ func (e *Extension) runSessionCommand(ctx context.Context, cmdText string) pipeR
 	if !strings.HasPrefix(trimmed, "/") {
 		return pipeReceipt{Code: 1, Error: "Session-Kommando muss mit / beginnen"}
 	}
-	cmdCtx := extensions.WithAskingSuppressed(ctx)
+	baseCtx, cleanup := detachedCommandContext(ctx)
+	defer cleanup()
+	cmdCtx := extensions.WithAskingSuppressed(baseCtx)
 	code, err := e.commands().Run(cmdCtx, trimmed)
 	if err != nil {
 		if code == 0 {
@@ -509,7 +531,9 @@ func (e *Extension) runPipeCommand(ctx context.Context, args string) (int, error
 			go func(text string) {
 				defer turnWG.Done()
 				defer e.signalTurnStarted()
-				turnCtx := extensions.WithAskingSuppressed(ctx)
+				baseCtx, cleanup := detachedCommandContext(ctx)
+				defer cleanup()
+				turnCtx := extensions.WithAskingSuppressed(baseCtx)
 				turnDone <- e.Kernel.Handle(turnCtx, text)
 			}(msgText)
 			<-startedCh

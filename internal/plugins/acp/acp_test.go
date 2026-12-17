@@ -44,6 +44,8 @@ func isTestResumeWithID(argv []string) bool {
 }
 
 func runACPTestWorkerCLI(argv []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	startS0Sess, startS0SessSet := os.LookupEnv("S0LITE_SESSION")
+
 	hooks := core.NewHookRegistry()
 	cmds := core.NewCommandRegistry()
 	plugins := core.NewPluginRegistry()
@@ -135,14 +137,14 @@ func runACPTestWorkerCLI(argv []string, stdin io.Reader, stdout, stderr io.Write
 	// Erweiterbare METHODS-Map im Subprozess-Worker demonstrieren/testen.
 	RegisterMethod("custom/env_cwd", func(mctx *MethodContext) (any, error) {
 		wd, _ := os.Getwd()
-		_, s0SessSet := os.LookupEnv("S0LITE_SESSION")
 		return map[string]any{
-			"cwd":                wd,
-			"session":            mctx.Extension.Store.ID(),
-			"s0liteSessionEnv":   os.Getenv("S0LITE_SESSION"),
-			"s0liteSessionIsSet": s0SessSet,
-			"fromStartedEnv":     os.Getenv("ACP_STARTED_MARKER"),
-			"fromDotEnv":         os.Getenv("ACP_DOTENV_LEAK"),
+			"cwd":                     wd,
+			"session":                 mctx.Extension.Store.ID(),
+			"startS0liteSessionEnv":   startS0Sess,
+			"startS0liteSessionIsSet": startS0SessSet,
+			"s0liteSessionEnv":        os.Getenv("S0LITE_SESSION"),
+			"fromStartedEnv":          os.Getenv("ACP_STARTED_MARKER"),
+			"fromDotEnv":              os.Getenv("ACP_DOTENV_LEAK"),
 		}, nil
 	})
 
@@ -461,7 +463,18 @@ func TestACPE2ERouterWorkerHandshakeToolsSetOptionCancelResumeAndEOF(t *testing.
 	slowGate := make(chan struct{})
 	eofPromptStarted := make(chan struct{})
 	eofPromptGate := make(chan struct{})
-	var cancelObserved atomic.Bool
+	cancelObserved := make(chan struct{})
+	var closeSlowOnce, closeEOFOnce, closeCancelOnce sync.Once
+	closeSlow := func() {
+		closeSlowOnce.Do(func() {
+			close(slowGate)
+		})
+	}
+	closeEOF := func() {
+		closeEOFOnce.Do(func() {
+			close(eofPromptGate)
+		})
+	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/chat/completions" {
@@ -502,7 +515,9 @@ func TestACPE2ERouterWorkerHandshakeToolsSetOptionCancelResumeAndEOF(t *testing.
 			}
 			select {
 			case <-r.Context().Done():
-				cancelObserved.Store(true)
+				closeCancelOnce.Do(func() {
+					close(cancelObserved)
+				})
 			case <-slowGate:
 			}
 			return
@@ -510,7 +525,11 @@ func TestACPE2ERouterWorkerHandshakeToolsSetOptionCancelResumeAndEOF(t *testing.
 
 		if strings.Contains(lastUser, "eof-finish") {
 			close(eofPromptStarted)
-			<-eofPromptGate
+			select {
+			case <-eofPromptGate:
+			case <-r.Context().Done():
+				return
+			}
 			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"nach-eof-fertig\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 			return
 		}
@@ -523,6 +542,8 @@ func TestACPE2ERouterWorkerHandshakeToolsSetOptionCancelResumeAndEOF(t *testing.
 		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Alles erledigt.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 	}))
 	defer srv.Close()
+	defer closeSlow()
+	defer closeEOF()
 
 	cfgBytes, err := json.Marshal(map[string]any{
 		"provider": "mock",
@@ -685,8 +706,11 @@ func TestACPE2ERouterWorkerHandshakeToolsSetOptionCancelResumeAndEOF(t *testing.
 	if envRes["cwd"] != workCwd {
 		t.Fatalf("Worker cwd = %q, erwartet %q", envRes["cwd"], workCwd)
 	}
-	if envRes["s0liteSessionIsSet"] != false {
+	if envRes["startS0liteSessionIsSet"] != false {
 		t.Fatalf("S0LITE_SESSION hätte beim Worker-Start entfernt werden müssen: %#v", envRes)
+	}
+	if envRes["s0liteSessionEnv"] != sessionID {
+		t.Fatalf("Worker S0LITE_SESSION nach Claim = %#v, erwartet eigene Session-ID %q", envRes["s0liteSessionEnv"], sessionID)
 	}
 	if envRes["fromStartedEnv"] != "from-started-env" {
 		t.Fatalf("Worker hat StartedEnv nicht korrekt übernommen: %#v", envRes)
@@ -806,7 +830,9 @@ func TestACPE2ERouterWorkerHandshakeToolsSetOptionCancelResumeAndEOF(t *testing.
 	if cancelResp["result"].(map[string]any)["stopReason"] != "cancelled" {
 		t.Fatalf("stopReason nach session/cancel = %#v, erwartet cancelled", cancelResp["result"])
 	}
-	if !cancelObserved.Load() {
+	select {
+	case <-cancelObserved:
+	case <-time.After(2 * time.Second):
 		t.Fatal("Mock-LLM-HTTP-Request wurde durch session/cancel nicht abgebrochen")
 	}
 
@@ -831,7 +857,7 @@ func TestACPE2ERouterWorkerHandshakeToolsSetOptionCancelResumeAndEOF(t *testing.
 	_ = inW.Close()
 	// Erst kurz warten, dann laufenden LLM-Request freigeben: Router muss Request noch abschließen.
 	time.Sleep(40 * time.Millisecond)
-	close(eofPromptGate)
+	closeEOF()
 
 	eofResp, eofUpdates := readUntilID(7)
 	if eofResp["result"].(map[string]any)["stopReason"] != "end_turn" {

@@ -1694,9 +1694,43 @@ func TestExecuteACPAndPipeCheckAndIsolatedResumeNoOrphanDir(t *testing.T) {
 		_ = os.RemoveAll(extensions.SessionSocketDir())
 	})
 
-	// 1. --session= pipe --check gibt "s0lite pipe 1" aus und legt keinen Chat-Ordner an.
+	// 0. s0lite/acp und s0lite/pipe sind als Bundled-Plugins geladen und in --help sichtbar.
+	helpPlugins := core.NewPluginRegistry()
 	var stdout, stderr bytes.Buffer
 	code := executeWithRegistries(
+		context.Background(),
+		[]string{"--session=", "--help"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		helpPlugins,
+	)
+	if code != 0 {
+		t.Fatalf("--session= --help Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	loadedPlugins := make(map[string]bool)
+	for _, p := range helpPlugins.Loaded() {
+		loadedPlugins[p.Name] = true
+	}
+	for _, wantPlugin := range []string{"s0lite/acp", "s0lite/pipe"} {
+		if !loadedPlugins[wantPlugin] {
+			t.Fatalf("Bundled-Plugin %q nicht geladen", wantPlugin)
+		}
+	}
+	helpOut := stdout.String()
+	for _, wantCmd := range []string{"acp", "pipe"} {
+		if !strings.Contains(helpOut, wantCmd) {
+			t.Fatalf("--help fehlt Befehl %q:\n%s", wantCmd, helpOut)
+		}
+	}
+
+	// 1. --session= pipe --check gibt "s0lite pipe 1" aus und legt keinen Chat-Ordner an.
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
 		context.Background(),
 		[]string{"--session=", "pipe", "--check"},
 		strings.NewReader(""),
