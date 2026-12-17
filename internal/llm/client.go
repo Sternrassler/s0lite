@@ -88,8 +88,43 @@ func maxWaitDuration() time.Duration {
 // HTTPError repräsentiert eine fehlerhafte HTTP-Antwort eines Providers.
 type HTTPError struct {
 	StatusCode int
+	Code       string
 	Body       string
 	RetryAfter time.Duration
+}
+
+// SanitizedHTTPErrorCode liefert einen geheimnisfreien, strukturierten Fehlercode
+// für einen HTTP-Statuscode.
+func SanitizedHTTPErrorCode(statusCode int) string {
+	switch {
+	case statusCode == http.StatusRequestTimeout:
+		return "timeout"
+	case statusCode == http.StatusTooManyRequests:
+		return "http_429"
+	case statusCode == http.StatusUnauthorized:
+		return "http_401"
+	case statusCode == http.StatusForbidden:
+		return "http_403"
+	case statusCode == http.StatusNotFound:
+		return "http_404"
+	case statusCode >= 500 && statusCode <= 599:
+		return "http_5xx"
+	case statusCode >= 400 && statusCode <= 499:
+		return fmt.Sprintf("http_%d", statusCode)
+	default:
+		return "http_error"
+	}
+}
+
+// SanitizedCode liefert einen geheimnisfreien, strukturierten Fehlercode ohne Roh-Body.
+func (e *HTTPError) SanitizedCode() string {
+	if e == nil {
+		return ""
+	}
+	if strings.TrimSpace(e.Code) != "" {
+		return strings.TrimSpace(e.Code)
+	}
+	return SanitizedHTTPErrorCode(e.StatusCode)
 }
 
 func (e *HTTPError) Error() string {
@@ -511,8 +546,35 @@ func Fetch(
 	return DefaultClient.Fetch(ctx, provider, method, endpoint, body, extraHeaders)
 }
 
+type isolatedContextKey struct{}
+
+// WithIsolatedContext markiert ctx für einen isolierten LLM-Aufruf, sodass
+// nachgelagerte Adapter-Aufrufe wie (*Client).Calling den Hook llm.calling überspringen.
+func WithIsolatedContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if IsIsolatedContext(ctx) {
+		return ctx
+	}
+	return context.WithValue(ctx, isolatedContextKey{}, true)
+}
+
+// IsIsolatedContext meldet, ob ctx als isolierter LLM-Aufruf markiert ist.
+func IsIsolatedContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(isolatedContextKey{}).(bool)
+	return v
+}
+
 // Calling meldet eingehende Tool-Call-Deltas während des Streamings über den Hook llm.calling.
+// Bei isolierten Aufrufen (IsIsolatedContext) wird der Hook vollständig übersprungen.
 func (c *Client) Calling(ctx context.Context, args ...any) {
+	if IsIsolatedContext(ctx) {
+		return
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -590,6 +652,7 @@ func readHTTPError(resp *http.Response) error {
 	}
 	return &HTTPError{
 		StatusCode: resp.StatusCode,
+		Code:       SanitizedHTTPErrorCode(resp.StatusCode),
 		Body:       string(raw),
 		RetryAfter: retryAfter,
 	}
@@ -887,6 +950,7 @@ func sseErrorToHTTPError(e *sseErrorPayload) *HTTPError {
 
 	return &HTTPError{
 		StatusCode: status,
+		Code:       SanitizedHTTPErrorCode(status),
 		Body:       body,
 	}
 }
@@ -1378,7 +1442,7 @@ func isToolUnsupportedError(err error) bool {
 }
 
 func (c *Client) usesTextTools(req Request) bool {
-	if c != nil && c.WithoutTools(req.Provider) {
+	if !req.Isolated && c != nil && c.WithoutTools(req.Provider) {
 		return true
 	}
 	if cfg := c.config(); cfg != nil {
@@ -1442,7 +1506,141 @@ func (c *Client) applyCurrentHook(ctx context.Context, req Request) (Request, er
 	return req, nil
 }
 
+func effectiveMaxRetries(maxRetries int) int {
+	if maxRetries < 0 {
+		return 0
+	}
+	if maxRetries == 0 {
+		return 1
+	}
+	return maxRetries
+}
+
+func isTooManyRequestsError(err error) bool {
+	var httpErr *HTTPError
+	return errors.As(err, &httpErr) && httpErr != nil && httpErr.StatusCode == http.StatusTooManyRequests
+}
+
+func cloneHTTPErrorWithCode(httpErr *HTTPError) *HTTPError {
+	if httpErr == nil {
+		return nil
+	}
+	cp := *httpErr
+	cp.Code = cp.SanitizedCode()
+	return &cp
+}
+
+func isolatedRetryWait(attempt int) time.Duration {
+	if attempt <= 0 {
+		return 0
+	}
+	shift := attempt - 1
+	if shift > 6 {
+		shift = 6
+	}
+	wait := 100 * time.Millisecond << uint(shift)
+	if wait > 5*time.Second {
+		return 5 * time.Second
+	}
+	return wait
+}
+
+func resolveIsolatedContextError(ctxErr, callErr error, lastHTTPError *HTTPError) (error, bool) {
+	if errors.Is(ctxErr, context.Canceled) || errors.Is(callErr, context.Canceled) {
+		return context.Canceled, true
+	}
+	if errors.Is(ctxErr, context.DeadlineExceeded) || errors.Is(callErr, context.DeadlineExceeded) {
+		if lastHTTPError != nil {
+			return lastHTTPError, true
+		}
+		if ctxErr != nil {
+			return ctxErr, true
+		}
+		return callErr, true
+	}
+	return nil, false
+}
+
+func (c *Client) isolatedRetry(ctx context.Context, req Request, fn func(context.Context) (Response, error)) (Response, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	maxRetries := effectiveMaxRetries(req.MaxRetries)
+	var lastHTTPError *HTTPError
+
+	for attempt := 0; ; attempt++ {
+		if resolved, done := resolveIsolatedContextError(ctx.Err(), nil, lastHTTPError); done {
+			return Response{}, resolved
+		}
+
+		res, err := fn(ctx)
+		if err == nil {
+			return res, nil
+		}
+
+		var httpErr *HTTPError
+		if errors.As(err, &httpErr) && httpErr != nil {
+			sanitized := cloneHTTPErrorWithCode(httpErr)
+			lastHTTPError = sanitized
+			if directHTTP, ok := err.(*HTTPError); ok && directHTTP != nil {
+				err = sanitized
+			}
+		}
+
+		if resolved, done := resolveIsolatedContextError(ctx.Err(), err, lastHTTPError); done {
+			return Response{}, resolved
+		}
+		if isTooManyRequestsError(err) || errors.Is(err, ErrStreamLost) || !IsUnavailable(err) {
+			return Response{}, err
+		}
+		if attempt >= maxRetries {
+			return Response{}, err
+		}
+
+		wait := isolatedRetryWait(attempt)
+		paceRes, paceErr := c.hooks().InvokeContext(ctx, "llm.pace", func(_ context.Context, _ *core.Call) (any, error) {
+			return true, nil
+		}, attempt+1, wait, err)
+		if paceErr != nil {
+			if resolved, done := resolveIsolatedContextError(ctx.Err(), paceErr, lastHTTPError); done {
+				return Response{}, resolved
+			}
+			return Response{}, paceErr
+		}
+		if cont, ok := paceRes.(bool); ok && !cont {
+			return Response{}, err
+		}
+		if customWait, ok := paceRes.(time.Duration); ok && customWait >= 0 {
+			wait = customWait
+		}
+
+		_, waitErr := c.hooks().InvokeContext(ctx, "llm.waiting", func(_ context.Context, _ *core.Call) (any, error) {
+			return nil, nil
+		}, wait, err, attempt+1)
+		if waitErr != nil {
+			if resolved, done := resolveIsolatedContextError(ctx.Err(), waitErr, lastHTTPError); done {
+				return Response{}, resolved
+			}
+			return Response{}, waitErr
+		}
+
+		if wait > 0 {
+			if sleepErr := c.sleep(ctx, wait); sleepErr != nil {
+				if resolved, done := resolveIsolatedContextError(ctx.Err(), sleepErr, lastHTTPError); done {
+					return Response{}, resolved
+				}
+				return Response{}, sleepErr
+			}
+		}
+	}
+}
+
 func (c *Client) invokeAPI(ctx context.Context, apiFn APIFunc, req Request) (Response, error) {
+	if req.Isolated {
+		return c.isolatedRetry(ctx, req, func(callCtx context.Context) (Response, error) {
+			return apiFn(callCtx, c, req)
+		})
+	}
 	return c.Patient(ctx, func(callCtx context.Context) (Response, error) {
 		if _, err := c.hooks().InvokeContext(callCtx, "llm.calling", nil, req); err != nil {
 			return Response{}, err
@@ -1509,9 +1707,24 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 		ctx = context.Background()
 	}
 
-	prepared, err := c.applyCurrentHook(ctx, req)
-	if err != nil {
-		return Response{}, err
+	var (
+		prepared Request
+		err      error
+	)
+	if req.Isolated {
+		if strings.TrimSpace(req.Provider.Name) == "" {
+			return Response{}, errors.New("isolierter LLM-Aufruf erfordert einen Provider-Namen")
+		}
+		if strings.TrimSpace(req.Model) == "" {
+			return Response{}, errors.New("isolierter LLM-Aufruf erfordert ein Modell")
+		}
+		prepared = req
+		ctx = WithIsolatedContext(ctx)
+	} else {
+		prepared, err = c.applyCurrentHook(ctx, req)
+		if err != nil {
+			return Response{}, err
+		}
 	}
 	prepared.Provider.Normalize()
 
@@ -1551,9 +1764,17 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 	} else {
 		resp, err = c.invokeAPI(ctx, apiFn, prepared)
 		if err != nil && !errors.Is(err, ErrStreamLost) && len(prepared.Tools) > 0 && isToolUnsupportedError(err) {
-			c.SetWithoutTools(prepared.Provider, true)
+			if !prepared.Isolated {
+				c.SetWithoutTools(prepared.Provider, true)
+			}
 			resp, err = c.invokeToolText(ctx, apiFn, prepared)
 		}
+	}
+	if prepared.Isolated {
+		if err != nil {
+			return Response{}, err
+		}
+		return resp, nil
 	}
 	completeErr := err
 	hookRes, hookErr := c.hooks().InvokeContext(ctx, "llm.complete", func(_ context.Context, _ *core.Call) (any, error) {
@@ -1574,4 +1795,17 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 // Complete verwendet DefaultClient.Complete.
 func Complete(ctx context.Context, req Request) (Response, error) {
 	return DefaultClient.Complete(ctx, req)
+}
+
+// CompleteIsolated führt eine isolierte, deterministische LLM-Anfrage ohne
+// llm.current-, llm.calling- und llm.complete-Hooks sowie ohne Mutation des
+// Session-Zustands (withoutTools) und mit begrenzter Retry-Logik aus.
+func (c *Client) CompleteIsolated(ctx context.Context, req Request) (Response, error) {
+	req.Isolated = true
+	return c.Complete(ctx, req)
+}
+
+// CompleteIsolated verwendet DefaultClient.CompleteIsolated.
+func CompleteIsolated(ctx context.Context, req Request) (Response, error) {
+	return DefaultClient.CompleteIsolated(ctx, req)
 }
