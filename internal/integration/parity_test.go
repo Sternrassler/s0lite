@@ -33,6 +33,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/plugins/tips"
 	"github.com/Sternrassler/s0lite/internal/plugins/transcript"
 	"github.com/Sternrassler/s0lite/internal/plugins/update"
+	"github.com/Sternrassler/s0lite/internal/plugins/voice"
 	"github.com/Sternrassler/s0lite/internal/terminal"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
@@ -66,6 +67,7 @@ type parityStack struct {
 	goal       *goal.Extension
 	transcript *transcript.Extension
 	update     *update.Extension
+	voice      *voice.Extension
 }
 
 func newParityStack(t *testing.T, workDir, mockURL string) *parityStack {
@@ -161,6 +163,7 @@ func newParityStack(t *testing.T, workDir, mockURL string) *parityStack {
 	healExt := heal.NewExtension(cfg, hooks, client)
 	tipsExt := tips.NewExtension(cfg, hooks, plugins, ui)
 	updExt := update.NewExtension(cfg, hooks, kernel, store, ag, inpExt, ui)
+	voiceExt := voice.NewExtension(cfg, hooks, kernel, ag, inpExt, ui)
 	cmdsExt.Header = headerExt
 
 	hooks.After("kernel.configure", -50, func(_ *core.Call) error {
@@ -196,6 +199,7 @@ func newParityStack(t *testing.T, workDir, mockURL string) *parityStack {
 			healExt.Config = kernel.Config
 			tipsExt.Config = kernel.Config
 			updExt.Config = kernel.Config
+			voiceExt.Config = kernel.Config
 			mgr.SetDir(kernel.Config.Cwd)
 		}
 		return nil
@@ -248,11 +252,13 @@ func newParityStack(t *testing.T, workDir, mockURL string) *parityStack {
 	plugins.RegisterBundled(healExt.Plugin())
 	plugins.RegisterBundled(tipsExt.Plugin())
 	plugins.RegisterBundled(updExt.Plugin())
+	plugins.RegisterBundled(voiceExt.Plugin())
 	plugins.RegisterBundled(anthropic.Plugin())
 	plugins.RegisterBundled(gemini.Plugin())
 	plugins.RegisterBundled(codex.Plugin())
 
 	t.Cleanup(func() {
+		voiceExt.Stop()
 		updExt.Stop()
 		goalExt.Stop()
 		steerExt.Stop()
@@ -292,6 +298,7 @@ func newParityStack(t *testing.T, workDir, mockURL string) *parityStack {
 		goal:       goalExt,
 		transcript: transExt,
 		update:     updExt,
+		voice:      voiceExt,
 	}
 }
 

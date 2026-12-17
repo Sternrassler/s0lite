@@ -1342,3 +1342,144 @@ func TestInputCutWideTailPrefillAnyKeyAndResize(t *testing.T) {
 		t.Fatalf("Prefill Read Ergebnis = %q, erwartet %q", readRes, "/goal weiter")
 	}
 }
+
+func TestParseKeysKittyRepeatAndReleaseAndHookPriority(t *testing.T) {
+	// 1. Kitty :2 (Repeat) und :3 (Release -> verworfen) auf F5, Enter und F1.
+	seq := []byte("\x1b[15~\x1b[15;1:2~\x1b[15;1:3~\x1b[15;:2~\x1b[15;5:2~\x1b[13;1:2u\x1b[1;1:2P\x1b[1;1:3P")
+	evs, consumed := ParseKeys(seq, true)
+	if consumed != len(seq) {
+		t.Fatalf("ParseKeys consumed = %d, erwartet %d", consumed, len(seq))
+	}
+	type wantEv struct {
+		name   string
+		repeat bool
+	}
+	wants := []wantEv{
+		{name: "f5", repeat: false},
+		{name: "f5", repeat: true},
+		{name: "f5", repeat: true},
+		{name: "ctrl+f5", repeat: true},
+		{name: "enter", repeat: true},
+		{name: "f1", repeat: true},
+	}
+	if len(evs) != len(wants) {
+		t.Fatalf("Event-Anzahl = %d, erwartet %d (%#v)", len(evs), len(wants), evs)
+	}
+	for i, w := range wants {
+		if evs[i].Name != w.name || evs[i].Repeat != w.repeat {
+			t.Errorf("evs[%d] = (Name=%q, Repeat=%v), erwartet (Name=%q, Repeat=%v)", i, evs[i].Name, evs[i].Repeat, w.name, w.repeat)
+		}
+	}
+
+	// 2. Hook input.key hat Vorrang vor keyHandler-Map (z. B. SteerExtension), aber box.OnKey bleibt zuerst.
+	hooks := core.NewHookRegistry()
+	inp := NewInputExtension(nil, hooks, core.NewCommandRegistry(), nil, nil, core.NewUI(strings.NewReader(""), io.Discard, io.Discard, func() bool { return false }))
+
+	var order []string
+	var consumeOnKey bool
+	var consumeHook bool
+
+	inp.On("f5", func(_ context.Context, _ *Box, _ KeyEvent) bool {
+		order = append(order, "map")
+		return true
+	})
+	hooks.Before("input.key", 0, func(c *core.Call) error {
+		order = append(order, "hook")
+		if consumeHook {
+			c.SetResult(true)
+		}
+		return nil
+	})
+
+	box := NewBox()
+	box.Session = true
+	box.OnKey = func(_ context.Context, _ *Box, _ KeyEvent) bool {
+		order = append(order, "box")
+		return consumeOnKey
+	}
+
+	// Wenn box.OnKey true liefert, laufen weder hook noch map.
+	consumeOnKey = true
+	consumeHook = true
+	order = nil
+	_, _, _ = inp.ProcessKey(context.Background(), box, KeyEvent{Name: "f5"}, 80)
+	if !slices.Equal(order, []string{"box"}) {
+		t.Fatalf("Reihenfolge bei box.OnKey=true = %v, erwartet [box]", order)
+	}
+
+	// Wenn box.OnKey false und input.key true liefert, wird map übersprungen.
+	consumeOnKey = false
+	consumeHook = true
+	order = nil
+	_, _, _ = inp.ProcessKey(context.Background(), box, KeyEvent{Name: "f5"}, 80)
+	if !slices.Equal(order, []string{"box", "hook"}) {
+		t.Fatalf("Reihenfolge bei input.key=true = %v, erwartet [box hook]", order)
+	}
+
+	// Wenn input.key nicht konsumiert, greift anschließend die keyHandler-Map.
+	consumeHook = false
+	order = nil
+	_, _, _ = inp.ProcessKey(context.Background(), box, KeyEvent{Name: "f5"}, 80)
+	if !slices.Equal(order, []string{"box", "hook", "map"}) {
+		t.Fatalf("Reihenfolge bei input.key=false = %v, erwartet [box hook map]", order)
+	}
+}
+
+func TestProcessKeyNonVoiceHookCompatibilityWithKeyMap(t *testing.T) {
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	ui := core.NewUI(strings.NewReader(""), io.Discard, io.Discard, func() bool { return false })
+	inp := NewInputExtension(nil, hooks, cmds, nil, nil, ui)
+	paste := NewPasteExtension(nil, hooks, nil, nil, ui)
+	paste.RegisterHooks(hooks)
+
+	var events []string
+	// Pass-through-Hook auf f8 (analog s0lite/update) darf keyHandler-Map nicht blockieren.
+	hooks.Before("input.key", 0, func(c *core.Call) error {
+		if len(c.Args) >= 2 {
+			if k, ok := c.Args[1].(KeyEvent); ok && k.Name == "f8" {
+				events = append(events, "hook:f8")
+			}
+		}
+		return nil
+	})
+	inp.On("f8", func(_ context.Context, _ *Box, _ KeyEvent) bool {
+		events = append(events, "map:f8")
+		return true
+	})
+	inp.On("f5", func(_ context.Context, _ *Box, _ KeyEvent) bool {
+		events = append(events, "map:f5")
+		return true
+	})
+
+	box := NewBox()
+	box.Session = true
+	marker := paste.RegisterTextPaste(strings.Repeat("a", PasteCharThreshold+10))
+	box.Text = "vor " + marker
+	box.Pos = len([]rune(box.Text))
+
+	// Paste-Hook konsumiert Backspace auf Paste-Marker atomar.
+	_, _, err := inp.ProcessKey(context.Background(), box, KeyEvent{Name: "backspace"}, 80)
+	if err != nil {
+		t.Fatalf("ProcessKey(backspace) Fehler: %v", err)
+	}
+	if box.Text != "vor " {
+		t.Fatalf("Paste-Marker nach Backspace nicht atomar entfernt: %q", box.Text)
+	}
+
+	// Nicht von Paste behandelte Taste (f5) fällt an die keyHandler-Map durch.
+	_, _, err = inp.ProcessKey(context.Background(), box, KeyEvent{Name: "f5"}, 80)
+	if err != nil {
+		t.Fatalf("ProcessKey(f5) Fehler: %v", err)
+	}
+	// Pass-through-Hook (f8) läuft vor der keyHandler-Map und reicht durch.
+	_, _, err = inp.ProcessKey(context.Background(), box, KeyEvent{Name: "f8"}, 80)
+	if err != nil {
+		t.Fatalf("ProcessKey(f8) Fehler: %v", err)
+	}
+
+	want := []string{"map:f5", "hook:f8", "map:f8"}
+	if !slices.Equal(events, want) {
+		t.Fatalf("Event-Reihenfolge = %v, erwartet %v", events, want)
+	}
+}

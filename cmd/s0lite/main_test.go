@@ -368,7 +368,7 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 		"input", "paste", "markdown", "progress", "statusline",
 		"plugins", "github",
 		"s0lite/acp", "s0lite/pipe",
-		"s0lite/goal", "s0lite/transcript", "s0lite/image", "s0lite/heal", "s0lite/tips", "s0lite/update",
+		"s0lite/goal", "s0lite/transcript", "s0lite/image", "s0lite/heal", "s0lite/tips", "s0lite/update", "s0lite/voice",
 		"s0lite/anthropic", "s0lite/gemini", "s0lite/codex", "s0lite/kimi",
 	} {
 		if !loadedNames[wantPlugin] {
@@ -1855,6 +1855,7 @@ func TestExecuteUtilityPluginsToggleOnOff(t *testing.T) {
 		"s0lite/heal",
 		"s0lite/tips",
 		"s0lite/update",
+		"s0lite/voice",
 	}
 
 	var offScript strings.Builder

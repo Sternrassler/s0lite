@@ -53,10 +53,11 @@ func Mark(name string) string {
 
 // KeyEvent beschreibt eine geparste Tastatur- oder Paste-Eingabe.
 type KeyEvent struct {
-	Name string
-	Rune rune
-	Text string
-	Raw  string
+	Name   string
+	Rune   rune
+	Text   string
+	Raw    string
+	Repeat bool
 }
 
 // KeyHandler verarbeitet ein KeyEvent auf einer Box und meldet per Rückgabewert, ob es konsumiert wurde.
@@ -596,22 +597,49 @@ func parseCSIParams(raw string) []int {
 	return out
 }
 
+func parseKittyEventType(paramRaw string) (repeat bool, release bool) {
+	if !strings.Contains(paramRaw, ":") {
+		return false, false
+	}
+	segs := strings.Split(paramRaw, ";")
+	if len(segs) < 2 {
+		return false, false
+	}
+	_, eventStr, hasColon := strings.Cut(segs[1], ":")
+	if !hasColon {
+		return false, false
+	}
+	if nextColon := strings.IndexByte(eventStr, ':'); nextColon >= 0 {
+		eventStr = eventStr[:nextColon]
+	}
+	switch eventStr {
+	case "2":
+		return true, false
+	case "3":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
 func parseCSISequence(seq string) (KeyEvent, bool) {
 	if len(seq) < 3 {
 		return KeyEvent{}, false
 	}
 	final := seq[len(seq)-1]
 	paramRaw := seq[2 : len(seq)-1]
-	// Kitty-Release-Events (:3) verwerfen.
-	if final == 'u' && strings.Contains(paramRaw, ":") {
-		segs := strings.Split(paramRaw, ";")
-		if len(segs) > 1 && strings.HasSuffix(segs[1], ":3") {
+	repeat, release := parseKittyEventType(paramRaw)
+	switch final {
+	case 'A', 'B', 'C', 'D', 'H', 'F', 'P', 'Q', 'R', 'S', 'Z', '~', 'u':
+		// Kitty-Release-Events (:3) verwerfen.
+		if release {
 			return KeyEvent{Name: ""}, true
 		}
 	}
 
 	params := parseCSIParams(paramRaw)
 	mod := 1
+	var ev KeyEvent
 	switch final {
 	case 'A', 'B', 'C', 'D', 'H', 'F':
 		if len(params) >= 2 && params[1] > 0 {
@@ -632,7 +660,7 @@ func parseCSISequence(seq string) (KeyEvent, bool) {
 		case 'F':
 			base = "end"
 		}
-		return KeyEvent{Name: modNamePrefix(mod) + base, Raw: seq}, true
+		ev = KeyEvent{Name: modNamePrefix(mod) + base, Raw: seq}
 	case 'P', 'Q', 'R', 'S':
 		if len(params) >= 2 && params[1] > 0 {
 			mod = params[1]
@@ -648,9 +676,9 @@ func parseCSISequence(seq string) (KeyEvent, bool) {
 		case 'S':
 			base = "f4"
 		}
-		return KeyEvent{Name: modNamePrefix(mod) + base, Raw: seq}, true
+		ev = KeyEvent{Name: modNamePrefix(mod) + base, Raw: seq}
 	case 'Z':
-		return KeyEvent{Name: "shift+tab", Raw: seq}, true
+		ev = KeyEvent{Name: "shift+tab", Raw: seq}
 	case '~':
 		if len(params) == 0 {
 			return KeyEvent{Raw: seq}, true
@@ -659,44 +687,45 @@ func parseCSISequence(seq string) (KeyEvent, bool) {
 			// xterm modifyOtherKeys: ESC [ 27 ; mod ; code ~
 			mod = params[1]
 			code := params[2]
-			return keyFromCodepoint(code, mod, seq), true
+			ev = keyFromCodepoint(code, mod, seq)
+			break
 		}
 		if len(params) >= 2 && params[1] > 0 {
 			mod = params[1]
 		}
 		switch params[0] {
 		case 1, 7:
-			return KeyEvent{Name: modNamePrefix(mod) + "home", Raw: seq}, true
+			ev = KeyEvent{Name: modNamePrefix(mod) + "home", Raw: seq}
 		case 3:
-			return KeyEvent{Name: modNamePrefix(mod) + "delete", Raw: seq}, true
+			ev = KeyEvent{Name: modNamePrefix(mod) + "delete", Raw: seq}
 		case 4, 8:
-			return KeyEvent{Name: modNamePrefix(mod) + "end", Raw: seq}, true
+			ev = KeyEvent{Name: modNamePrefix(mod) + "end", Raw: seq}
 		case 11:
-			return KeyEvent{Name: modNamePrefix(mod) + "f1", Raw: seq}, true
+			ev = KeyEvent{Name: modNamePrefix(mod) + "f1", Raw: seq}
 		case 12:
-			return KeyEvent{Name: modNamePrefix(mod) + "f2", Raw: seq}, true
+			ev = KeyEvent{Name: modNamePrefix(mod) + "f2", Raw: seq}
 		case 13:
-			return KeyEvent{Name: modNamePrefix(mod) + "f3", Raw: seq}, true
+			ev = KeyEvent{Name: modNamePrefix(mod) + "f3", Raw: seq}
 		case 14:
-			return KeyEvent{Name: modNamePrefix(mod) + "f4", Raw: seq}, true
+			ev = KeyEvent{Name: modNamePrefix(mod) + "f4", Raw: seq}
 		case 15:
-			return KeyEvent{Name: modNamePrefix(mod) + "f5", Raw: seq}, true
+			ev = KeyEvent{Name: modNamePrefix(mod) + "f5", Raw: seq}
 		case 17:
-			return KeyEvent{Name: modNamePrefix(mod) + "f6", Raw: seq}, true
+			ev = KeyEvent{Name: modNamePrefix(mod) + "f6", Raw: seq}
 		case 18:
-			return KeyEvent{Name: modNamePrefix(mod) + "f7", Raw: seq}, true
+			ev = KeyEvent{Name: modNamePrefix(mod) + "f7", Raw: seq}
 		case 19:
-			return KeyEvent{Name: modNamePrefix(mod) + "f8", Raw: seq}, true
+			ev = KeyEvent{Name: modNamePrefix(mod) + "f8", Raw: seq}
 		case 20:
-			return KeyEvent{Name: modNamePrefix(mod) + "f9", Raw: seq}, true
+			ev = KeyEvent{Name: modNamePrefix(mod) + "f9", Raw: seq}
 		case 21:
-			return KeyEvent{Name: modNamePrefix(mod) + "f10", Raw: seq}, true
+			ev = KeyEvent{Name: modNamePrefix(mod) + "f10", Raw: seq}
 		case 23:
-			return KeyEvent{Name: modNamePrefix(mod) + "f11", Raw: seq}, true
+			ev = KeyEvent{Name: modNamePrefix(mod) + "f11", Raw: seq}
 		case 24:
-			return KeyEvent{Name: modNamePrefix(mod) + "f12", Raw: seq}, true
+			ev = KeyEvent{Name: modNamePrefix(mod) + "f12", Raw: seq}
 		default:
-			return KeyEvent{Name: fmt.Sprintf("%scsi-%d", modNamePrefix(mod), params[0]), Raw: seq}, true
+			ev = KeyEvent{Name: fmt.Sprintf("%scsi-%d", modNamePrefix(mod), params[0]), Raw: seq}
 		}
 	case 'u':
 		if len(params) == 0 {
@@ -705,10 +734,14 @@ func parseCSISequence(seq string) (KeyEvent, bool) {
 		if len(params) >= 2 && params[1] > 0 {
 			mod = params[1]
 		}
-		return keyFromCodepoint(params[0], mod, seq), true
+		ev = keyFromCodepoint(params[0], mod, seq)
 	default:
 		return KeyEvent{Raw: seq}, true
 	}
+	if repeat && ev.Name != "" {
+		ev.Repeat = true
+	}
+	return ev, true
 }
 
 func keyFromCodepoint(code, mod int, raw string) KeyEvent {
@@ -3176,6 +3209,8 @@ func (i *InputExtension) invokePasteHook(ctx context.Context, text string) (stri
 }
 
 // ProcessKey wendet ein KeyEvent auf box an und liefert (done, submittedText, err).
+// Dispatch-Reihenfolge: 1. box.OnKey, 2. Hook "input.key" (z. B. s0lite/voice, paste, update),
+// 3. keyHandler-Map (Input.On / global KEYS, z. B. steer), 4. Standard-Box-Handling.
 func (i *InputExtension) ProcessKey(ctx context.Context, box *Box, key KeyEvent, cols int) (done bool, result string, err error) {
 	box.ensureInit()
 	box.syncPendingChoices()
@@ -3183,12 +3218,15 @@ func (i *InputExtension) ProcessKey(ctx context.Context, box *Box, key KeyEvent,
 	contentWidth := boxContentWidth(cols)
 
 	if box.OnKey != nil && box.OnKey(ctx, box, key) {
-		return false, "", nil
-	}
-	if fn := i.keyHandler(key.Name); fn != nil && fn(ctx, box, key) {
+		box.syncPendingText()
 		return false, "", nil
 	}
 	if i.invokeKeyHook(ctx, box, key) {
+		box.syncPendingText()
+		return false, "", nil
+	}
+	if fn := i.keyHandler(key.Name); fn != nil && fn(ctx, box, key) {
+		box.syncPendingText()
 		return false, "", nil
 	}
 

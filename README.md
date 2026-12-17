@@ -26,7 +26,7 @@ internal/
                             Model/Params/Reasoning/Cache, Compact/Context, Header/Info, Trust, Cwd, Today,
                             Title, Wait, Steer, Session-IPC, Plugins-Manager, GitHub-Quelle, Background)
   plugins/                  Gebündelte s0lite/*-Plugins (acp, pipe, goal, transcript, image, heal,
-                            tips, update, anthropic, gemini, codex)
+                            tips, update, voice, anthropic, gemini, codex)
   integration/              Offline-End-to-End-Paritätstests (Mock-LLM, temporäres S0LITE_HOME, Single-Binary)
 ```
 
@@ -79,6 +79,7 @@ Alle Standardfunktionen sind als gebündelte Plugins in `cmd/s0lite/main.go` reg
 | `s0lite/heal` | Automatische Wiederholung bei leeren Modellantworten |
 | `s0lite/tips` | Rotierende Nutzungstipps unter laufenden Turns und `/tips` |
 | `s0lite/update` | Self-Update mit SHA-256-Prüfung, atomarem Binary-Tausch, Start-Hinweis (`F8` dismiss) und `/update` |
+| `s0lite/voice` | Lokales Live-Sprachdiktat über `F5`/`Enter`/`Esc`/`Ctrl+C` (`voice.*` / `S0LITE_VOICE_*`) |
 | `s0lite/anthropic` | Anthropic Messages API Adapter & Preset |
 | `s0lite/gemini` | Google Gemini API Adapter & Preset |
 | `s0lite/codex` | OpenAI Codex Responses API Adapter, Device-Code-Login & Preset |
@@ -172,6 +173,13 @@ Einzelbefehle können auch direkt beim Start übergeben werden, z. B. `s0lite in
   - Konfigurationsschlüssel `"update"`: `"on"` (Default für installierte Release-Binaries) oder `"off"`.
   - Beim ersten interaktiven Session-Start (`kernel.start` mit `input.Asking() == true`) erfolgt im Modus `"on"` eine nicht-blockierende Prüfung gegen `releases/latest/download/release.json` (bzw. GitHub Releases API). Bei neuerer SemVer-Version erscheint `▲ Update available: v<this> -> v<new>, run /update (F8 dismiss)`; `F8` blendet den Hinweis aus und reicht die Taste durch.
   - Vor jedem Binary-Austausch verifiziert `/update` die 64-stellige Hex-SHA-256-Checksumme strikt im Constant-Time-Vergleich, schreibt temporär mit Modus `0755` neben das Ziel-Binary (`Sync` + `Close`), ersetzt atomar per `os.Rename` und startet per Reload neu.
+- **Voice-Diktat (`s0lite/voice`):**
+  - **Tastenbelegung** (im interaktiven Session-Prompt außerhalb von `KeysOnly`-Dialogen und laufenden Turns):
+    - `F5` (Leerlauf): Sichert den aktuellen Eingabeentwurf (`draft`), startet die PCM-Aufnahme (`16000 Hz`, Mono, `s16le`) und pollt ab `3200 Bytes` alle `pollMs` per HTTP `POST` (`?language=<lang>&beam=1`) live in die Eingabebox.
+    - `F5` oder `Enter` (während aktiver Aufnahme) sowie Ablauf von `maxSeconds`: Beendet den Recorder sauber (`SIGINT`, Fallback `SIGKILL`), schließt mit `beam=3` ab, setzt `prefix + text` ohne automatisches Absenden und aktiviert einen `400 ms`-Enter-Guard.
+    - `Esc` / `Ctrl+C` (während Aufnahme oder Abschluss): Bricht Recorder und laufende HTTP-Requests sofort ab und stellt `draft` wieder her. `F5`-Key-Repeat sowie `F5`/`Enter` während des Abschlusses werden ignoriert.
+  - **Konfigurationsschlüssel (`voice` in `config.json`):** `voice.enabled` (`true`), `voice.url` (`http://127.0.0.1:8178/transcribe`), `voice.language` (`de`), `voice.ffmpeg` (`/usr/bin/ffmpeg`), `voice.inputFormat` (`pulse`), `voice.device` (`default`), `voice.maxSeconds` (`120`), `voice.pollMs` (`650`).
+  - **Umgebungsvariablen (überschreiben `config.json`):** `S0LITE_VOICE_URL`, `S0LITE_VOICE_LANGUAGE`, `S0LITE_VOICE_DEVICE`, `S0LITE_VOICE_ENABLED` (`true`/`false`/`1`/`0`/`on`/`off`). Deaktivierung wirkt sowohl über `voice.enabled=false` (inkl. Env) als auch über `/plugins off s0lite/voice`.
 
 ## Entwickler-Verifikation
 
