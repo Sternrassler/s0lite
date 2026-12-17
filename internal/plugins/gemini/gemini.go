@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
@@ -20,6 +22,8 @@ const (
 	PluginName = "s0lite/gemini"
 	// PresetName ist der Provider-Preset-Schlüssel in der Konfiguration.
 	PresetName = "gemini"
+	// OAuthPresetName ist der Provider-Preset-Schlüssel für Google-OAuth-/Subscription-Auth.
+	OAuthPresetName = "gemini-oauth"
 	// DefaultURL ist die Standard-Basis-URL der Google Gemini v1beta API.
 	DefaultURL = "https://generativelanguage.googleapis.com/v1beta"
 )
@@ -40,8 +44,40 @@ func Preset() llm.Provider {
 	}
 }
 
-// Adapter implementiert die Google Gemini API sowie Preset-, Auth- und Models-Hooks.
-type Adapter struct{}
+// OAuthPreset liefert das vorkonfigurierte Google-Gemini-OAuth-Provider-Preset.
+func OAuthPreset() llm.Provider {
+	return llm.Provider{
+		Name:   OAuthPresetName,
+		Title:  "Google Gemini (OAuth)",
+		URL:    DefaultURL,
+		Key:    "",
+		HasKey: true,
+		API:    "gemini",
+		Extras: map[string]any{
+			"auth": "oauth",
+		},
+		Reasoning: llm.ReasoningConfig{
+			Field:  "generationConfig/thinkingConfig/thinkingLevel",
+			Levels: []string{"minimal", "low", "medium", "high"},
+		},
+	}
+}
+
+// Adapter implementiert die Google Gemini API sowie Preset-, OAuth-, Auth- und Models-Hooks.
+type Adapter struct {
+	AuthURL      string
+	TokenURL     string
+	ClientID     string
+	ClientSecret string
+	Scopes       []string
+	HTTPClient   *http.Client
+	Now          func() time.Time
+	Config       *core.Config
+
+	authMu      sync.Mutex
+	cfgMu       sync.RWMutex
+	observedCfg *core.Config
+}
 
 // NewAdapter erzeugt einen neuen Gemini-Provider-Adapter.
 func NewAdapter() *Adapter {
@@ -59,13 +95,14 @@ func (a *Adapter) Plugin() core.Plugin {
 		Name: PluginName,
 		Meta: core.PluginMeta{
 			Title:       "Google Gemini",
-			Description: "Google Gemini API Provider (s0lite/gemini)",
+			Description: "Google Gemini API Provider & OAuth Subscription Login (s0lite/gemini)",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
 			reg.After("core.config.load", 0, a.onConfigLoad)
 			reg.Before("llm.auth", 0, a.onLLMAuth)
 			reg.Before("llm.models", 0, a.onLLMModels)
 			reg.Before("llm.api", 0, a.onLLMAPI)
+			reg.After("model.choose_provider", 0, a.onChooseProvider)
 		},
 	}
 }
@@ -74,8 +111,15 @@ func (a *Adapter) onConfigLoad(call *core.Call) error {
 	if call == nil {
 		return nil
 	}
+	if len(call.Args) > 0 {
+		if cfg, ok := call.Args[0].(*core.Config); ok && cfg != nil {
+			a.rememberConfig(cfg)
+		}
+	}
 	m, _ := call.Result.(map[string]any)
-	call.Result = llm.MergeProviderPreset(m, Preset())
+	m = llm.MergeProviderPreset(m, Preset())
+	m = llm.MergeProviderPreset(m, OAuthPreset())
+	call.Result = m
 	return nil
 }
 
@@ -95,6 +139,27 @@ func (a *Adapter) onLLMAuth(call *core.Call) error {
 	if len(call.Args) > 2 {
 		resolvedKey, _ = call.Args[2].(string)
 	}
+
+	cfg := a.config()
+	toks := readTokensFromEnv(cfg)
+	if isOAuthActive(prov, req, resolvedKey, toks) {
+		ctx := call.Context
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		accessToken, err := a.ensureFreshToken(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		if accessToken == "" {
+			return errors.New("nicht bei Google angemeldet (keine Google-OAuth-Tokens gefunden) – wähle gemini-oauth im interaktiven /provider-Dialog zur Anmeldung")
+		}
+		req.Header.Del("x-goog-api-key")
+		req.Header.Set("Authorization", "Bearer "+accessToken)
+		call.SetResult(req)
+		return nil
+	}
+
 	if resolvedKey != "" && req.Header.Get("x-goog-api-key") == "" {
 		req.Header.Set("x-goog-api-key", resolvedKey)
 	}
