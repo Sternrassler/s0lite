@@ -398,6 +398,11 @@ func (e *Extension) onAfterTurn(call *core.Call) error {
 		return nil
 	}
 
+	if reason := e.deferReason(); reason != "" {
+		e.ui().Write(fmt.Sprintf("Ziel zurückgestellt: %s\n", core.SanitizeTerminalText(reason)), core.WriteOptions{Color: "muted"})
+		return nil
+	}
+
 	e.mu.Lock()
 	if !hadTool {
 		e.stalled++
@@ -416,11 +421,6 @@ func (e *Extension) onAfterTurn(call *core.Call) error {
 	limit := e.Limit()
 	if curRound >= limit {
 		e.pauseGoalWithReason(fmt.Sprintf("Rundenlimit %d erreicht", limit))
-		return nil
-	}
-
-	if reason := e.deferReason(); reason != "" {
-		e.ui().Write(fmt.Sprintf("Ziel zurückgestellt: %s\n", core.SanitizeTerminalText(reason)), core.WriteOptions{Color: "muted"})
 		return nil
 	}
 

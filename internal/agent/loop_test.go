@@ -865,8 +865,10 @@ func TestAgentDrainsAttachmentDuringActiveToolTurn(t *testing.T) {
 
 	toolsReg.Register(tools.Tool{
 		Name: "attach_later",
-		Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
-			ag.Attach(llm.Message{Role: "user", Content: "waehrend tool-turn angehaengt"})
+		Run: func(ctx context.Context, _ map[string]any) (tools.Result, error) {
+			if err := ag.Attach(ctx, "waehrend tool-turn angehaengt"); err != nil {
+				return tools.Result{}, err
+			}
 			return tools.Result{Text: "tool ok", OK: tools.BoolPtr(true)}, nil
 		},
 	})

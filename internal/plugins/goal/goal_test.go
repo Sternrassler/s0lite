@@ -118,18 +118,6 @@ func TestGoalCommandsMetaPersistenceEditPrefillAndLimit(t *testing.T) {
 	}
 
 	// /goal edit übernimmt /goal <text> als Prefill in InputExtension.
-	if code, err := cmds.Run(context.Background(), "/goal edit"); err != nil || code != 0 {
-		t.Fatalf("/goal edit Fehler (%d, %v)", code, err)
-	}
-	// Prefill prüfen über Read() mit simulierter Eingabebox: Run wird durch abbrechenden Stdin beendet,
-	// dabei bleibt prefillText überprüfbar; alternativ über UI.TTY=true + stdin pipe.
-	pr, pw := io.Pipe()
-	ttyUI := core.NewUI(pr, io.Discard, io.Discard, func() bool { return true })
-	ttyUI.IsStdinTTY = func() bool { return true }
-	inp.UI = ttyUI
-	_ = pw.Close()
-	// Da stdin sofort EOF liefert, sieht Read() die Box mit Prefill; prüfen via activeBox/OnKey oder direktes Run.
-	// Besser: neues Pipe-Paar und sofort Enter senden, sodass Read() den prefillten Text zurückgibt!
 	pr2, pw2 := io.Pipe()
 	ttyUI2 := core.NewUI(pr2, io.Discard, io.Discard, func() bool { return true })
 	ttyUI2.IsStdinTTY = func() bool { return true }
@@ -221,8 +209,12 @@ func TestGoalAutoRoundsPromptReplacementLimitStalledWaitSteerAndCancel(t *testin
 
 	g := NewExtension(cfg, hooks, kernel, store, nil, inp, wait, steer, ui)
 	g.Register(hooks, cmds)
+	wait.Register(hooks, cmds)
+	steer.Register(hooks, cmds)
 	statusline.Register(hooks, cmds)
 	defer g.Stop()
+	defer wait.Stop()
+	defer steer.Stop()
 
 	roundDone := make(chan string, 10)
 	g.TriggerFunc = func(_ context.Context, prompt string) error {
@@ -290,7 +282,7 @@ func TestGoalAutoRoundsPromptReplacementLimitStalledWaitSteerAndCancel(t *testin
 
 	// 3. STALLED = 2: 1. Runde ohne Tool-Call startet Goal-Runde 1, 2. Runde ohne Tool-Call pausiert automatisch.
 	_, _ = cmds.Run(context.Background(), "/goal Implementiere Feature X")
-	_ = hooks.Invoke("agent.turn", func(_ *core.Call) (any, error) { return nil, nil }, "start")
+	_, _ = hooks.Invoke("agent.turn", func(_ *core.Call) (any, error) { return nil, nil }, "start")
 	select {
 	case p := <-roundDone:
 		if !strings.Contains(p, "Implementiere Feature X") || strings.Contains(p, "{goal}") {
@@ -301,7 +293,7 @@ func TestGoalAutoRoundsPromptReplacementLimitStalledWaitSteerAndCancel(t *testin
 	}
 
 	// Zweiter Turn ohne Tool-Call -> STALLED = 2 -> automatische Pause!
-	_ = hooks.Invoke("agent.turn", func(_ *core.Call) (any, error) { return nil, nil }, "weiter")
+	_, _ = hooks.Invoke("agent.turn", func(_ *core.Call) (any, error) { return nil, nil }, "weiter")
 	cur, _ := g.Goal()
 	if cur.State != StatePaused {
 		t.Fatalf("Nach STALLED=2 hätte Goal pausieren müssen, bekam %q", cur.State)

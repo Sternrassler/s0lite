@@ -1889,7 +1889,7 @@ func TestExecuteUtilityPluginsToggleOnOff(t *testing.T) {
 		}
 	}
 	for _, cmd := range []string{"goal", "transcript", "image", "tips"} {
-		if offCmds.Get(cmd) != nil {
+		if _, ok := offCmds.Find(cmd); ok {
 			t.Fatalf("Befehl /%s dürfte bei deaktiviertem Plugin nicht registriert sein", cmd)
 		}
 	}
@@ -1947,7 +1947,7 @@ func TestExecuteUtilityPluginsToggleOnOff(t *testing.T) {
 		}
 	}
 	for _, cmd := range []string{"goal", "transcript", "image", "tips"} {
-		if onCmds.Get(cmd) == nil {
+		if _, ok := onCmds.Find(cmd); !ok {
 			t.Fatalf("Befehl /%s fehlt nach /plugins on", cmd)
 		}
 	}
