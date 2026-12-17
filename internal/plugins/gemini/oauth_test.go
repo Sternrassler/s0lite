@@ -25,6 +25,12 @@ import (
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
 func setupGeminiOAuthTestPlugin(t *testing.T, adapter *Adapter) (*core.Config, *core.HookRegistry, *core.CommandRegistry, *core.PluginRegistry) {
 	t.Helper()
 	home := filepath.Join(t.TempDir(), "s0home")
@@ -36,6 +42,7 @@ func setupGeminiOAuthTestPlugin(t *testing.T, adapter *Adapter) (*core.Config, *
 	t.Setenv(EnvExpiresAt, "")
 	t.Setenv(EnvClientID, "")
 	t.Setenv(EnvClientSecret, "")
+	t.Setenv(EnvScopes, "")
 	t.Cleanup(func() {
 		_ = os.Unsetenv("GEMINI_API_KEY")
 		_ = os.Unsetenv(EnvAccessToken)
@@ -43,6 +50,7 @@ func setupGeminiOAuthTestPlugin(t *testing.T, adapter *Adapter) (*core.Config, *
 		_ = os.Unsetenv(EnvExpiresAt)
 		_ = os.Unsetenv(EnvClientID)
 		_ = os.Unsetenv(EnvClientSecret)
+		_ = os.Unsetenv(EnvScopes)
 	})
 
 	hooks := core.NewHookRegistry()
@@ -117,6 +125,7 @@ func TestGeminiOAuthPresetAndBackwardCompat(t *testing.T) {
 func TestGeminiOAuthPKCELoopbackStateAndEnvPersistence(t *testing.T) {
 	fakeNow := time.Unix(1_750_000_000, 0)
 	var tokenHits atomic.Int32
+	var formMu sync.Mutex
 	var gotForm url.Values
 
 	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -127,7 +136,9 @@ func TestGeminiOAuthPKCELoopbackStateAndEnvPersistence(t *testing.T) {
 		tokenHits.Add(1)
 		raw, _ := io.ReadAll(r.Body)
 		form, _ := url.ParseQuery(string(raw))
+		formMu.Lock()
 		gotForm = form
+		formMu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"access_token":  "ya29.pkce-access",
 			"refresh_token": "1//pkce-refresh",
@@ -200,9 +211,13 @@ func TestGeminiOAuthPKCELoopbackStateAndEnvPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Gültiger Callback Fehler: %v", err)
 	}
+	goodBody, _ := io.ReadAll(goodResp.Body)
 	_ = goodResp.Body.Close()
 	if goodResp.StatusCode != http.StatusOK {
 		t.Fatalf("Gültiger Callback HTTP-Status = %d, erwartet 200", goodResp.StatusCode)
+	}
+	if !strings.Contains(string(goodBody), `lang="de"`) || !strings.Contains(string(goodBody), "<title>") {
+		t.Fatalf("Erfolgsseite fehlen lang/title: %q", string(goodBody))
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -214,14 +229,17 @@ func TestGeminiOAuthPKCELoopbackStateAndEnvPersistence(t *testing.T) {
 	if tokenHits.Load() != 1 {
 		t.Fatalf("Token-Endpoint Aufrufe = %d, erwartet 1", tokenHits.Load())
 	}
-	if gotForm.Get("grant_type") != "authorization_code" ||
-		gotForm.Get("code") != "auth-code-pkce" ||
-		gotForm.Get("redirect_uri") != q.Get("redirect_uri") ||
-		gotForm.Get("client_id") != "test-client-id" ||
-		gotForm.Get("client_secret") != "test-client-secret" {
-		t.Fatalf("Token-Exchange Formular unerwartet: %v", gotForm)
+	formMu.Lock()
+	capturedForm := gotForm
+	formMu.Unlock()
+	if capturedForm.Get("grant_type") != "authorization_code" ||
+		capturedForm.Get("code") != "auth-code-pkce" ||
+		capturedForm.Get("redirect_uri") != q.Get("redirect_uri") ||
+		capturedForm.Get("client_id") != "test-client-id" ||
+		capturedForm.Get("client_secret") != "test-client-secret" {
+		t.Fatalf("Token-Exchange Formular unerwartet: %v", capturedForm)
 	}
-	verifier := gotForm.Get("code_verifier")
+	verifier := capturedForm.Get("code_verifier")
 	sum := sha256.Sum256([]byte(verifier))
 	expectedChallenge := base64.RawURLEncoding.EncodeToString(sum[:])
 	if verifier == "" || expectedChallenge != q.Get("code_challenge") {
@@ -315,8 +333,12 @@ func TestGeminiOAuthAutoRefreshSkipMissingAndConcurrency(t *testing.T) {
 	if refreshHits.Load() != 1 {
 		t.Fatalf("Auto-Refresh Aufrufe = %d, erwartet 1", refreshHits.Load())
 	}
-	if gotAuthHeaders[0] != "Bearer ya29.refreshed-1" || gotGoogKeys[0] != "" {
-		t.Fatalf("Header unerwartet: auth=%q x-goog-api-key=%q", gotAuthHeaders[0], gotGoogKeys[0])
+	headerMu.Lock()
+	firstAuth := gotAuthHeaders[0]
+	firstGoogKey := gotGoogKeys[0]
+	headerMu.Unlock()
+	if firstAuth != "Bearer ya29.refreshed-1" || firstGoogKey != "" {
+		t.Fatalf("Header unerwartet: auth=%q x-goog-api-key=%q", firstAuth, firstGoogKey)
 	}
 
 	envPath := filepath.Join(cfg.Closest(), ".env")
@@ -379,19 +401,20 @@ func TestGeminiOAuthAutoRefreshSkipMissingAndConcurrency(t *testing.T) {
 
 func TestGeminiOAuthBearerVsAPIKeyHeaders(t *testing.T) {
 	fakeNow := time.Unix(1_750_000_000, 0)
-	var seen []struct {
+	type seenReq struct {
 		auth    string
 		googKey string
 	}
+	var seenMu sync.Mutex
+	var seen []seenReq
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seen = append(seen, struct {
-			auth    string
-			googKey string
-		}{
+		seenMu.Lock()
+		seen = append(seen, seenReq{
 			auth:    r.Header.Get("Authorization"),
 			googKey: r.Header.Get("x-goog-api-key"),
 		})
+		seenMu.Unlock()
 		_, _ = io.WriteString(w, `{"models":[{"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]}]}`)
 	}))
 	defer srv.Close()
@@ -441,21 +464,64 @@ func TestGeminiOAuthBearerVsAPIKeyHeaders(t *testing.T) {
 		t.Fatalf("Extras[auth]=oauth Models Fehler: %v", err)
 	}
 
-	// 4. gemini Preset ohne API-Key (leer) bei vorhandenen OAuth-Tokens -> Bearer Token.
+	// 4. gemini Preset mit DefaultURL (Google-API-Host) ohne API-Key bei vorhandenen OAuth-Tokens -> Bearer Token (offline per RoundTripper).
 	t.Setenv("GEMINI_API_KEY", "")
-	if _, err := client.Models(context.Background(), apiProv); err != nil {
-		t.Fatalf("Leerer API-Key + OAuth Models Fehler: %v", err)
+	srvURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	googleHTTP := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			cloned := r.Clone(r.Context())
+			cloned.URL.Scheme = srvURL.Scheme
+			cloned.URL.Host = srvURL.Host
+			cloned.Host = srvURL.Host
+			tr := srv.Client().Transport
+			if tr == nil {
+				tr = http.DefaultTransport
+			}
+			return tr.RoundTrip(cloned)
+		}),
+	}
+	googleClient := llm.NewClient(cfg, hooks, googleHTTP)
+	defaultAPIProv, _ := llm.ProviderFromConfig(cfg, PresetName)
+	if _, err := googleClient.Models(context.Background(), defaultAPIProv); err != nil {
+		t.Fatalf("Leerer API-Key + Google-API-Host OAuth Models Fehler: %v", err)
 	}
 
-	if len(seen) != 4 {
-		t.Fatalf("Erwartete 4 Requests, bekam %d", len(seen))
+	// 5. Fremdhost (nicht *.googleapis.com) mit leerem API-Key darf Google-OAuth-Token NICHT leaken.
+	foreignProv := llm.Provider{
+		Name:   "local-proxy",
+		URL:    srv.URL,
+		Key:    "",
+		HasKey: true,
+		API:    "gemini",
 	}
-	if seen[0].googKey != "AIza-api-key" || seen[0].auth != "" {
-		t.Fatalf("#1 API-Key Header unerwartet: %+v", seen[0])
+	if _, err := client.Models(context.Background(), foreignProv); err != nil {
+		t.Fatalf("Fremdhost Models Fehler: %v", err)
+	}
+	if _, err := client.Models(context.Background(), apiProv); err != nil {
+		t.Fatalf("gemini Preset mit überschriebener Nicht-Google-URL Fehler: %v", err)
+	}
+
+	seenMu.Lock()
+	snapshot := append([]seenReq(nil), seen...)
+	seenMu.Unlock()
+
+	if len(snapshot) != 6 {
+		t.Fatalf("Erwartete 6 Requests, bekam %d", len(snapshot))
+	}
+	if snapshot[0].googKey != "AIza-api-key" || snapshot[0].auth != "" {
+		t.Fatalf("#1 API-Key Header unerwartet: %+v", snapshot[0])
 	}
 	for i := 1; i <= 3; i++ {
-		if seen[i].auth != "Bearer ya29.sub-token" || seen[i].googKey != "" {
-			t.Fatalf("#%d OAuth Header unerwartet: %+v", i+1, seen[i])
+		if snapshot[i].auth != "Bearer ya29.sub-token" || snapshot[i].googKey != "" {
+			t.Fatalf("#%d OAuth Header unerwartet: %+v", i+1, snapshot[i])
+		}
+	}
+	for i := 4; i <= 5; i++ {
+		if snapshot[i].auth != "" || snapshot[i].googKey != "" {
+			t.Fatalf("#%d Fremdhost darf keinen Google-OAuth-Token erhalten: %+v", i+1, snapshot[i])
 		}
 	}
 }
@@ -516,6 +582,7 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 		c.Result = true
 		return nil
 	})
+	var noteMu sync.Mutex
 	var seenNote string
 	var cbErr atomic.Value
 	hooks.Before("input.run", 0, func(c *core.Call) error {
@@ -524,10 +591,13 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 			c.SetResult(OAuthPresetName)
 			return nil
 		}
-		_, seenNote = box.Snapshot()
+		_, note := box.Snapshot()
+		noteMu.Lock()
+		seenNote = note
+		noteMu.Unlock()
 
 		var authURLStr string
-		for _, field := range strings.Fields(seenNote) {
+		for _, field := range strings.Fields(note) {
 			if strings.HasPrefix(field, "https://") || strings.HasPrefix(field, "http://") {
 				authURLStr = field
 				break
@@ -568,11 +638,18 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 	if v := cbErr.Load(); v != nil {
 		t.Fatalf("Loopback-Callback Fehler: %v", v)
 	}
-	if !strings.Contains(seenNote, "https://auth.example/o/oauth2/v2/auth") {
-		t.Fatalf("Auth-URL fehlt in Dialog-Note: %q", seenNote)
+	noteMu.Lock()
+	capturedNote := seenNote
+	noteMu.Unlock()
+	if !strings.Contains(capturedNote, "https://auth.example/o/oauth2/v2/auth") {
+		t.Fatalf("Auth-URL fehlt in Dialog-Note: %q", capturedNote)
 	}
-	if strings.Contains(seenNote, "\x1b") || strings.Contains(seenNote, "\x07") {
-		t.Fatalf("Dialog-Note enthält unbereinigte Steuerzeichen: %q", seenNote)
+	if strings.Contains(capturedNote, "\x1b") || strings.Contains(capturedNote, "\x07") {
+		t.Fatalf("Dialog-Note enthält unbereinigte Steuerzeichen: %q", capturedNote)
+	}
+	if !strings.Contains(stdout.String(), "https://auth.example/o/oauth2/v2/auth") ||
+		strings.Contains(stdout.String(), "\x1b") || strings.Contains(stdout.String(), "\x07") {
+		t.Fatalf("UI-Ausgabe muss bereinigte Auth-URL für schmale Terminals enthalten: %q", stdout.String())
 	}
 	envMap := cfg.Env()
 	if envMap[EnvAccessToken] != "ya29.dialog-1" || envMap[EnvRefreshToken] != "1//dialog-rt-1" || envMap[EnvExpiresAt] == "" {
@@ -590,7 +667,7 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 	// 4. Vorhandene Tokens -> keep/new-Dialog -> "keep" behält Tokens ohne neuen Exchange.
 	hitsBeforeKeep := tokenHits.Load()
 	hooks.Clear("input.run")
-	var sawKeepChoice bool
+	var sawKeepChoice atomic.Bool
 	hooks.Before("input.run", 0, func(c *core.Call) error {
 		box := c.Args[0].(*extensions.Box)
 		if box.Label == "Provider" {
@@ -598,7 +675,7 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 			return nil
 		}
 		if len(box.Choices) == 2 && box.Choices[0].Value == "keep" && box.Choices[1].Value == "new" {
-			sawKeepChoice = true
+			sawKeepChoice.Store(true)
 			c.SetResult("keep")
 			return nil
 		}
@@ -607,8 +684,8 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
 		t.Fatalf("/provider keep Fehler (%d, %v)", code, err)
 	}
-	if !sawKeepChoice || tokenHits.Load() != hitsBeforeKeep {
-		t.Fatalf("keep hätte bestehenden Login beibehalten müssen: saw=%v hits=%d->%d", sawKeepChoice, hitsBeforeKeep, tokenHits.Load())
+	if !sawKeepChoice.Load() || tokenHits.Load() != hitsBeforeKeep {
+		t.Fatalf("keep hätte bestehenden Login beibehalten müssen: saw=%v hits=%d->%d", sawKeepChoice.Load(), hitsBeforeKeep, tokenHits.Load())
 	}
 
 	// 5. "new" -> Esc während Warten auf Loopback-Callback bricht mit call.SetResult("") ohne Provider-Wechsel ab.
@@ -653,5 +730,288 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 	}
 	if prov, _ := modelExt.ActiveSelection(); prov != "openai" {
 		t.Fatalf("Nach Esc im keep/new-Dialog darf Provider nicht gewechselt werden: %q", prov)
+	}
+}
+
+func TestGeminiOAuthErrorPathsExpiryClientIDSuppressionAndCallback(t *testing.T) {
+	fakeNow := time.Unix(1_750_000_000, 0)
+
+	// 1. DefaultScopes nach Least-Privilege (kein breiter cloud-platform-Scope).
+	for _, sc := range DefaultScopes {
+		if strings.Contains(sc, "cloud-platform") {
+			t.Fatalf("DefaultScopes sollte nicht cloud-platform enthalten: %v", DefaultScopes)
+		}
+	}
+
+	// 2. Fehlende Client-ID bricht vor Listener-Start klar mit Hinweis auf GOOGLE_OAUTH_CLIENT_ID ab.
+	noClientAdapter := NewAdapter()
+	noClientCfg, _, _, _ := setupGeminiOAuthTestPlugin(t, noClientAdapter)
+	if _, err := noClientAdapter.startPKCELogin(noClientCfg); err == nil ||
+		!strings.Contains(err.Error(), EnvClientID) ||
+		!strings.Contains(err.Error(), EnvClientSecret) {
+		t.Fatalf("Fehlende Client-ID hätte klaren Fehler mit %s/%s liefern müssen, bekam: %v", EnvClientID, EnvClientSecret, err)
+	}
+
+	// 3. TokenExpiringSoon bei fehlendem/ungültigem EXPIRES_AT -> true.
+	if !TokenExpiringSoon("", fakeNow, RefreshSkew) || !TokenExpiringSoon("not-a-timestamp", fakeNow, RefreshSkew) {
+		t.Fatal("TokenExpiringSoon muss bei fehlendem oder unparsebarem Ablaufzeitpunkt true liefern")
+	}
+
+	var apiHits atomic.Int32
+	var refreshHits atomic.Int32
+	var failRefresh atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/token":
+			refreshHits.Add(1)
+			if failRefresh.Load() {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error":             "invalid_grant",
+					"error_description": "Token has been revoked",
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "ya29.recovered",
+				"refresh_token": "1//recovered-rt",
+				"expires_in":    3600,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/models":
+			apiHits.Add(1)
+			_, _ = io.WriteString(w, `{"models":[{"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]}]}`)
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := NewAdapter()
+	adapter.AuthURL = "https://auth.example/o/oauth2/v2/auth"
+	adapter.TokenURL = srv.URL + "/token"
+	adapter.ClientID = "test-cid"
+	adapter.HTTPClient = srv.Client()
+	adapter.Now = func() time.Time { return fakeNow }
+
+	cfg, hooks, _, _ := setupGeminiOAuthTestPlugin(t, adapter)
+	client := llm.NewClient(cfg, hooks, srv.Client())
+	oauthProv, _ := llm.ProviderFromConfig(cfg, OAuthPresetName)
+	oauthProv.URL = srv.URL
+
+	// 4. gemini-oauth ohne Tokens -> klarer Fehler, kein anonymer API-Request.
+	_, err := client.Models(context.Background(), oauthProv)
+	if err == nil || !strings.Contains(err.Error(), "/provider") {
+		t.Fatalf("Fehlende Tokens hätten klaren Login-Fehler liefern müssen, bekam: %v", err)
+	}
+	if apiHits.Load() != 0 {
+		t.Fatalf("Ohne Tokens darf kein API-Request rausgehen (apiHits=%d)", apiHits.Load())
+	}
+
+	// 5. Abgelaufenes Access-Token ohne Refresh-Token -> klarer Fehler statt stiller Weiterverwendung.
+	if err := cfg.SetEnv(EnvAccessToken, "ya29.expired-only"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetEnv(EnvExpiresAt, strconv.FormatInt(fakeNow.Add(-5*time.Minute).Unix(), 10)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Models(context.Background(), oauthProv)
+	if err == nil || !strings.Contains(err.Error(), "abgelaufen") || !strings.Contains(err.Error(), "/provider") {
+		t.Fatalf("Abgelaufenes Access-Token ohne Refresh-Token hätte klaren Fehler liefern müssen, bekam: %v", err)
+	}
+	if apiHits.Load() != 0 {
+		t.Fatalf("Mit abgelaufenem Access-Token ohne Refresh darf kein API-Request rausgehen (apiHits=%d)", apiHits.Load())
+	}
+
+	// 6. Fehlendes EXPIRES_AT bei vorhandenem Refresh-Token -> automatischer Refresh statt stillem Weiterreichen.
+	if err := cfg.SetEnv(EnvAccessToken, "ya29.manual-no-exp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetEnv(EnvRefreshToken, "1//manual-rt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetEnv(EnvExpiresAt, ""); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Unsetenv(EnvExpiresAt)
+	if _, err := client.Models(context.Background(), oauthProv); err != nil {
+		t.Fatalf("Refresh bei fehlendem EXPIRES_AT Fehler: %v", err)
+	}
+	if refreshHits.Load() != 1 || apiHits.Load() != 1 {
+		t.Fatalf("Fehlendes EXPIRES_AT hätte 1 Refresh + 1 API-Aufruf auslösen müssen (refresh=%d api=%d)", refreshHits.Load(), apiHits.Load())
+	}
+
+	// 7. Fehlgeschlagener Refresh (invalid_grant) liefert Re-Login-Hinweis.
+	failRefresh.Store(true)
+	if err := cfg.SetEnv(EnvExpiresAt, strconv.FormatInt(fakeNow.Add(10*time.Second).Unix(), 10)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Models(context.Background(), oauthProv)
+	if err == nil || !strings.Contains(err.Error(), "Token has been revoked") || !strings.Contains(err.Error(), "/provider") {
+		t.Fatalf("Refresh-Fehler hätte Ursache und Re-Login-Hinweis enthalten müssen, bekam: %v", err)
+	}
+
+	// 8. WithAskingSuppressed unterdrückt interaktiven OAuth-Dialog (extensions.Asking).
+	hooks.After("input.asking", 0, func(c *core.Call) error {
+		c.Result = true
+		return nil
+	})
+	var dialogRan atomic.Bool
+	hooks.Before("input.run", 0, func(_ *core.Call) error {
+		dialogRan.Store(true)
+		return extensions.ErrDialogCancelled
+	})
+	var stdout, stderr bytes.Buffer
+	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return true })
+	suppressedCtx := extensions.WithAskingSuppressed(context.Background())
+	res, err := hooks.InvokeContext(suppressedCtx, "model.choose_provider", func(_ context.Context, _ *core.Call) (any, error) {
+		return OAuthPresetName, nil
+	}, llm.ListProviders(cfg), cfg, hooks, ui)
+	if err != nil || res != OAuthPresetName || dialogRan.Load() {
+		t.Fatalf("WithAskingSuppressed hätte Dialog unterdrücken müssen: res=%v err=%v dialogRan=%v", res, err, dialogRan.Load())
+	}
+
+	// 9. Callback mit gültigem State aber fehlendem code beendet waitAndExchange sofort statt zu hängen.
+	sess, err := adapter.startPKCELogin(cfg)
+	if err != nil {
+		t.Fatalf("startPKCELogin Fehler: %v", err)
+	}
+	defer sess.close()
+	parsedAuth, err := url.Parse(sess.authURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingCodeCB, _ := url.Parse(parsedAuth.Query().Get("redirect_uri"))
+	mcq := missingCodeCB.Query()
+	mcq.Set("state", parsedAuth.Query().Get("state"))
+	missingCodeCB.RawQuery = mcq.Encode()
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Get(missingCodeCB.String())
+	if err != nil {
+		t.Fatalf("Callback ohne code Fehler: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("Callback ohne code HTTP-Status = %d, erwartet 400", resp.StatusCode)
+	}
+	cbCtx, cbCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cbCancel()
+	if _, err := sess.waitAndExchange(cbCtx); err == nil || !strings.Contains(err.Error(), "Autorisierungscode") {
+		t.Fatalf("waitAndExchange hätte fehlenden code sofort melden müssen, bekam: %v", err)
+	}
+
+	// 10. Login-Timeout liefert verständliche deutsche Meldung statt "context deadline exceeded".
+	_ = cfg.SetEnv(EnvAccessToken, "")
+	_ = cfg.SetEnv(EnvRefreshToken, "")
+	_ = cfg.SetEnv(EnvExpiresAt, "")
+	_ = os.Unsetenv(EnvAccessToken)
+	_ = os.Unsetenv(EnvRefreshToken)
+	_ = os.Unsetenv(EnvExpiresAt)
+	hooks.Clear("input.run")
+	hooks.Before("input.run", 0, func(c *core.Call) error {
+		<-c.Context.Done()
+		return c.Context.Err()
+	})
+	timeoutCtx, timeoutCancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer timeoutCancel()
+	_, err = hooks.InvokeContext(timeoutCtx, "model.choose_provider", func(_ context.Context, _ *core.Call) (any, error) {
+		return OAuthPresetName, nil
+	}, llm.ListProviders(cfg), cfg, hooks, ui)
+	if err == nil || !strings.Contains(err.Error(), "Zeitüberschreitung beim Warten auf die Browser-Anmeldung") {
+		t.Fatalf("Login-Timeout hätte verständliche deutsche Meldung liefern müssen, bekam: %v", err)
+	}
+}
+
+func TestGeminiOAuthConfigConsistencyWithoutInjectedConfig(t *testing.T) {
+	fakeNow := time.Unix(1_750_000_000, 0)
+	var refreshHits atomic.Int32
+	var gotAuth atomic.Value
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/token":
+			n := refreshHits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "ya29.localdir-" + strconv.Itoa(int(n)),
+				"refresh_token": "1//localdir-rt-" + strconv.Itoa(int(n)),
+				"expires_in":    3600,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/models":
+			gotAuth.Store(r.Header.Get("Authorization"))
+			_, _ = io.WriteString(w, `{"models":[{"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]}]}`)
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	home := filepath.Join(t.TempDir(), "s0home")
+	localDir := filepath.Join(t.TempDir(), "custom-local")
+	t.Setenv("HOME", filepath.Join(t.TempDir(), "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv(EnvAccessToken, "")
+	t.Setenv(EnvRefreshToken, "")
+	t.Setenv(EnvExpiresAt, "")
+	t.Setenv(EnvClientID, "")
+	t.Setenv(EnvClientSecret, "")
+	t.Setenv(EnvScopes, "")
+	t.Cleanup(func() {
+		_ = os.Unsetenv("GEMINI_API_KEY")
+		_ = os.Unsetenv(EnvAccessToken)
+		_ = os.Unsetenv(EnvRefreshToken)
+		_ = os.Unsetenv(EnvExpiresAt)
+		_ = os.Unsetenv(EnvClientID)
+		_ = os.Unsetenv(EnvClientSecret)
+		_ = os.Unsetenv(EnvScopes)
+	})
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+	cfg, err := core.NewConfigWithHooks(t.TempDir(), localDir, hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Adapter.Config bleibt bewusst nil (Produktionsmodus): onConfigLoad/onChooseProvider und onLLMAuth
+	// müssen dieselbe *core.Config (mit localDir/.env) verwenden.
+	adapter := NewAdapter()
+	adapter.TokenURL = srv.URL + "/token"
+	adapter.ClientID = "prod-client"
+	adapter.HTTPClient = srv.Client()
+	adapter.Now = func() time.Time { return fakeNow }
+
+	k := core.NewKernel(cfg, hooks, cmds, plugins, nil)
+	plugins.RegisterBundled(adapter.Plugin())
+	if err := k.Configure(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Reload(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := cfg.SetEnv(EnvAccessToken, "ya29.expiring-local"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetEnv(EnvRefreshToken, "1//rt-local"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetEnv(EnvExpiresAt, strconv.FormatInt(fakeNow.Add(20*time.Second).Unix(), 10)); err != nil {
+		t.Fatal(err)
+	}
+
+	oauthProv, _ := llm.ProviderFromConfig(cfg, OAuthPresetName)
+	oauthProv.URL = srv.URL
+	client := llm.NewClient(cfg, hooks, srv.Client())
+	if _, err := client.Models(context.Background(), oauthProv); err != nil {
+		t.Fatalf("Models im Produktionsmodus (Adapter.Config == nil) Fehler: %v", err)
+	}
+	if gotAuth.Load() != "Bearer ya29.localdir-1" {
+		t.Fatalf("Authorization Header unerwartet: %v", gotAuth.Load())
+	}
+	if _, err := os.Stat(filepath.Join(localDir, ".env")); err != nil {
+		t.Fatalf("Rotierte Tokens hätten in localDir/.env geschrieben werden müssen: %v", err)
+	}
+	if envMap := cfg.Env(); envMap[EnvRefreshToken] != "1//localdir-rt-1" {
+		t.Fatalf("Rotiertes Refresh-Token fehlt in localDir/.env: %#v", envMap)
 	}
 }

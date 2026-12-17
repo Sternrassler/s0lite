@@ -74,7 +74,9 @@ type Adapter struct {
 	Now          func() time.Time
 	Config       *core.Config
 
-	authMu sync.Mutex
+	authMu      sync.Mutex
+	cfgMu       sync.RWMutex
+	observedCfg *core.Config
 }
 
 // NewAdapter erzeugt einen neuen Gemini-Provider-Adapter.
@@ -109,6 +111,11 @@ func (a *Adapter) onConfigLoad(call *core.Call) error {
 	if call == nil {
 		return nil
 	}
+	if len(call.Args) > 0 {
+		if cfg, ok := call.Args[0].(*core.Config); ok && cfg != nil {
+			a.rememberConfig(cfg)
+		}
+	}
 	m, _ := call.Result.(map[string]any)
 	m = llm.MergeProviderPreset(m, Preset())
 	m = llm.MergeProviderPreset(m, OAuthPreset())
@@ -135,7 +142,7 @@ func (a *Adapter) onLLMAuth(call *core.Call) error {
 
 	cfg := a.config()
 	toks := readTokensFromEnv(cfg)
-	if isOAuthActive(prov, resolvedKey, toks) {
+	if isOAuthActive(prov, req, resolvedKey, toks) {
 		ctx := call.Context
 		if ctx == nil {
 			ctx = context.Background()
@@ -144,10 +151,11 @@ func (a *Adapter) onLLMAuth(call *core.Call) error {
 		if err != nil {
 			return err
 		}
-		req.Header.Del("x-goog-api-key")
-		if accessToken != "" {
-			req.Header.Set("Authorization", "Bearer "+accessToken)
+		if accessToken == "" {
+			return errors.New("nicht bei Google angemeldet (keine Google-OAuth-Tokens gefunden) – wähle gemini-oauth im interaktiven /provider-Dialog zur Anmeldung")
 		}
+		req.Header.Del("x-goog-api-key")
+		req.Header.Set("Authorization", "Bearer "+accessToken)
 		call.SetResult(req)
 		return nil
 	}

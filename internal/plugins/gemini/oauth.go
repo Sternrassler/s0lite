@@ -29,18 +29,22 @@ const (
 	DefaultAuthURL = "https://accounts.google.com/o/oauth2/v2/auth"
 	// DefaultTokenURL ist der Standard-Google-OAuth-2.0-Token-Endpoint.
 	DefaultTokenURL = "https://oauth2.googleapis.com/token"
-	// DefaultClientID ist die Standard-Client-ID für den lokalen PKCE-Flow.
-	DefaultClientID = "s0lite-gemini-oauth"
+	// DefaultClientID ist bewusst leer, da Google für den Desktop-PKCE-Flow eine
+	// registrierte OAuth-Client-ID erfordert (konfigurierbar über GOOGLE_OAUTH_CLIENT_ID
+	// und für Desktop-Clients ggf. GOOGLE_OAUTH_CLIENT_SECRET bzw. Adapter.ClientID / Adapter.ClientSecret).
+	DefaultClientID = ""
 	// EnvAccessToken ist der .env-Schlüssel für das Google-OAuth-Access-Token.
 	EnvAccessToken = "GOOGLE_OAUTH_ACCESS_TOKEN"
 	// EnvRefreshToken ist der .env-Schlüssel für das Google-OAuth-Refresh-Token.
 	EnvRefreshToken = "GOOGLE_OAUTH_REFRESH_TOKEN"
 	// EnvExpiresAt ist der .env-Schlüssel für den Ablaufzeitpunkt des Access-Tokens (Unix-Sekunden).
 	EnvExpiresAt = "GOOGLE_OAUTH_EXPIRES_AT"
-	// EnvClientID ist der optionale .env-Schlüssel für eine eigene Google-OAuth-Client-ID.
+	// EnvClientID ist der .env-Schlüssel für die registrierte Google-OAuth-Client-ID.
 	EnvClientID = "GOOGLE_OAUTH_CLIENT_ID"
-	// EnvClientSecret ist der optionale .env-Schlüssel für ein eigenes Google-OAuth-Client-Secret.
+	// EnvClientSecret ist der optionale .env-Schlüssel für ein Google-OAuth-Client-Secret.
 	EnvClientSecret = "GOOGLE_OAUTH_CLIENT_SECRET"
+	// EnvScopes ist der optionale .env-Schlüssel für abweichende OAuth-Scopes (durch Leerzeichen oder Kommas getrennt).
+	EnvScopes = "GOOGLE_OAUTH_SCOPES"
 	// RefreshSkew ist das Restlaufzeit-Fenster (< 60s), innerhalb dessen automatisch erneuert wird.
 	RefreshSkew = 60 * time.Second
 	// LoginTimeout ist die maximale Wartezeit für einen interaktiven OAuth-Loopback-Login.
@@ -48,9 +52,12 @@ const (
 )
 
 // DefaultScopes sind die Standard-OAuth-Scopes für die Google Gemini API.
+// Nach dem Least-Privilege-Prinzip werden gezielte Generative-Language-Scopes statt
+// des breiten cloud-platform-Scopes angefordert; bei Bedarf können abweichende Scopes
+// über Adapter.Scopes oder GOOGLE_OAUTH_SCOPES konfiguriert werden.
 var DefaultScopes = []string{
 	"https://www.googleapis.com/auth/generative-language.retriever",
-	"https://www.googleapis.com/auth/cloud-platform",
+	"https://www.googleapis.com/auth/generative-language",
 }
 
 type oauthTokens struct {
@@ -68,9 +75,26 @@ type tokenResponse struct {
 	ErrorDesc    string `json:"error_description"`
 }
 
+func (a *Adapter) rememberConfig(cfg *core.Config) {
+	if a == nil || cfg == nil {
+		return
+	}
+	a.cfgMu.Lock()
+	a.observedCfg = cfg
+	a.cfgMu.Unlock()
+}
+
 func (a *Adapter) config() *core.Config {
-	if a != nil && a.Config != nil {
-		return a.Config
+	if a != nil {
+		if a.Config != nil {
+			return a.Config
+		}
+		a.cfgMu.RLock()
+		cfg := a.observedCfg
+		a.cfgMu.RUnlock()
+		if cfg != nil {
+			return cfg
+		}
 	}
 	cfg, _ := core.DefaultConfig()
 	return cfg
@@ -121,7 +145,7 @@ func (a *Adapter) clientSecret(cfg *core.Config) string {
 	return readEnvKey(cfg, EnvClientSecret)
 }
 
-func (a *Adapter) scopes() []string {
+func (a *Adapter) scopes(cfg *core.Config) []string {
 	if a != nil && len(a.Scopes) > 0 {
 		out := make([]string, 0, len(a.Scopes))
 		for _, s := range a.Scopes {
@@ -131,6 +155,14 @@ func (a *Adapter) scopes() []string {
 		}
 		if len(out) > 0 {
 			return out
+		}
+	}
+	if raw := readEnvKey(cfg, EnvScopes); raw != "" {
+		fields := strings.FieldsFunc(raw, func(r rune) bool {
+			return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+		})
+		if len(fields) > 0 {
+			return fields
 		}
 	}
 	return append([]string(nil), DefaultScopes...)
@@ -203,11 +235,28 @@ func isOAuthProvider(prov llm.Provider) bool {
 	return false
 }
 
-func isOAuthActive(prov llm.Provider, resolvedKey string, toks oauthTokens) bool {
+func isGoogleAPIURL(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	return host == "googleapis.com" || strings.HasSuffix(host, ".googleapis.com")
+}
+
+func isOAuthActive(prov llm.Provider, req *http.Request, resolvedKey string, toks oauthTokens) bool {
 	if isOAuthProvider(prov) {
 		return true
 	}
-	return strings.TrimSpace(resolvedKey) == "" && (toks.accessToken != "" || toks.refreshToken != "")
+	if strings.TrimSpace(resolvedKey) != "" {
+		return false
+	}
+	if toks.accessToken == "" && toks.refreshToken == "" {
+		return false
+	}
+	return req != nil && isGoogleAPIURL(req.URL)
 }
 
 func parseExpiresAt(raw string) (time.Time, bool) {
@@ -230,14 +279,26 @@ func parseExpiresAt(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// TokenExpiringSoon meldet true, wenn der hinterlegte Ablaufzeitpunkt weniger als skew
-// in der Zukunft liegt oder bereits abgelaufen ist.
+// TokenExpiringSoon meldet true, wenn der hinterlegte Ablaufzeitpunkt fehlt,
+// nicht parsebar ist, weniger als skew in der Zukunft liegt oder bereits abgelaufen ist.
 func TokenExpiringSoon(expiresAtRaw string, now time.Time, skew time.Duration) bool {
 	exp, ok := parseExpiresAt(expiresAtRaw)
 	if !ok {
-		return false
+		return true
 	}
 	return exp.Sub(now) < skew
+}
+
+func (a *Adapter) validateStaticToken(toks oauthTokens) error {
+	if toks.accessToken == "" && toks.refreshToken == "" {
+		return errors.New("nicht bei Google angemeldet (keine Google-OAuth-Tokens gefunden) – wähle gemini-oauth im interaktiven /provider-Dialog zur Anmeldung")
+	}
+	if toks.refreshToken == "" {
+		if exp, ok := parseExpiresAt(toks.expiresAt); ok && !exp.After(a.now()) {
+			return errors.New("Google-OAuth-Access-Token ist abgelaufen und es ist kein Refresh-Token vorhanden – bitte über den interaktiven /provider-Dialog (gemini-oauth) erneut anmelden")
+		}
+	}
+	return nil
 }
 
 func (a *Adapter) needsRefresh(toks oauthTokens) bool {
@@ -298,10 +359,17 @@ func (a *Adapter) exchangeFormToken(ctx context.Context, form url.Values) (token
 }
 
 func (a *Adapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refreshToken string) (tokenResponse, error) {
+	clientID := a.clientID(cfg)
+	if clientID == "" {
+		return tokenResponse{}, fmt.Errorf(
+			"keine Google-OAuth-Client-ID konfiguriert – bitte %s (und für Desktop-Clients ggf. %s) in .env oder der Umgebung setzen",
+			EnvClientID, EnvClientSecret,
+		)
+	}
 	form := url.Values{}
 	form.Set("grant_type", "refresh_token")
 	form.Set("refresh_token", refreshToken)
-	form.Set("client_id", a.clientID(cfg))
+	form.Set("client_id", clientID)
 	if secret := a.clientSecret(cfg); secret != "" {
 		form.Set("client_secret", secret)
 	}
@@ -309,11 +377,18 @@ func (a *Adapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refr
 }
 
 func (a *Adapter) exchangeAuthCode(ctx context.Context, cfg *core.Config, code, redirectURI, codeVerifier string) (tokenResponse, error) {
+	clientID := a.clientID(cfg)
+	if clientID == "" {
+		return tokenResponse{}, fmt.Errorf(
+			"keine Google-OAuth-Client-ID konfiguriert – bitte %s (und für Desktop-Clients ggf. %s) in .env oder der Umgebung setzen",
+			EnvClientID, EnvClientSecret,
+		)
+	}
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
 	form.Set("redirect_uri", redirectURI)
-	form.Set("client_id", a.clientID(cfg))
+	form.Set("client_id", clientID)
 	form.Set("code_verifier", codeVerifier)
 	if secret := a.clientSecret(cfg); secret != "" {
 		form.Set("client_secret", secret)
@@ -323,6 +398,9 @@ func (a *Adapter) exchangeAuthCode(ctx context.Context, cfg *core.Config, code, 
 
 func (a *Adapter) ensureFreshToken(ctx context.Context, cfg *core.Config) (string, error) {
 	toks := readTokensFromEnv(cfg)
+	if err := a.validateStaticToken(toks); err != nil {
+		return "", err
+	}
 	if !a.needsRefresh(toks) {
 		return toks.accessToken, nil
 	}
@@ -331,13 +409,16 @@ func (a *Adapter) ensureFreshToken(ctx context.Context, cfg *core.Config) (strin
 	defer a.authMu.Unlock()
 
 	toks = readTokensFromEnv(cfg)
+	if err := a.validateStaticToken(toks); err != nil {
+		return "", err
+	}
 	if !a.needsRefresh(toks) {
 		return toks.accessToken, nil
 	}
 
 	res, err := a.refreshAccessToken(ctx, cfg, toks.refreshToken)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("Google-OAuth-Token-Erneuerung fehlgeschlagen (%w) – bitte über den interaktiven /provider-Dialog (gemini-oauth) erneut anmelden", err)
 	}
 	newRefresh := strings.TrimSpace(res.RefreshToken)
 	if newRefresh == "" {
@@ -404,6 +485,14 @@ type pkceLoginSession struct {
 }
 
 func (a *Adapter) startPKCELogin(cfg *core.Config) (*pkceLoginSession, error) {
+	clientID := a.clientID(cfg)
+	if clientID == "" {
+		return nil, fmt.Errorf(
+			"keine Google-OAuth-Client-ID konfiguriert – bitte %s (und für Desktop-Clients ggf. %s) in .env oder der Umgebung setzen",
+			EnvClientID, EnvClientSecret,
+		)
+	}
+
 	verifier, err := generateRandomURLSafe(32)
 	if err != nil {
 		return nil, fmt.Errorf("PKCE-Verifier erzeugen: %w", err)
@@ -427,11 +516,11 @@ func (a *Adapter) startPKCELogin(cfg *core.Config) (*pkceLoginSession, error) {
 
 	authURL, err := buildAuthURL(
 		a.authURL(),
-		a.clientID(cfg),
+		clientID,
 		redirectURI,
 		state,
 		codeChallengeS256(verifier),
-		a.scopes(),
+		a.scopes(cfg),
 	)
 	if err != nil {
 		_ = ln.Close()
@@ -465,14 +554,14 @@ func (a *Adapter) startPKCELogin(cfg *core.Config) (*pkceLoginSession, error) {
 
 func (s *pkceLoginSession) handleCallback(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		http.Error(w, "Methode nicht erlaubt", http.StatusMethodNotAllowed)
 		return
 	}
 
 	q := r.URL.Query()
 	gotState := q.Get("state")
 	if gotState == "" || subtle.ConstantTimeCompare([]byte(gotState), []byte(s.state)) != 1 {
-		http.Error(w, "invalid state", http.StatusBadRequest)
+		http.Error(w, "Ungültiger OAuth-State", http.StatusBadRequest)
 		return
 	}
 
@@ -491,13 +580,16 @@ func (s *pkceLoginSession) handleCallback(w http.ResponseWriter, r *http.Request
 
 	code := strings.TrimSpace(q.Get("code"))
 	if code == "" {
-		http.Error(w, "missing authorization code", http.StatusBadRequest)
+		http.Error(w, "Fehlender OAuth-Autorisierungscode", http.StatusBadRequest)
+		s.once.Do(func() {
+			s.resultCh <- callbackResult{err: errors.New("OAuth-Callback enthält keinen Autorisierungscode")}
+		})
 		return
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.WriteString(w, "<!DOCTYPE html><html><body><h1>Anmeldung erfolgreich</h1><p>Du kannst dieses Fenster schließen und zu s0lite zurückkehren.</p></body></html>")
+	_, _ = io.WriteString(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Anmeldung erfolgreich – s0lite</title></head><body><h1>Anmeldung erfolgreich</h1><p>Du kannst dieses Fenster schließen und zu s0lite zurückkehren.</p></body></html>`)
 
 	s.once.Do(func() {
 		s.resultCh <- callbackResult{code: code}
@@ -541,43 +633,6 @@ func (s *pkceLoginSession) close() {
 	})
 }
 
-func askingDialog(ctx context.Context, hooks *core.HookRegistry, ui *core.UI) bool {
-	if hooks == nil {
-		return ui != nil && ui.TTY() && ui.StdinIsTTY()
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	res, err := hooks.InvokeContext(ctx, "input.asking", func(_ context.Context, _ *core.Call) (any, error) {
-		return false, nil
-	}, ui)
-	if err != nil {
-		return false
-	}
-	b, _ := res.(bool)
-	return b
-}
-
-func runBoxDialog(ctx context.Context, hooks *core.HookRegistry, ui *core.UI, box *extensions.Box) (string, bool, error) {
-	if hooks == nil || box == nil {
-		return "", false, nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	res, err := hooks.InvokeContext(ctx, "input.run", func(_ context.Context, _ *core.Call) (any, error) {
-		return "", extensions.ErrDialogCancelled
-	}, box, ui)
-	if err != nil {
-		if errors.Is(err, extensions.ErrDialogCancelled) || errors.Is(err, io.EOF) {
-			return "", true, nil
-		}
-		return "", false, err
-	}
-	s, _ := res.(string)
-	return s, false, nil
-}
-
 func (a *Adapter) onChooseProvider(call *core.Call) error {
 	if call == nil || call.Err != nil {
 		return nil
@@ -604,7 +659,11 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 	if len(call.Args) > 3 {
 		ui, _ = call.Args[3].(*core.UI)
 	}
-	if cfg == nil {
+	if a.Config != nil {
+		cfg = a.Config
+	} else if cfg != nil {
+		a.rememberConfig(cfg)
+	} else {
 		cfg = a.config()
 	}
 	if hooks == nil {
@@ -614,7 +673,7 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 		ui = core.DefaultUI
 	}
 
-	if !askingDialog(ctx, hooks, ui) {
+	if !extensions.Asking(ctx, hooks, ui) {
 		return nil
 	}
 
@@ -627,7 +686,7 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 			{Value: "keep", Label: "keep", Description: "Bestehenden Login beibehalten", Current: true},
 			{Value: "new", Label: "new", Description: "Neuen Google-OAuth-Login starten"},
 		}
-		act, cancelled, dlgErr := runBoxDialog(ctx, hooks, ui, choiceBox)
+		act, cancelled, dlgErr := extensions.RunDialog(ctx, hooks, ui, choiceBox)
 		if dlgErr != nil {
 			return dlgErr
 		}
@@ -648,12 +707,15 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 	defer sess.close()
 
 	safeURL := core.SanitizeTerminalText(sess.authURL)
+	if ui != nil {
+		ui.Write(fmt.Sprintf("Google-OAuth-Anmeldung im Browser öffnen:\n%s\n", safeURL), core.WriteOptions{})
+	}
 
 	box := extensions.NewBox()
 	box.Label = "Google Gemini OAuth Login"
 	box.KeysOnly = true
 	box.Note = core.SanitizeTerminalText(fmt.Sprintf(
-		"Öffne %s im Browser zur Anmeldung (Esc zum Abbrechen)...",
+		"Browser-Login (Esc zum Abbrechen): %s",
 		safeURL,
 	))
 
@@ -678,7 +740,7 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 		dialogCancel()
 	}()
 
-	_, cancelled, dlgErr := runBoxDialog(dialogCtx, hooks, ui, box)
+	_, cancelled, dlgErr := extensions.RunDialog(dialogCtx, hooks, ui, box)
 	loginCancel()
 	sess.close()
 	<-loginDone
@@ -690,7 +752,7 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 	if loginOK {
 		return nil
 	}
-	if dlgErr != nil && !errors.Is(dlgErr, context.Canceled) {
+	if dlgErr != nil && !errors.Is(dlgErr, context.Canceled) && !errors.Is(dlgErr, context.DeadlineExceeded) {
 		return dlgErr
 	}
 	if loginErr != nil {
@@ -698,7 +760,13 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 			call.SetResult("")
 			return nil
 		}
+		if errors.Is(loginErr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return errors.New("Google-OAuth-Login fehlgeschlagen: Zeitüberschreitung beim Warten auf die Browser-Anmeldung")
+		}
 		return fmt.Errorf("Google-OAuth-Login fehlgeschlagen: %s", core.SanitizeTerminalText(loginErr.Error()))
+	}
+	if errors.Is(dlgErr, context.DeadlineExceeded) {
+		return errors.New("Google-OAuth-Login fehlgeschlagen: Zeitüberschreitung beim Warten auf die Browser-Anmeldung")
 	}
 	return nil
 }
