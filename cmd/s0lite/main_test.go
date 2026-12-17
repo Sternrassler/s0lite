@@ -368,7 +368,7 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 		"input", "paste", "markdown", "progress", "statusline",
 		"plugins", "github",
 		"s0lite/acp", "s0lite/pipe",
-		"s0lite/goal", "s0lite/transcript", "s0lite/image", "s0lite/heal", "s0lite/tips",
+		"s0lite/goal", "s0lite/transcript", "s0lite/image", "s0lite/heal", "s0lite/tips", "s0lite/update",
 		"s0lite/anthropic", "s0lite/gemini", "s0lite/codex",
 	} {
 		if !loadedNames[wantPlugin] {
@@ -380,7 +380,7 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 	for _, wantCmd := range []string{
 		"acp", "cleanup", "clear", "compact", "context", "continue", "cwd", "exit", "goal", "help", "image", "info", "init",
 		"model", "params", "pipe", "plugins", "provider", "reasoning", "redraw", "reload",
-		"resume", "statusline", "terminals", "tips", "title", "transcript", "trust", "verbosity", "version", "wait",
+		"resume", "statusline", "terminals", "tips", "title", "transcript", "trust", "update", "verbosity", "version", "wait",
 	} {
 		if !strings.Contains(out, wantCmd) {
 			t.Errorf("--help Ausgabe fehlt Befehl %q:\n%s", wantCmd, out)
@@ -1835,6 +1835,7 @@ func TestExecuteUtilityPluginsToggleOnOff(t *testing.T) {
 		"s0lite/image",
 		"s0lite/heal",
 		"s0lite/tips",
+		"s0lite/update",
 	}
 
 	var offScript strings.Builder
@@ -1888,7 +1889,7 @@ func TestExecuteUtilityPluginsToggleOnOff(t *testing.T) {
 			t.Fatalf("deaktiviertes Plugin %q wurde trotzdem geladen", name)
 		}
 	}
-	for _, cmd := range []string{"goal", "transcript", "image", "tips"} {
+	for _, cmd := range []string{"goal", "transcript", "image", "tips", "update"} {
 		if _, ok := offCmds.Find(cmd); ok {
 			t.Fatalf("Befehl /%s dürfte bei deaktiviertem Plugin nicht registriert sein", cmd)
 		}
@@ -1946,7 +1947,7 @@ func TestExecuteUtilityPluginsToggleOnOff(t *testing.T) {
 			t.Fatalf("wieder aktiviertes Plugin %q wurde nicht geladen", name)
 		}
 	}
-	for _, cmd := range []string{"goal", "transcript", "image", "tips"} {
+	for _, cmd := range []string{"goal", "transcript", "image", "tips", "update"} {
 		if _, ok := onCmds.Find(cmd); !ok {
 			t.Fatalf("Befehl /%s fehlt nach /plugins on", cmd)
 		}

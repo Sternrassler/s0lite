@@ -4106,3 +4106,13 @@ func runDialog(ctx context.Context, hooks *core.HookRegistry, ui *core.UI, box *
 	s, _ := res.(string)
 	return s, false, nil
 }
+
+// Asking prüft über den Hook "input.asking", ob interaktive Dialoge möglich sind.
+func Asking(ctx context.Context, hooks *core.HookRegistry, ui *core.UI) bool {
+	return asking(ctx, hooks, ui)
+}
+
+// RunDialog führt box über den Hook "input.run" aus und liefert (Ergebnis, Abgebrochen, Fehler).
+func RunDialog(ctx context.Context, hooks *core.HookRegistry, ui *core.UI, box *Box) (string, bool, error) {
+	return runDialog(ctx, hooks, ui, box)
+}
