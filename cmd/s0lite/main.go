@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/Sternrassler/s0lite/assets"
@@ -17,6 +18,9 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/plugins/anthropic"
+	"github.com/Sternrassler/s0lite/internal/plugins/codex"
+	"github.com/Sternrassler/s0lite/internal/plugins/gemini"
 	"github.com/Sternrassler/s0lite/internal/terminal"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
@@ -118,6 +122,18 @@ func resetStreamedOnRetry(ui *core.UI, partial string, wasStreamed, endedNL bool
 	if !endedNL && !strings.HasSuffix(cleaned, "\n") {
 		ui.Write("\n", core.WriteOptions{})
 	}
+}
+
+func isPluginLoaded(plugins *core.PluginRegistry, name string) bool {
+	if plugins == nil {
+		return false
+	}
+	for _, p := range plugins.Loaded() {
+		if p.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 func loadTerminalToolDescription(cfg *core.Config) string {
@@ -283,6 +299,8 @@ func executeWithSignalStop(
 	mdExt := extensions.NewMarkdownExtension(kernel.Hooks, ui)
 	progressExt := extensions.NewProgressExtension(initialCfg, kernel.Hooks, store, llmClient, inputExt, ui)
 	statuslineExt := extensions.NewStatuslineExtension(initialCfg, kernel.Hooks, ui)
+	pluginsExt := extensions.NewPluginsExtension(initialCfg, kernel.Hooks, kernel.Commands, kernel.Plugins, kernel, ag, ui, skillsExt)
+	githubExt := extensions.NewGitHubExtension(kernel.Hooks, ui)
 	cmdsExt.Header = headerExt
 
 	var cleanExit atomic.Bool
@@ -306,6 +324,31 @@ func executeWithSignalStop(
 		return nil
 	}
 
+	var loadedPluginsMu sync.Mutex
+	lastLoadedPluginsKey := "__init__"
+	kernel.Hooks.After("kernel.configure", -80, func(_ *core.Call) error {
+		loaded := kernel.Plugins.Loaded()
+		names := make([]string, len(loaded))
+		for i, p := range loaded {
+			names[i] = p.Name
+		}
+		curKey := strings.Join(names, "\n")
+
+		loadedPluginsMu.Lock()
+		changed := curKey != lastLoadedPluginsKey
+		if changed {
+			lastLoadedPluginsKey = curKey
+		}
+		loadedPluginsMu.Unlock()
+
+		if changed && kernel.Config != nil {
+			if err := kernel.Config.Reload(); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
 	kernel.Hooks.After("kernel.configure", -50, func(_ *core.Call) error {
 		if kernel.Config != nil {
 			llmClient.Config = kernel.Config
@@ -328,7 +371,87 @@ func executeWithSignalStop(
 			pasteExt.Config = kernel.Config
 			progressExt.Config = kernel.Config
 			statuslineExt.Config = kernel.Config
+			pluginsExt.Config = kernel.Config
 			mgr.SetDir(kernel.Config.Cwd)
+		}
+		return nil
+	})
+
+	// Minimaler Fallback-Writer für Streaming/Retry/Antwortausgabe, ausschließlich
+	// aktiv wenn das gebündelte Plugin "progress" deaktiviert oder nicht geladen ist.
+	// Bei aktivem Plugin "progress" übernimmt ProgressExtension (inkl. #13-Skip via progress.begin).
+	var (
+		fallbackStreamMu      sync.Mutex
+		fallbackStreamed      strings.Builder
+		fallbackWasStreamed   bool
+		fallbackStreamEndedNL bool
+	)
+
+	kernel.Hooks.After("agent.stream", 20, func(c *core.Call) error {
+		if isPluginLoaded(kernel.Plugins, "progress") {
+			return nil
+		}
+		if c == nil || len(c.Args) == 0 {
+			return nil
+		}
+		chunk, _ := c.Args[0].(string)
+		if chunk == "" {
+			return nil
+		}
+		if cleaned := core.SanitizeTerminalText(chunk); cleaned != "" {
+			fallbackStreamMu.Lock()
+			fallbackStreamed.WriteString(cleaned)
+			fallbackWasStreamed = true
+			fallbackStreamEndedNL = strings.HasSuffix(cleaned, "\n")
+			fallbackStreamMu.Unlock()
+		}
+		ui.Write(chunk, core.WriteOptions{})
+		return nil
+	})
+
+	kernel.Hooks.After("agent.state", 20, func(c *core.Call) error {
+		if isPluginLoaded(kernel.Plugins, "progress") {
+			return nil
+		}
+		if c == nil || len(c.Args) == 0 {
+			return nil
+		}
+		state, _ := c.Args[0].(string)
+		switch state {
+		case "retry":
+			fallbackStreamMu.Lock()
+			partial := fallbackStreamed.String()
+			wasStreamed := fallbackWasStreamed
+			endedNL := fallbackStreamEndedNL
+			fallbackStreamed.Reset()
+			fallbackWasStreamed = false
+			fallbackStreamEndedNL = false
+			fallbackStreamMu.Unlock()
+
+			resetStreamedOnRetry(ui, partial, wasStreamed, endedNL)
+			var attempt, maxAttempts int
+			if len(c.Args) > 1 {
+				attempt, _ = c.Args[1].(int)
+			}
+			if len(c.Args) > 2 {
+				maxAttempts, _ = c.Args[2].(int)
+			}
+			if attempt > 0 && maxAttempts > 0 {
+				ui.Write(fmt.Sprintf("Verbindung unterbrochen, neuer Versuch (%d/%d)\n", attempt, maxAttempts), core.WriteOptions{Color: "warning"})
+			} else {
+				ui.Write("Verbindung unterbrochen, neuer Versuch\n", core.WriteOptions{Color: "warning"})
+			}
+		case "":
+			fallbackStreamMu.Lock()
+			wasStreamed := fallbackWasStreamed
+			endedNL := fallbackStreamEndedNL
+			fallbackStreamed.Reset()
+			fallbackWasStreamed = false
+			fallbackStreamEndedNL = false
+			fallbackStreamMu.Unlock()
+			if wasStreamed && !endedNL {
+				ui.Write("\n", core.WriteOptions{})
+			}
 		}
 		return nil
 	})
@@ -337,6 +460,24 @@ func executeWithSignalStop(
 		var text string
 		if c != nil && len(c.Args) > 0 {
 			text, _ = c.Args[0].(string)
+		}
+		if !isPluginLoaded(kernel.Plugins, "progress") {
+			fallbackStreamMu.Lock()
+			wasStreamed := fallbackWasStreamed
+			endedNL := fallbackStreamEndedNL
+			fallbackStreamed.Reset()
+			fallbackWasStreamed = false
+			fallbackStreamEndedNL = false
+			fallbackStreamMu.Unlock()
+			if text != "" {
+				if wasStreamed {
+					if !endedNL && !strings.HasSuffix(text, "\n") {
+						ui.Write("\n", core.WriteOptions{})
+					}
+				} else {
+					ui.Write(strings.TrimRight(text, "\n")+"\n", core.WriteOptions{})
+				}
+			}
 		}
 		if text != "" {
 			if err := store.AppendScrollback("out", strings.TrimRight(text, "\n")+"\n"); err != nil {
@@ -390,6 +531,11 @@ func executeWithSignalStop(
 	kernel.Plugins.RegisterBundled(mdExt.Plugin())
 	kernel.Plugins.RegisterBundled(progressExt.Plugin())
 	kernel.Plugins.RegisterBundled(statuslineExt.Plugin())
+	kernel.Plugins.RegisterBundled(pluginsExt.Plugin())
+	kernel.Plugins.RegisterBundled(githubExt.Plugin())
+	kernel.Plugins.RegisterBundled(anthropic.Plugin())
+	kernel.Plugins.RegisterBundled(gemini.Plugin())
+	kernel.Plugins.RegisterBundled(codex.Plugin())
 
 	defer func() {
 		waitExt.Stop()

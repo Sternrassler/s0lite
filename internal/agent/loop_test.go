@@ -794,3 +794,44 @@ func TestLoopKeepCountAfterAssistantStateRestartAndMoreAfterToolCalls(t *testing
 		t.Fatalf("Runde 2 hat compaction-continue nicht erhalten: %#v", seenSecondReq)
 	}
 }
+
+func TestWorkPanicRunsAfterHookAndResetsState(t *testing.T) {
+	ag, _, _, hooks, _ := setupLoopTestAgent(t, nil)
+
+	var beforeCount, afterCount int
+	var lastAfterErr error
+	hooks.Before("agent.work", 0, func(_ *core.Call) error {
+		beforeCount++
+		return nil
+	})
+	hooks.After("agent.work", 0, func(c *core.Call) error {
+		afterCount++
+		if c != nil {
+			lastAfterErr = c.Err
+		}
+		return nil
+	})
+
+	err := ag.Work("turn", func() error {
+		panic("unerwarteter boom")
+	})
+	if err == nil || !strings.Contains(err.Error(), "panic in agent.work") {
+		t.Fatalf("Work-Fehler = %v, erwartet panic-Fehler", err)
+	}
+	if beforeCount != 1 || afterCount != 1 {
+		t.Fatalf("Before/After Zähler nach Panic = (%d, %d), erwartet (1, 1)", beforeCount, afterCount)
+	}
+	if lastAfterErr == nil || !strings.Contains(lastAfterErr.Error(), "unerwarteter boom") {
+		t.Fatalf("After-Hook hat Panic-Fehler nicht gesehen: %v", lastAfterErr)
+	}
+	if !ag.Idle() {
+		t.Fatal("Agent muss nach abgefangener Panic in Work wieder idle sein")
+	}
+
+	if err := ag.Work("turn", func() error { return nil }); err != nil {
+		t.Fatalf("Folge-Work nach Panic fehlgeschlagen: %v", err)
+	}
+	if beforeCount != 2 || afterCount != 2 {
+		t.Fatalf("Folge-Work Hook-Zähler = (%d, %d), erwartet (2, 2)", beforeCount, afterCount)
+	}
+}

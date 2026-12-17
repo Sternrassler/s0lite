@@ -156,7 +156,16 @@ func (a *Agent) Work(job string, fn func() error) error {
 
 	if hooks := a.hooks(); hooks != nil {
 		_, err := hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
-			return nil, fn()
+			var fnErr error
+			func() {
+				defer func() {
+					if rec := recover(); rec != nil {
+						fnErr = fmt.Errorf("panic in agent.work: %v", rec)
+					}
+				}()
+				fnErr = fn()
+			}()
+			return nil, fnErr
 		}, job)
 		return err
 	}

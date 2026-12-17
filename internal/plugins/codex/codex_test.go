@@ -1,0 +1,561 @@
+package codex
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/llm"
+)
+
+func makeTestJWT(t *testing.T, expUnix int64, accountID string) string {
+	t.Helper()
+	hdr, err := json.Marshal(map[string]any{"alg": "none", "typ": "JWT"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := map[string]any{
+		"exp": expUnix,
+		"https://api.openai.com/auth": map[string]any{
+			"chatgpt_account_id": accountID,
+		},
+	}
+	payload, err := json.Marshal(claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(hdr) + "." + base64.RawURLEncoding.EncodeToString(payload) + ".sig"
+}
+
+func setupCodexTestPlugin(t *testing.T, adapter *Adapter) (*core.Config, *core.HookRegistry, *core.CommandRegistry, *core.PluginRegistry) {
+	t.Helper()
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("HOME", filepath.Join(t.TempDir(), "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv(EnvAccessToken, "")
+	t.Setenv(EnvRefreshToken, "")
+	t.Cleanup(func() {
+		_ = os.Unsetenv(EnvAccessToken)
+		_ = os.Unsetenv(EnvRefreshToken)
+	})
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+	cfg, err := core.NewConfigWithHooks(t.TempDir(), "", hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := core.NewKernel(cfg, hooks, cmds, plugins, nil)
+	if adapter == nil {
+		adapter = NewAdapter()
+	}
+	plugins.RegisterBundled(adapter.Plugin())
+	if err := k.Configure(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	return cfg, hooks, cmds, plugins
+}
+
+func TestCodexPresetModelsAndFetchTokenRefreshHeaders(t *testing.T) {
+	fakeNow := time.Unix(1_750_000_000, 0)
+	// Token läuft in 30s ab (<= 60s) -> muss automatisch erneuert werden!
+	expiringJWT := makeTestJWT(t, fakeNow.Add(30*time.Second).Unix(), "acct-old")
+	freshJWT := makeTestJWT(t, fakeNow.Add(1*time.Hour).Unix(), "acct-fresh")
+
+	var refreshHits atomic.Int32
+	var gotModelsQuery, gotAuth, gotAccountID, gotSessionID string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/oauth/token":
+			refreshHits.Add(1)
+			raw, _ := io.ReadAll(r.Body)
+			if !strings.Contains(string(raw), "grant_type=refresh_token") || !strings.Contains(string(raw), "refresh_token=rt-initial") {
+				http.Error(w, "bad refresh request", http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  freshJWT,
+				"refresh_token": "rt-rotated",
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/models":
+			gotModelsQuery = r.URL.RawQuery
+			gotAuth = r.Header.Get("Authorization")
+			gotAccountID = r.Header.Get("ChatGPT-Account-ID")
+			gotSessionID = r.Header.Get("session-id")
+			_, _ = io.WriteString(w, `{"models":[{"slug":"gpt-5.3-codex"},{"slug":"gpt-5.2-codex"}]}`)
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := NewAdapter()
+	adapter.AuthBaseURL = srv.URL
+	adapter.HTTPClient = srv.Client()
+	adapter.Now = func() time.Time { return fakeNow }
+
+	cfg, hooks, _, _ := setupCodexTestPlugin(t, adapter)
+
+	prov, ok := llm.ProviderFromConfig(cfg, "codex")
+	if !ok {
+		t.Fatal("Codex-Preset fehlt nach core.config.load")
+	}
+	if prov.Title != "OpenAI Codex" || prov.URL != DefaultURL || prov.EffectiveKey() != "" || prov.EffectiveAPI() != "codex" {
+		t.Fatalf("Codex-Preset unerwartet: %#v", prov)
+	}
+	if prov.Reasoning.Field != "reasoning/effort" {
+		t.Fatalf("Reasoning-Config unerwartet: %#v", prov.Reasoning)
+	}
+
+	// Tokens direkt in .env schreiben (simuliert frisches Lesen pro Request aus .env)
+	envPath := filepath.Join(cfg.Closest(), ".env")
+	if err := os.MkdirAll(filepath.Dir(envPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(envPath, []byte(EnvAccessToken+"="+expiringJWT+"\n"+EnvRefreshToken+"=rt-initial\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	client := llm.NewClient(cfg, hooks, srv.Client())
+	testProv := prov
+	testProv.URL = srv.URL
+
+	models, err := client.Models(context.Background(), testProv)
+	if err != nil {
+		t.Fatalf("Models Fehler: %v", err)
+	}
+	if gotModelsQuery != "client_version="+core.Version {
+		t.Fatalf("Models Query = %q, erwartet client_version=%s", gotModelsQuery, core.Version)
+	}
+	if !slices.Equal(models, []string{"gpt-5.2-codex", "gpt-5.3-codex"}) {
+		t.Fatalf("Models = %v", models)
+	}
+	if refreshHits.Load() != 1 {
+		t.Fatalf("Auto-Refresh Aufrufe = %d, erwartet 1", refreshHits.Load())
+	}
+	if gotAuth != "Bearer "+freshJWT || gotAccountID != "acct-fresh" || gotSessionID == "" {
+		t.Fatalf("llm.fetch Header unerwartet: auth=%q acct=%q session=%q", gotAuth, gotAccountID, gotSessionID)
+	}
+
+	// Prüfen, dass aktualisierte Tokens mit 0600 in .env gespeichert wurden und beim 2. Request nicht erneut refresht werden.
+	info, err := os.Stat(envPath)
+	if err != nil {
+		t.Fatalf("os.Stat(%s) Fehler: %v", envPath, err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf(".env Dateirechte = %v, erwartet 0600", info.Mode().Perm())
+	}
+	envMap := cfg.Env()
+	if envMap[EnvAccessToken] != freshJWT || envMap[EnvRefreshToken] != "rt-rotated" {
+		t.Fatalf("Aktualisierte Tokens in .env unerwartet: %#v", envMap)
+	}
+
+	if _, err := client.Models(context.Background(), testProv); err != nil {
+		t.Fatalf("2. Models Fehler: %v", err)
+	}
+	if refreshHits.Load() != 1 {
+		t.Fatalf("Frisches Token hätte keinen 2. Refresh auslösen dürfen (hits=%d)", refreshHits.Load())
+	}
+}
+
+func TestCodexResponsesPayloadStreamingReasoningRoundtripAndCodexOnly(t *testing.T) {
+	fakeNow := time.Unix(1_750_000_000, 0)
+	validJWT := makeTestJWT(t, fakeNow.Add(1*time.Hour).Unix(), "acct-1")
+
+	var capturedCodexPayloads []map[string]any
+	var capturedChatPayload map[string]any
+	var codexSeq atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(raw, &payload)
+
+		if r.URL.Path == "/chat/completions" {
+			capturedChatPayload = payload
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"chat-ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		if r.URL.Path != "/responses" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		capturedCodexPayloads = append(capturedCodexPayloads, payload)
+		w.Header().Set("Content-Type", "text/event-stream")
+
+		if codexSeq.Add(1) == 1 {
+			_, _ = io.WriteString(w, strings.Join([]string{
+				`event: response.reasoning_summary_text.delta`,
+				`data: {"type":"response.reasoning_summary_text.delta","delta":"Planung..."}`,
+				``,
+				`event: response.output_item.done`,
+				`data: {"type":"response.output_item.done","item":{"id":"rs_1","type":"reasoning","summary":[{"type":"summary_text","text":"Planung..."}],"encrypted_content":"enc-blob-1"}}`,
+				``,
+				`event: response.output_text.delta`,
+				`data: {"type":"response.output_text.delta","delta":"Ich starte terminal."}`,
+				``,
+				`event: response.output_item.added`,
+				`data: {"type":"response.output_item.added","item":{"id":"fc_1","type":"function_call","call_id":"call_codex_1","name":"terminal","arguments":""}}`,
+				``,
+				`event: response.function_call_arguments.delta`,
+				`data: {"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\"command\":\"id\"}"}`,
+				``,
+				`event: response.output_item.done`,
+				`data: {"type":"response.output_item.done","item":{"id":"fc_1","type":"function_call","call_id":"call_codex_1","name":"terminal","arguments":"{\"command\":\"id\"}"}}`,
+				``,
+				`event: response.completed`,
+				`data: {"type":"response.completed","response":{"model":"gpt-5.3-codex","usage":{"input_tokens":80,"output_tokens":20,"total_tokens":100,"input_tokens_details":{"cached_tokens":64}}}}`,
+				``,
+			}, "\n"))
+			return
+		}
+
+		_, _ = io.WriteString(w, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"fertig\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5.3-codex\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}\n\n")
+	}))
+	defer srv.Close()
+
+	adapter := NewAdapter()
+	adapter.Now = func() time.Time { return fakeNow }
+	cfg, hooks, _, _ := setupCodexTestPlugin(t, adapter)
+	if err := cfg.SetEnv(EnvAccessToken, validJWT); err != nil {
+		t.Fatal(err)
+	}
+
+	var callingCount atomic.Int32
+	hooks.After("llm.calling", 0, func(_ *core.Call) error {
+		callingCount.Add(1)
+		return nil
+	})
+
+	client := llm.NewClient(cfg, hooks, srv.Client())
+	prov := Preset()
+	prov.URL = srv.URL
+
+	var streamedText, streamedThink strings.Builder
+	var onCalls []llm.ToolCall
+
+	resp, err := client.Complete(context.Background(), llm.Request{
+		Provider: prov,
+		Model:    "gpt-5.3-codex",
+		Body: map[string]any{
+			"instructions": "Explizite Instruktion",
+			"reasoning":    map[string]any{"effort": "high"},
+		},
+		Messages: []llm.Message{
+			{Role: "system", Content: "Systemregel"},
+			{
+				Role: "user",
+				Content: []llm.ContentPart{
+					{Type: "text", Text: "Prüfe Bild"},
+					{Type: "image_url", ImageURL: &llm.ImageURL{URL: "https://example.com/a.png", Detail: "high"}},
+				},
+			},
+		},
+		Tools: []llm.ToolDef{
+			{
+				Type: "function",
+				Function: llm.ToolDefFunction{
+					Name:        "terminal",
+					Description: "Shell",
+					Parameters:  map[string]any{"type": "object"},
+				},
+			},
+		},
+		OnText:  func(s string) { streamedText.WriteString(s) },
+		OnThink: func(s string) { streamedThink.WriteString(s) },
+		OnCall:  func(tc llm.ToolCall) { onCalls = append(onCalls, tc) },
+	})
+	if err != nil {
+		t.Fatalf("Codex Complete #1 Fehler: %v", err)
+	}
+
+	p0 := capturedCodexPayloads[0]
+	if p0["store"] != false || p0["stream"] != true {
+		t.Fatalf("store/stream unerwartet: store=%v stream=%v", p0["store"], p0["stream"])
+	}
+	if p0["instructions"] != "Explizite Instruktion" {
+		t.Fatalf("body.instructions Override fehlgeschlagen: %#v", p0["instructions"])
+	}
+	inc := p0["include"].([]any)
+	if !slices.Contains(inc, any("reasoning.encrypted_content")) {
+		t.Fatalf("include fehlt reasoning.encrypted_content: %#v", inc)
+	}
+	rm := p0["reasoning"].(map[string]any)
+	if rm["summary"] != "auto" || rm["effort"] != "high" {
+		t.Fatalf("reasoning Feld unerwartet: %#v", rm)
+	}
+	tools0 := p0["tools"].([]any)
+	tool0 := tools0[0].(map[string]any)
+	if tool0["type"] != "function" || tool0["name"] != "terminal" || tool0["function"] != nil {
+		t.Fatalf("Flache Tools erwartet, bekam %#v", tool0)
+	}
+	input0 := p0["input"].([]any)
+	devItem := input0[0].(map[string]any)
+	if devItem["role"] != "developer" || devItem["content"].([]any)[0].(map[string]any)["text"] != "Systemregel" {
+		t.Fatalf("Führender developer-Input unerwartet: %#v", devItem)
+	}
+	usrContent := input0[1].(map[string]any)["content"].([]any)
+	if usrContent[0].(map[string]any)["type"] != "input_text" || usrContent[1].(map[string]any)["type"] != "input_image" {
+		t.Fatalf("User input_text/input_image unerwartet: %#v", usrContent)
+	}
+
+	if resp.Usage.PromptTokens != 80 || resp.Usage.CompletionTokens != 20 || resp.Usage.TotalTokens != 100 || resp.Usage.CachedTokens != 64 {
+		t.Fatalf("Usage unerwartet: %#v", resp.Usage)
+	}
+	if streamedText.String() != "Ich starte terminal." || streamedThink.String() != "Planung..." {
+		t.Fatalf("Stream-Callbacks unerwartet: text=%q think=%q", streamedText.String(), streamedThink.String())
+	}
+	if callingCount.Load() == 0 {
+		t.Fatal("llm.Calling() wurde bei Codex function_call nicht ausgelöst")
+	}
+	if len(onCalls) != 1 || onCalls[0].ID != "call_codex_1" || onCalls[0].Function.Name != "terminal" {
+		t.Fatalf("ToolCall unerwartet: %#v", onCalls)
+	}
+	if resp.Message.Extras["llm.reasoning"] != "Planung..." {
+		t.Fatalf("Extras[llm.reasoning] = %#v", resp.Message.Extras["llm.reasoning"])
+	}
+	if _, ok := resp.Message.Extras["codex.reasoning"]; !ok {
+		t.Fatalf("Extras[codex.reasoning] fehlt: %#v", resp.Message.Extras)
+	}
+
+	// 2. Turn an Codex: codex.reasoning, output_text, function_call und function_call_output werden gesendet; default instructions="".
+	history := []llm.Message{
+		{Role: "system", Content: "Systemregel"},
+		{Role: "user", Content: "hi"},
+		resp.Message,
+		{Role: "tool", ToolCallID: "call_codex_1", Name: "terminal", Content: "uid=1000"},
+	}
+	if _, err := client.Complete(context.Background(), llm.Request{
+		Provider: prov,
+		Model:    "gpt-5.3-codex",
+		Messages: history,
+	}); err != nil {
+		t.Fatalf("Codex Complete #2 Fehler: %v", err)
+	}
+	p1 := capturedCodexPayloads[1]
+	if p1["instructions"] != "" {
+		t.Fatalf("Default instructions = %#v, erwartet \"\"", p1["instructions"])
+	}
+	input1 := p1["input"].([]any)
+	var sawEncReasoning, sawOutputText, sawFnCall, sawFnOut bool
+	for _, rawItem := range input1 {
+		m := rawItem.(map[string]any)
+		switch m["type"] {
+		case "reasoning":
+			if m["encrypted_content"] == "enc-blob-1" {
+				sawEncReasoning = true
+			}
+		case "function_call":
+			if m["call_id"] == "call_codex_1" {
+				sawFnCall = true
+			}
+		case "function_call_output":
+			if m["call_id"] == "call_codex_1" && m["output"] == "uid=1000" {
+				sawFnOut = true
+			}
+		}
+		if m["role"] == "assistant" {
+			if c, ok := m["content"].([]any); ok && len(c) > 0 && c[0].(map[string]any)["type"] == "output_text" {
+				sawOutputText = true
+			}
+		}
+	}
+	if !sawEncReasoning || !sawOutputText || !sawFnCall || !sawFnOut {
+		t.Fatalf("Codex Roundtrip unvollständig: enc=%v outText=%v fnCall=%v fnOut=%v input=%#v", sawEncReasoning, sawOutputText, sawFnCall, sawFnOut, input1)
+	}
+
+	// An Chat-Provider wird codex.reasoning NICHT mitgesendet (llm.Plain filtert _extras).
+	if _, err := client.Complete(context.Background(), llm.Request{
+		Provider: llm.Provider{Name: "other-chat", URL: srv.URL, Key: "", HasKey: true, API: "chat"},
+		Model:    "gpt-4o",
+		Messages: history,
+	}); err != nil {
+		t.Fatalf("Chat Complete Fehler: %v", err)
+	}
+	chatRaw, _ := json.Marshal(capturedChatPayload)
+	if strings.Contains(string(chatRaw), "codex.reasoning") || strings.Contains(string(chatRaw), "enc-blob-1") {
+		t.Fatalf("codex.reasoning darf nicht an Nicht-Codex-Provider gesendet werden: %s", chatRaw)
+	}
+}
+
+func TestCodexDeviceLoginDialogKeepEscAndCLINoLogin(t *testing.T) {
+	fakeNow := time.Unix(1_750_000_000, 0)
+	loginJWT := makeTestJWT(t, fakeNow.Add(1*time.Hour).Unix(), "acct-login")
+
+	var userCodeHits atomic.Int32
+	var pollHits atomic.Int32
+	var cancelAfterFirstPoll atomic.Bool
+
+	authSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/accounts/deviceauth/usercode":
+			userCodeHits.Add(1)
+			// Enthält gezielt ANSI-Escape-Sequenzen zur Prüfung der Bereinigung via SanitizeTerminalText.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"device_auth_id":   "dev-1",
+				"user_code":        "\x1b[31mABCD-1234\x1b[0m",
+				"interval":         "1",
+				"verification_uri": "https://auth.example/codex/device\x1b]0;evil\x07",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/accounts/deviceauth/token":
+			n := pollHits.Add(1)
+			if cancelAfterFirstPoll.Load() {
+				http.Error(w, `{"error":"authorization_pending"}`, http.StatusForbidden)
+				return
+			}
+			if n == 1 {
+				http.Error(w, `{"error":"authorization_pending"}`, http.StatusForbidden)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"authorization_code": "auth-code-9",
+				"code_verifier":      "verifier-9",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/oauth/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  loginJWT,
+				"refresh_token": "rt-from-login",
+			})
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer authSrv.Close()
+
+	adapter := NewAdapter()
+	adapter.AuthBaseURL = authSrv.URL
+	adapter.HTTPClient = authSrv.Client()
+	adapter.Now = func() time.Time { return fakeNow }
+	adapter.Sleep = func(ctx context.Context, _ time.Duration) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+			return nil
+		}
+	}
+
+	cfg, hooks, cmds, _ := setupCodexTestPlugin(t, adapter)
+	var stdout, stderr bytes.Buffer
+	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
+	modelExt := extensions.NewModelExtension(cfg, hooks, llm.NewClient(cfg, hooks, authSrv.Client()), ui)
+	modelExt.Register(hooks, cmds)
+
+	// 1. CLI `/provider codex` startet KEINEN Device-Code-Login.
+	if code, err := cmds.Run(context.Background(), "/provider codex"); err != nil || code != 0 {
+		t.Fatalf("/provider codex Fehler (%d, %v)", code, err)
+	}
+	if userCodeHits.Load() != 0 {
+		t.Fatalf("CLI /provider codex darf keinen Login starten (userCodeHits=%d)", userCodeHits.Load())
+	}
+	if prov, _ := modelExt.ActiveSelection(); prov != "codex" {
+		t.Fatalf("Provider = %q, erwartet \"codex\"", prov)
+	}
+
+	// 2. Interaktives /provider -> codex -> Device-Code-Dialog (URL+Code+15m, Sanitized, Polling -> 0600 .env)
+	hooks.After("input.asking", 0, func(c *core.Call) error {
+		c.Result = true
+		return nil
+	})
+	var seenNote string
+	hooks.Before("input.run", 0, func(c *core.Call) error {
+		box := c.Args[0].(*extensions.Box)
+		if box.Label == "Provider" {
+			c.SetResult("codex")
+			return nil
+		}
+		_, seenNote = box.Snapshot()
+		<-c.Context.Done()
+		return c.Context.Err()
+	})
+
+	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
+		t.Fatalf("Interaktives /provider codex Login Fehler (%d, %v)", code, err)
+	}
+	if !strings.Contains(seenNote, "https://auth.example/codex/device") || !strings.Contains(seenNote, "ABCD-1234") || !strings.Contains(seenNote, "15m") {
+		t.Fatalf("Device-Code-Note unvollständig: %q", seenNote)
+	}
+	if strings.Contains(seenNote, "\x1b") || strings.Contains(seenNote, "\x07") {
+		t.Fatalf("Device-Code-Note enthält nicht bereinigte Steuerzeichen: %q", seenNote)
+	}
+	envMap := cfg.Env()
+	if envMap[EnvAccessToken] != loginJWT || envMap[EnvRefreshToken] != "rt-from-login" {
+		t.Fatalf("Gespeicherte Tokens nach Login unerwartet: %#v", envMap)
+	}
+	envPath := filepath.Join(cfg.Closest(), ".env")
+	info, err := os.Stat(envPath)
+	if err != nil {
+		t.Fatalf("os.Stat(%s) Fehler: %v", envPath, err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf(".env Dateirechte = %v, erwartet 0600", info.Mode().Perm())
+	}
+
+	// 3. Bestehender Login -> Nachfrage -> "keep" behält bestehende Tokens ohne neuen Device-Code-Request
+	hitsBeforeKeep := userCodeHits.Load()
+	hooks.Clear("input.run")
+	var sawExistingChoice bool
+	hooks.Before("input.run", 0, func(c *core.Call) error {
+		box := c.Args[0].(*extensions.Box)
+		if box.Label == "Provider" {
+			c.SetResult("codex")
+			return nil
+		}
+		if len(box.Choices) == 2 && box.Choices[0].Value == "keep" {
+			sawExistingChoice = true
+			c.SetResult("keep")
+			return nil
+		}
+		return extensions.ErrDialogCancelled
+	})
+	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
+		t.Fatalf("/provider codex keep Fehler (%d, %v)", code, err)
+	}
+	if !sawExistingChoice || userCodeHits.Load() != hitsBeforeKeep {
+		t.Fatalf("Bestehender Login hätte Nachfrage zeigen und keep wählen müssen: saw=%v hits=%d->%d", sawExistingChoice, hitsBeforeKeep, userCodeHits.Load())
+	}
+
+	// 4. Esc während neuem Device-Code-Polling bricht sauber ab und ändert aktiven Provider nicht.
+	if err := cfg.Save(map[string]any{"provider": "openai"}, true); err != nil {
+		t.Fatal(err)
+	}
+	cancelAfterFirstPoll.Store(true)
+	hooks.Clear("input.run")
+	hooks.Before("input.run", 0, func(c *core.Call) error {
+		box := c.Args[0].(*extensions.Box)
+		if box.Label == "Provider" {
+			c.SetResult("codex")
+			return nil
+		}
+		if len(box.Choices) == 2 && box.Choices[0].Value == "keep" {
+			c.SetResult("new")
+			return nil
+		}
+		return extensions.ErrDialogCancelled
+	})
+	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
+		t.Fatalf("Esc-Abbruch hätte (0, nil) liefern müssen, bekam (%d, %v)", code, err)
+	}
+	if prov, _ := modelExt.ActiveSelection(); prov != "openai" {
+		t.Fatalf("Nach Esc-Abbruch darf aktiver Provider nicht geändert werden: %q", prov)
+	}
+}

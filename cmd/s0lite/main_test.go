@@ -365,6 +365,8 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 		"chat", "agent", "cwd", "today", "title", "wait", "commands",
 		"trust", "context", "skills", "compact", "header", "info",
 		"input", "paste", "markdown", "progress", "statusline",
+		"plugins", "github",
+		"s0lite/anthropic", "s0lite/gemini", "s0lite/codex",
 	} {
 		if !loadedNames[wantPlugin] {
 			t.Errorf("Plugin %q wurde nicht geladen: %v", wantPlugin, plugins.Loaded())
@@ -374,7 +376,7 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 	out := stdout.String()
 	for _, wantCmd := range []string{
 		"cleanup", "clear", "compact", "context", "continue", "cwd", "exit", "help", "info", "init",
-		"model", "params", "provider", "reasoning", "redraw", "reload",
+		"model", "params", "plugins", "provider", "reasoning", "redraw", "reload",
 		"resume", "statusline", "terminals", "title", "trust", "verbosity", "version", "wait",
 	} {
 		if !strings.Contains(out, wantCmd) {
@@ -1082,5 +1084,343 @@ func TestExecutePipeTurnNoDoubleOutputAndNoMarks(t *testing.T) {
 	}
 	if strings.Contains(out, "\x1b_md") {
 		t.Fatalf("Pipe-Turn darf keine APC-Marks ausgeben: %q", out)
+	}
+}
+
+func TestExecuteDisabledProgressUsesFallbackWriterWithoutDoubleOutput(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+
+	var reqCount atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		if reqCount.Add(1) == 1 {
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"abgebrochen\"}}]}\n\n")
+			return
+		}
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Antwort ohne Progress\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	globalRoot := filepath.Join(home, "config", ".s0lite")
+	if err := os.MkdirAll(globalRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgJSON, err := json.Marshal(map[string]any{
+		"provider": "mock",
+		"model":    "mock-model",
+		"plugins": map[string]any{
+			"progress": false,
+		},
+		"providers": map[string]any{
+			"mock": map[string]any{
+				"url": srv.URL,
+				"key": "",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalRoot, "config.json"), cfgJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		nil,
+		strings.NewReader("Hallo\n"),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("Fallback-Turn Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "Verbindung unterbrochen, neuer Versuch (1/3)") {
+		t.Fatalf("Fallback bei deaktiviertem progress fehlt Retry-Meldung: %q", out)
+	}
+	if strings.Count(out, "Antwort ohne Progress") != 1 {
+		t.Fatalf("Fallback bei deaktiviertem progress muss Antwort genau 1x ausgeben: %q", out)
+	}
+}
+
+func TestExecutePluginsLifecycleIntegration(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+
+	globalPlug := filepath.Join(core.Personal("/"), "plugins", "acme", "integ")
+	if err := os.MkdirAll(filepath.Join(globalPlug, "skills", "integ_skill"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalPlug, "plugin.json"), []byte(`{"name":"acme/integ","title":"Integration","version":"0.2.0","description":"Demo plugin"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalPlug, "skills", "integ_skill", "SKILL.md"), []byte("---\nname: integ-skill\ndescription: skill from integ plugin\n---\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalPlug, "config.json"), []byte(`{"providers":{"integprov":{"title":"Integ Provider","url":"https://integ.example/v1"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Session-Start lädt Disk-Plugin inkl. Skill & Provider-Preset, /plugins list und /plugin off/on funktionieren.
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		nil,
+		strings.NewReader("/plugins list\n/provider\n/info\n/plugin off acme/integ\n/plugin on acme/integ\n/exit\n"),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("Session Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	out := stdout.String()
+	for _, want := range []string{
+		"plugins (on)",
+		"github (on)",
+		"acme/integ  on  0.2.0  Integration · Demo plugin",
+		"integprov",
+		"integ-skill",
+		"acme/integ: off",
+		"acme/integ: on",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("Integration-Ausgabe fehlt %q:\n%s", want, out)
+		}
+	}
+
+	// 2. Bundled-Plugin kann per CLI nicht gelöscht werden (Exit 1).
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		[]string{"plugins", "remove", "github"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 1 {
+		t.Fatalf("plugins remove github Exit-Code = %d, erwartet 1", code)
+	}
+
+	// 3. Globales Disk-Plugin lässt sich sauber entfernen.
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		[]string{"plugins", "remove", "acme/integ"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("plugins remove acme/integ Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	if _, err := os.Stat(globalPlug); !os.IsNotExist(err) {
+		t.Fatalf("Globales Plugin %s wurde nicht entfernt", globalPlug)
+	}
+}
+
+func TestExecuteProviderPluginsToggleOnOffAndHooks(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-toggle")
+	t.Setenv("GEMINI_API_KEY", "AIza-toggle")
+
+	// 1. Alle 3 Provider-Plugins sind als Bundled registriert und liefern ihre Presets via core.config.load.
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		[]string{"--provider"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		hooks,
+		cmds,
+		plugins,
+	)
+	if code != 0 {
+		t.Fatalf("--provider Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	provOut := stdout.String()
+	for _, want := range []string{"anthropic (Anthropic API)", "gemini (Google Gemini)", "codex (OpenAI Codex)"} {
+		if !strings.Contains(provOut, want) {
+			t.Fatalf("--provider fehlt Preset %q:\n%s", want, provOut)
+		}
+	}
+	for _, wantBundled := range []string{"s0lite/anthropic", "s0lite/gemini", "s0lite/codex"} {
+		found := false
+		for _, pl := range plugins.Loaded() {
+			if pl.Name == wantBundled && pl.Bundled {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("Bundled-Plugin %q nicht geladen", wantBundled)
+		}
+	}
+
+	// 2. /plugins off deaktiviert Presets und alle Hooks (llm.api, llm.models, llm.auth, llm.fetch).
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		nil,
+		strings.NewReader("/plugins off s0lite/anthropic\n/plugins off s0lite/gemini\n/plugins off s0lite/codex\n/exit\n"),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("/plugins off Session Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+
+	offHooks := core.NewHookRegistry()
+	offCmds := core.NewCommandRegistry()
+	offPlugins := core.NewPluginRegistry()
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		[]string{"--provider"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		offHooks,
+		offCmds,
+		offPlugins,
+	)
+	if code != 0 {
+		t.Fatalf("--provider nach off Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	provOffOut := stdout.String()
+	for _, unwanted := range []string{"anthropic (Anthropic API)", "gemini (Google Gemini)", "codex (OpenAI Codex)"} {
+		if strings.Contains(provOffOut, unwanted) {
+			t.Fatalf("Deaktiviertes Preset %q darf nicht mehr in --provider erscheinen:\n%s", unwanted, provOffOut)
+		}
+	}
+
+	// Auch API-Dispatch, Models und Auth sind deaktiviert.
+	var sawXAPIKey, sawGoogKey, sawModelsLimitQuery atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-api-key") != "" {
+			sawXAPIKey.Store(true)
+		}
+		if r.Header.Get("x-goog-api-key") != "" {
+			sawGoogKey.Store(true)
+		}
+		if r.URL.RawQuery == "limit=1000" {
+			sawModelsLimitQuery.Store(true)
+		}
+		_, _ = io.WriteString(w, `{"data":[{"id":"fallback"}]}`)
+	}))
+	defer srv.Close()
+
+	offClient := llm.NewClient(nil, offHooks, srv.Client())
+	for _, apiName := range []string{"anthropic", "gemini", "codex"} {
+		if _, err := offClient.Complete(context.Background(), llm.Request{
+			Provider: llm.Provider{Name: "p-" + apiName, URL: srv.URL, Key: "", HasKey: true, API: apiName},
+			Model:    "m",
+			Messages: []llm.Message{{Role: "user", Content: "hi"}},
+		}); err == nil || !strings.Contains(err.Error(), "unbekannte Provider-API") {
+			t.Fatalf("Deaktivierte API %q hätte fehlschlagen müssen, bekam %v", apiName, err)
+		}
+	}
+	_, _ = offClient.Models(context.Background(), llm.Provider{Name: "ant", URL: srv.URL, Key: "$ANTHROPIC_API_KEY", API: "anthropic"})
+	_, _ = offClient.Models(context.Background(), llm.Provider{Name: "gem", URL: srv.URL, Key: "$GEMINI_API_KEY", API: "gemini"})
+	if sawXAPIKey.Load() || sawGoogKey.Load() || sawModelsLimitQuery.Load() {
+		t.Fatalf("Deaktivierte Auth-/Models-Hooks dürfen nicht greifen: x-api-key=%v goog=%v query=%v", sawXAPIKey.Load(), sawGoogKey.Load(), sawModelsLimitQuery.Load())
+	}
+
+	// 3. /plugins on aktiviert Presets, API-Dispatch und Hooks wieder.
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		nil,
+		strings.NewReader("/plugins on s0lite/anthropic\n/plugins on s0lite/gemini\n/plugins on s0lite/codex\n/exit\n"),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("/plugins on Session Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+
+	onHooks := core.NewHookRegistry()
+	onCmds := core.NewCommandRegistry()
+	onPlugins := core.NewPluginRegistry()
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		[]string{"--provider"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		onHooks,
+		onCmds,
+		onPlugins,
+	)
+	if code != 0 {
+		t.Fatalf("--provider nach on Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	provOnOut := stdout.String()
+	for _, want := range []string{"anthropic (Anthropic API)", "gemini (Google Gemini)", "codex (OpenAI Codex)"} {
+		if !strings.Contains(provOnOut, want) {
+			t.Fatalf("--provider nach /plugins on fehlt %q:\n%s", want, provOnOut)
+		}
+	}
+
+	onClient := llm.NewClient(nil, onHooks, srv.Client())
+	if _, err := onClient.Models(context.Background(), llm.Provider{Name: "ant", URL: srv.URL, Key: "$ANTHROPIC_API_KEY", API: "anthropic"}); err != nil {
+		t.Fatalf("Anthropic Models nach /plugins on Fehler: %v", err)
+	}
+	if !sawXAPIKey.Load() || !sawModelsLimitQuery.Load() {
+		t.Fatalf("Reaktivierte Anthropic-Hooks nicht ausgelöst: x-api-key=%v query=%v", sawXAPIKey.Load(), sawModelsLimitQuery.Load())
 	}
 }

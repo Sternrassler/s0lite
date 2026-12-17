@@ -151,11 +151,14 @@ func TestProgressStreaming100msFlushLiveHoldRetryAndSay(t *testing.T) {
 			t.Fatalf("Angebrochene Zeile fehlt in InputExtension.Live: %v", inp.LiveLines())
 		}
 
-		// Retry verwirft gepufferte Reste und leert Live-Preview
+		// Retry verwirft gepufferte Reste, löscht bereits geflushte Zeilen via EraseLines und leert Live-Preview
 		_, _ = hooks.Invoke("agent.state", nil, "retry", 1, 3)
 		liveAfterRetry := strings.Join(inp.LiveLines(), "\n")
 		if strings.Contains(liveAfterRetry, "ohne ende") {
 			t.Fatalf("Retry muss Live-Preview bereinigen: %v", inp.LiveLines())
+		}
+		if !strings.Contains(stdout.String(), "\x1b[1A\r\x1b[J") {
+			t.Fatalf("Retry muss bereits geflushte Scrollback-Zeile im TTY per EraseLines zurücknehmen: %q", stdout.String())
 		}
 		if !strings.Contains(stdout.String(), "Verbindung unterbrochen, neuer Versuch (1/3)") {
 			t.Fatalf("Retry-Meldung fehlt: %q", stdout.String())
@@ -181,6 +184,30 @@ func TestProgressStreaming100msFlushLiveHoldRetryAndSay(t *testing.T) {
 		if !strings.Contains(stdout.String(), "━━") || !strings.Contains(stdout.String(), "a") {
 			t.Fatalf("agent.say muss offene Tabelle über Mark 'md' in Scrollback flushen: %q", stdout.String())
 		}
+		return nil, nil
+	}, "turn")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Hintergrund-Ticker (100ms-Taktung, hier TickInterval=20ms) flusht ohne manuellen FlushStream-Aufruf
+	stdout.Reset()
+	_, err = hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
+		_, _ = hooks.Invoke("agent.stream", nil, "Ticker-Zeile\nticker-rest")
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if strings.Contains(stdout.String(), "Ticker-Zeile") && strings.Contains(strings.Join(inp.LiveLines(), "\n"), "ticker-rest") {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if !strings.Contains(stdout.String(), "Ticker-Zeile") {
+			t.Fatalf("Ticker-Goroutine hat abgeschlossene Zeile nicht automatisch geflusht: %q", stdout.String())
+		}
+		if !strings.Contains(strings.Join(inp.LiveLines(), "\n"), "ticker-rest") {
+			t.Fatalf("Ticker-Goroutine hat angebrochene Zeile nicht in Live gehalten: %v", inp.LiveLines())
+		}
+		_, _ = hooks.Invoke("agent.say", nil, "Ticker-Zeile\nticker-rest")
 		return nil, nil
 	}, "turn")
 	if err != nil {
@@ -457,5 +484,48 @@ func TestProgressVerbosityModesDialogAndImmediateEffect(t *testing.T) {
 	}
 	if strings.Contains(prevOut, "L6") {
 		t.Fatalf("preview darf nach PEEK=5 keine L6 zeigen:\n%s", prevOut)
+	}
+}
+
+func TestProgressConcurrentTickerAndToolFinishNoRace(t *testing.T) {
+	cfg, hooks, cmds, ui, inp, _ := setupProgressTestEnv(t, true)
+	prog := NewProgressExtension(cfg, hooks, nil, nil, inp, ui)
+	prog.TickInterval = 2 * time.Millisecond
+	prog.Register(hooks, cmds)
+
+	toolsReg := tools.NewRegistry(hooks)
+	toolsReg.Register(tools.Tool{
+		Name: "terminal",
+		Run: func(_ context.Context, args map[string]any) (tools.Result, error) {
+			time.Sleep(5 * time.Millisecond)
+			cmd, _ := args["command"].(string)
+			return tools.Result{Text: "ok:" + cmd, OK: tools.BoolPtr(true)}, nil
+		},
+	})
+
+	_, err := hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
+		var wg sync.WaitGroup
+		for i := 0; i < 6; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				res := toolsReg.Run(context.Background(), llm.ToolCall{
+					ID:   "c",
+					Type: "function",
+					Function: llm.ToolCallFunction{
+						Name:      "terminal",
+						Arguments: `{"command":"echo test"}`,
+					},
+				})
+				if res.OK == nil || !*res.OK {
+					t.Errorf("Tool #%d fehlgeschlagen: %#v", idx, res)
+				}
+			}(i)
+		}
+		wg.Wait()
+		return nil, nil
+	}, "turn")
+	if err != nil {
+		t.Fatal(err)
 	}
 }

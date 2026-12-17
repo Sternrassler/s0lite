@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"slices"
 	"strings"
@@ -35,6 +36,7 @@ var validVerbosityLevels = []string{"minimal", "compact", "default", "preview"}
 
 type progressStepEntry struct {
 	step      *tools.Step
+	tool      string
 	title     string
 	startedAt time.Time
 	finished  bool
@@ -45,6 +47,31 @@ type progressStepEntry struct {
 	groupSize int
 	groupID   uint64
 	verbosity string
+}
+
+func copyBoolPtr(b *bool) *bool {
+	if b == nil {
+		return nil
+	}
+	v := *b
+	return &v
+}
+
+func (e *progressStepEntry) stepSnapshot(overrideOK *bool) *tools.Step {
+	if e == nil {
+		return nil
+	}
+	okVal := copyBoolPtr(e.ok)
+	if overrideOK != nil {
+		okVal = copyBoolPtr(overrideOK)
+	}
+	return &tools.Step{
+		Tool:     e.tool,
+		Title:    e.title,
+		OK:       okVal,
+		Duration: e.duration,
+		Output:   e.output,
+	}
 }
 
 // ProgressExtension steuert die Turn- und Step-Fortschrittsdarstellung rein über Hooks
@@ -73,10 +100,11 @@ type ProgressExtension struct {
 	requests        int
 	inTokens        int
 	outTokens       int
-	tickCount       int
-	streamBuf       strings.Builder
-	streamedInRound bool
-	streamEndedNL   bool
+	tickCount           int
+	streamBuf           strings.Builder
+	streamedInRound     bool
+	streamEndedNL       bool
+	flushedLinesInRound int
 
 	pendingGroupSize int
 	pendingGroupNext int
@@ -116,6 +144,7 @@ func NewProgressExtension(
 		Now:          time.Now,
 		TickInterval: StreamFlushInterval,
 		stepByPtr:    make(map[*tools.Step]*progressStepEntry),
+		mdRenderer:   NewMarkdownExtension(hooks, ui),
 	}
 }
 
@@ -324,7 +353,7 @@ func (p *ProgressExtension) Row(step *tools.Step, running bool, elapsed time.Dur
 		width = 80
 	}
 	var okPtr *bool
-	if step != nil {
+	if !running && step != nil {
 		okPtr = step.OK
 	}
 	hex := p.stepHex(running, elapsed, okPtr)
@@ -597,16 +626,91 @@ func splitStableMarkdown(buf string) (stable, pending string) {
 	return stable, pending
 }
 
-func (p *ProgressExtension) writeScrollbackText(text string, markMD bool) {
+func countProgressCursorUpLines(text string, cols int) int {
+	if cols <= 0 {
+		cols = 80
+	}
+	cleaned := core.SanitizeTerminalText(text)
+	lines := 0
+	col := 0
+	for _, r := range cleaned {
+		if r == '\n' {
+			lines++
+			col = 0
+			continue
+		}
+		if r == '\t' {
+			nextTab := ((col / 8) + 1) * 8
+			if nextTab > cols {
+				lines++
+				col = 0
+			} else {
+				col = nextTab
+			}
+			continue
+		}
+		rw := core.RuneDisplayWidth(r)
+		if rw == 0 {
+			continue
+		}
+		if col > 0 && col+rw > cols {
+			lines++
+			col = 0
+		}
+		col += rw
+	}
+	return lines
+}
+
+func (p *ProgressExtension) screenLayoutFunc() func(string, string) string {
+	u := p.ui()
+	if u == nil {
+		return nil
+	}
+	w, _ := u.Writers()
+	for w != nil {
+		if scr, ok := w.(*Screen); ok {
+			scr.mu.Lock()
+			fn := scr.onLayout
+			scr.mu.Unlock()
+			return fn
+		}
+		unwrapper, ok := w.(interface{ Unwrap() io.Writer })
+		if !ok {
+			break
+		}
+		next := unwrapper.Unwrap()
+		if next == w {
+			break
+		}
+		w = next
+	}
+	return nil
+}
+
+func (p *ProgressExtension) writeScrollbackTextAndCount(text string, markMD bool) int {
 	if text == "" {
-		return
+		return 0
 	}
 	u := p.ui()
 	if markMD && u.TTY() {
+		cols := u.Columns()
+		if cols <= 0 {
+			cols = 80
+		}
+		rendered := text
+		if layoutFn := p.screenLayoutFunc(); layoutFn != nil {
+			rendered = layoutFn(text, "md")
+		}
 		u.Write(text, core.WriteOptions{Mark: "md", Marked: true})
-		return
+		return countProgressCursorUpLines(rendered, cols)
 	}
 	u.Write(text, core.WriteOptions{})
+	return 0
+}
+
+func (p *ProgressExtension) writeScrollbackText(text string, markMD bool) {
+	_ = p.writeScrollbackTextAndCount(text, markMD)
 }
 
 func (p *ProgressExtension) writeScrollbackLine(rawLine string) {
@@ -619,54 +723,11 @@ func (p *ProgressExtension) writeScrollbackLine(rawLine string) {
 	}
 }
 
-func (p *ProgressExtension) buildLiveLinesLocked(now time.Time, pendingMD string) []string {
-	u := p.ui()
-	if !u.TTY() || !p.turnActive || p.skipped {
-		return nil
-	}
-	width := u.Columns()
-	if width <= 0 {
-		width = 80
-	}
-
-	var lines []string
-	if pendingMD != "" {
-		if p.mdRenderer == nil {
-			p.mdRenderer = NewMarkdownExtension(p.hooks(), u)
-		}
-		rendered := p.mdRenderer.Render(pendingMD, width)
-		rendered = strings.TrimSuffix(rendered, "\n")
-		if rendered != "" {
-			lines = append(lines, strings.Split(rendered, "\n")...)
-		}
-	}
-
-	// Aktive Steps oder kompakte Symbolzeile
-	hasCompact := false
-	for _, st := range p.steps[p.compactStartIdx:] {
-		if st.verbosity == "compact" {
-			hasCompact = true
-			break
-		}
-	}
-	if hasCompact {
-		if cl := p.compactLineLocked(now, width); cl != "" {
-			lines = append(lines, cl)
-		}
-	}
-
-	var runningSteps []*progressStepEntry
-	for _, st := range p.steps {
-		if !st.finished && (st.verbosity == "default" || st.verbosity == "preview") {
-			runningSteps = append(runningSteps, st)
-		}
-	}
-	for _, st := range runningSteps {
-		bracket := p.GroupBracket(st.groupIdx, st.groupSize)
-		lines = append(lines, p.Row(st.step, true, now.Sub(st.startedAt), bracket, width))
-	}
-
-	return lines
+type liveStepSnapshot struct {
+	step      *tools.Step
+	startedAt time.Time
+	groupIdx  int
+	groupSize int
 }
 
 func (p *ProgressExtension) updateLive(pendingMD string) {
@@ -674,17 +735,60 @@ func (p *ProgressExtension) updateLive(pendingMD string) {
 		return
 	}
 	now := p.now()
+	u := p.ui()
+	width := u.Columns()
+	if width <= 0 {
+		width = 80
+	}
+
 	p.mu.Lock()
 	active := p.turnActive && !p.skipped
-	var lines []string
+	var compactLine string
+	var runningSnaps []liveStepSnapshot
+	mdRenderer := p.mdRenderer
 	if active {
-		lines = p.buildLiveLinesLocked(now, pendingMD)
+		if pendingMD != "" && mdRenderer == nil {
+			mdRenderer = NewMarkdownExtension(p.hooks(), u)
+			p.mdRenderer = mdRenderer
+		}
+		for _, st := range p.steps[p.compactStartIdx:] {
+			if st.verbosity == "compact" {
+				compactLine = p.compactLineLocked(now, width)
+				break
+			}
+		}
+		for _, st := range p.steps {
+			if !st.finished && (st.verbosity == "default" || st.verbosity == "preview") {
+				runningSnaps = append(runningSnaps, liveStepSnapshot{
+					step:      st.stepSnapshot(nil),
+					startedAt: st.startedAt,
+					groupIdx:  st.groupIdx,
+					groupSize: st.groupSize,
+				})
+			}
+		}
 	}
 	p.mu.Unlock()
 
 	if !active {
 		p.Input.ClearLive()
 		return
+	}
+
+	var lines []string
+	if pendingMD != "" {
+		rendered := mdRenderer.Render(pendingMD, width)
+		rendered = strings.TrimSuffix(rendered, "\n")
+		if rendered != "" {
+			lines = append(lines, strings.Split(rendered, "\n")...)
+		}
+	}
+	if compactLine != "" {
+		lines = append(lines, compactLine)
+	}
+	for _, rs := range runningSnaps {
+		bracket := p.GroupBracket(rs.groupIdx, rs.groupSize)
+		lines = append(lines, p.Row(rs.step, true, now.Sub(rs.startedAt), bracket, width))
 	}
 
 	turnLine := p.Line(now)
@@ -721,7 +825,12 @@ func (p *ProgressExtension) FlushStream() {
 	p.mu.Unlock()
 
 	if tty && stable != "" {
-		p.writeScrollbackText(stable, true)
+		writtenLines := p.writeScrollbackTextAndCount(stable, true)
+		if writtenLines > 0 {
+			p.mu.Lock()
+			p.flushedLinesInRound += writtenLines
+			p.mu.Unlock()
+		}
 	}
 	if tty {
 		p.updateLive(pending)
@@ -813,6 +922,7 @@ func (p *ProgressExtension) onWorkBegin(call *core.Call) error {
 	p.streamBuf.Reset()
 	p.streamedInRound = false
 	p.streamEndedNL = false
+	p.flushedLinesInRound = 0
 	p.pendingGroupSize = 0
 	p.pendingGroupNext = 0
 	p.steps = nil
@@ -869,8 +979,15 @@ func (p *ProgressExtension) onWorkEnd(call *core.Call) error {
 	}
 
 	// Laufende Steps bei Abbruch/Ende sauber abschließen
-	var unfinishedRows []string
-	var unfinishedPeek [][]string
+	type unfinishedSnapshot struct {
+		step      *tools.Step
+		duration  time.Duration
+		groupIdx  int
+		groupSize int
+		verbosity string
+		output    string
+	}
+	var unfinishedSnaps []unfinishedSnapshot
 	p.mu.Lock()
 	for _, st := range p.steps {
 		if st.finished {
@@ -880,29 +997,18 @@ func (p *ProgressExtension) onWorkEnd(call *core.Call) error {
 		if st.duration == 0 {
 			st.duration = now.Sub(st.startedAt)
 		}
-		if st.step != nil {
-			if errors.Is(turnErr, context.Canceled) {
-				st.ok = tools.BoolPtr(false)
-			} else {
-				st.ok = st.step.OK
-			}
-		} else if errors.Is(turnErr, context.Canceled) {
+		if errors.Is(turnErr, context.Canceled) {
 			st.ok = tools.BoolPtr(false)
 		}
 		if tty && (st.verbosity == "default" || st.verbosity == "preview") {
-			bracket := p.GroupBracket(st.groupIdx, st.groupSize)
-			stepForRow := st.step
-			if stepForRow != nil && stepForRow.OK != st.ok {
-				cp := *stepForRow
-				cp.OK = st.ok
-				stepForRow = &cp
-			}
-			unfinishedRows = append(unfinishedRows, p.Row(stepForRow, false, st.duration, bracket, width))
-			if st.verbosity == "preview" && st.output != "" {
-				unfinishedPeek = append(unfinishedPeek, formatStepPreviewLines(p.ui(), st.output, st.groupIdx, st.groupSize, width))
-			} else {
-				unfinishedPeek = append(unfinishedPeek, nil)
-			}
+			unfinishedSnaps = append(unfinishedSnaps, unfinishedSnapshot{
+				step:      st.stepSnapshot(nil),
+				duration:  st.duration,
+				groupIdx:  st.groupIdx,
+				groupSize: st.groupSize,
+				verbosity: st.verbosity,
+				output:    st.output,
+			})
 		}
 	}
 
@@ -917,9 +1023,12 @@ func (p *ProgressExtension) onWorkEnd(call *core.Call) error {
 		}
 	}
 
+	flushedLines := p.flushedLinesInRound
+	p.flushedLinesInRound = 0
 	remainingStream := p.streamBuf.String()
 	p.streamBuf.Reset()
-	if errors.Is(turnErr, llm.ErrStreamLost) {
+	streamLost := errors.Is(turnErr, llm.ErrStreamLost)
+	if streamLost {
 		remainingStream = ""
 	}
 	needPipeNL := !tty && p.streamedInRound && !p.streamEndedNL
@@ -937,13 +1046,19 @@ func (p *ProgressExtension) onWorkEnd(call *core.Call) error {
 	}
 
 	if tty {
+		if streamLost && flushedLines > 0 {
+			p.ui().EraseLines(flushedLines)
+		}
 		if compactToWrite != "" {
 			p.writeScrollbackLine(compactToWrite)
 		}
-		for i, row := range unfinishedRows {
-			p.writeScrollbackLine(row)
-			for _, pl := range unfinishedPeek[i] {
-				p.writeScrollbackLine(pl)
+		for _, us := range unfinishedSnaps {
+			bracket := p.GroupBracket(us.groupIdx, us.groupSize)
+			p.writeScrollbackLine(p.Row(us.step, false, us.duration, bracket, width))
+			if us.verbosity == "preview" && us.output != "" {
+				for _, pl := range formatStepPreviewLines(p.ui(), us.output, us.groupIdx, us.groupSize, width) {
+					p.writeScrollbackLine(pl)
+				}
 			}
 		}
 		if remainingStream != "" {
@@ -971,6 +1086,52 @@ func (p *ProgressExtension) onAgentState(call *core.Call) error {
 	}
 	state, _ := call.Args[0].(string)
 
+	if state == "retry" {
+		var attempt, maxAttempts int
+		if len(call.Args) > 1 {
+			attempt, _ = call.Args[1].(int)
+		}
+		if len(call.Args) > 2 {
+			maxAttempts, _ = call.Args[2].(int)
+		}
+
+		p.writeMu.Lock()
+		p.mu.Lock()
+		if p.skipped {
+			p.mu.Unlock()
+			p.writeMu.Unlock()
+			return nil
+		}
+		wasStreamed := p.streamedInRound
+		endedNL := p.streamEndedNL
+		flushedLines := p.flushedLinesInRound
+		p.streamBuf.Reset()
+		p.streamedInRound = false
+		p.streamEndedNL = false
+		p.flushedLinesInRound = 0
+		p.turnState = "thinking"
+		p.mu.Unlock()
+
+		tty := p.ui().TTY()
+		if p.Input != nil && tty {
+			p.updateLive("")
+		}
+		if tty {
+			if flushedLines > 0 {
+				p.ui().EraseLines(flushedLines)
+			}
+		} else if wasStreamed && !endedNL {
+			p.ui().Write("\n", core.WriteOptions{})
+		}
+		if attempt > 0 && maxAttempts > 0 {
+			p.ui().Write(fmt.Sprintf("Verbindung unterbrochen, neuer Versuch (%d/%d)\n", attempt, maxAttempts), core.WriteOptions{Color: "warning"})
+		} else {
+			p.ui().Write("Verbindung unterbrochen, neuer Versuch\n", core.WriteOptions{Color: "warning"})
+		}
+		p.writeMu.Unlock()
+		return nil
+	}
+
 	p.mu.Lock()
 	if p.skipped {
 		p.mu.Unlock()
@@ -996,38 +1157,6 @@ func (p *ProgressExtension) onAgentState(call *core.Call) error {
 	case "paused":
 		p.paused = true
 		p.mu.Unlock()
-		return nil
-
-	case "retry":
-		wasStreamed := p.streamedInRound
-		endedNL := p.streamEndedNL
-		p.streamBuf.Reset()
-		p.streamedInRound = false
-		p.streamEndedNL = false
-		p.turnState = "thinking"
-		p.mu.Unlock()
-
-		var attempt, maxAttempts int
-		if len(call.Args) > 1 {
-			attempt, _ = call.Args[1].(int)
-		}
-		if len(call.Args) > 2 {
-			maxAttempts, _ = call.Args[2].(int)
-		}
-
-		p.writeMu.Lock()
-		if p.Input != nil && p.ui().TTY() {
-			p.updateLive("")
-		}
-		if !p.ui().TTY() && wasStreamed && !endedNL {
-			p.ui().Write("\n", core.WriteOptions{})
-		}
-		if attempt > 0 && maxAttempts > 0 {
-			p.ui().Write(fmt.Sprintf("Verbindung unterbrochen, neuer Versuch (%d/%d)\n", attempt, maxAttempts), core.WriteOptions{Color: "warning"})
-		} else {
-			p.ui().Write("Verbindung unterbrochen, neuer Versuch\n", core.WriteOptions{Color: "warning"})
-		}
-		p.writeMu.Unlock()
 		return nil
 
 	case "":
@@ -1057,6 +1186,10 @@ func (p *ProgressExtension) pendingStreamText() string {
 	return p.streamBuf.String()
 }
 
+// onAgentStream sammelt Stream-Chunks für TTY-Flush oder schreibt in Pipes direkt.
+// Ist der Turn per Before("progress.begin") übersprungen (p.skipped == true),
+// unterdrückt ProgressExtension bewusst jede Ausgabe, sodass ACP-/Pipe-Bridges (#13)
+// die Stream-Verarbeitung exklusiv übernehmen können.
 func (p *ProgressExtension) onAgentStream(call *core.Call) error {
 	if call == nil || len(call.Args) == 0 {
 		return nil
@@ -1158,6 +1291,7 @@ func (p *ProgressExtension) onAgentSay(call *core.Call) error {
 	p.streamBuf.Reset()
 	p.streamedInRound = false
 	p.streamEndedNL = false
+	p.flushedLinesInRound = 0
 
 	// Falls noch eine offene kompakte Zeile von vorherigen Steps aussteht, zuerst ausgeben.
 	var compactLine string
@@ -1258,6 +1392,7 @@ func (p *ProgressExtension) onToolsStart(call *core.Call) error {
 	}
 	entry := &progressStepEntry{
 		step:      step,
+		tool:      step.Tool,
 		title:     step.Title,
 		startedAt: p.now(),
 		groupIdx:  groupIdx,
@@ -1307,6 +1442,7 @@ func (p *ProgressExtension) onToolsFinish(call *core.Call) error {
 	if entry == nil {
 		entry = &progressStepEntry{
 			step:      step,
+			tool:      step.Tool,
 			title:     step.Title,
 			startedAt: now,
 			groupSize: 1,
@@ -1316,33 +1452,40 @@ func (p *ProgressExtension) onToolsFinish(call *core.Call) error {
 		p.stepByPtr[step] = entry
 	}
 	entry.finished = true
+	entry.tool = step.Tool
+	entry.title = step.Title
 	if step.Duration > 0 {
 		entry.duration = step.Duration
 	} else {
 		entry.duration = now.Sub(entry.startedAt)
 	}
-	entry.ok = step.OK
+	entry.ok = copyBoolPtr(step.OK)
 	entry.output = step.Output
 
 	tty := p.ui().TTY()
 	verbosity := entry.verbosity
-	var rowLine string
-	var peekLines []string
+	var snap *tools.Step
+	var dur time.Duration
+	var groupIdx, groupSize int
+	var outText string
 	if tty && (verbosity == "default" || verbosity == "preview") {
-		bracket := p.GroupBracket(entry.groupIdx, entry.groupSize)
-		rowLine = p.Row(step, false, entry.duration, bracket, width)
-		if verbosity == "preview" && entry.output != "" {
-			peekLines = formatStepPreviewLines(p.ui(), entry.output, entry.groupIdx, entry.groupSize, width)
-		}
+		snap = entry.stepSnapshot(nil)
+		dur = entry.duration
+		groupIdx = entry.groupIdx
+		groupSize = entry.groupSize
+		outText = entry.output
 	}
 	pending := p.streamBuf.String()
 	p.mu.Unlock()
 
 	if tty {
-		if rowLine != "" {
-			p.writeScrollbackLine(rowLine)
-			for _, pl := range peekLines {
-				p.writeScrollbackLine(pl)
+		if snap != nil {
+			bracket := p.GroupBracket(groupIdx, groupSize)
+			p.writeScrollbackLine(p.Row(snap, false, dur, bracket, width))
+			if verbosity == "preview" && outText != "" {
+				for _, pl := range formatStepPreviewLines(p.ui(), outText, groupIdx, groupSize, width) {
+					p.writeScrollbackLine(pl)
+				}
 			}
 		}
 		p.updateLive(pending)

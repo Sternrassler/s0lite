@@ -476,15 +476,25 @@ func (c *Client) Fetch(
 		return nil, authErr
 	}
 
-	resp, err := c.httpClient().Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	res, fetchErr := c.hooks().InvokeContext(ctx, "llm.fetch", func(callCtx context.Context, _ *core.Call) (any, error) {
+		resp, err := c.httpClient().Do(req)
+		if err != nil {
+			if callCtx.Err() != nil {
+				return nil, callCtx.Err()
+			}
+			if isPermanentTransportError(err) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 		}
-		if isPermanentTransportError(err) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+		return resp, nil
+	}, req, provider, c)
+	if fetchErr != nil {
+		return nil, fetchErr
+	}
+	resp, _ := res.(*http.Response)
+	if resp == nil {
+		return nil, fmt.Errorf("%w: leere HTTP-Antwort aus llm.fetch", ErrUnavailable)
 	}
 	return resp, nil
 }
@@ -499,6 +509,65 @@ func Fetch(
 	extraHeaders map[string]string,
 ) (*http.Response, error) {
 	return DefaultClient.Fetch(ctx, provider, method, endpoint, body, extraHeaders)
+}
+
+// Calling meldet eingehende Tool-Call-Deltas während des Streamings über den Hook llm.calling.
+func (c *Client) Calling(ctx context.Context, args ...any) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, _ = c.hooks().InvokeContext(ctx, "llm.calling", nil, args...)
+}
+
+// Calling verwendet DefaultClient.Calling.
+func Calling(ctx context.Context, args ...any) {
+	DefaultClient.Calling(ctx, args...)
+}
+
+// ReadHTTPError liest den begrenzten Fehler-Body und Retry-After-Header einer HTTP-Fehlerantwort.
+func ReadHTTPError(resp *http.Response) error {
+	return readHTTPError(resp)
+}
+
+// CheckBufferLimit prüft, ob bufferedBytes das zulässige Antwortpufferlimit überschreitet.
+func CheckBufferLimit(bufferedBytes int) error {
+	if maxResponseBufferBytes > 0 && bufferedBytes > maxResponseBufferBytes {
+		return fmt.Errorf("%w: Antwortpuffer überschreitet %d Bytes", ErrResponseTooLarge, maxResponseBufferBytes)
+	}
+	return nil
+}
+
+// GenerateToolCallID erzeugt eine eindeutige Tool-Call-ID ("call_<n>").
+func GenerateToolCallID() string {
+	return generateToolCallID()
+}
+
+// ParseBase64DataURI parst eine Base64-Data-URI (data:<mime>;base64,<data>).
+func ParseBase64DataURI(uri string) (mediaType, data string, ok bool) {
+	trimmed := strings.TrimSpace(uri)
+	if len(trimmed) < 5 || !strings.EqualFold(trimmed[:5], "data:") {
+		return "", "", false
+	}
+	rest := trimmed[5:]
+	comma := strings.IndexByte(rest, ',')
+	if comma < 0 {
+		return "", "", false
+	}
+	meta := rest[:comma]
+	payload := strings.TrimSpace(rest[comma+1:])
+	if payload == "" {
+		return "", "", false
+	}
+	semi := strings.IndexByte(meta, ';')
+	if semi < 0 {
+		return "", "", false
+	}
+	mime := strings.TrimSpace(meta[:semi])
+	encoding := strings.TrimSpace(meta[semi+1:])
+	if mime == "" || !strings.EqualFold(encoding, "base64") {
+		return "", "", false
+	}
+	return mime, payload, true
 }
 
 func readHTTPError(resp *http.Response) error {
@@ -526,8 +595,24 @@ func readHTTPError(resp *http.Response) error {
 	}
 }
 
-// Models ruft GET <url>/models ab und liefert sortierte Modell-IDs.
+// Models ruft über den Hook llm.models (Standard: GET <url>/models) sortierte Modell-IDs ab.
 func (c *Client) Models(ctx context.Context, provider Provider) ([]string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	res, err := c.hooks().InvokeContext(ctx, "llm.models", func(callCtx context.Context, _ *core.Call) (any, error) {
+		return c.defaultModels(callCtx, provider)
+	}, provider, c)
+	if err != nil {
+		return nil, err
+	}
+	if ids, ok := res.([]string); ok {
+		return ids, nil
+	}
+	return nil, nil
+}
+
+func (c *Client) defaultModels(ctx context.Context, provider Provider) ([]string, error) {
 	resp, err := c.Fetch(ctx, provider, http.MethodGet, "models", nil, nil)
 	if err != nil {
 		return nil, err
@@ -684,12 +769,18 @@ func buildChatPayload(req Request) map[string]any {
 	return payload
 }
 
-type sseErrorPayload struct {
+// SSEErrorPayload beschreibt ein strukturiertes Fehlerobjekt innerhalb eines SSE-Streams.
+type SSEErrorPayload struct {
 	Message string `json:"message"`
 	Type    string `json:"type"`
 	Code    any    `json:"code"`
 	Status  int    `json:"status"`
 }
+
+type sseErrorPayload = SSEErrorPayload
+
+// ErrStopSSE signalisiert StreamSSE, das Lesen des Streams regulär ohne Fehler zu beenden.
+var ErrStopSSE = errors.New("SSE-Stream regulär beendet")
 
 func containsAny(s string, needles ...string) bool {
 	for _, n := range needles {
@@ -723,6 +814,11 @@ func classifySSEMeta(s string) int {
 	default:
 		return 0
 	}
+}
+
+// SSEErrorToHTTPError bildet einen SSE-Fehler auf ein klassifiziertes HTTPError ab.
+func SSEErrorToHTTPError(e *SSEErrorPayload) *HTTPError {
+	return sseErrorToHTTPError(e)
 }
 
 func sseErrorToHTTPError(e *sseErrorPayload) *HTTPError {
@@ -904,6 +1000,98 @@ func hasNonSpaceRune(s string) bool {
 	return false
 }
 
+// StreamSSE liest einen Server-Sent-Events-Stream unter Einhaltung der Zeilen- und
+// Stream-Größenlimits und ruft onEvent für jedes abgeschlossene Event auf.
+func StreamSSE(ctx context.Context, body io.Reader, onEvent func(event, data string) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var bodyReader io.Reader = body
+	if maxSSEStreamBytes > 0 {
+		bodyReader = &limitedStreamReader{
+			r:         body,
+			remaining: int64(maxSSEStreamBytes),
+		}
+	}
+	reader := bufio.NewReaderSize(bodyReader, 64*1024)
+	var (
+		eventName      string
+		eventData      []string
+		eventDataBytes int
+	)
+
+	flushEvent := func() error {
+		if len(eventData) == 0 {
+			eventName = ""
+			return nil
+		}
+		joined := strings.Join(eventData, "\n")
+		ev := eventName
+		eventName = ""
+		eventData = eventData[:0]
+		eventDataBytes = 0
+		if onEvent == nil {
+			return nil
+		}
+		return onEvent(ev, joined)
+	}
+
+	for {
+		line, readErr := readBoundedLine(reader, maxSSELineBytes)
+		if len(line) > 0 {
+			trimmedLine := strings.TrimRight(line, "\r\n")
+			switch {
+			case trimmedLine == "":
+				if err := flushEvent(); err != nil {
+					if errors.Is(err, ErrStopSSE) {
+						return nil
+					}
+					return err
+				}
+			case strings.HasPrefix(trimmedLine, ":"):
+				// SSE-Kommentar/Keep-Alive ignorieren
+			case strings.HasPrefix(trimmedLine, "event:"):
+				eventName = strings.TrimSpace(strings.TrimPrefix(trimmedLine, "event:"))
+			case strings.HasPrefix(trimmedLine, "data:"):
+				dataPart := strings.TrimPrefix(trimmedLine, "data:")
+				dataPart = strings.TrimPrefix(dataPart, " ")
+				if strings.TrimSpace(dataPart) == "[DONE]" && len(eventData) == 0 {
+					if onEvent != nil {
+						if err := onEvent(eventName, "[DONE]"); err != nil && !errors.Is(err, ErrStopSSE) {
+							return err
+						}
+					}
+					return nil
+				}
+				eventDataBytes += len(dataPart)
+				if maxSSELineBytes > 0 && eventDataBytes > maxSSELineBytes {
+					return fmt.Errorf("%w: SSE-Event überschreitet %d Bytes", ErrResponseTooLarge, maxSSELineBytes)
+				}
+				eventData = append(eventData, dataPart)
+			}
+		}
+
+		if readErr != nil {
+			if errors.Is(readErr, ErrResponseTooLarge) {
+				return readErr
+			}
+			if err := flushEvent(); err != nil {
+				if errors.Is(err, ErrStopSSE) {
+					return nil
+				}
+				return err
+			}
+			if readErr == io.EOF {
+				return nil
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return readErr
+		}
+	}
+}
+
 // ChatAPI implementiert die Standard-API "chat" (POST <url>/chat/completions mit SSE-Streaming).
 func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error) {
 	if client == nil {
@@ -920,14 +1108,6 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 		return Response{}, readHTTPError(resp)
 	}
 
-	var bodyReader io.Reader = resp.Body
-	if maxSSEStreamBytes > 0 {
-		bodyReader = &limitedStreamReader{
-			r:         resp.Body,
-			remaining: int64(maxSSEStreamBytes),
-		}
-	}
-	reader := bufio.NewReaderSize(bodyReader, 64*1024)
 	var (
 		role                  string
 		model                 = req.Model
@@ -941,17 +1121,11 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 		receivedToken         bool
 		sawFinish             bool
 		sawDone               bool
-		eventData             []string
-		eventDataBytes        int
 		bufferedBytes         int
 	)
-
 	addBuffered := func(n int) error {
 		bufferedBytes += n
-		if maxResponseBufferBytes > 0 && bufferedBytes > maxResponseBufferBytes {
-			return fmt.Errorf("%w: Antwortpuffer überschreitet %d Bytes", ErrResponseTooLarge, maxResponseBufferBytes)
-		}
-		return nil
+		return CheckBufferLimit(bufferedBytes)
 	}
 
 	flushText := func(s string) {
@@ -971,7 +1145,7 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 		}
 		if trimmed == "[DONE]" {
 			sawDone = true
-			return nil
+			return ErrStopSSE
 		}
 
 		var chunk sseChunk
@@ -1034,6 +1208,7 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 					leadingWhitespaceDone = true
 				}
 				for _, tcDelta := range delta.ToolCalls {
+					client.Calling(ctx, tcDelta.Function.Name)
 					idx := 0
 					if tcDelta.Index != nil && *tcDelta.Index >= 0 {
 						idx = *tcDelta.Index
@@ -1089,75 +1264,30 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 		return nil
 	}
 
-	flushEvent := func() error {
-		if len(eventData) == 0 {
-			return nil
+	if err := StreamSSE(ctx, resp.Body, func(_, data string) error {
+		return processPayload(data)
+	}); err != nil {
+		if errors.Is(err, ErrResponseTooLarge) || errors.Is(err, ErrStreamLost) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			return Response{}, err
 		}
-		joined := strings.Join(eventData, "\n")
-		eventData = eventData[:0]
-		eventDataBytes = 0
-		return processPayload(joined)
+		var httpErr *HTTPError
+		if errors.As(err, &httpErr) {
+			return Response{}, err
+		}
+		if receivedToken {
+			return Response{}, fmt.Errorf("%w: %v", ErrStreamLost, err)
+		}
+		return Response{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 
-	for {
-		line, readErr := readBoundedLine(reader, maxSSELineBytes)
-		if len(line) > 0 {
-			trimmedLine := strings.TrimRight(line, "\r\n")
-			switch {
-			case trimmedLine == "":
-				if err := flushEvent(); err != nil {
-					return Response{}, err
-				}
-				if sawDone {
-					goto done
-				}
-			case strings.HasPrefix(trimmedLine, ":"):
-				// SSE-Kommentar/Keep-Alive ignorieren
-			case strings.HasPrefix(trimmedLine, "data:"):
-				dataPart := strings.TrimPrefix(trimmedLine, "data:")
-				dataPart = strings.TrimPrefix(dataPart, " ")
-				if strings.TrimSpace(dataPart) == "[DONE]" && len(eventData) == 0 {
-					sawDone = true
-					goto done
-				}
-				eventDataBytes += len(dataPart)
-				if maxSSELineBytes > 0 && eventDataBytes > maxSSELineBytes {
-					return Response{}, fmt.Errorf("%w: SSE-Event überschreitet %d Bytes", ErrResponseTooLarge, maxSSELineBytes)
-				}
-				eventData = append(eventData, dataPart)
-			}
+	if !sawDone {
+		if !receivedToken && !sawFinish {
+			return Response{}, fmt.Errorf("%w: leerer SSE-Stream ohne Antwort", ErrUnavailable)
 		}
-
-		if readErr != nil {
-			if errors.Is(readErr, ErrResponseTooLarge) {
-				return Response{}, readErr
-			}
-			if err := flushEvent(); err != nil {
-				return Response{}, err
-			}
-			if sawDone {
-				break
-			}
-			if readErr == io.EOF {
-				if !receivedToken && !sawFinish {
-					return Response{}, fmt.Errorf("%w: leerer SSE-Stream ohne Antwort", ErrUnavailable)
-				}
-				if !sawFinish {
-					return Response{}, fmt.Errorf("%w: Stream ohne [DONE] beendet", ErrStreamLost)
-				}
-				break
-			}
-			if ctx.Err() != nil {
-				return Response{}, ctx.Err()
-			}
-			if receivedToken {
-				return Response{}, fmt.Errorf("%w: %v", ErrStreamLost, readErr)
-			}
-			return Response{}, fmt.Errorf("%w: %v", ErrUnavailable, readErr)
+		if !sawFinish {
+			return Response{}, fmt.Errorf("%w: Stream ohne [DONE] beendet", ErrStreamLost)
 		}
 	}
-
-done:
 	if role == "" {
 		role = "assistant"
 	}
@@ -1368,13 +1498,37 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 	prepared.Provider.Normalize()
 
 	apiName := prepared.Provider.EffectiveAPI()
-	apiFn, ok := c.apiFunc(apiName)
-	if !ok {
+	apiRes, err := c.hooks().InvokeContext(ctx, "llm.api", func(_ context.Context, _ *core.Call) (any, error) {
+		fn, ok := c.apiFunc(apiName)
+		if !ok {
+			return nil, fmt.Errorf("unbekannte Provider-API %q", apiName)
+		}
+		return fn, nil
+	}, apiName, prepared)
+	if err != nil {
+		return Response{}, err
+	}
+
+	var apiFn APIFunc
+	var directResp *Response
+	switch v := apiRes.(type) {
+	case APIFunc:
+		apiFn = v
+	case func(context.Context, *Client, Request) (Response, error):
+		apiFn = APIFunc(v)
+	case Response:
+		directResp = &v
+	case *Response:
+		directResp = v
+	}
+	if apiFn == nil && directResp == nil {
 		return Response{}, fmt.Errorf("unbekannte Provider-API %q", apiName)
 	}
 
 	var resp Response
-	if c.usesTextTools(prepared) {
+	if directResp != nil {
+		resp = *directResp
+	} else if c.usesTextTools(prepared) {
 		resp, err = c.invokeToolText(ctx, apiFn, prepared)
 	} else {
 		resp, err = c.invokeAPI(ctx, apiFn, prepared)

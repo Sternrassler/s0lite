@@ -1184,3 +1184,153 @@ func TestChatAPISSEErrorAfterFirstTokenReturnsStreamLostWithoutToolFallback(t *t
 		t.Fatalf("Gestreamter Text = %q, erwartet \"Teilantwort\"", streamed.String())
 	}
 }
+
+func TestClientHooksAPIModelsFetchCallingAndPluginDisable(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("HOME", filepath.Join(t.TempDir(), "user"))
+	t.Setenv("S0LITE_HOME", home)
+
+	var gotFetchHdr string
+	var gotModelsPath atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotFetchHdr = r.Header.Get("X-Fetch-Hook")
+		switch r.URL.Path {
+		case "/models":
+			gotModelsPath.Store(true)
+			_, _ = io.WriteString(w, `{"data":[{"id":"fallback-model"}]}`)
+		case "/custom":
+			_, _ = io.WriteString(w, `{"ok":true}`)
+		case "/chat/completions":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"ping\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+	cfg, err := core.NewConfigWithHooks(t.TempDir(), "", hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := core.NewKernel(cfg, hooks, cmds, plugins, nil)
+
+	var callingNames []string
+	hooks.After("llm.calling", 0, func(c *core.Call) error {
+		if len(c.Args) > 0 {
+			if s, ok := c.Args[0].(string); ok && s != "" {
+				callingNames = append(callingNames, s)
+			}
+		}
+		return nil
+	})
+
+	plugins.RegisterBundled(core.Plugin{
+		Name: "acme/hook-test",
+		InitWith: func(reg *core.PluginRegistrar) {
+			reg.Before("llm.fetch", 0, func(c *core.Call) error {
+				if req, ok := c.Args[0].(*http.Request); ok && req != nil {
+					req.Header.Set("X-Fetch-Hook", "active")
+				}
+				return nil
+			})
+			reg.Before("llm.models", 0, func(c *core.Call) error {
+				if p, ok := c.Args[0].(Provider); ok && p.EffectiveAPI() == "hooked" {
+					c.SetResult([]string{"hooked-a", "hooked-b"})
+				}
+				return nil
+			})
+			reg.Before("llm.api", 0, func(c *core.Call) error {
+				apiName, _ := c.Args[0].(string)
+				if apiName != "hooked" {
+					return nil
+				}
+				c.SetResult(APIFunc(func(ctx context.Context, client *Client, req Request) (Response, error) {
+					resp, err := client.Fetch(ctx, req.Provider, http.MethodPost, "custom", map[string]any{"hi": 1}, nil)
+					if err != nil {
+						return Response{}, err
+					}
+					_ = resp.Body.Close()
+					client.Calling(ctx, "demo_tool")
+					return Response{
+						Message:  Message{Role: "assistant", Content: "from-hooked-api"},
+						Model:    req.Model,
+						Provider: req.Provider.Name,
+					}, nil
+				}))
+				return nil
+			})
+		},
+	})
+	if err := k.Configure(nil); err != nil {
+		t.Fatal(err)
+	}
+
+	client := NewClient(cfg, hooks, srv.Client())
+	prov := Provider{Name: "hookprov", URL: srv.URL, Key: "", HasKey: true, API: "hooked"}
+
+	// 1. Aktives Plugin: llm.models, llm.api, llm.fetch und llm.Calling()/llm.calling greifen.
+	models, err := client.Models(context.Background(), prov)
+	if err != nil {
+		t.Fatalf("Models Fehler: %v", err)
+	}
+	if !slices.Equal(models, []string{"hooked-a", "hooked-b"}) || gotModelsPath.Load() {
+		t.Fatalf("llm.models Hook unerwartet: models=%v gotModelsPath=%v", models, gotModelsPath.Load())
+	}
+
+	resp, err := client.Complete(context.Background(), Request{
+		Provider: prov,
+		Model:    "hooked-a",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Complete(hooked) Fehler: %v", err)
+	}
+	if resp.Message.Text() != "from-hooked-api" || gotFetchHdr != "active" {
+		t.Fatalf("Complete(hooked) unerwartet: text=%q hdr=%q", resp.Message.Text(), gotFetchHdr)
+	}
+	if !slices.Equal(callingNames, []string{"demo_tool"}) {
+		t.Fatalf("llm.calling unerwartet: %v", callingNames)
+	}
+
+	// Auch ChatAPI meldet llm.Calling() bei Tool-Call-Deltas.
+	callingNames = nil
+	if _, err := client.Complete(context.Background(), Request{
+		Provider: Provider{Name: "chatprov", URL: srv.URL, Key: "", HasKey: true, API: "chat"},
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	}); err != nil {
+		t.Fatalf("ChatAPI Complete Fehler: %v", err)
+	}
+	if !slices.Equal(callingNames, []string{"ping"}) {
+		t.Fatalf("ChatAPI llm.calling unerwartet: %v", callingNames)
+	}
+
+	// 2. Deaktiviertes Plugin: Hooks (llm.api, llm.models, llm.fetch) greifen nicht mehr.
+	if err := cfg.Save(map[string]any{"plugins": map[string]any{"acme/hook-test": false}}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.Configure(nil); err != nil {
+		t.Fatal(err)
+	}
+
+	gotFetchHdr = ""
+	if _, err := client.Complete(context.Background(), Request{
+		Provider: prov,
+		Model:    "hooked-a",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	}); err == nil || !strings.Contains(err.Error(), "unbekannte Provider-API") {
+		t.Fatalf("Deaktivierte llm.api hätte Fehler liefern müssen, bekam %v", err)
+	}
+
+	modelsAfter, err := client.Models(context.Background(), prov)
+	if err != nil {
+		t.Fatalf("Models nach Deaktivierung Fehler: %v", err)
+	}
+	if !slices.Equal(modelsAfter, []string{"fallback-model"}) || gotFetchHdr != "" {
+		t.Fatalf("Nach Deaktivierung unerwartet: models=%v hdr=%q", modelsAfter, gotFetchHdr)
+	}
+}

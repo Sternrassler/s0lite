@@ -203,19 +203,27 @@ func resolveProviderKey(cfg *core.Config, input string) (string, llm.Provider, b
 	return "", llm.Provider{}, false
 }
 
-// ChooseProvider ruft den erweiterbaren Hook model.choose_provider (bzw. ChooseProviderFunc)
-// zur Provider-Auswahl auf und gibt "" zurück, wenn kein interaktiver Dialog registriert ist.
+// ChooseProvider ruft den erweiterbaren Hook model.choose_provider (bzw. ChooseProviderFunc
+// oder den interaktiven Provider-Dialog) auf und gibt "" zurück, wenn abgebrochen wurde
+// oder kein interaktiver Dialog aktiv ist.
 func (m *ModelExtension) ChooseProvider(ctx context.Context) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	providers := llm.ListProviders(m.config())
-	res, err := m.hooks().InvokeContext(ctx, "model.choose_provider", func(callCtx context.Context, _ *core.Call) (any, error) {
+	cfg := m.config()
+	providers := llm.ListProviders(cfg)
+	activeProv, _ := m.ActiveSelection()
+	ui := m.ui()
+	hooks := m.hooks()
+	res, err := hooks.InvokeContext(ctx, "model.choose_provider", func(callCtx context.Context, _ *core.Call) (any, error) {
 		if m.ChooseProviderFunc != nil {
 			return m.ChooseProviderFunc(callCtx, providers)
 		}
-		return "", nil
-	}, providers)
+		if len(providers) == 0 || !asking(callCtx, hooks, ui) {
+			return "", nil
+		}
+		return m.runProviderDialog(callCtx, cfg, ui, activeProv, providers)
+	}, providers, cfg, hooks, ui)
 	if err != nil {
 		return "", err
 	}
@@ -368,6 +376,7 @@ func (m *ModelExtension) runProviderCommand(ctx context.Context, args string) (i
 		return 0, nil
 	}
 
+	isInteractive := asking(ctx, m.hooks(), ui)
 	chosen, err := m.ChooseProvider(ctx)
 	if err != nil {
 		return 1, err
@@ -388,8 +397,8 @@ func (m *ModelExtension) runProviderCommand(ctx context.Context, args string) (i
 		return 0, nil
 	}
 
-	if asking(ctx, m.hooks(), ui) {
-		return m.runProviderDialog(ctx, cfg, ui, activeProv, providers)
+	if isInteractive {
+		return 0, nil
 	}
 
 	for _, p := range providers {
@@ -413,7 +422,7 @@ func displayKeyExpr(keyExpr string) string {
 	return "configured"
 }
 
-func (m *ModelExtension) runProviderDialog(ctx context.Context, cfg *core.Config, ui *core.UI, activeProv string, providers []llm.Provider) (int, error) {
+func (m *ModelExtension) runProviderDialog(ctx context.Context, cfg *core.Config, ui *core.UI, activeProv string, providers []llm.Provider) (string, error) {
 	choices := make([]Choice, len(providers))
 	for idx, p := range providers {
 		lbl := p.Name
@@ -433,15 +442,15 @@ func (m *ModelExtension) runProviderDialog(ctx context.Context, cfg *core.Config
 
 	selected, cancelled, err := runDialog(ctx, m.hooks(), ui, box)
 	if err != nil {
-		return 1, err
+		return "", err
 	}
 	if cancelled || strings.TrimSpace(selected) == "" {
-		return 0, nil
+		return "", nil
 	}
 
 	_, prov, ok := resolveProviderKey(cfg, selected)
 	if !ok {
-		return 1, fmt.Errorf("unbekannter Provider %q", selected)
+		return "", fmt.Errorf("unbekannter Provider %q", selected)
 	}
 
 	for _, field := range prov.Ask {
@@ -459,10 +468,10 @@ func (m *ModelExtension) runProviderDialog(ctx context.Context, cfg *core.Config
 
 		val, askCancelled, askErr := runDialog(ctx, m.hooks(), ui, askBox)
 		if askErr != nil {
-			return 1, askErr
+			return "", askErr
 		}
 		if askCancelled {
-			return 0, nil
+			return "", nil
 		}
 		patch := map[string]any{
 			"providers": map[string]any{
@@ -472,7 +481,7 @@ func (m *ModelExtension) runProviderDialog(ctx context.Context, cfg *core.Config
 			},
 		}
 		if err := cfg.Save(patch, true); err != nil {
-			return 1, err
+			return "", err
 		}
 		if field == "url" {
 			prov.URL = val
@@ -497,10 +506,10 @@ func (m *ModelExtension) runProviderDialog(ctx context.Context, cfg *core.Config
 			}
 			act, actCancelled, actErr := runDialog(ctx, m.hooks(), ui, actBox)
 			if actErr != nil {
-				return 1, actErr
+				return "", actErr
 			}
 			if actCancelled {
-				return 0, nil
+				return "", nil
 			}
 			if act == "change" {
 				secBox := NewBox()
@@ -508,14 +517,14 @@ func (m *ModelExtension) runProviderDialog(ctx context.Context, cfg *core.Config
 				secBox.Secret = true
 				newKey, secCancelled, secErr := runDialog(ctx, m.hooks(), ui, secBox)
 				if secErr != nil {
-					return 1, secErr
+					return "", secErr
 				}
 				if secCancelled {
-					return 0, nil
+					return "", nil
 				}
 				if strings.TrimSpace(newKey) != "" {
 					if err := cfg.SetEnv(envName, newKey); err != nil {
-						return 1, err
+						return "", err
 					}
 					if !strings.HasPrefix(keyExpr, "$") {
 						_ = cfg.Save(map[string]any{"providers": map[string]any{prov.Name: map[string]any{"key": "$" + envName}}}, true)
@@ -529,25 +538,20 @@ func (m *ModelExtension) runProviderDialog(ctx context.Context, cfg *core.Config
 			secBox.AllowEmpty = prov.Name == "custom"
 			newKey, secCancelled, secErr := runDialog(ctx, m.hooks(), ui, secBox)
 			if secErr != nil {
-				return 1, secErr
+				return "", secErr
 			}
 			if secCancelled {
-				return 0, nil
+				return "", nil
 			}
 			if strings.TrimSpace(newKey) != "" {
 				if err := cfg.SetEnv(envName, newKey); err != nil {
-					return 1, err
+					return "", err
 				}
 			}
 		}
 	}
 
-	canonical, err := m.setProvider(prov.Name)
-	if err != nil {
-		return 1, err
-	}
-	ui.Write(fmt.Sprintf("Provider: %s\n", canonical), core.WriteOptions{})
-	return 0, nil
+	return prov.Name, nil
 }
 
 func (m *ModelExtension) runModelCommand(ctx context.Context, args string) (int, error) {

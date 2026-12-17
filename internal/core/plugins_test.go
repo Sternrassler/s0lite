@@ -672,3 +672,103 @@ func TestPluginsUnboundIsolatedRegistrarDoesNotLeakToGlobals(t *testing.T) {
 		t.Fatalf("ungebundene isolierte PluginRegistry darf Befehl %q nicht in globale Commands leaken", cmdName)
 	}
 }
+
+func TestPluginMetaExtendedFieldsAndConfigForgetPathAndPluginConfigLayer(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+
+	cwd := filepath.Join(base, "proj")
+	plugDir := filepath.Join(Personal("/"), "plugins", "acme", "meta.v1")
+	if err := os.MkdirAll(cwd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(plugDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{
+  "name": "acme/meta.v1",
+  "title": "Meta Plugin",
+  "description": "Extended metadata",
+  "version": "1.2.0",
+  "s0lite": ">=0.1.0",
+  "a0lite": ">=0.2.0",
+  "dependencies": {
+    "acme/helper": ">=0.5.0"
+  }
+}`
+	if err := os.WriteFile(filepath.Join(plugDir, "plugin.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(plugDir, "config.json"), []byte(`{
+  "providers": {
+    "acme_llm": {
+      "title": "Plugin Title",
+      "url": "https://plugin.example/v1"
+    }
+  }
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(Personal("/"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(Personal("/"), "config.json"), []byte(`{
+  "providers": {
+    "acme_llm": {
+      "title": "User Override Title"
+    }
+  }
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := NewPluginRegistry()
+	found := reg.Found(cwd)
+	if len(found) != 1 {
+		t.Fatalf("Found = %d, erwartet 1", len(found))
+	}
+	meta := found[0].Meta
+	if meta.Title != "Meta Plugin" || meta.S0lite != ">=0.1.0" || meta.A0lite != ">=0.2.0" || meta.Dependencies["acme/helper"] != ">=0.5.0" {
+		t.Fatalf("PluginMeta unerwartet: %+v", meta)
+	}
+
+	cfg, err := NewConfig(cwd, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.SetPluginRegistry(reg)
+	reg.Load(cwd, cfg)
+	if err := cfg.Reload(); err != nil {
+		t.Fatal(err)
+	}
+
+	prov, ok := cfg.Provider("acme_llm")
+	if !ok {
+		t.Fatal("Provider acme_llm aus Plugin-config.json fehlt")
+	}
+	if prov["url"] != "https://plugin.example/v1" || prov["title"] != "User Override Title" {
+		t.Fatalf("Plugin-config.json Basis-Layer / User-Override unerwartet: %#v", prov)
+	}
+
+	// ForgetPath entfernt punktbehaftete Plugin-Namen sauber ohne Split-Fehler.
+	if err := cfg.Save(map[string]any{
+		"plugins": map[string]any{
+			"acme/meta.v1": false,
+		},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	if reg.Enabled(found[0], cfg) {
+		t.Fatal("acme/meta.v1 sollte deaktiviert sein")
+	}
+	if err := cfg.ForgetPath("plugins", "acme/meta.v1"); err != nil {
+		t.Fatal(err)
+	}
+	if !reg.Enabled(found[0], cfg) {
+		t.Fatal("acme/meta.v1 sollte nach ForgetPath wieder Standard (on) sein")
+	}
+	if _, exists := cfg.Get("plugins", "acme/meta.v1"); exists {
+		t.Fatal("plugins.acme/meta.v1 hätte per ForgetPath gelöscht werden müssen")
+	}
+}
