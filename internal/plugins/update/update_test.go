@@ -454,6 +454,21 @@ func TestUpdateCommandsModesDialogChecksumAndAtomicReload(t *testing.T) {
 		t.Fatalf("/update check darf nichts herunterladen oder neu laden (dl=%d reload=%d)", downloadHits.Load(), reloadCalls.Load())
 	}
 
+	// 2b. Ungültiger Konfigurationswert für "update" gibt Hinweis bei /update check aus.
+	if err := cfg.Save(map[string]any{"update": "auto"}, true); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	if code, err := cmds.Run(context.Background(), "/update check"); err != nil || code != 0 {
+		t.Fatalf("/update check bei ungültiger Config Fehler (%d, %v)", code, err)
+	}
+	if !strings.Contains(stdout.String(), `Ungültiger Konfigurationswert für "update"`) || !strings.Contains(stdout.String(), "auto") {
+		t.Fatalf("Warnhinweis für ungültigen update-Config-Wert fehlt: %q", stdout.String())
+	}
+	if err := cfg.Save(map[string]any{"update": ModeOn}, true); err != nil {
+		t.Fatal(err)
+	}
+
 	// 3. Non-TTY /update ohne -y tauscht Binary nicht aus.
 	stdout.Reset()
 	if code, err := cmds.Run(context.Background(), "/update"); err != nil || code != 0 {
@@ -503,13 +518,16 @@ func TestUpdateCommandsModesDialogChecksumAndAtomicReload(t *testing.T) {
 	var seenDialogLabel string
 	var seenDialogNote string
 	var seenDialogChoices []string
+	var seenDialogDescriptions []string
 	hooks.Before("input.run", 0, func(c *core.Call) error {
 		box := c.Args[0].(*extensions.Box)
 		seenDialogLabel = box.Label
 		seenDialogNote = box.Note
 		seenDialogChoices = nil
+		seenDialogDescriptions = nil
 		for _, ch := range box.Choices {
 			seenDialogChoices = append(seenDialogChoices, ch.Label)
+			seenDialogDescriptions = append(seenDialogDescriptions, ch.Description)
 		}
 		c.SetResult(dialogAnswer)
 		return nil
@@ -527,6 +545,9 @@ func TestUpdateCommandsModesDialogChecksumAndAtomicReload(t *testing.T) {
 	}
 	if !slices.Equal(seenDialogChoices, []string{"Update", "Not now"}) {
 		t.Fatalf("Dialog Choices = %v, erwartet [Update, Not now]", seenDialogChoices)
+	}
+	if !slices.Equal(seenDialogDescriptions, []string{"v0.2.0 installieren und neu starten", "Aktuelle Version behalten"}) {
+		t.Fatalf("Dialog Descriptions = %v, erwartet deutsche Beschreibungen", seenDialogDescriptions)
 	}
 	if downloadHits.Load() != 0 || reloadCalls.Load() != 0 {
 		t.Fatal("Not now darf Binary nicht tauschen")
@@ -658,24 +679,70 @@ func TestBackgroundCheckNotesSanitizationAndF8Passthrough(t *testing.T) {
 	}
 
 	var manifestHits atomic.Int32
+	var badManifestHits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/releases/latest/download/release.json" {
-			http.NotFound(w, r)
-			return
-		}
-		manifestHits.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"version": "0.2.0-rc1",
-			"assets": map[string]any{
-				runtime.GOOS + "/" + runtime.GOARCH: map[string]any{
-					"url":    "https://example.invalid/bin",
-					"sha256": sha256HexBytes([]byte("x")),
+		switch r.URL.Path {
+		case "/ansi-version/releases/latest/download/release.json":
+			badManifestHits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"version": "0.2.0-rc1\x1b[31m",
+				"assets": map[string]any{
+					runtime.GOOS + "/" + runtime.GOARCH: map[string]any{
+						"url":    "https://example.invalid/bin",
+						"sha256": sha256HexBytes([]byte("x")),
+					},
 				},
-			},
-		})
+			})
+		case "/releases/latest/download/release.json":
+			manifestHits.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"version": "0.2.0-rc1",
+				"assets": map[string]any{
+					runtime.GOOS + "/" + runtime.GOARCH: map[string]any{
+						"url":    "https://example.invalid/bin",
+						"sha256": sha256HexBytes([]byte("x")),
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
 	}))
 	defer srv.Close()
 
+	// 1. Manifest-Version mit ANSI-Steuerzeichen ("0.2.0-rc1\x1b[31m") wird im Hintergrundpfad
+	// abgewiesen und darf keinen input.notes-Eintrag erzeugen.
+	badHooks := core.NewHookRegistry()
+	badCmds := core.NewCommandRegistry()
+	badUI := core.NewUI(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, func() bool { return false })
+	badUI.IsStdinTTY = func() bool { return false }
+	badUI.Hooks = badHooks
+	badStore := chat.NewStore(cfg, badHooks, badCmds, badUI)
+	badKernel := core.NewKernel(cfg, badHooks, badCmds, core.NewPluginRegistry(), badUI)
+	badInp := extensions.NewInputExtension(cfg, badHooks, badCmds, badKernel, badStore, badUI)
+	badInp.AskingFunc = func() bool { return true }
+	badInp.RegisterHooks(badHooks)
+
+	badExt := NewExtension(cfg, badHooks, badKernel, badStore, nil, badInp, badUI)
+	badExt.HTTPClient = srv.Client()
+	badExt.ReleaseBaseURL = srv.URL + "/ansi-version"
+	badExt.Version = "0.1.0"
+	badExt.ExecutableFunc = func() (string, error) { return binPath, nil }
+	badExt.Register(badHooks, badCmds)
+	defer badExt.Stop()
+
+	if err := badKernel.Start(context.Background()); err != nil {
+		t.Fatalf("badKernel.Start Fehler: %v", err)
+	}
+	badExt.bgWG.Wait()
+	if badManifestHits.Load() != 1 {
+		t.Fatalf("Hintergrundprüfung für Steuerzeichen-Manifest wurde nicht ausgeführt (hits=%d)", badManifestHits.Load())
+	}
+	if notes := badInp.Notes(); len(notes) != 0 {
+		t.Fatalf("Manifest mit ANSI-Steuerzeichen darf keinen input.notes-Eintrag erzeugen: %#v", notes)
+	}
+
+	// 2. Gültige Manifest-Version erzeugt exakten Hinweis in input.notes und F8-Dismiss + Passthrough.
 	store := chat.NewStore(cfg, hooks, cmds, ui)
 	kernel := core.NewKernel(cfg, hooks, cmds, core.NewPluginRegistry(), ui)
 	inpExt := extensions.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
@@ -769,27 +836,50 @@ func TestBackgroundCheckSkippedWhenDevOffOrNonAsking(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Fall 1: Asking == false -> keine Prüfung.
 	inpExt := extensions.NewInputExtension(cfg, hooks, cmds, nil, nil, ui)
 	inpExt.AskingFunc = func() bool { return false }
 	inpExt.RegisterHooks(hooks)
 
-	ext1 := NewExtension(cfg, hooks, nil, nil, nil, inpExt, ui)
-	ext1.HTTPClient = srv.Client()
-	ext1.ReleaseBaseURL = srv.URL
-	ext1.ExecutableFunc = func() (string, error) { return binPath, nil }
-	_ = ext1.onKernelStart(&core.Call{Context: context.Background()})
-	ext1.Stop()
+	newTestExt := func(exe string) *Extension {
+		ext := NewExtension(cfg, hooks, nil, nil, nil, inpExt, ui)
+		ext.HTTPClient = srv.Client()
+		ext.ReleaseBaseURL = srv.URL
+		ext.ExecutableFunc = func() (string, error) { return exe, nil }
+		return ext
+	}
+	wasStarted := func(ext *Extension) bool {
+		ext.mu.Lock()
+		defer ext.mu.Unlock()
+		return ext.startedOnce
+	}
 
-	// Fall 2: Mode == "off" trotz Asking == true -> keine Prüfung.
+	// Fall 1: Asking == false -> keine Prüfung (eigene Extension-Instanz).
+	ext1 := newTestExt(binPath)
+	_ = ext1.onKernelStart(&core.Call{Context: context.Background()})
+	if wasStarted(ext1) {
+		t.Fatal("Fall 1 (Asking=false): Hintergrundprüfung hätte nicht gestartet werden dürfen")
+	}
+	ext1.Stop()
+	if hits.Load() != 0 {
+		t.Fatalf("Fall 1 (Asking=false): unerwartete Manifest-Anfragen (hits=%d)", hits.Load())
+	}
+
+	// Fall 2: Mode == "off" trotz Asking == true -> keine Prüfung (frische Extension-Instanz).
 	inpExt.AskingFunc = func() bool { return true }
 	if err := cfg.Save(map[string]any{"update": "off"}, true); err != nil {
 		t.Fatal(err)
 	}
-	_ = ext1.onKernelStart(&core.Call{Context: context.Background()})
-	ext1.Stop()
+	ext2 := newTestExt(binPath)
+	_ = ext2.onKernelStart(&core.Call{Context: context.Background()})
+	if wasStarted(ext2) {
+		t.Fatal("Fall 2 (update=off): Hintergrundprüfung hätte nicht gestartet werden dürfen")
+	}
+	ext2.Stop()
+	if hits.Load() != 0 {
+		t.Fatalf("Fall 2 (update=off): unerwartete Manifest-Anfragen (hits=%d)", hits.Load())
+	}
 
-	// Fall 3: Dev-Checkout (Kind() == "") trotz update=on und Asking == true -> keine Prüfung.
+	// Fall 3: Dev-Checkout (Kind() == "") trotz update=on und Asking == true -> keine Prüfung (frische Extension-Instanz).
 	if err := cfg.Save(map[string]any{"update": "on"}, true); err != nil {
 		t.Fatal(err)
 	}
@@ -803,11 +893,26 @@ func TestBackgroundCheckSkippedWhenDevOffOrNonAsking(t *testing.T) {
 	if err := os.WriteFile(devBin, []byte("dev"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	ext1.ExecutableFunc = func() (string, error) { return devBin, nil }
-	_ = ext1.onKernelStart(&core.Call{Context: context.Background()})
-	ext1.Stop()
-
+	ext3 := newTestExt(devBin)
+	_ = ext3.onKernelStart(&core.Call{Context: context.Background()})
+	if wasStarted(ext3) {
+		t.Fatal("Fall 3 (Dev-Checkout): Hintergrundprüfung hätte nicht gestartet werden dürfen")
+	}
+	ext3.Stop()
 	if hits.Load() != 0 {
-		t.Fatalf("Hintergrundprüfung hätte in allen 3 Fällen übersprungen werden müssen (hits=%d)", hits.Load())
+		t.Fatalf("Fall 3 (Dev-Checkout): unerwartete Manifest-Anfragen (hits=%d)", hits.Load())
+	}
+
+	// Fall 4 (Positiv-Kontrolle): Dieselbe Konstellation mit Kind()=="binary", Mode()=="on"
+	// und Asking()==true muss tatsächlich einen Manifest-Hit erzeugen.
+	ext4 := newTestExt(binPath)
+	defer ext4.Stop()
+	_ = ext4.onKernelStart(&core.Call{Context: context.Background()})
+	if !wasStarted(ext4) {
+		t.Fatal("Positivfall: Hintergrundprüfung hätte gestartet werden müssen")
+	}
+	ext4.bgWG.Wait()
+	if hits.Load() != 1 {
+		t.Fatalf("Positivfall: erwartete genau 1 Manifest-Hit, bekam %d", hits.Load())
 	}
 }

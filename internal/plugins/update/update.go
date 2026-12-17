@@ -601,6 +601,30 @@ func (e *Extension) detectKind(home string) string {
 	return KindBinary
 }
 
+func parseUpdateModeValue(val any) (string, bool) {
+	if val == nil {
+		return ModeOn, true
+	}
+	switch v := val.(type) {
+	case bool:
+		if !v {
+			return ModeOff, true
+		}
+		return ModeOn, true
+	case string:
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case ModeOff, "false", "0", "no":
+			return ModeOff, true
+		case ModeOn, "true", "1", "yes", "":
+			return ModeOn, true
+		default:
+			return ModeOff, false
+		}
+	default:
+		return ModeOff, false
+	}
+}
+
 // Mode liest den Konfigurationswert "update" ("on" als Default oder "off") und
 // liefert im lokalen Dev-Checkout (Kind() == "") sowie bei unbekannten Konfigurationswerten
 // fail-closed "off".
@@ -613,24 +637,8 @@ func (e *Extension) Mode() string {
 		return ModeOn
 	}
 	if val, ok := cfg.Get("update"); ok && val != nil {
-		switch v := val.(type) {
-		case bool:
-			if !v {
-				return ModeOff
-			}
-			return ModeOn
-		case string:
-			switch strings.ToLower(strings.TrimSpace(v)) {
-			case ModeOff, "false", "0", "no":
-				return ModeOff
-			case ModeOn, "true", "1", "yes", "":
-				return ModeOn
-			default:
-				return ModeOff
-			}
-		default:
-			return ModeOff
-		}
+		mode, _ := parseUpdateModeValue(val)
+		return mode
 	}
 	return ModeOn
 }
@@ -1201,6 +1209,14 @@ func (e *Extension) runUpdateCommand(ctx context.Context, args string) (int, err
 	}
 
 	ui := e.ui()
+	if cfg := e.config(); cfg != nil {
+		if rawVal, ok := cfg.Get("update"); ok && rawVal != nil {
+			if _, valid := parseUpdateModeValue(rawVal); !valid {
+				rawText := sanitizeSingleLineText(fmt.Sprint(rawVal), 64)
+				ui.Write(fmt.Sprintf("Hinweis: Ungültiger Konfigurationswert für \"update\" (%q) — automatische Prüfung deaktiviert (off).\n", rawText), core.WriteOptions{Color: "warning"})
+			}
+		}
+	}
 	rel, err := e.Latest(ctx)
 	if err != nil {
 		return 1, err
@@ -1243,8 +1259,8 @@ func (e *Extension) runUpdateCommand(ctx context.Context, args string) (int, err
 			box.Note += " — " + dialogNotice
 		}
 		box.Choices = []extensions.Choice{
-			{Value: "Update", Label: "Update", Description: fmt.Sprintf("Install v%s and restart", cleanNew)},
-			{Value: "Not now", Label: "Not now", Description: "Keep current version", Current: true},
+			{Value: "Update", Label: "Update", Description: fmt.Sprintf("v%s installieren und neu starten", cleanNew)},
+			{Value: "Not now", Label: "Not now", Description: "Aktuelle Version behalten", Current: true},
 		}
 		chosen, cancelled, dlgErr := extensions.RunDialog(ctx, e.hooks(), ui, box)
 		if dlgErr != nil {
