@@ -30,6 +30,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/plugins/heal"
 	"github.com/Sternrassler/s0lite/internal/plugins/image"
 	"github.com/Sternrassler/s0lite/internal/plugins/pipe"
+	"github.com/Sternrassler/s0lite/internal/plugins/router"
 	"github.com/Sternrassler/s0lite/internal/plugins/tips"
 	"github.com/Sternrassler/s0lite/internal/plugins/transcript"
 	"github.com/Sternrassler/s0lite/internal/plugins/update"
@@ -68,6 +69,7 @@ type parityStack struct {
 	transcript *transcript.Extension
 	update     *update.Extension
 	voice      *voice.Extension
+	router     *router.Extension
 }
 
 func newParityStack(t *testing.T, workDir, mockURL string) *parityStack {
@@ -164,6 +166,7 @@ func newParityStack(t *testing.T, workDir, mockURL string) *parityStack {
 	tipsExt := tips.NewExtension(cfg, hooks, plugins, ui)
 	updExt := update.NewExtension(cfg, hooks, kernel, store, ag, inpExt, ui)
 	voiceExt := voice.NewExtension(cfg, hooks, kernel, ag, inpExt, ui)
+	routerExt := router.NewExtension(cfg, hooks, kernel, ag, toolsReg, inpExt, ui)
 	cmdsExt.Header = headerExt
 
 	hooks.After("kernel.configure", -50, func(_ *core.Call) error {
@@ -200,6 +203,8 @@ func newParityStack(t *testing.T, workDir, mockURL string) *parityStack {
 			tipsExt.Config = kernel.Config
 			updExt.Config = kernel.Config
 			voiceExt.Config = kernel.Config
+			routerExt.Config = kernel.Config
+			routerExt.Sync()
 			mgr.SetDir(kernel.Config.Cwd)
 		}
 		return nil
@@ -256,6 +261,7 @@ func newParityStack(t *testing.T, workDir, mockURL string) *parityStack {
 	plugins.RegisterBundled(anthropic.Plugin())
 	plugins.RegisterBundled(gemini.Plugin())
 	plugins.RegisterBundled(codex.Plugin())
+	plugins.RegisterBundled(routerExt.Plugin())
 
 	t.Cleanup(func() {
 		voiceExt.Stop()
@@ -299,6 +305,7 @@ func newParityStack(t *testing.T, workDir, mockURL string) *parityStack {
 		transcript: transExt,
 		update:     updExt,
 		voice:      voiceExt,
+		router:     routerExt,
 	}
 }
 
@@ -1134,5 +1141,177 @@ func TestParityGoModZeroDepsSingleBinaryBuildACPAndPipeRoundtrip(t *testing.T) {
 	_ = acpIn.Close()
 	if err := acpCmd.Wait(); err != nil {
 		t.Fatalf("Binary ACP Wait fehlgeschlagen: %v\nstderr=%s", err, acpErrBuf.String())
+	}
+}
+
+func TestParityRouterTierSwitchGuardsAndStatusline(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+	t.Cleanup(func() {
+		_ = os.RemoveAll(extensions.SessionSocketDir())
+	})
+
+	var mu sync.Mutex
+	var payloads []map[string]any
+	var round atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		payloads = append(payloads, body)
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		if round.Add(1) == 1 {
+			chunk, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{
+					{
+						"delta": map[string]any{
+							"role": "assistant",
+							"tool_calls": []map[string]any{
+								{
+									"index": 0,
+									"id":    "call_switch_1",
+									"type":  "function",
+									"function": map[string]any{
+										"name":      "switch_model_tier",
+										"arguments": `{"tier":"deep","reason":"komplexe Analyse"}`,
+									},
+								},
+							},
+						},
+						"finish_reason": "tool_calls",
+					},
+				},
+			})
+			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
+			return
+		}
+		writeSSEText(w, "router-parity-ok", "", 50, 12, 0)
+	}))
+	defer srv.Close()
+
+	globalRoot := core.Personal("/")
+	if err := os.MkdirAll(globalRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(globalRoot, "config.json")
+	initialCfgObj := map[string]any{
+		"provider": "mock",
+		"model":    "mock-base",
+		"providers": map[string]any{
+			"mock": map[string]any{
+				"url": srv.URL,
+				"key": "",
+				"models": map[string]any{
+					"mock-deep": map[string]any{
+						"body": map[string]any{
+							"temperature": 0.2,
+						},
+					},
+				},
+			},
+		},
+		"router": map[string]any{
+			"autoReset": true,
+			"resetTier": "fast",
+			"tiers": map[string]any{
+				"mock": map[string]any{
+					"fast": map[string]any{
+						"model":       "mock-fast",
+						"reasoning":   "low",
+						"description": "Schnelle Antworten",
+					},
+					"deep": map[string]any{
+						"model":       "mock-deep",
+						"reasoning":   "high",
+						"description": "Tiefe Analyse",
+					},
+				},
+			},
+			"rules": []map[string]any{
+				{
+					"tier":   "fast",
+					"match":  `(?i)kurz`,
+					"reason": "Kurze Anfrage",
+				},
+			},
+		},
+	}
+	origCfgBytes, err := json.MarshalIndent(initialCfgObj, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, origCfgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st := newParityStack(t, base, "")
+	if err := st.kernel.Configure(nil); err != nil {
+		t.Fatalf("kernel.Configure fehlgeschlagen: %v", err)
+	}
+
+	// /info zeigt s0lite/router (on) (bundled)
+	st.stdout.Reset()
+	if code, err := st.cmds.Run(context.Background(), "/info"); err != nil || code != 0 {
+		t.Fatalf("/info Fehler (%d, %v)", code, err)
+	}
+	if !strings.Contains(st.stdout.String(), "s0lite/router (on) (bundled)") {
+		t.Fatalf("/info fehlt s0lite/router:\n%s", st.stdout.String())
+	}
+
+	// Turn startet über Regel auf "fast", wechselt per switch_model_tier im selben Turn auf "deep".
+	if err := st.agent.Turn(context.Background(), "Bitte kurz prüfen"); err != nil {
+		t.Fatalf("Turn fehlgeschlagen: %v", err)
+	}
+
+	mu.Lock()
+	gotPayloads := append([]map[string]any(nil), payloads...)
+	mu.Unlock()
+	if len(gotPayloads) != 2 {
+		t.Fatalf("erwartete 2 LLM-Requests im Multi-Step-Turn, bekam %d", len(gotPayloads))
+	}
+	if gotPayloads[0]["model"] != "mock-fast" || gotPayloads[0]["reasoning_effort"] != "low" {
+		t.Fatalf("Step 1 unerwartet: %#v", gotPayloads[0])
+	}
+	if gotPayloads[1]["model"] != "mock-deep" || gotPayloads[1]["reasoning_effort"] != "high" || gotPayloads[1]["temperature"] != 0.2 {
+		t.Fatalf("Step 2 nach switch_model_tier unerwartet: %#v", gotPayloads[1])
+	}
+
+	// Auto-Reset nach Turn-Ende auf resetTier ("fast").
+	curAfter, err := extensions.NewModelExtension(st.kernel.Config, st.hooks, st.client, st.ui).Current(context.Background())
+	if err != nil {
+		t.Fatalf("Current nach Turn Fehler: %v", err)
+	}
+	if curAfter.Model != "mock-fast" {
+		t.Fatalf("erwartete Auto-Reset auf mock-fast, bekam %q", curAfter.Model)
+	}
+
+	// Separate Statuszeile über input.above nach StatuslineExtension.
+	above := st.input.Above(nil)
+	if len(above) < 2 {
+		t.Fatalf("erwartete mindestens 2 input.above-Zeilen (Statusline + Router), bekam %#v", above)
+	}
+	if !strings.HasPrefix(above[len(above)-1], "router: auto") {
+		t.Fatalf("letzte input.above-Zeile unerwartet: %#v", above)
+	}
+
+	// config.json auf Platte darf durch Routing und switch_model_tier nicht mutiert worden sein.
+	afterCfgBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(origCfgBytes, afterCfgBytes) {
+		t.Fatalf("config.json wurde unerlaubt verändert:\nvorher:\n%s\nnachher:\n%s", string(origCfgBytes), string(afterCfgBytes))
 	}
 }

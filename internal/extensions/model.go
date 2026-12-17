@@ -183,6 +183,11 @@ func (m *ModelExtension) onLLMCurrent(call *core.Call) error {
 	return nil
 }
 
+// ResolveProviderKey löst input exakt oder case-insensitiv gegen cfg.Providers() auf.
+func ResolveProviderKey(cfg *core.Config, input string) (string, llm.Provider, bool) {
+	return resolveProviderKey(cfg, input)
+}
+
 func resolveProviderKey(cfg *core.Config, input string) (string, llm.Provider, bool) {
 	if cfg == nil {
 		return "", llm.Provider{}, false

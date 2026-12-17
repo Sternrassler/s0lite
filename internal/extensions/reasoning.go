@@ -103,12 +103,23 @@ func (r *ReasoningExtension) resolveCurrentProviderAndModel(ctx context.Context)
 	return prov, modelID, nil
 }
 
+// ReasoningFieldPath zerlegt das provider-spezifische reasoning.field (Fallback DefaultReasoningField)
+// in einen verschachtelten Schlüsselpfad.
+func ReasoningFieldPath(prov llm.Provider) ([]string, error) {
+	return reasoningFieldPath(prov)
+}
+
 func reasoningFieldPath(prov llm.Provider) ([]string, error) {
 	field := strings.TrimSpace(prov.Reasoning.Field)
 	if field == "" {
 		field = DefaultReasoningField
 	}
 	return splitSlashPath(field)
+}
+
+// AllowedReasoningLevels liefert die zulässigen Reasoning-Stufen für prov inklusive "default".
+func AllowedReasoningLevels(prov llm.Provider) []string {
+	return allowedReasoningLevels(prov)
 }
 
 func allowedReasoningLevels(prov llm.Provider) []string {
@@ -124,6 +135,11 @@ func allowedReasoningLevels(prov llm.Provider) []string {
 		levels = append(levels, norm)
 	}
 	return levels
+}
+
+// CurrentReasoningLevel liest die konfigurierte Reasoning-Stufe für provName/modelID aus cfg.
+func CurrentReasoningLevel(cfg *core.Config, provName, modelID string, fieldPath []string) string {
+	return currentReasoningLevel(cfg, provName, modelID, fieldPath)
 }
 
 func currentReasoningLevel(cfg *core.Config, provName, modelID string, fieldPath []string) string {
