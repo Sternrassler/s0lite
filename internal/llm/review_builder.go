@@ -310,13 +310,13 @@ func validateTriggerReasoningConflict(triggerBody map[string]any, fieldPath []st
 			continue
 		}
 		otherVal, otherExists, otherBlocked := lookupNestedBodyValue(triggerBody, otherPath)
-		if otherExists || otherBlocked {
+		if (otherExists || otherBlocked) && otherVal != nil {
 			return fmt.Errorf("Konfigurationsfehler: triggerBody enthält widersprechendes Reasoning-Feld %q (%v) für reasoning=%q", strings.Join(otherPath, "/"), otherVal, reasoning)
 		}
 	}
 
 	if !slices.Equal(fieldPath, []string{"reasoning"}) {
-		if rawReasoning, ok := triggerBody["reasoning"]; ok {
+		if rawReasoning, ok := triggerBody["reasoning"]; ok && rawReasoning != nil {
 			if _, isMap := rawReasoning.(map[string]any); !isMap {
 				return fmt.Errorf("Konfigurationsfehler: triggerBody enthält widersprechendes Reasoning-Feld %q (%v) für reasoning=%q", "reasoning", rawReasoning, reasoning)
 			}

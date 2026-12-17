@@ -504,24 +504,59 @@ func TestCompleteIsolated429ImmediateAbortAndMaxRetries(t *testing.T) {
 		t.Fatalf("MaxRetries=2 unerwartet: text=%q hits=%d pace=%d waiting=%d sleep=%d",
 			resp.Message.Text(), hitsRecover.Load(), paceCalls.Load(), waitingCalls.Load(), sleepCalls.Load())
 	}
+
+	// 5. Transiente EOF-Fehler nutzen Default MaxRetries=1 und erholen sich im 2. Versuch.
+	var eofAttempts atomic.Int32
+	eofHooks := core.NewHookRegistry()
+	eofHooks.Before("llm.api", 0, func(c *core.Call) error {
+		c.SetResult(APIFunc(func(_ context.Context, _ *Client, req Request) (Response, error) {
+			if eofAttempts.Add(1) == 1 {
+				return Response{}, io.ErrUnexpectedEOF
+			}
+			return Response{
+				Message:  Message{Role: "assistant", Content: "ok-eof"},
+				Model:    req.Model,
+				Provider: req.Provider.Name,
+			}, nil
+		}))
+		return nil
+	})
+	eofClient := NewClient(nil, eofHooks, nil)
+	eofResp, err := eofClient.CompleteIsolated(context.Background(), Request{
+		Provider: Provider{Name: "peof", API: "mock"},
+		Model:    "m",
+		Messages: []Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("EOF-Retry fehlgeschlagen: %v", err)
+	}
+	if eofResp.Message.Text() != "ok-eof" || eofAttempts.Load() != 2 {
+		t.Fatalf("EOF-Retry unerwartet: text=%q attempts=%d", eofResp.Message.Text(), eofAttempts.Load())
+	}
 }
 
 func TestCompleteIsolatedDeadlinePreservesLastHTTPErrorAndCancelPropagates(t *testing.T) {
 	// 1. Kandidaten-Deadline läuft nach HTTP 503 ab -> letzter *HTTPError mit StatusCode und Code bleibt erhalten.
 	var hits atomic.Int32
+	unblock := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
 		if hits.Add(1) == 1 {
 			http.Error(w, "sensitive-backend-error", http.StatusServiceUnavailable)
 			return
 		}
-		// Zweiter Versuch blockiert bis zur Kandidaten-Deadline.
-		<-r.Context().Done()
+		// Zweiter Versuch blockiert bis zur Kandidaten-Deadline oder Testende.
+		select {
+		case <-r.Context().Done():
+		case <-unblock:
+		}
 	}))
 	defer srv.Close()
+	defer close(unblock)
 
 	client := NewClient(nil, core.NewHookRegistry(), srv.Client())
 	parentCtx := context.Background()
-	candCtx, candCancel := context.WithTimeout(parentCtx, 80*time.Millisecond)
+	candCtx, candCancel := context.WithTimeout(parentCtx, 150*time.Millisecond)
 	defer candCancel()
 
 	_, err := client.CompleteIsolated(candCtx, Request{
