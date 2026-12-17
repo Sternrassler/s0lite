@@ -243,10 +243,47 @@ func Plain(messages []Message) []Message {
 
 // Usage beschreibt die Token-Nutzung einer LLM-Antwort.
 type Usage struct {
-	PromptTokens     int `json:"prompt_tokens,omitempty"`
-	CompletionTokens int `json:"completion_tokens,omitempty"`
-	TotalTokens      int `json:"total_tokens,omitempty"`
-	CachedTokens     int `json:"cached_tokens,omitempty"`
+	PromptTokens         int      `json:"prompt_tokens,omitempty"`
+	CompletionTokens     int      `json:"completion_tokens,omitempty"`
+	TotalTokens          int      `json:"total_tokens,omitempty"`
+	CachedTokens         int      `json:"cached_tokens,omitempty"`
+	CacheWriteTokens     int      `json:"cache_write_tokens,omitempty"`
+	CacheWriteLongTokens int      `json:"cache_write_long_tokens,omitempty"`
+	ReportedCostUSD      *float64 `json:"reported_cost_usd,omitempty"`
+}
+
+// RateLimitWindow beschreibt ein einzelnes provider-gemeldetes Nutzungslimit-Fenster.
+type RateLimitWindow struct {
+	UsedPercent   float64 `json:"used_percent"`
+	WindowMinutes int     `json:"window_minutes,omitempty"`
+	ResetAt       int64   `json:"reset_at,omitempty"`
+	Label         string  `json:"label,omitempty"`
+}
+
+// RateLimits bündelt das 5-Stunden-Fenster und ein sekundäres Fenster (z. B. Woche oder Monat).
+type RateLimits struct {
+	Provider       string           `json:"provider,omitempty"`
+	Model          string           `json:"model,omitempty"`
+	FiveHour       *RateLimitWindow `json:"five_hour,omitempty"`
+	Secondary      *RateLimitWindow `json:"secondary,omitempty"`
+	SecondaryLabel string           `json:"secondary_label,omitempty"`
+}
+
+// Clone liefert eine tiefe Kopie von RateLimits.
+func (r *RateLimits) Clone() *RateLimits {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	if r.FiveHour != nil {
+		w := *r.FiveHour
+		cp.FiveHour = &w
+	}
+	if r.Secondary != nil {
+		w := *r.Secondary
+		cp.Secondary = &w
+	}
+	return &cp
 }
 
 // ToolDefFunction beschreibt Name, Beschreibung und Parameter-Schema eines Tools.
@@ -779,9 +816,10 @@ type Request struct {
 
 // Response beschreibt das Ergebnis einer LLM-Anfrage.
 type Response struct {
-	Message  Message
-	Usage    Usage
-	Model    string
-	Provider string
-	Extras   map[string]any
+	Message    Message
+	Usage      Usage
+	Model      string
+	Provider   string
+	RateLimits *RateLimits
+	Extras     map[string]any
 }

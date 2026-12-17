@@ -559,3 +559,132 @@ func TestCodexDeviceLoginDialogKeepEscAndCLINoLogin(t *testing.T) {
 		t.Fatalf("Nach Esc-Abbruch darf aktiver Provider nicht geändert werden: %q", prov)
 	}
 }
+
+func TestCodexRateLimitHeadersAndEventFallback(t *testing.T) {
+	adapter := NewAdapter()
+	cfg, hooks, _, _ := setupCodexTestPlugin(t, adapter)
+	expFuture := time.Now().Add(time.Hour).Unix()
+	t.Setenv(EnvAccessToken, makeTestJWT(t, expFuture, "acct-rl"))
+	t.Setenv(EnvRefreshToken, "rt-rl")
+
+	// 1. Header hat Vorrang vor Event; primary=10080min -> Secondary (Wk), secondary=300min -> FiveHour (5h);
+	// leere Familie wird ignoriert; Modell-Match bevorzugt.
+	var mode atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if mode.Load() == 0 {
+			w.Header().Set("x-codex-empty-limit-name", "leer")
+			w.Header().Set("x-codex-primary-used-percent", "44")
+			w.Header().Set("x-codex-primary-window-minutes", "10080")
+			w.Header().Set("x-codex-primary-reset-at", "1792483863")
+			w.Header().Set("x-codex-secondary-used-percent", "12")
+			w.Header().Set("x-codex-secondary-window-minutes", "300")
+			w.Header().Set("x-codex-secondary-reset-at", "1792400000")
+			w.Header().Set("x-codex-bengalfox-limit-name", "gpt-5.3-codex-spark")
+			w.Header().Set("x-codex-bengalfox-primary-used-percent", "7")
+			w.Header().Set("x-codex-bengalfox-primary-window-minutes", "300")
+			_, _ = io.WriteString(w, "data: {\"type\":\"codex.rate_limits\",\"primary\":{\"used_percent\":99,\"window_minutes\":300}}\n\n"+
+				"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n"+
+				"data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5.3-codex-spark\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}\n\n")
+			return
+		}
+		// Ohne Header -> Event codex.rate_limits wird als Sekundärquelle genutzt.
+		_, _ = io.WriteString(w, "data: {\"type\":\"codex.rate_limits\",\"rate_limits\":{\"primary\":{\"used_percent\":15,\"window_minutes\":300,\"resets_at\":1792411111},\"secondary\":{\"used_percent\":60,\"limit_window_seconds\":604800,\"resets_at\":1792999999}}}\n\n"+
+			"data: {\"type\":\"response.output_text.delta\",\"delta\":\"ev\"}\n\n"+
+			"data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5.4\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}\n\n")
+	}))
+	defer srv.Close()
+
+	client := llm.NewClient(cfg, hooks, srv.Client())
+	prov := llm.Provider{Name: "codex", URL: srv.URL, API: "codex", HasKey: true}
+
+	resp, err := client.Complete(context.Background(), llm.Request{
+		Provider: prov,
+		Model:    "gpt-5.3-codex-spark",
+		Messages: []llm.Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Complete(Header) Fehler: %v", err)
+	}
+	if resp.RateLimits == nil || resp.RateLimits.FiveHour == nil || resp.RateLimits.FiveHour.UsedPercent != 7 {
+		t.Fatalf("Modell-Match x-codex-bengalfox erwartet (7%%), bekam %+v", resp.RateLimits)
+	}
+
+	// Generisches Modell fällt auf Familie "codex" zurück (44% Woche, 12% 5h; Event 99% verworfen).
+	respGen, err := client.Complete(context.Background(), llm.Request{
+		Provider: prov,
+		Model:    "gpt-5.4",
+		Messages: []llm.Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Complete(Codex) Fehler: %v", err)
+	}
+	if respGen.RateLimits == nil || respGen.RateLimits.FiveHour == nil || respGen.RateLimits.FiveHour.UsedPercent != 12 ||
+		respGen.RateLimits.Secondary == nil || respGen.RateLimits.Secondary.UsedPercent != 44 || respGen.RateLimits.SecondaryLabel != "Wk" {
+		t.Fatalf("Codex-Header Zuordnung unerwartet: %+v", respGen.RateLimits)
+	}
+
+	// Leerer Snapshot liefert nil.
+	emptyHdr := http.Header{}
+	emptyHdr.Set("x-codex-limit-name", "codex")
+	if got := parseCodexRateLimitHeaders(emptyHdr, "codex", "gpt-5.4"); got != nil {
+		t.Fatalf("Leerer Snapshot darf keine RateLimits erzeugen, bekam %+v", got)
+	}
+
+	// Event-Fallback ohne Header.
+	mode.Store(1)
+	respEv, err := client.Complete(context.Background(), llm.Request{
+		Provider: prov,
+		Model:    "gpt-5.4",
+		Messages: []llm.Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Complete(Event) Fehler: %v", err)
+	}
+	if respEv.RateLimits == nil || respEv.RateLimits.FiveHour == nil || respEv.RateLimits.FiveHour.UsedPercent != 15 ||
+		respEv.RateLimits.Secondary == nil || respEv.RateLimits.Secondary.UsedPercent != 60 || respEv.RateLimits.Secondary.WindowMinutes != 10080 {
+		t.Fatalf("codex.rate_limits Event-Fallback unerwartet: %+v", respEv.RateLimits)
+	}
+}
+
+func TestCodexRateLimitHeadersIgnoreUnrelatedModelFamily(t *testing.T) {
+	hdr := http.Header{}
+	hdr.Set("x-codex-bengalfox-limit-name", "gpt-5.3-codex-spark")
+	hdr.Set("x-codex-bengalfox-primary-used-percent", "77")
+	hdr.Set("x-codex-bengalfox-primary-window-minutes", "300")
+
+	if got := parseCodexRateLimitHeaders(hdr, "codex", "gpt-5.4"); got != nil {
+		t.Fatalf("Unpassende Header-Familie ohne generisches codex-Limit darf nicht für gpt-5.4 übernommen werden: %+v", got)
+	}
+	if got := parseCodexRateLimitHeaders(hdr, "codex", "gpt-5.3-codex-spark"); got == nil || got.FiveHour == nil || got.FiveHour.UsedPercent != 77 {
+		t.Fatalf("Passendes Modell gpt-5.3-codex-spark muss Spark-Limit liefern: %+v", got)
+	}
+}
+
+func TestCodexRateLimitHeadersBaseModelVsSparkWithGenericFallback(t *testing.T) {
+	hdr := http.Header{}
+	// Generisches codex-Limit (Basismodell) und Spark-Variante gleichzeitig vorhanden.
+	hdr.Set("x-codex-primary-used-percent", "33")
+	hdr.Set("x-codex-primary-window-minutes", "300")
+	hdr.Set("x-codex-secondary-used-percent", "66")
+	hdr.Set("x-codex-secondary-window-minutes", "10080")
+	hdr.Set("x-codex-bengalfox-limit-name", "gpt-5.3-codex-spark")
+	hdr.Set("x-codex-bengalfox-primary-used-percent", "9")
+	hdr.Set("x-codex-bengalfox-primary-window-minutes", "300")
+
+	baseLimits := parseCodexRateLimitHeaders(hdr, "codex", "gpt-5.3-codex")
+	if baseLimits == nil || baseLimits.FiveHour == nil || baseLimits.FiveHour.UsedPercent != 33 ||
+		baseLimits.Secondary == nil || baseLimits.Secondary.UsedPercent != 66 {
+		t.Fatalf("Basismodell gpt-5.3-codex muss generisches Limit (33%%/66%%) statt Spark-Limit wählen: %+v", baseLimits)
+	}
+
+	sparkLimits := parseCodexRateLimitHeaders(hdr, "codex", "gpt-5.3-codex-spark")
+	if sparkLimits == nil || sparkLimits.FiveHour == nil || sparkLimits.FiveHour.UsedPercent != 9 {
+		t.Fatalf("Spark-Variante muss Spark-Limit (9%%) wählen: %+v", sparkLimits)
+	}
+
+	sparkSnapLimits := parseCodexRateLimitHeaders(hdr, "codex", "gpt-5.3-codex-spark-2026-03-01")
+	if sparkSnapLimits == nil || sparkSnapLimits.FiveHour == nil || sparkSnapLimits.FiveHour.UsedPercent != 9 {
+		t.Fatalf("Datierter Spark-Snapshot muss Spark-Limit (9%%) wählen: %+v", sparkSnapLimits)
+	}
+}

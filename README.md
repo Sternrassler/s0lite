@@ -13,18 +13,19 @@ Schmaler Terminal-Agent in Go (`go1.26+`) — vollständige Portierung und Go-Op
 
 ```text
 cmd/s0lite/                 CLI-Einstieg, Launch-Flags, Verdrahtung aller Core-/Extension-/Plugin-Module
-assets/                     Eingebettete Defaults (config.json, tips.txt, prompts/*.md) via embed.FS
+assets/                     Eingebettete Defaults (config.json, prices.json, tips.txt, prompts/*.md) via embed.FS
 internal/
   core/                     Kernel, HookRegistry, CommandRegistry, PluginRegistry, Config/.env,
                             Paths/Trust/Flock, Terminal-UI & Sanitization, Version
   llm/                      Streaming-LLM-Client (ChatAPI), Retry-Strategie (WAITS), Tooltext-Fallback, Presets
+  usage/                    Exakte USD-Preisberechnung (28-stellige Dezimalarithmetik) & Formatierung
   tools/                    Tool-Registry, Parallel-Dispatch und Step-Tracking
   terminal/                 Linux-PTY-Manager (Sessions, Timeouts, Background-Handling, /terminals)
   chat/                     Chat-Persistenz (<HOME>/chats/<id>/), Scrollback, History, /clear, /resume, /redraw
   agent/                    Agent-Loop (Turn, Continue), System-Prompt-Sections, Opening & Renew
   extensions/               Eingebaute Extensions (Input-Box/Dialoge, Progress, Statusline, Markdown, Paste,
-                            Model/Params/Reasoning/Cache, Compact/Context, Header/Info, Trust, Cwd, Today,
-                            Title, Wait, Steer, Session-IPC, Plugins-Manager, GitHub-Quelle, Background)
+                            Model/Params/Reasoning/Cache, Compact/Context, Usage, Branch, Header/Info, Trust,
+                            Cwd, Today, Title, Wait, Steer, Session-IPC, Plugins-Manager, GitHub-Quelle, Background)
   plugins/                  Gebündelte s0lite/*-Plugins (acp, pipe, goal, transcript, image, heal,
                             tips, update, voice, router, anthropic, gemini, codex, kimi)
   integration/              Offline-End-to-End-Paritätstests (Mock-LLM, temporäres S0LITE_HOME, Single-Binary)
@@ -42,11 +43,13 @@ Alle Standardfunktionen sind als gebündelte Plugins in `cmd/s0lite/main.go` reg
 | `background` | Überwachung von Hintergrund-Terminals (`agent.more`, Statusline `❯ <n>`) |
 | `params` | Request-Body-Parameter pro Provider/Modell (`/params`) |
 | `reasoning` | Reasoning-/Thinking-Stufen (`/reasoning`, `/thinking`, `/effort`) |
-| `cache` | Prompt-Cache-Tracking für `/context` und Statusline |
+| `cache` | Prompt-Cache-Tracking für `/context` und Statusline (`cache`) |
+| `usage` | Session-Token-Nutzung, exakte USD-Kosten und Provider-Rate-Limits (`input`, `output`, `token_cache`, `cost`, `limits`) |
 | `model` | Provider- und Modellauswahl (`/provider`, `/model`) |
 | `chat` | Chat-Persistenz, `/clear`, `/redraw`, `/resume`, Cleanup |
 | `agent` | Agent-Loop, System-Prompt-Sections und `/continue` |
-| `cwd` | Arbeitsverzeichnis-Section (`cwd`) und `/cwd` |
+| `cwd` | Arbeitsverzeichnis-Section (`cwd`), Statusline-Item `cwd` und `/cwd` |
+| `branch` | Aktueller Git-Branch für die Statusleiste (`branch`, ohne `git`-Subprozess) |
 | `today` | System-Prompt-Section `date` (`YYYY-MM-DD`) |
 | `title` | Chat-Titel (`/title`) und Statusline-Item |
 | `wait` | Hintergrund-Timer (`/wait`) |
@@ -84,6 +87,7 @@ Alle Standardfunktionen sind als gebündelte Plugins in `cmd/s0lite/main.go` reg
 | `s0lite/anthropic` | Anthropic Messages API Adapter & Preset |
 | `s0lite/gemini` | Google Gemini API Adapter & Preset |
 | `s0lite/codex` | OpenAI Codex Responses API Adapter, Device-Code-Login & Preset |
+| `s0lite/kimi` | Kimi Subscription OAuth & Moonshot API Adapter, Usage-Abruf & Preset |
 
 ## Installation & Build
 
@@ -193,6 +197,13 @@ Einzelbefehle können auch direkt beim Start übergeben werden, z. B. `s0lite in
     - `router.rules`: Liste aus `{ tier, match, minLen, maxLen, reason }` (Go-Regexp).
     - `router.guards`: optionale Liste aus `{ tools, pathGlobs, commandPatterns, matchArgs, minTier, order, message }` über `Before("tools.invoke")` (greift nur bei aktivem Router mit konfigurierten Tiers für den aktiven Provider).
   - **Umgebungsvariable & Befehle:** `S0LITE_ROUTER_MODE` (`auto`/`hint`/`off`) überschreibt `router.mode`. `/router auto|hint|off` und `/router statusline on|off` steuern den Laufzeitzustand und speichern `router.mode` bzw. `router.statusline` analog anderen Konfigurationsbefehlen in der aktiven `config.json`. `/router set <tier>` wirkt rein flüchtig im RAM, pausiert das Regel-Routing und wird bei `router.autoReset: true` nach dem nächsten erfolgreichen Turn wieder zurückgesetzt (bei `autoReset: false` bis `/router reset`).
+
+- **Statuszeile (`statusline`, `branch`, `usage`):**
+  - **Items:** Neben den bestehenden Elementen (`cwd`, `model`, `context`, `wait`, `terminals`, `title`, `goal`, optional `cache`) stellt `branch` den aktuellen Git-Branch (`branch`, via symlinksicherem `os.Root`-Lesen ohne `git`-Subprozess) und `usage` dauerhaft die Sitzungssummen und Provider-Limits bereit: `input` (`↓`), `output` (`↑`), `token_cache` (`⟲ read[+write]`), `cost` (`¤` in USD mit deutschem Komma) und `limits` (`⏱ 5h:…% Wk:…%` aus `anthropic`, `codex` und `kimi`). Sortierung und Ausblendung erfolgen über `status.order` und `status.off` bzw. `/statusline`.
+  - **Konfigurationsschlüssel `pricing` (`config.json`):** Optionaler Override auf die eingebettete Preistabelle (`assets/prices.json`) in zwei Formen:
+    1. Modellweise Kurzform `pricing.<model-id>`: `{ "input", "cache_read", "cache_write_short", "cache_write_long", "output", "provider", "valid_from", "service_mode", "context" }` (Zahlenwerte pro 1M Tokens in USD).
+    2. Vollständige Tabellenform `pricing.models`: Liste vollständiger Modelleinträge analog `assets/prices.json` (`id`, `provider`, `aliases`, `source_url`, `retrieved_at`, `prices`).
+  - **Hook-Vertrag `llm.rate_limits`:** Synchrone Abfrage aktueller Provider-Rate-Limits durch `UsageExtension` mit den Argumenten `(Provider llm.Provider, Model string, handled *bool)`. Ein Handler liefert `*llm.RateLimits` als Ergebnis zurück; setzt er `*handled = true` bei Rückgabe `nil` (z. B. nach Logout oder Wechsel auf API-Key bei Kimi), löscht `UsageExtension` zwischengespeicherte Limits.
 
 ## Entwickler-Verifikation
 

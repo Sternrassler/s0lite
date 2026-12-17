@@ -124,26 +124,46 @@ func (s *StatuslineExtension) rawItems() []Item {
 		}
 	}
 
-	// Tie-Breaker für Order -2 (wait vor terminals), unabhängig von alphabetischer Plugin-Init-Reihenfolge.
-	waitIdx, termIdx := -1, -1
-	for idx, it := range collected {
-		switch it.Title {
-		case "wait":
-			if waitIdx < 0 {
-				waitIdx = idx
-			}
-		case "terminals":
-			if termIdx < 0 {
-				termIdx = idx
-			}
+	// Deterministische Tie-Breaker je Order-Stufe, unabhängig von alphabetischer Plugin-Init-Reihenfolge.
+	reorderStatuslineGroup(collected, []string{"cwd", "branch"})
+	reorderStatuslineGroup(collected, []string{"context", "input", "output", "token_cache", "cost", "limits"})
+	reorderStatuslineGroup(collected, []string{"wait", "terminals"})
+	return collected
+}
+
+func reorderStatuslineGroup(items []Item, wantOrder []string) {
+	if len(items) <= 1 || len(wantOrder) <= 1 {
+		return
+	}
+	rank := make(map[string]int, len(wantOrder))
+	for i, title := range wantOrder {
+		rank[title] = i
+	}
+	var slots []int
+	var group []Item
+	for i, it := range items {
+		if _, ok := rank[it.Title]; ok {
+			slots = append(slots, i)
+			group = append(group, it)
 		}
 	}
-	if termIdx >= 0 && waitIdx > termIdx {
-		waitItem := collected[waitIdx]
-		copy(collected[termIdx+1:waitIdx+1], collected[termIdx:waitIdx])
-		collected[termIdx] = waitItem
+	if len(group) <= 1 {
+		return
 	}
-	return collected
+	slices.SortStableFunc(group, func(a, b Item) int {
+		ra, rb := rank[a.Title], rank[b.Title]
+		switch {
+		case ra < rb:
+			return -1
+		case ra > rb:
+			return 1
+		default:
+			return 0
+		}
+	})
+	for idx, slot := range slots {
+		items[slot] = group[idx]
+	}
 }
 
 func applyStatuslineOrderAndOff(raw []Item, order []string, hasOff bool, offMap map[string]bool) []Item {

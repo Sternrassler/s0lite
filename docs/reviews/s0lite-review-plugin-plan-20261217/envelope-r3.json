@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "taskId": "s0lite-review-plugin-plan-20261217-r3",
+  "objective": "Re-Review (Runde 3) des ueberarbeiteten Architektur- und Umsetzungsplans docs/plans/review-plugin.md gegen die reale s0lite-Codebasis. Pruefe gezielt, ob alle 8 Restbefunde R1-R8 aus Runde 2 (docs/reviews/s0lite-review-plugin-plan-20261217/result-r2.md) vollstaendig und widerspruchsfrei behoben wurden.",
+  "workspace": "/home/ix/vscode/Agents/s0lite",
+  "authoritativeSources": [
+    "docs/plans/review-plugin.md",
+    "AGENTS.md",
+    "README.md",
+    "internal/llm/client.go",
+    "internal/llm/types.go",
+    "internal/plugins/router/router.go",
+    "internal/plugins/anthropic/anthropic.go",
+    "internal/plugins/codex/codex.go",
+    "internal/plugins/gemini/gemini.go",
+    "internal/plugins/kimi/kimi.go",
+    "internal/extensions/usage.go",
+    "internal/core/plugins.go",
+    "cmd/s0lite/main.go",
+    "docs/reviews/s0lite-review-plugin-plan-20261217/result.md",
+    "docs/reviews/s0lite-review-plugin-plan-20261217/result-r2.md"
+  ],
+  "allowedReads": [
+    "docs/plans/review-plugin.md",
+    "AGENTS.md",
+    "README.md",
+    "go.mod",
+    "cmd/s0lite/main.go",
+    "assets/config.json",
+    "internal/llm",
+    "internal/core",
+    "internal/agent",
+    "internal/tools",
+    "internal/extensions",
+    "internal/plugins",
+    "docs/reviews/s0lite-review-plugin-plan-20261217/result.md",
+    "docs/reviews/s0lite-review-plugin-plan-20261217/result-r2.md"
+  ],
+  "forbiddenActions": [
+    "file_write",
+    "git_mutation",
+    "external_mutation"
+  ],
+  "requiredOutput": [
+    "Beginne die Antwort zwingend mit genau einer ersten Zeile: Urteil: erfuellt|offen|gestoppt",
+    "1. Gepruefter Scope, Stand und nicht pruefbare Teile.",
+    "2. Konkrete Befunde mit Datei:Zeile, Trigger, Wirkung, Schwere (kritisch|erheblich|gering) und begruendeter Korrektur.",
+    "3. Erwaegte, aber ausgeschlossene Risiken mit Grund; Annahmen explizit markieren.",
+    "4. Staerkster Einwand gegen die geplante Architektur und fachliches Gesamturteil."
+  ],
+  "successCriteria": [
+    "Alle Aussagen zu s0lite-Schnittstellen, Hooks und Provider-Adaptern im Plan sind gegen den realen Code geprueft (z. B. llm.Client.Complete, llm.current, llm.auth/fetch/api/rate_limits, router, usage, core.Config).",
+    "Isolations- und Sicherheitsannahmen (CompleteIsolated, kein Login-Popup, os.Root-Tools, Secret-Scan, Delivery-Guard) sind auf reale Luecken und Fehlermodi geprueft.",
+    "Die Abgrenzung zwischen nativer Go-Umsetzung und Brain-Entkopplung sowie die Stufen-/Kaskaden-/Vendor-Regeln sind auf Widersprueche, Edge-Cases und fehlende Vertraege geprueft.",
+    "Kein unbegruendeter Scope-Creep; jeder Befund hat konkreten Code- oder Planbeleg und klare Schwere."
+  ],
+  "stage": 2,
+  "reviewTriggers": [
+    "multipath"
+  ],
+  "routingRationale": "Writer-Modell ist Google gemini-4-neon (Anbieter google); erster unabhaengiger Kandidat der Registry-Rangfolge (codex -> gemini -> kimi -> claude) ist codex (Anbieter openai). Fuer den Stufe-2-Architekturplan mit Trigger multipath waehlt das OpenAI-Profil nach harness/model-routing.md und provider-profiles.md#codex das schwere Analyseprofil gpt-6-astra.",
+  "model": "gpt-6-astra",
+  "maxSeconds": 600,
+  "context": "Re-Review Runde 3 nach Behebung von R1-R8 in docs/plans/review-plugin.md. base=6064a61e78590ca939879c848391b2ee5a5f7a56 head=6064a61e78590ca939879c848391b2ee5a5f7a56 diffSha256=2d026b515292a0b4fd9c2c3ab0845a18533d3fa06f0836fd3752d4c9816b2e97 (diffSha256 ist der SHA-256-Digest des ueberarbeiteten Plans docs/plans/review-plugin.md). Vorgaenger-Review: docs/reviews/s0lite-review-plugin-plan-20261217/result-r2.md (Urteil: offen, R1-R8)."
+}

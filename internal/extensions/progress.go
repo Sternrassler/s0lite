@@ -439,7 +439,7 @@ func (p *ProgressExtension) resolveModelNameLocked() string {
 }
 
 // Line formatiert die laufende Turn-Statuszeile mit Shine-Effekt, Modellname,
-// Laufzeit, Requests ('↻') und Tokens ('↑'/'↓' via core.Number).
+// Laufzeit, Requests ('↻') und Tokens ('↓'/'↑' via core.Number).
 func (p *ProgressExtension) Line(now time.Time) string {
 	u := p.ui()
 	p.mu.Lock()
@@ -466,7 +466,7 @@ func (p *ProgressExtension) Line(now time.Time) string {
 		parts = append(parts, u.Paint(fmt.Sprintf("↻ %d", reqs), "muted", false))
 	}
 	if inTok > 0 || outTok > 0 {
-		parts = append(parts, u.Paint(fmt.Sprintf("↑%s ↓%s", core.Number(inTok), core.Number(outTok)), "muted", false))
+		parts = append(parts, u.Paint(fmt.Sprintf("↓%s ↑%s", core.Number(inTok), core.Number(outTok)), "muted", false))
 	}
 	return u.Cut(strings.Join(parts, "  "), 0)
 }
@@ -513,7 +513,7 @@ func (p *ProgressExtension) FinishLine(now time.Time, err error) string {
 		parts = append(parts, u.Paint(fmt.Sprintf("↻ %d", reqs), "muted", false))
 	}
 	if inTok > 0 || outTok > 0 {
-		parts = append(parts, u.Paint(fmt.Sprintf("↑%s ↓%s", core.Number(inTok), core.Number(outTok)), "muted", false))
+		parts = append(parts, u.Paint(fmt.Sprintf("↓%s ↑%s", core.Number(inTok), core.Number(outTok)), "muted", false))
 	}
 	return u.Cut(strings.Join(parts, "  "), 0)
 }

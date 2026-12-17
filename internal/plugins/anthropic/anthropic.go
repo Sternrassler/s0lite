@@ -585,6 +585,10 @@ type anthropicSSEUsage struct {
 	OutputTokens             int `json:"output_tokens"`
 	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+	CacheCreation            *struct {
+		Ephemeral5mInputTokens int `json:"ephemeral_5m_input_tokens"`
+		Ephemeral1hInputTokens int `json:"ephemeral_1h_input_tokens"`
+	} `json:"cache_creation"`
 }
 
 // Complete führt eine Anfrage gegen die Anthropic Messages API (POST /messages, SSE) aus.
@@ -616,6 +620,9 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 		}
 		outResp, streamErr := a.readSSE(ctx, client, req, resp.Body)
 		_ = resp.Body.Close()
+		if streamErr == nil {
+			outResp.RateLimits = parseAnthropicRateLimits(resp.Header, req.Provider.Name, outResp.Model)
+		}
 		return outResp, streamErr
 	}
 	return llm.Response{}, errors.New("Anthropic-Request unerwartet beendet")
@@ -623,19 +630,21 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 
 func (a *Adapter) readSSE(ctx context.Context, client *llm.Client, req llm.Request, body io.Reader) (llm.Response, error) {
 	var (
-		model               = req.Model
-		stopReason          string
-		contentBuf          strings.Builder
-		reasoningBuf        strings.Builder
-		blocks              = make(map[int]*anthropicStreamBlock)
-		maxBlockIdx         = -1
-		inputTokens         int
-		outputTokens        int
-		cacheReadTokens     int
-		cacheCreationTokens int
-		receivedToken       bool
-		sawStop             bool
-		bufferedBytes       int
+		model                 = req.Model
+		stopReason            string
+		contentBuf            strings.Builder
+		reasoningBuf          strings.Builder
+		blocks                = make(map[int]*anthropicStreamBlock)
+		maxBlockIdx           = -1
+		inputTokens           int
+		outputTokens          int
+		cacheReadTokens       int
+		cacheCreationTokens   int
+		cacheWriteShortTokens int
+		cacheWriteLongTokens  int
+		receivedToken         bool
+		sawStop               bool
+		bufferedBytes         int
 	)
 
 	addBuffered := func(n int) error {
@@ -730,6 +739,10 @@ func (a *Adapter) readSSE(ctx context.Context, client *llm.Client, req llm.Reque
 					outputTokens = u.OutputTokens
 					cacheReadTokens = u.CacheReadInputTokens
 					cacheCreationTokens = u.CacheCreationInputTokens
+					if u.CacheCreation != nil {
+						cacheWriteShortTokens = u.CacheCreation.Ephemeral5mInputTokens
+						cacheWriteLongTokens = u.CacheCreation.Ephemeral1hInputTokens
+					}
 				}
 			}
 
@@ -853,6 +866,14 @@ func (a *Adapter) readSSE(ctx context.Context, client *llm.Client, req llm.Reque
 				if u.CacheCreationInputTokens > 0 {
 					cacheCreationTokens = u.CacheCreationInputTokens
 				}
+				if u.CacheCreation != nil {
+					if u.CacheCreation.Ephemeral5mInputTokens > 0 {
+						cacheWriteShortTokens = u.CacheCreation.Ephemeral5mInputTokens
+					}
+					if u.CacheCreation.Ephemeral1hInputTokens > 0 {
+						cacheWriteLongTokens = u.CacheCreation.Ephemeral1hInputTokens
+					}
+				}
 			}
 
 		case "message_stop":
@@ -953,12 +974,25 @@ func (a *Adapter) readSSE(ctx context.Context, client *llm.Client, req llm.Reque
 		}
 	}
 
-	promptTokens := inputTokens + cacheReadTokens + cacheCreationTokens
+	writeShort := cacheWriteShortTokens
+	writeLong := cacheWriteLongTokens
+	if writeShort == 0 && writeLong == 0 && cacheCreationTokens > 0 {
+		writeShort = cacheCreationTokens
+	} else if cacheCreationTokens > writeShort+writeLong {
+		writeShort += cacheCreationTokens - (writeShort + writeLong)
+	}
+	totalCacheCreation := cacheCreationTokens
+	if totalCacheCreation == 0 {
+		totalCacheCreation = writeShort + writeLong
+	}
+	promptTokens := inputTokens + cacheReadTokens + totalCacheCreation
 	usage := llm.Usage{
-		PromptTokens:     promptTokens,
-		CompletionTokens: outputTokens,
-		TotalTokens:      promptTokens + outputTokens,
-		CachedTokens:     cacheReadTokens,
+		PromptTokens:         promptTokens,
+		CompletionTokens:     outputTokens,
+		TotalTokens:          promptTokens + outputTokens,
+		CachedTokens:         cacheReadTokens,
+		CacheWriteTokens:     writeShort,
+		CacheWriteLongTokens: writeLong,
 	}
 
 	msg := llm.Message{
@@ -989,4 +1023,87 @@ func (a *Adapter) readSSE(ctx context.Context, client *llm.Client, req llm.Reque
 		Model:    model,
 		Provider: req.Provider.Name,
 	}, nil
+}
+
+func parseAnthropicReset(raw string) int64 {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0
+	}
+	if n, err := strconv.ParseInt(trimmed, 10, 64); err == nil && n > 0 {
+		return n
+	}
+	if f, err := strconv.ParseFloat(trimmed, 64); err == nil && f > 0 {
+		return int64(f)
+	}
+	if t, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
+		return t.Unix()
+	}
+	if t, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		return t.Unix()
+	}
+	return 0
+}
+
+func parseAnthropicWindow(hdr http.Header, key string, windowMinutes int, label string) *llm.RateLimitWindow {
+	if hdr == nil || key == "" {
+		return nil
+	}
+	rawUtil := strings.TrimSpace(hdr.Get("anthropic-ratelimit-unified-" + key + "-utilization"))
+	if rawUtil == "" {
+		return nil
+	}
+	val, err := strconv.ParseFloat(rawUtil, 64)
+	if err != nil || val < 0 {
+		return nil
+	}
+	val *= 100.0
+	return &llm.RateLimitWindow{
+		UsedPercent:   val,
+		WindowMinutes: windowMinutes,
+		ResetAt:       parseAnthropicReset(hdr.Get("anthropic-ratelimit-unified-" + key + "-reset")),
+		Label:         label,
+	}
+}
+
+func parseAnthropicRateLimits(hdr http.Header, providerName, model string) *llm.RateLimits {
+	if hdr == nil {
+		return nil
+	}
+	fiveHour := parseAnthropicWindow(hdr, "5h", 300, "5h")
+
+	lowerModel := strings.ToLower(strings.TrimSpace(model))
+	var candidates []string
+	switch {
+	case strings.Contains(lowerModel, "opus"):
+		candidates = []string{"7d_opus", "7d-opus", "7d"}
+	case strings.Contains(lowerModel, "sonnet"):
+		candidates = []string{"7d_sonnet", "7d-sonnet", "7d"}
+	case strings.Contains(lowerModel, "haiku"):
+		candidates = []string{"7d_haiku", "7d-haiku", "7d"}
+	default:
+		candidates = []string{"7d"}
+	}
+
+	var secondary *llm.RateLimitWindow
+	for _, suffix := range candidates {
+		if w := parseAnthropicWindow(hdr, suffix, 7*24*60, "Wk"); w != nil {
+			secondary = w
+			break
+		}
+	}
+	if fiveHour == nil && secondary == nil {
+		return nil
+	}
+	secLabel := ""
+	if secondary != nil {
+		secLabel = "Wk"
+	}
+	return &llm.RateLimits{
+		Provider:       providerName,
+		Model:          model,
+		FiveHour:       fiveHour,
+		Secondary:      secondary,
+		SecondaryLabel: secLabel,
+	}
 }

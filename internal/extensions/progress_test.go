@@ -226,7 +226,7 @@ func TestProgressTurnLineShineAndFinishOutcomes(t *testing.T) {
 	prog.TickInterval = time.Hour // manueller Flush für deterministische Zeitpunkte
 	prog.Register(hooks, cmds)
 
-	// 1. Während Ausführung: Thinking.../Writing.../Working..., Shine (bold highlight), Modell, Laufzeit, ↻, ↑/↓
+	// 1. Während Ausführung: Thinking.../Writing.../Working..., Shine (bold highlight), Modell, Laufzeit, ↻, ↓/↑
 	_, _ = hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
 		_, _ = hooks.Invoke("llm.calling", nil, llm.Request{Model: "anthropic/claude-3.5-sonnet"})
 		curNow = curNow.Add(5 * time.Second)
@@ -251,7 +251,7 @@ func TestProgressTurnLineShineAndFinishOutcomes(t *testing.T) {
 		_, _ = hooks.Invoke("agent.count", nil, llm.Usage{PromptTokens: 1500, CompletionTokens: 42})
 		_, _ = hooks.Invoke("agent.state", nil, "tools")
 		workLine := prog.Line(curNow)
-		if !strings.Contains(workLine, "↑1.5K ↓42") {
+		if !strings.Contains(workLine, "↓1.5K ↑42") {
 			t.Fatalf("Tokens via core.Number fehlen in Turn-Zeile: %q", workLine)
 		}
 		for _, ch := range "Working..." {
@@ -264,7 +264,7 @@ func TestProgressTurnLineShineAndFinishOutcomes(t *testing.T) {
 
 	// Done-Ausgang einmalig mit HH:MM im Scrollback
 	doneOut := stdout.String()
-	if strings.Count(doneOut, "✔ Done") != 1 || !strings.Contains(doneOut, "14:30") || !strings.Contains(doneOut, "\x1b["+core.Colors["primary"]+"m✔ Done\x1b[0m") {
+	if strings.Count(doneOut, "✔ Done") != 1 || !strings.Contains(doneOut, "14:30") || !strings.Contains(doneOut, "↓1.5K ↑42") || !strings.Contains(doneOut, "\x1b["+core.Colors["primary"]+"m✔ Done\x1b[0m") {
 		t.Fatalf("Done-Scrollback unerwartet: %q", doneOut)
 	}
 

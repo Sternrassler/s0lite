@@ -44,6 +44,8 @@ type Adapter struct {
 	AuthBaseURL string
 	DeviceURL   string
 	TokenURL    string
+	UsagesURL   string
+	UsageTTL    time.Duration
 	ClientID    string
 	Scopes      []string
 	HTTPClient  *http.Client
@@ -54,6 +56,8 @@ type Adapter struct {
 	authMu      sync.Mutex
 	cfgMu       sync.RWMutex
 	observedCfg *core.Config
+	usageMu     sync.Mutex
+	usageCache  map[string]*usageCacheEntry
 }
 
 // NewAdapter erzeugt einen neuen Kimi-Provider-Adapter.
@@ -78,6 +82,8 @@ func (a *Adapter) Plugin() core.Plugin {
 			llm.Presets.Register(Preset())
 			reg.After("core.config.load", 0, a.onConfigLoad)
 			reg.Before("llm.auth", 0, a.onLLMAuth)
+			reg.After("llm.complete", -5, a.onLLMComplete)
+			reg.Before("llm.rate_limits", 0, a.onRateLimits)
 			reg.Wrap("model.choose_provider", 0, a.wrapChooseProvider)
 			reg.Wrap("input.run", -100, a.wrapInputRun)
 		},

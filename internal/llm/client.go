@@ -974,12 +974,15 @@ type sseChoice struct {
 }
 
 type sseUsage struct {
-	PromptTokens         int `json:"prompt_tokens"`
-	CompletionTokens     int `json:"completion_tokens"`
-	TotalTokens          int `json:"total_tokens"`
-	PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
-	PromptTokensDetails  *struct {
-		CachedTokens int `json:"cached_tokens"`
+	PromptTokens             int      `json:"prompt_tokens"`
+	CompletionTokens         int      `json:"completion_tokens"`
+	TotalTokens              int      `json:"total_tokens"`
+	PromptCacheHitTokens     int      `json:"prompt_cache_hit_tokens"`
+	CacheCreationInputTokens int      `json:"cache_creation_input_tokens"`
+	Cost                     *float64 `json:"cost"`
+	PromptTokensDetails      *struct {
+		CachedTokens     int `json:"cached_tokens"`
+		CacheWriteTokens int `json:"cache_write_tokens"`
 	} `json:"prompt_tokens_details"`
 }
 
@@ -1171,6 +1174,15 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 				usage.CachedTokens = chunk.Usage.PromptTokensDetails.CachedTokens
 			} else if chunk.Usage.PromptCacheHitTokens > 0 {
 				usage.CachedTokens = chunk.Usage.PromptCacheHitTokens
+			}
+			if chunk.Usage.PromptTokensDetails != nil && chunk.Usage.PromptTokensDetails.CacheWriteTokens > 0 {
+				usage.CacheWriteTokens = chunk.Usage.PromptTokensDetails.CacheWriteTokens
+			} else if chunk.Usage.CacheCreationInputTokens > 0 {
+				usage.CacheWriteTokens = chunk.Usage.CacheCreationInputTokens
+			}
+			if chunk.Usage.Cost != nil {
+				v := *chunk.Usage.Cost
+				usage.ReportedCostUSD = &v
 			}
 		}
 

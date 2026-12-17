@@ -445,3 +445,70 @@ func TestAnthropicThinking400RecoveryRefusalAndStreamErrors(t *testing.T) {
 		t.Fatal("invalid_request_error darf nicht Unavailable sein")
 	}
 }
+
+func TestAnthropicCacheCreationSplitAndRateLimitHeaders(t *testing.T) {
+	cfg, hooks, _ := setupAnthropicTestPlugin(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `{"max_tokens":4096}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("anthropic-ratelimit-unified-5h-utilization", "0.18")
+		w.Header().Set("anthropic-ratelimit-unified-5h-reset", "1792500000")
+		w.Header().Set("anthropic-ratelimit-unified-7d_sonnet-utilization", "0.42")
+		w.Header().Set("anthropic-ratelimit-unified-7d_sonnet-reset", "1793000000")
+		w.Header().Set("anthropic-ratelimit-unified-7d-utilization", "0.75")
+		_, _ = io.WriteString(w, "event: message_start\n"+
+			"data: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":100,\"output_tokens\":0,\"cache_read_input_tokens\":200,\"cache_creation_input_tokens\":150,\"cache_creation\":{\"ephemeral_5m_input_tokens\":100,\"ephemeral_1h_input_tokens\":50}}}}\n\n"+
+			"event: content_block_start\n"+
+			"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"ok\"}}\n\n"+
+			"event: message_delta\n"+
+			"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":25}}\n\n"+
+			"event: message_stop\n"+
+			"data: {\"type\":\"message_stop\"}\n\n")
+	}))
+	defer srv.Close()
+
+	client := llm.NewClient(cfg, hooks, srv.Client())
+	prov := llm.Provider{Name: "anthropic", URL: srv.URL, API: "anthropic", Key: "sk-ant-test", HasKey: true}
+	resp, err := client.Complete(context.Background(), llm.Request{
+		Provider: prov,
+		Model:    "claude-sonnet-4-6",
+		Messages: []llm.Message{{Role: "user", Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Complete Fehler: %v", err)
+	}
+	if resp.Usage.PromptTokens != 450 || resp.Usage.CachedTokens != 200 || resp.Usage.CacheWriteTokens != 100 || resp.Usage.CacheWriteLongTokens != 50 || resp.Usage.CompletionTokens != 25 {
+		t.Fatalf("unerwartete Usage: %+v", resp.Usage)
+	}
+	if resp.RateLimits == nil || resp.RateLimits.FiveHour == nil || resp.RateLimits.Secondary == nil {
+		t.Fatalf("erwartete RateLimits, bekam %+v", resp.RateLimits)
+	}
+	if resp.RateLimits.FiveHour.UsedPercent != 18 || resp.RateLimits.FiveHour.ResetAt != 1792500000 {
+		t.Fatalf("5h Limit unerwartet: %+v", resp.RateLimits.FiveHour)
+	}
+	if resp.RateLimits.Secondary.UsedPercent != 42 || resp.RateLimits.SecondaryLabel != "Wk" || resp.RateLimits.Secondary.ResetAt != 1793000000 {
+		t.Fatalf("modellabhängiges 7d_sonnet Limit unerwartet: %+v", resp.RateLimits)
+	}
+
+	// 0.0 wird nicht verworfen; Fallback auf 7d bei generischem Modell.
+	hdr := http.Header{}
+	hdr.Set("anthropic-ratelimit-unified-5h-utilization", "0")
+	hdr.Set("anthropic-ratelimit-unified-7d_opus-utilization", "0.61")
+	hdr.Set("anthropic-ratelimit-unified-7d-utilization", "0.33")
+	opusLimits := parseAnthropicRateLimits(hdr, "anthropic", "claude-opus-4-6")
+	if opusLimits == nil || opusLimits.FiveHour == nil || opusLimits.FiveHour.UsedPercent != 0 || opusLimits.Secondary == nil || opusLimits.Secondary.UsedPercent != 61 {
+		t.Fatalf("Opus/0%% RateLimits unerwartet: %+v", opusLimits)
+	}
+
+	// Überschreitung (> 1.0) wird ebenfalls als Faktor auf 100% umgerechnet (1.05 -> 105%).
+	overHdr := http.Header{}
+	overHdr.Set("anthropic-ratelimit-unified-5h-utilization", "1.05")
+	overLimits := parseAnthropicRateLimits(overHdr, "anthropic", "claude-sonnet-4-6")
+	if overLimits == nil || overLimits.FiveHour == nil || overLimits.FiveHour.UsedPercent < 104.9 || overLimits.FiveHour.UsedPercent > 105.1 {
+		t.Fatalf("Utilization 1.05 muss 105%% ergeben, bekam %+v", overLimits)
+	}
+}

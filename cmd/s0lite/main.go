@@ -369,6 +369,8 @@ func executeWithSignalStop(
 	cacheExt := extensions.NewCacheExtension(initialCfg, kernel.Hooks)
 	modelExt := extensions.NewModelExtension(initialCfg, kernel.Hooks, llmClient, ui)
 	cwdExt := extensions.NewCwdExtension(initialCfg, kernel.Hooks, kernel, store, ui)
+	branchExt := extensions.NewBranchExtension(initialCfg, kernel.Hooks)
+	usageExt := extensions.NewUsageExtension(initialCfg, kernel.Hooks, store)
 	todayExt := extensions.NewTodayExtension(initialCfg, kernel.Hooks)
 	titleExt := extensions.NewTitleExtension(store, ui)
 	waitExt := extensions.NewWaitExtension(kernel.Hooks, kernel, ag, ui)
@@ -458,6 +460,9 @@ func executeWithSignalStop(
 			store.Config = kernel.Config
 			ag.Config = kernel.Config
 			cwdExt.Config = kernel.Config
+			branchExt.Config = kernel.Config
+			usageExt.Config = kernel.Config
+			usageExt.SyncConfig()
 			todayExt.Config = kernel.Config
 			cmdsExt.Config = kernel.Config
 			trustExt.Config = kernel.Config
@@ -628,6 +633,8 @@ func executeWithSignalStop(
 	kernel.Plugins.RegisterBundled(store.Plugin())
 	kernel.Plugins.RegisterBundled(ag.Plugin())
 	kernel.Plugins.RegisterBundled(cwdExt.Plugin())
+	kernel.Plugins.RegisterBundled(branchExt.Plugin())
+	kernel.Plugins.RegisterBundled(usageExt.Plugin())
 	kernel.Plugins.RegisterBundled(todayExt.Plugin())
 	kernel.Plugins.RegisterBundled(titleExt.Plugin())
 	kernel.Plugins.RegisterBundled(waitExt.Plugin())

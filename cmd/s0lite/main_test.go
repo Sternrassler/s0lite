@@ -363,7 +363,7 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 	}
 	for _, wantPlugin := range []string{
 		"terminal", "background", "params", "reasoning", "cache", "model",
-		"chat", "agent", "cwd", "today", "title", "wait", "commands",
+		"chat", "agent", "cwd", "branch", "usage", "today", "title", "wait", "commands",
 		"trust", "context", "skills", "compact", "header", "info",
 		"input", "paste", "markdown", "progress", "statusline",
 		"plugins", "github",
@@ -1970,6 +1970,77 @@ func TestExecuteUtilityPluginsToggleOnOff(t *testing.T) {
 	for _, cmd := range []string{"goal", "transcript", "image", "tips", "update"} {
 		if _, ok := onCmds.Find(cmd); !ok {
 			t.Fatalf("Befehl /%s fehlt nach /plugins on", cmd)
+		}
+	}
+}
+
+func TestExecuteBranchAndUsagePluginsStatuslineIntegration(t *testing.T) {
+	origWd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chdir(origWd)
+	})
+
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+	t.Setenv("NO_COLOR", "1")
+
+	repoDir := filepath.Join(base, "user", "demo-repo")
+	if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(repoDir); err != nil {
+		t.Fatal(err)
+	}
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		nil,
+		strings.NewReader("/statusline\n/exit\n"),
+		&stdout,
+		&stderr,
+		nil,
+		hooks,
+		cmds,
+		plugins,
+	)
+	if code != 0 {
+		t.Fatalf("Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+
+	loaded := make(map[string]bool)
+	for _, p := range plugins.Loaded() {
+		loaded[p.Name] = true
+	}
+	if !loaded["branch"] || !loaded["usage"] {
+		t.Fatalf("Erwartete Plugins branch und usage nicht geladen: %v", plugins.Loaded())
+	}
+
+	out := stdout.String()
+	wantLine := "Statusline aktiv: cwd branch model context input output token_cache cost limits wait terminals title goal"
+	if !strings.Contains(out, wantLine) {
+		t.Fatalf("Statusline-Ausgabe fehlt erwartete Reihenfolge %q:\n%s", wantLine, out)
+	}
+
+	var above []string
+	if _, err := hooks.Invoke("input.above", nil, nil, &above); err != nil {
+		t.Fatalf("input.above Fehler: %v", err)
+	}
+	rendered := strings.Join(above, " ")
+	for _, want := range []string{"~/demo-repo", "⌥ main", "↓ 0", "↑ 0", "⟲ 0", "¤ 0,00 $"} {
+		if !strings.Contains(rendered, want) {
+			t.Fatalf("gerenderte Statuszeile fehlt %q:\n%s", want, rendered)
 		}
 	}
 }
