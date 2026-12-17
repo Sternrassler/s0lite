@@ -512,7 +512,7 @@ func TestBackgroundCheckNotesSanitizationAndF8Passthrough(t *testing.T) {
 		}
 		manifestHits.Add(1)
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"version": "0.2.0\x1b[31m",
+			"version": "0.2.0-rc1\x1b[31m",
 			"assets": map[string]any{
 				runtime.GOOS + "/" + runtime.GOARCH: map[string]any{
 					"url":    "https://example.invalid/bin",
@@ -542,7 +542,7 @@ func TestBackgroundCheckNotesSanitizationAndF8Passthrough(t *testing.T) {
 		t.Fatalf("kernel.Start Fehler: %v", err)
 	}
 
-	wantNote := "▲ Update available: v0.1.0 -> v0.2.0, run /update (F8 dismiss)"
+	wantNote := "▲ Update available: v0.1.0 -> v0.2.0-rc1, run /update (F8 dismiss)"
 	deadline := time.Now().Add(3 * time.Second)
 	foundNote := false
 	for time.Now().Before(deadline) {

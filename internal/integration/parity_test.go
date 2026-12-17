@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -311,9 +310,9 @@ func writeSSEText(w http.ResponseWriter, content string, reasoning string, promp
 			{"delta": map[string]any{"role": "assistant", "content": content}, "finish_reason": "stop"},
 		},
 		"usage": map[string]any{
-			"prompt_tokens":         promptTokens,
-			"completion_tokens":     completionTokens,
-			"total_tokens":          promptTokens + completionTokens,
+			"prompt_tokens":     promptTokens,
+			"completion_tokens": completionTokens,
+			"total_tokens":      promptTokens + completionTokens,
 			"prompt_tokens_details": map[string]any{
 				"cached_tokens": cachedTokens,
 			},
@@ -368,8 +367,8 @@ func TestParityBootTrustConfigHierarchyEnvAgentsSkillsAndRenew(t *testing.T) {
 	t.Setenv("S0LITE_HOME", home)
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("PARITY_PRESET_ENV", "from-process")
-	t.Setenv("PARITY_GLOBAL_ENV", "")
-	t.Setenv("PARITY_PROJ_ENV", "")
+	_ = os.Unsetenv("PARITY_GLOBAL_ENV")
+	_ = os.Unsetenv("PARITY_PROJ_ENV")
 	core.CaptureStartedEnv()
 	t.Cleanup(func() {
 		_ = os.Unsetenv("PARITY_GLOBAL_ENV")
@@ -407,9 +406,9 @@ func TestParityBootTrustConfigHierarchyEnvAgentsSkillsAndRenew(t *testing.T) {
 		t.Fatal(err)
 	}
 	globalCfg, _ := json.Marshal(map[string]any{
-		"provider":    "mock",
-		"model":       "mock-model",
-		"providers":   map[string]any{
+		"provider": "mock",
+		"model":    "mock-model",
+		"providers": map[string]any{
 			"mock": map[string]any{"url": srv.URL, "key": ""},
 		},
 		"shared_key":  "from-global",
@@ -572,18 +571,18 @@ func TestParityParallelTerminalPTYCallsAndBackgroundJob(t *testing.T) {
 							"role": "assistant",
 							"tool_calls": []map[string]any{
 								{
-									"index":    0,
-									"id":       "call_pty_1",
-									"type":     "function",
+									"index": 0,
+									"id":    "call_pty_1",
+									"type":  "function",
 									"function": map[string]any{
 										"name":      "terminal",
 										"arguments": `{"command":"sleep 0.08 && printf pty-one-ok","session":1}`,
 									},
 								},
 								{
-									"index":    1,
-									"id":       "call_pty_2",
-									"type":     "function",
+									"index": 1,
+									"id":    "call_pty_2",
+									"type":  "function",
 									"function": map[string]any{
 										"name":      "terminal",
 										"arguments": `{"command":"printf pty-two-ok","session":2}`,
@@ -605,12 +604,12 @@ func TestParityParallelTerminalPTYCallsAndBackgroundJob(t *testing.T) {
 							"role": "assistant",
 							"tool_calls": []map[string]any{
 								{
-									"index":    0,
-									"id":       "call_pty_bg",
-									"type":     "function",
+									"index": 0,
+									"id":    "call_pty_bg",
+									"type":  "function",
 									"function": map[string]any{
 										"name":      "terminal",
-										"arguments": `{"command":"sleep 0.15 && printf bg-finished-ok","session":3,"background":true}`,
+										"arguments": `{"command":"sleep 0.4 && printf bg-finished-ok","session":3,"background":true}`,
 									},
 								},
 							},
@@ -666,6 +665,7 @@ func TestParityParallelTerminalPTYCallsAndBackgroundJob(t *testing.T) {
 			t.Fatalf("Background-Job-Benachrichtigung unerwartet: %q", note)
 		}
 	case <-time.After(5 * time.Second):
+		st.bg.Stop()
 		t.Fatalf("Timeout beim Warten auf Background-Job-Benachrichtigung; stdout=%q", st.stdout.String())
 	}
 	st.bg.Stop()
@@ -939,8 +939,8 @@ func TestParityGoModZeroDepsSingleBinaryBuildACPAndPipeRoundtrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfgBytes, _ := json.Marshal(map[string]any{
-		"provider":  "mock",
-		"model":     "mock-model",
+		"provider": "mock",
+		"model":    "mock-model",
 		"providers": map[string]any{
 			"mock": map[string]any{"url": srv.URL, "key": ""},
 		},
@@ -1097,7 +1097,7 @@ func TestParityGoModZeroDepsSingleBinaryBuildACPAndPipeRoundtrip(t *testing.T) {
 		"jsonrpc": "2.0",
 		"id":      3,
 		"method":  "session/prompt",
-		"params":  map[string]any{
+		"params": map[string]any{
 			"sessionId": sessID,
 			"prompt":    []map[string]any{{"type": "text", "text": "Hallo ACP"}},
 		},
