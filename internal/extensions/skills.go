@@ -33,10 +33,11 @@ type SkillsExtension struct {
 	Hooks   *core.HookRegistry
 	Plugins *core.PluginRegistry
 
-	mu         sync.RWMutex
-	discovered bool
-	lastCwd    string
-	skills     []Skill
+	mu             sync.RWMutex
+	discovered     bool
+	lastCwd        string
+	lastPluginDirs []string
+	skills         []Skill
 }
 
 // NewSkillsExtension erzeugt eine konfigurierte SkillsExtension.
@@ -278,14 +279,7 @@ func scanSkillsDir(skillsDir string, custom bool, byDirName map[string]Skill) {
 	}
 }
 
-// Discover scannt skills/<name>/SKILL.md (erste Ebene) aus aktivierten Disk-Plugins
-// sowie anschließend aus core.Roots(cwd, true) von fernster zu nächster Ebene,
-// sodass Personal > .s0lite > .agents > Plugins eingehalten wird.
-func (s *SkillsExtension) Discover() []Skill {
-	cfg := s.config()
-	cwd := s.currentCwd()
-	byDirName := make(map[string]Skill)
-
+func (s *SkillsExtension) pluginSkillDirs(cfg *core.Config) []string {
 	var pluginSkillDirs []string
 	if reg := s.plugins(); reg != nil {
 		pluginSkillDirs = reg.Folders("skills")
@@ -298,6 +292,18 @@ func (s *SkillsExtension) Discover() []Skill {
 			}
 		}
 	}
+	return pluginSkillDirs
+}
+
+// Discover scannt skills/<name>/SKILL.md (erste Ebene) aus aktivierten Disk-Plugins
+// sowie anschließend aus core.Roots(cwd, true) von fernster zu nächster Ebene,
+// sodass Personal > .s0lite > .agents > Plugins eingehalten wird.
+func (s *SkillsExtension) Discover() []Skill {
+	cfg := s.config()
+	cwd := s.currentCwd()
+	byDirName := make(map[string]Skill)
+
+	pluginSkillDirs := s.pluginSkillDirs(cfg)
 	for _, skillsDir := range pluginSkillDirs {
 		scanSkillsDir(skillsDir, false, byDirName)
 	}
@@ -332,6 +338,7 @@ func (s *SkillsExtension) Discover() []Skill {
 	s.skills = discovered
 	s.discovered = true
 	s.lastCwd = cwd
+	s.lastPluginDirs = append([]string(nil), pluginSkillDirs...)
 	s.mu.Unlock()
 
 	out := make([]Skill, len(discovered))
@@ -385,12 +392,18 @@ func (s *SkillsExtension) Listing() string {
 
 func (s *SkillsExtension) onKernelConfigure(_ *core.Call) error {
 	cwd := s.currentCwd()
+	pluginDirs := s.pluginSkillDirs(s.config())
 	s.mu.RLock()
-	needScan := !s.discovered || s.lastCwd != cwd
+	needScan := !s.discovered || s.lastCwd != cwd || !slices.Equal(s.lastPluginDirs, pluginDirs)
 	s.mu.RUnlock()
 	if needScan {
 		s.Discover()
 	}
+	return nil
+}
+
+func (s *SkillsExtension) onPluginsChanged(_ *core.Call) error {
+	s.Discover()
 	return nil
 }
 
@@ -416,12 +429,13 @@ func (s *SkillsExtension) onAgentSections(call *core.Call) error {
 	return nil
 }
 
-// RegisterHooks registriert kernel.configure und agent.sections.
+// RegisterHooks registriert kernel.configure, plugins.changed und agent.sections.
 func (s *SkillsExtension) RegisterHooks(hooks *core.HookRegistry) {
 	if hooks == nil {
 		return
 	}
 	hooks.After("kernel.configure", 0, s.onKernelConfigure)
+	hooks.After("plugins.changed", 0, s.onPluginsChanged)
 	hooks.After("agent.sections", 0, s.onAgentSections)
 }
 
@@ -439,6 +453,7 @@ func (s *SkillsExtension) Plugin() core.Plugin {
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
 			reg.After("kernel.configure", 0, s.onKernelConfigure)
+			reg.After("plugins.changed", 0, s.onPluginsChanged)
 			reg.After("agent.sections", 0, s.onAgentSections)
 		},
 	}

@@ -14,10 +14,14 @@ import (
 
 // PluginMeta enthält die Metadaten aus plugin.json.
 type PluginMeta struct {
-	Name        string `json:"name,omitempty"`
-	Description string `json:"description,omitempty"`
-	Version     string `json:"version,omitempty"`
-	Disabled    bool   `json:"disabled,omitempty"`
+	Name         string            `json:"name,omitempty"`
+	Title        string            `json:"title,omitempty"`
+	Description  string            `json:"description,omitempty"`
+	Version      string            `json:"version,omitempty"`
+	Disabled     bool              `json:"disabled,omitempty"`
+	S0lite       string            `json:"s0lite,omitempty"`
+	A0lite       string            `json:"a0lite,omitempty"`
+	Dependencies map[string]string `json:"dependencies,omitempty"`
 }
 
 // PluginRegistrar bietet einen expliziten Registrierungskontext für Plugins,
