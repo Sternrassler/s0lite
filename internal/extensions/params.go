@@ -145,6 +145,11 @@ func MergeBody(cfg *core.Config, providerName, modelID string, providerBody, ext
 	return CleanParams(merged)
 }
 
+// ActiveProviderAndModel liest den aktuell konfigurierten Provider-Namen und das Modell aus cfg.
+func ActiveProviderAndModel(cfg *core.Config) (string, string) {
+	return activeProviderAndModel(cfg)
+}
+
 func activeProviderAndModel(cfg *core.Config) (string, string) {
 	if cfg == nil {
 		return "", ""
@@ -265,6 +270,11 @@ func parseParamValue(raw string) any {
 	return raw
 }
 
+// SplitSlashPath zerlegt einen slash-getrennten Parameter-Pfad in validierte Segmente.
+func SplitSlashPath(path string) ([]string, error) {
+	return splitSlashPath(path)
+}
+
 func splitSlashPath(path string) ([]string, error) {
 	trimmed := strings.Trim(strings.TrimSpace(path), "/")
 	if trimmed == "" {
@@ -317,6 +327,11 @@ func resolveParamTargetPath(rawPath, activeProvider, activeModel string) ([]stri
 	out = append(out, "providers", activeProvider, "models", activeModel, "body")
 	out = append(out, parts...)
 	return out, nil
+}
+
+// BuildNestedPatch erzeugt eine verschachtelte Map für path mit dem Blattwert val.
+func BuildNestedPatch(path []string, val any) map[string]any {
+	return buildNestedPatch(path, val)
 }
 
 func buildNestedPatch(path []string, val any) map[string]any {

@@ -26,7 +26,7 @@ internal/
                             Model/Params/Reasoning/Cache, Compact/Context, Header/Info, Trust, Cwd, Today,
                             Title, Wait, Steer, Session-IPC, Plugins-Manager, GitHub-Quelle, Background)
   plugins/                  Gebündelte s0lite/*-Plugins (acp, pipe, goal, transcript, image, heal,
-                            tips, update, voice, anthropic, gemini, codex)
+                            tips, update, voice, router, anthropic, gemini, codex, kimi)
   integration/              Offline-End-to-End-Paritätstests (Mock-LLM, temporäres S0LITE_HOME, Single-Binary)
 ```
 
@@ -80,6 +80,7 @@ Alle Standardfunktionen sind als gebündelte Plugins in `cmd/s0lite/main.go` reg
 | `s0lite/tips` | Rotierende Nutzungstipps unter laufenden Turns und `/tips` |
 | `s0lite/update` | Self-Update mit SHA-256-Prüfung, atomarem Binary-Tausch, Start-Hinweis (`F8` dismiss) und `/update` |
 | `s0lite/voice` | Lokales Live-Sprachdiktat über `F5`/`Enter`/`Esc`/`Ctrl+C` (`voice.*` / `S0LITE_VOICE_*`) |
+| `s0lite/router` | Flüchtiges Modell-/Reasoning-Routing pro Turn und Tool-Step (`switch_model_tier`, Guards, Statuszeile, `/router`) |
 | `s0lite/anthropic` | Anthropic Messages API Adapter & Preset |
 | `s0lite/gemini` | Google Gemini API Adapter & Preset |
 | `s0lite/codex` | OpenAI Codex Responses API Adapter, Device-Code-Login & Preset |
@@ -147,6 +148,7 @@ Einzelbefehle können auch direkt beim Start übergeben werden, z. B. `s0lite in
 | `/verbosity [<level>]` | `/verbose` | Zeigt oder setzt das Ausgabedetail (`minimal`, `compact`, `default`, `preview`) |
 | `/statusline [<args>]` | — | Konfiguriert Elemente und Reihenfolge der Statusleiste |
 | `/plugins [<subcmd>]` | `/plugin` | Verwaltet Plugins (`list`, `on`, `off`, `check`, `install`, `update`, `remove`) |
+| `/router [<subcmd>]` | — | Zeigt oder steuert das flüchtige Modell-Routing (`status`, `auto`, `hint`, `off`, `set <tier>`, `reset`, `statusline on\|off`) |
 | `/tips` | — | Gibt alle geladenen Nutzungstipps zeilenweise aus |
 | `/update [check\|-y\|on\|off]` | — | Prüft auf neue Releases, installiert Updates mit SHA-256-Prüfung oder schaltet Auto-Checks um |
 | `/sessions` | — | Listet erreichbare laufende Session-IDs auf |
@@ -180,6 +182,17 @@ Einzelbefehle können auch direkt beim Start übergeben werden, z. B. `s0lite in
     - `Esc` / `Ctrl+C` (während Aufnahme oder Abschluss): Bricht Recorder und laufende HTTP-Requests sofort ab und stellt `draft` wieder her. `F5`-Key-Repeat sowie `F5`/`Enter` während des Abschlusses werden ignoriert.
   - **Konfigurationsschlüssel (`voice` in `config.json`):** `voice.enabled` (`true`), `voice.url` (`http://127.0.0.1:8178/transcribe`), `voice.language` (`de`), `voice.ffmpeg` (`/usr/bin/ffmpeg`), `voice.inputFormat` (`pulse`), `voice.device` (`default`), `voice.maxSeconds` (`120`), `voice.pollMs` (`650`).
   - **Umgebungsvariablen (überschreiben `config.json`):** `S0LITE_VOICE_URL`, `S0LITE_VOICE_LANGUAGE`, `S0LITE_VOICE_DEVICE`, `S0LITE_VOICE_ENABLED` (`true`/`false`/`1`/`0`/`on`/`off`). Deaktivierung wirkt sowohl über `voice.enabled=false` (inkl. Env) als auch über `/plugins off s0lite/voice`.
+- **Modell-Router (`s0lite/router`):**
+  - **Flüchtiges Laufzeit-Routing ohne Mutation der Benutzer-Basis:** Automatisches Regel-Routing (`Before("agent.turn")`), das LLM-Tool `switch_model_tier` sowie `/router set <tier>` und `/router reset` wirken ausschließlich flüchtig im RAM über `llm.current` (Phase A vor `params` für Provider/Modell, Phase B nach `params` für `reasoning.field` und Tier-`body`). `/model`, `/provider` und `/reasoning` bleiben die unveränderte Benutzer-Basis in `config.json`.
+  - **Konfigurationsschlüssel (`router` in `config.json`):**
+    - `router.mode`: `"auto"` (Standard, sobald `router.tiers` konfiguriert sind), `"hint"` (nur Hinweise über `input.notes` und Statuszeile, kein automatisches Umschalten) oder `"off"`.
+    - `router.autoReset`: `bool` (Standard `true`) — setzt Overrides nach erfolgreichem Turn (`call.Err == nil`) sowie bei `chat.start`/`chat.end` auf `router.resetTier` (nur im Modus `"auto"`, falls auflösbar) bzw. auf die Benutzer-Basis zurück. Bei `autoReset: false` bleibt das zuletzt gesetzte Tier über Folgeturns aktiv (auch wenn ein Folgeprompt keine Regel trifft), bis eine neue Regel greift, `switch_model_tier` umschaltet oder `/router reset` aufgerufen wird.
+    - `router.resetTier`: optionaler Tier-Name für den Auto-Reset im Modus `"auto"`.
+    - `router.statusline`: `bool` (Standard `true`) — zeigt bei konfigurierten Tiers für den aktiven Provider (bewusst auch im Modus `"off"`, solange das Plugin aktiv und `router.statusline != false` ist) im Session-Prompt (`box == nil || box.Session`) eine separate Statuszeile über `input.above` (Order `10`, nach `StatuslineExtension`) an.
+    - `router.tiers`: `<provider>` (exakt, normalisiert oder `"*"`-Fallback) → `<tier>` → `{ model, models, provider, reasoning, description, body }`.
+    - `router.rules`: Liste aus `{ tier, match, minLen, maxLen, reason }` (Go-Regexp).
+    - `router.guards`: optionale Liste aus `{ tools, pathGlobs, commandPatterns, matchArgs, minTier, order, message }` über `Before("tools.invoke")` (greift nur bei aktivem Router mit konfigurierten Tiers für den aktiven Provider).
+  - **Umgebungsvariable & Befehle:** `S0LITE_ROUTER_MODE` (`auto`/`hint`/`off`) überschreibt `router.mode`. `/router auto|hint|off` und `/router statusline on|off` steuern den Laufzeitzustand und speichern `router.mode` bzw. `router.statusline` analog anderen Konfigurationsbefehlen in der aktiven `config.json`. `/router set <tier>` wirkt rein flüchtig im RAM, pausiert das Regel-Routing und wird bei `router.autoReset: true` nach dem nächsten erfolgreichen Turn wieder zurückgesetzt (bei `autoReset: false` bis `/router reset`).
 
 ## Entwickler-Verifikation
 
