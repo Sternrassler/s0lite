@@ -770,8 +770,25 @@ func TestDetectAttributeSpoofedTextEntriesFailClosedMissingBlob(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CollectCommitCoverage mit Symlink fehlgeschlagen: %v", err)
 	}
-	if len(cov.Manifest) != 1 || !cov.Manifest[0].Binary {
+	if len(cov.Manifest) != 1 || cov.Manifest[0].Path != "sym.lnk" || cov.Manifest[0].Status != "A" || cov.Manifest[0].Binary {
 		t.Fatalf("Symlink-Manifest unerwartet: %+v", cov.Manifest)
+	}
+
+	// Auch wenn ein Symlink (Modus 120000) als Binary=true geprüft wird, darf er weder
+	// als fehlender Blob fail-closed scheitern noch als gespoofter Text gewertet werden.
+	spoofed, err := detectAttributeSpoofedTextEntries(
+		context.Background(),
+		repoDir,
+		nil,
+		cov.BaseSHA,
+		cov.HeadSHA,
+		[]ManifestEntry{{Status: "A", Path: "sym.lnk", Binary: true}},
+	)
+	if err != nil {
+		t.Fatalf("detectAttributeSpoofedTextEntries darf bei Symlink keinen Fehler liefern: %v", err)
+	}
+	if len(spoofed) != 0 {
+		t.Fatalf("Symlink darf nicht als gespoofter Text erkannt werden: %v", spoofed)
 	}
 
 	// Fehlender Binär-Eintrag (weder Blob noch Symlink/Gitlink in BASE/HEAD) muss fail-closed scheitern.
