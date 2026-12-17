@@ -18,6 +18,9 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/plugins/anthropic"
+	"github.com/Sternrassler/s0lite/internal/plugins/codex"
+	"github.com/Sternrassler/s0lite/internal/plugins/gemini"
 	"github.com/Sternrassler/s0lite/internal/terminal"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
@@ -305,6 +308,31 @@ func executeWithSignalStop(
 		return nil
 	}
 
+	var loadedPluginsMu sync.Mutex
+	lastLoadedPluginsKey := "__init__"
+	kernel.Hooks.After("kernel.configure", -80, func(_ *core.Call) error {
+		loaded := kernel.Plugins.Loaded()
+		names := make([]string, len(loaded))
+		for i, p := range loaded {
+			names[i] = p.Name
+		}
+		curKey := strings.Join(names, "\n")
+
+		loadedPluginsMu.Lock()
+		changed := curKey != lastLoadedPluginsKey
+		if changed {
+			lastLoadedPluginsKey = curKey
+		}
+		loadedPluginsMu.Unlock()
+
+		if changed && kernel.Config != nil {
+			if err := kernel.Config.Reload(); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
 	kernel.Hooks.After("kernel.configure", -50, func(_ *core.Call) error {
 		if kernel.Config != nil {
 			llmClient.Config = kernel.Config
@@ -472,6 +500,9 @@ func executeWithSignalStop(
 	kernel.Plugins.RegisterBundled(pasteExt.Plugin())
 	kernel.Plugins.RegisterBundled(pluginsExt.Plugin())
 	kernel.Plugins.RegisterBundled(githubExt.Plugin())
+	kernel.Plugins.RegisterBundled(anthropic.Plugin())
+	kernel.Plugins.RegisterBundled(gemini.Plugin())
+	kernel.Plugins.RegisterBundled(codex.Plugin())
 
 	defer func() {
 		waitExt.Stop()
