@@ -149,10 +149,23 @@ func killTerminals(mgr *Manager, ui *core.UI, target string) (int, error) {
 	return 0, nil
 }
 
+const compactSummaryTerminalsKey = "terminal.compact_summary.applied"
+
 func onCompactSummary(mgr *Manager) core.AfterFunc {
 	return func(call *core.Call) error {
 		if call == nil || mgr == nil {
 			return nil
+		}
+		if call.Extras != nil {
+			applied, _ := call.Extras[compactSummaryTerminalsKey].(map[*Manager]bool)
+			if applied[mgr] {
+				return nil
+			}
+			if applied == nil {
+				applied = make(map[*Manager]bool)
+				call.Extras[compactSummaryTerminalsKey] = applied
+			}
+			applied[mgr] = true
 		}
 		sessions := mgr.RunningSessions()
 		if len(sessions) == 0 {

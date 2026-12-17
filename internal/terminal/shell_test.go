@@ -547,4 +547,24 @@ func TestCompactSummaryHookIncludesRunningSessions(t *testing.T) {
 		!strings.Contains(summaryStr, "sleep 5 && echo done") {
 		t.Fatalf("Laufende Terminal-Session fehlt in Compaction-Summary:\n%s", summaryStr)
 	}
+
+	// Auch wenn RegisterHooks und Plugin() auf derselben Registry kombiniert werden,
+	// darf "Running terminals:" nur einmal in der Summary erscheinen.
+	t.Setenv("S0LITE_HOME", t.TempDir())
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+	kernel := core.NewKernel(nil, hooks, cmds, plugins, nil)
+	kernel.Plugins.RegisterBundled(Plugin(mgr, nil))
+	kernel.Plugins.Load(t.TempDir(), nil)
+
+	resCombined, err := hooks.Invoke("compact.summary", func(_ *core.Call) (any, error) {
+		return "Summary of our conversation so far:\n\nbase", nil
+	}, "base")
+	if err != nil {
+		t.Fatalf("compact.summary kombiniert Fehler: %v", err)
+	}
+	combinedStr, _ := resCombined.(string)
+	if count := strings.Count(combinedStr, "Running terminals:"); count != 1 {
+		t.Fatalf("Running terminals erschien %dx statt 1x bei kombiniertem RegisterHooks+Plugin:\n%s", count, combinedStr)
+	}
 }

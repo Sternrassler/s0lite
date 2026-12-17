@@ -208,10 +208,7 @@ func (c *CacheExtension) onLLMComplete(call *core.Call) error {
 	return nil
 }
 
-func (c *CacheExtension) onReset(call *core.Call) error {
-	if call != nil && call.Err != nil {
-		return nil
-	}
+func (c *CacheExtension) onReset(_ *core.Call) error {
 	c.Reset()
 	return nil
 }

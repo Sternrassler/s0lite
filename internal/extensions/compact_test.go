@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -118,6 +121,45 @@ func TestCompactLimitsEstimateAndHook(t *testing.T) {
 		t.Fatalf("Estimate = %d, erwartet 106 (Base64-Daten dürfen nicht mitgezählt werden)", got)
 	}
 
+	// Eingebettete Base64-Data-URIs in Markdown, Tool-Outputs und Tool-Argumenten dürfen Estimate nicht aufblähen.
+	embeddedMsgs := []llm.Message{
+		{
+			Role:    "user",
+			Content: "siehe ![shot](data:image/png;base64," + strings.Repeat("B", 40000) + ") ende", // ohne URI: 20 chars
+		},
+		{
+			Role:    "tool",
+			Content: `{"img":"data:image/jpeg;base64,` + strings.Repeat("C", 40000) + `"}`, // ohne URI: 10 chars
+		},
+		{
+			Role:    "user",
+			Content: "data:image/svg+xml;charset=utf-8;base64," + strings.Repeat("D", 40000), // ohne URI: 0 chars
+		},
+		{
+			Role: "assistant",
+			ToolCalls: []llm.ToolCall{
+				{
+					ID:   "tc_img",
+					Type: "function",
+					// "show" (4 chars) + ohne URI: 10 chars
+					Function: llm.ToolCallFunction{
+						Name:      "show",
+						Arguments: `{"b64":"data:image/png;base64,` + strings.Repeat("E", 40000) + `"}`,
+					},
+				},
+			},
+		},
+	}
+	// 20 + 10 + 0 + 4 + 10 = 44 chars => 44 / 4 = 11 tokens.
+	if got := ext.Estimate(embeddedMsgs); got != 11 {
+		t.Fatalf("Estimate mit eingebetteten Base64-Data-URIs = %d, erwartet 11", got)
+	}
+	// Normaler Text mit getrennten "data:" und ";base64," (keine Data-URI) bleibt vollständig gezählt.
+	plainNonURI := "note data: text before ;base64,abc123"
+	if got := ext.Estimate([]llm.Message{{Role: "user", Content: plainNonURI}}); got != len(plainNonURI)/4 {
+		t.Fatalf("Estimate für normalen Text ohne Data-URI = %d, erwartet %d", got, len(plainNonURI)/4)
+	}
+
 	// compact.estimate Hook kann Schätzung erweitern.
 	hooks.After("compact.estimate", 0, func(c *core.Call) error {
 		if n, ok := c.Result.(int); ok {
@@ -211,9 +253,18 @@ func TestCompactExecutionArchiveRebuildAndHooks(t *testing.T) {
 	})
 	agRef = ag
 
+	var statesMu sync.Mutex
+	var statesSeen []string
 	hooks.After("agent.state", 0, func(c *core.Call) error {
-		if c != nil && len(c.Args) > 0 && c.Args[0] == "Compacting" {
-			sawCompactingState.Store(true)
+		if c != nil && len(c.Args) > 0 {
+			if s, ok := c.Args[0].(string); ok {
+				statesMu.Lock()
+				statesSeen = append(statesSeen, s)
+				statesMu.Unlock()
+				if s == "Compacting" {
+					sawCompactingState.Store(true)
+				}
+			}
 		}
 		return nil
 	})
@@ -228,6 +279,15 @@ func TestCompactExecutionArchiveRebuildAndHooks(t *testing.T) {
 		c.SetResult(cur + "\n\nExtra hook info")
 		return nil
 	})
+
+	// /compact bei leerer Konversation gibt klares Feedback aus.
+	stdout.Reset()
+	if code, err := cmds.Run(context.Background(), "/compact"); err != nil || code != 0 {
+		t.Fatalf("/compact leer Fehler (%d, %v)", code, err)
+	}
+	if !strings.Contains(stdout.String(), "Nothing to compact") {
+		t.Fatalf("/compact bei leerer Konversation sollte Feedback ausgeben, bekam: %q", stdout.String())
+	}
 
 	if err := ag.Opening(context.Background()); err != nil {
 		t.Fatal(err)
@@ -254,6 +314,12 @@ func TestCompactExecutionArchiveRebuildAndHooks(t *testing.T) {
 
 	if !sawCompactingState.Load() {
 		t.Fatal("agent.State(\"Compacting\") wurde nicht gesetzt")
+	}
+	statesMu.Lock()
+	gotStates := append([]string(nil), statesSeen...)
+	statesMu.Unlock()
+	if len(gotStates) < 2 || gotStates[len(gotStates)-2] != "Compacting" || gotStates[len(gotStates)-1] != "" {
+		t.Fatalf("Standalone /compact State-Übergang unerwartet: %v", gotStates)
 	}
 	if !sawBusyDuringCompact.Load() {
 		t.Fatal("Compact muss als agent.Work laufen (Idle() == false)")
@@ -342,6 +408,30 @@ func TestCompactRollbackOnErrorAndCancel(t *testing.T) {
 	if got := storeCancel.Messages(); len(got) != 1 || got[0].Text() != "bleibt" {
 		t.Fatalf("Konversation wurde bei Abbruch verändert: %#v", got)
 	}
+
+	// Fehler nach Complete/Count (z. B. in compact.summary): Konversation UND Usage-Zustand bleiben unverändert.
+	extLate, agLate, storeLate, _, hooksLate, _, _, _ := setupCompactTestEnv(t, func(_ context.Context, _ *llm.Client, _ llm.Request) (llm.Response, error) {
+		return llm.Response{
+			Message: llm.Message{Role: "assistant", Content: "summary"},
+			Usage:   llm.Usage{TotalTokens: 9999},
+		}, nil
+	})
+	if err := agLate.Keep(context.Background(), llm.Message{Role: "user", Content: "unveraendert"}); err != nil {
+		t.Fatal(err)
+	}
+	agLate.Count(context.Background(), llm.Usage{TotalTokens: 321})
+	hooksLate.After("compact.summary", 0, func(_ *core.Call) error {
+		return errors.New("summary hook fehler")
+	})
+	if err := extLate.Compact(context.Background(), ""); err == nil || !strings.Contains(err.Error(), "summary hook fehler") {
+		t.Fatalf("Compact hätte summary-Hook-Fehler liefern müssen, bekam: %v", err)
+	}
+	if got := extLate.Size(); got != 321 {
+		t.Fatalf("Size nach spätem Compaction-Fehler = %d, erwartet unverändert 321", got)
+	}
+	if got := storeLate.Messages(); len(got) != 1 || got[0].Text() != "unveraendert" {
+		t.Fatalf("Konversation wurde nach spätem Compaction-Fehler verändert: %#v", got)
+	}
 }
 
 func TestCompactAutoAgentMoreWithToolCallsAndContinue(t *testing.T) {
@@ -400,11 +490,57 @@ func TestCompactAutoAgentMoreWithToolCallsAndContinue(t *testing.T) {
 		},
 	})
 
-	// Prüfen, dass im Archiv zwischen Tool-Call und Tool-Result keine Summary steht.
+	// Order -1 verifizieren (zwischen -2 und 0) sowie Mid-Turn-State-Wiederherstellung ("working").
+	var traceMu sync.Mutex
+	var orderTrace []string
+	var statesTrace []string
 	var sawMoreOrderCheck atomic.Bool
+
+	hooks.After("agent.state", 0, func(c *core.Call) error {
+		if c != nil && len(c.Args) > 0 {
+			if s, ok := c.Args[0].(string); ok {
+				traceMu.Lock()
+				statesTrace = append(statesTrace, s)
+				traceMu.Unlock()
+			}
+		}
+		return nil
+	})
+	hooks.After("agent.more", -2, func(c *core.Call) error {
+		if round.Load() == 1 {
+			if _, err := os.Stat(filepath.Join(store.Dir(), "messages.1.jsonl")); !os.IsNotExist(err) {
+				t.Errorf("Order -2 lief erst nach der Archivierung durch Order -1")
+			}
+			if dst, ok := c.Args[0].(*[]string); ok && dst != nil && len(*dst) != 0 {
+				t.Errorf("Order -2 sah bereits injizierte Nachrichten: %#v", *dst)
+			}
+			traceMu.Lock()
+			orderTrace = append(orderTrace, "order:-2")
+			traceMu.Unlock()
+		}
+		return nil
+	})
+	hooks.After("compaction.finish", 0, func(_ *core.Call) error {
+		if round.Load() == 1 {
+			traceMu.Lock()
+			orderTrace = append(orderTrace, "compact:-1")
+			traceMu.Unlock()
+		}
+		return nil
+	})
 	hooks.After("agent.more", 0, func(c *core.Call) error {
 		// Läuft nach CompactExtension (Order -1).
 		if round.Load() == 1 {
+			if _, err := os.Stat(filepath.Join(store.Dir(), "messages.1.jsonl")); err != nil {
+				t.Errorf("Order 0 lief vor der Archivierung durch Order -1: %v", err)
+			}
+			dst, ok := c.Args[0].(*[]string)
+			if !ok || dst == nil || len(*dst) == 0 || !strings.Contains((*dst)[0], "continue the work from the summary") {
+				t.Errorf("Order 0 sah compaction-continue aus Order -1 nicht: %#v", dst)
+			}
+			traceMu.Lock()
+			orderTrace = append(orderTrace, "order:0")
+			traceMu.Unlock()
 			sawMoreOrderCheck.Store(true)
 		}
 		return nil
@@ -415,6 +551,17 @@ func TestCompactAutoAgentMoreWithToolCallsAndContinue(t *testing.T) {
 	}
 	if !sawMoreOrderCheck.Load() {
 		t.Fatal("agent.more (Order 0) lief nicht nach Round 1")
+	}
+	traceMu.Lock()
+	gotOrder := append([]string(nil), orderTrace...)
+	gotStates := append([]string(nil), statesTrace...)
+	traceMu.Unlock()
+	if !slices.Equal(gotOrder, []string{"order:-2", "compact:-1", "order:0"}) {
+		t.Fatalf("agent.more Ausführungsreihenfolge = %v, erwartet [order:-2 compact:-1 order:0]", gotOrder)
+	}
+	idxCompacting := slices.Index(gotStates, "Compacting")
+	if idxCompacting < 0 || idxCompacting+1 >= len(gotStates) || gotStates[idxCompacting+1] != "working" {
+		t.Fatalf("Mid-Turn-Compaction muss State \"working\" statt \"\" wiederherstellen: %v", gotStates)
 	}
 	if len(seenRound3Msgs) != 0 {
 		t.Fatalf("Unerwartete 3. LLM-Runde: %#v", seenRound3Msgs)
@@ -505,13 +652,182 @@ func TestCompactKernelMessagePreCompactionAndLimitRejection(t *testing.T) {
 	// 2. Nachricht mit 600 Tokens (2400 chars): auch nach Compaction >= 500 -> wird abgelehnt, Turn wird übersprungen!
 	hugeMsg := strings.Repeat("x", 2400)
 	err := kernel.Message(context.Background(), hugeMsg)
-	if err == nil || !strings.Contains(err.Error(), "Kontextlimit") {
-		t.Fatalf("Übergroße Nachricht hätte mit Kontextlimit-Fehler abgelehnt werden müssen, bekam: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "Kontextlimit") || !strings.Contains(err.Error(), "/context <compact> <limit>") {
+		t.Fatalf("Übergroße Nachricht hätte mit Kontextlimit-Fehler inkl. Hinweis abgelehnt werden müssen, bekam: %v", err)
 	}
 	if turnCalls.Load() != 1 {
 		t.Fatalf("Nach Ablehnung durfte ag.Turn nicht aufgerufen werden (turnCalls=%d)", turnCalls.Load())
 	}
+
+	// 3. Schlägt Vorab-Compaction fehl, wird der Fehler mit Kontext gewrappt zurückgegeben.
+	preFailErr := errors.New("upstream kaputt")
+	_, agFail, _, cfgFail, hooksFail, cmdsFail, uiFail, _ := setupCompactTestEnv(t, func(_ context.Context, _ *llm.Client, _ llm.Request) (llm.Response, error) {
+		return llm.Response{}, preFailErr
+	})
+	if err := cfgFail.Save(map[string]any{
+		"context": map[string]any{
+			"compact": 200,
+			"limit":   500,
+		},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := agFail.Keep(context.Background(), llm.Message{Role: "user", Content: strings.Repeat("h", 1800)}); err != nil {
+		t.Fatal(err)
+	}
+	kernelFail := core.NewKernel(cfgFail, hooksFail, cmdsFail, nil, uiFail)
+	err = kernelFail.Message(context.Background(), strings.Repeat("m", 400))
+	if err == nil || !errors.Is(err, preFailErr) || !strings.Contains(err.Error(), "Vorab-Kompaktierung fehlgeschlagen") {
+		t.Fatalf("Fehler bei Vorab-Compaction unerwartet: %v", err)
+	}
 	_ = ext
+}
+
+func TestCompactAgentMoreCoexistenceAndErrorWrapping(t *testing.T) {
+	// Teil 1: Koexistenz von CompactExtension (Order -1), Order-0-agent.more-Konsument (wie BackgroundExtension)
+	// und Attach/drainAttachments über mehrere Tool-Call-Steps ohne Doppelinjektion.
+	var round atomic.Int32
+	var seenRound2Msgs []llm.Message
+	var seenRound3Msgs []llm.Message
+	var bgPending atomic.Bool
+	var agRef *agent.Agent
+
+	_, ag, store, cfg, hooks, _, _, _ := setupCompactTestEnv(t, func(_ context.Context, _ *llm.Client, req llm.Request) (llm.Response, error) {
+		if len(req.Tools) == 0 && len(req.Messages) > 0 && strings.Contains(req.Messages[len(req.Messages)-1].Text(), "summarize our conversation as handoff") {
+			return llm.Response{
+				Message: llm.Message{Role: "assistant", Content: "Kompakte Zusammenfassung"},
+				Usage:   llm.Usage{TotalTokens: 100},
+			}, nil
+		}
+		switch round.Add(1) {
+		case 1:
+			return llm.Response{
+				Message: llm.Message{
+					Role: "assistant",
+					ToolCalls: []llm.ToolCall{
+						{ID: "c1", Type: "function", Function: llm.ToolCallFunction{Name: "step1", Arguments: `{}`}},
+					},
+				},
+				Usage: llm.Usage{TotalTokens: 500}, // >= compact (400)
+			}, nil
+		case 2:
+			seenRound2Msgs = llm.CloneMessages(req.Messages)
+			return llm.Response{
+				Message: llm.Message{
+					Role: "assistant",
+					ToolCalls: []llm.ToolCall{
+						{ID: "c2", Type: "function", Function: llm.ToolCallFunction{Name: "step2", Arguments: `{}`}},
+					},
+				},
+				Usage: llm.Usage{TotalTokens: 120}, // < compact (400)
+			}, nil
+		default:
+			seenRound3Msgs = llm.CloneMessages(req.Messages)
+			return llm.Response{
+				Message: llm.Message{Role: "assistant", Content: "fertig"},
+				Usage:   llm.Usage{TotalTokens: 100},
+			}, nil
+		}
+	})
+	agRef = ag
+
+	if err := cfg.Save(map[string]any{
+		"context": map[string]any{
+			"compact": 400,
+			"limit":   1000,
+		},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	ag.Tools.Register(tools.Tool{
+		Name: "step1",
+		Run: func(ctx context.Context, _ map[string]any) (tools.Result, error) {
+			if err := agRef.Attach(ctx, "attach-from-step1"); err != nil {
+				return tools.Result{}, err
+			}
+			bgPending.Store(true)
+			return tools.Result{Text: "ok1", OK: tools.BoolPtr(true)}, nil
+		},
+	})
+	ag.Tools.Register(tools.Tool{
+		Name: "step2",
+		Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
+			return tools.Result{Text: "ok2", OK: tools.BoolPtr(true)}, nil
+		},
+	})
+
+	// Order-0-Konsument analog BackgroundExtension.onAgentMore (einmaliges Draining).
+	hooks.After("agent.more", 0, func(c *core.Call) error {
+		if !bgPending.Swap(false) || c == nil {
+			return nil
+		}
+		if dst, ok := c.Args[0].(*[]string); ok && dst != nil {
+			*dst = append(*dst, "[system] Background session 0 has finished\nbg-done")
+		}
+		if _, ok := c.Result.(bool); ok {
+			c.SetResult(true)
+		}
+		return nil
+	})
+
+	if err := ag.Turn(context.Background(), "starte mehrstufig"); err != nil {
+		t.Fatalf("Turn Fehler: %v", err)
+	}
+
+	countSubstring := func(msgs []llm.Message, sub string) int {
+		n := 0
+		for _, m := range msgs {
+			if strings.Contains(m.Text(), sub) {
+				n++
+			}
+		}
+		return n
+	}
+
+	for name, msgs := range map[string][]llm.Message{
+		"round2": seenRound2Msgs,
+		"round3": seenRound3Msgs,
+		"store":  store.Messages(),
+	} {
+		for _, marker := range []string{
+			"continue the work from the summary",
+			"Background session 0 has finished",
+			"attach-from-step1",
+		} {
+			if got := countSubstring(msgs, marker); got != 1 {
+				t.Fatalf("%s: Marker %q erschien %dx statt 1x (Doppelinjektion/Verlust): %#v", name, marker, got, msgs)
+			}
+		}
+	}
+
+	// Teil 2: Fehler bei Auto-Compaction in agent.more enthält klaren Kontext und erhält Konversation.
+	autoErr := errors.New("provider timeout")
+	_, agAutoErr, storeAutoErr, cfgAutoErr, _, _, _, _ := setupCompactTestEnv(t, func(_ context.Context, _ *llm.Client, req llm.Request) (llm.Response, error) {
+		if len(req.Tools) == 0 && len(req.Messages) > 0 && strings.Contains(req.Messages[len(req.Messages)-1].Text(), "summarize our conversation as handoff") {
+			return llm.Response{}, autoErr
+		}
+		return llm.Response{
+			Message: llm.Message{Role: "assistant", Content: "antwort"},
+			Usage:   llm.Usage{TotalTokens: 300}, // >= compact (200)
+		}, nil
+	})
+	if err := cfgAutoErr.Save(map[string]any{
+		"context": map[string]any{
+			"compact": 200,
+			"limit":   1000,
+		},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	err := agAutoErr.Turn(context.Background(), "frage")
+	if err == nil || !errors.Is(err, autoErr) || !strings.Contains(err.Error(), "automatische Kompaktierung fehlgeschlagen") {
+		t.Fatalf("Auto-Compaction-Fehler unerwartet: %v", err)
+	}
+	finalMsgs := storeAutoErr.Messages()
+	if len(finalMsgs) < 2 || finalMsgs[len(finalMsgs)-1].Text() != "antwort" {
+		t.Fatalf("Konversation wurde nach fehlgeschlagener Auto-Compaction verändert: %#v", finalMsgs)
+	}
 }
 
 func TestContextCommandBreakdownCacheReportAndLimitSaving(t *testing.T) {
@@ -578,6 +894,63 @@ func TestContextCommandBreakdownCacheReportAndLimitSaving(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("/context Ausgabe fehlt %q:\n%s", want, out)
 		}
+	}
+
+	// Absteigende Sortierung und Zeilenformat (<pct>% ~<size>  <label>) exakt gegen Breakdown prüfen.
+	breakdown := ext.Breakdown(context.Background())
+	if len(breakdown) != 4 {
+		t.Fatalf("Breakdown-Einträge = %d, erwartet 4: %#v", len(breakdown), breakdown)
+	}
+	if breakdown[0].Label != "Conversation" || breakdown[0].Tokens != 8000 {
+		t.Fatalf("Erster Breakdown-Eintrag = %#v, erwartet Conversation mit 8000 Tokens", breakdown[0])
+	}
+	for i := 1; i < len(breakdown); i++ {
+		if breakdown[i-1].Tokens < breakdown[i].Tokens {
+			t.Fatalf("Breakdown nicht absteigend sortiert bei Index %d: %#v", i, breakdown)
+		}
+	}
+	wantLabels := map[string]bool{
+		"Conversation":          false,
+		shortenHome(agentsPath): false,
+		"System prompt":         false,
+		"Skills":                false,
+	}
+	for _, it := range breakdown {
+		if _, ok := wantLabels[it.Label]; ok {
+			wantLabels[it.Label] = true
+		}
+	}
+	for lbl, found := range wantLabels {
+		if !found {
+			t.Fatalf("Breakdown fehlt erwartete Kategorie %q: %#v", lbl, breakdown)
+		}
+	}
+
+	afterHeader := strings.SplitN(out, "Estimated context window breakdown:\n", 2)
+	if len(afterHeader) != 2 {
+		t.Fatalf("Breakdown-Sektion nicht gefunden:\n%s", out)
+	}
+	sections := strings.SplitN(afterHeader[1], "\n\nPrompt cache hits, of the tokens the provider had seen before:\n", 2)
+	if len(sections) != 2 {
+		t.Fatalf("Cache-Report-Sektion nicht sauber getrennt:\n%s", out)
+	}
+	breakdownLines := strings.Split(sections[0], "\n")
+	if len(breakdownLines) != len(breakdown) {
+		t.Fatalf("Breakdown-Zeilenanzahl = %d, erwartet %d:\n%s", len(breakdownLines), len(breakdown), sections[0])
+	}
+	for i, it := range breakdown {
+		wantLine := fmt.Sprintf("  %3d%% ~%s  %s", calcContextPercent(it.Tokens, 200000), core.Number(it.Tokens), core.SanitizeTerminalText(it.Label))
+		if breakdownLines[i] != wantLine {
+			t.Fatalf("Breakdown-Zeile %d = %q, erwartet %q", i, breakdownLines[i], wantLine)
+		}
+	}
+	cacheLines := strings.Split(strings.TrimRight(sections[1], "\n"), "\n")
+	wantCacheLines := []string{
+		"  Last request  97% 41K of 42K",
+		"  Conversation  97% 41K of 42K",
+	}
+	if !slices.Equal(cacheLines, wantCacheLines) {
+		t.Fatalf("Cache-Report-Zeilen = %#v, erwartet %#v", cacheLines, wantCacheLines)
 	}
 
 	// Absteigende Sortierung prüfen: Conversation (8.0K) vor AGENTS.md (~500) vor Skills.

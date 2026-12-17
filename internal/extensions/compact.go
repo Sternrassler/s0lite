@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -120,9 +121,7 @@ func (c *CompactExtension) client() *llm.Client {
 func (c *CompactExtension) contextExt() *ContextExtension {
 	if c != nil && c.Context != nil {
 		if c.Context.Config == nil {
-			cp := *c.Context
-			cp.Config = c.config()
-			return &cp
+			return NewContextExtension(c.config(), c.Context.Hooks)
 		}
 		return c.Context
 	}
@@ -224,9 +223,24 @@ func (c *CompactExtension) Limits() (compact, limit int) {
 	return compact, limit
 }
 
-func isBase64DataURI(s string) bool {
-	trimmed := strings.TrimSpace(s)
-	return strings.HasPrefix(trimmed, "data:") && strings.Contains(trimmed, ";base64,")
+var base64DataURIRe = regexp.MustCompile(`(?i)data:[^\s"'<>),\]` + "`" + `]*;base64,[A-Za-z0-9+/=_-]*`)
+
+func estimateTextChars(s string) int {
+	if len(s) == 0 {
+		return 0
+	}
+	matches := base64DataURIRe.FindAllStringIndex(s, -1)
+	if len(matches) == 0 {
+		return len(s)
+	}
+	total := len(s)
+	for _, m := range matches {
+		total -= m[1] - m[0]
+	}
+	if total < 0 {
+		return 0
+	}
+	return total
 }
 
 func estimateMessageChars(m llm.Message) int {
@@ -235,16 +249,14 @@ func estimateMessageChars(m llm.Message) int {
 	switch v := m.Content.(type) {
 	case nil:
 	case string:
-		if !isBase64DataURI(v) {
-			chars += len(v)
-		}
+		chars += estimateTextChars(v)
 	case llm.ContentPart:
-		if v.Type != "image_url" && v.ImageURL == nil && !isBase64DataURI(v.Text) {
-			chars += len(v.Text)
+		if v.Type != "image_url" && v.ImageURL == nil {
+			chars += estimateTextChars(v.Text)
 		}
 	case *llm.ContentPart:
-		if v != nil && v.Type != "image_url" && v.ImageURL == nil && !isBase64DataURI(v.Text) {
-			chars += len(v.Text)
+		if v != nil && v.Type != "image_url" && v.ImageURL == nil {
+			chars += estimateTextChars(v.Text)
 		}
 	default:
 		parts := m.Parts()
@@ -256,18 +268,15 @@ func estimateMessageChars(m llm.Message) int {
 				if p.ImageURL != nil && strings.TrimSpace(p.Text) == "" {
 					continue
 				}
-				if isBase64DataURI(p.Text) {
-					continue
-				}
-				chars += len(p.Text)
+				chars += estimateTextChars(p.Text)
 			}
-		} else if txt := m.Text(); !isBase64DataURI(txt) {
-			chars += len(txt)
+		} else {
+			chars += estimateTextChars(m.Text())
 		}
 	}
 
 	for _, tc := range m.ToolCalls {
-		chars += len(tc.Function.Name) + len(tc.Function.Arguments)
+		chars += len(tc.Function.Name) + estimateTextChars(tc.Function.Arguments)
 	}
 	return chars
 }
@@ -531,6 +540,7 @@ func (c *CompactExtension) Compact(ctx context.Context, instructions string) err
 		return err
 	}
 
+	wasWorking := !c.Agent.Idle()
 	return c.Agent.Work("compact", func() error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -541,7 +551,13 @@ func (c *CompactExtension) Compact(ctx context.Context, instructions string) err
 		}
 
 		c.Agent.State(ctx, "Compacting")
-		defer c.Agent.State(context.Background(), "")
+		defer func() {
+			if wasWorking {
+				c.Agent.State(context.Background(), "working")
+			} else {
+				c.Agent.State(context.Background(), "")
+			}
+		}()
 
 		beforeTokens := c.Size()
 
@@ -563,6 +579,25 @@ func (c *CompactExtension) Compact(ctx context.Context, instructions string) err
 		if err != nil {
 			return err
 		}
+
+		c.mu.RLock()
+		prevHasUsage := c.hasUsage
+		prevLastTokens := c.lastTokens
+		prevCountedMsgs := c.countedMsgs
+		prevDeltaMsgs := llm.CloneMessages(c.deltaMsgs)
+		c.mu.RUnlock()
+
+		compacted := false
+		defer func() {
+			if !compacted {
+				c.mu.Lock()
+				c.hasUsage = prevHasUsage
+				c.lastTokens = prevLastTokens
+				c.countedMsgs = prevCountedMsgs
+				c.deltaMsgs = prevDeltaMsgs
+				c.mu.Unlock()
+			}
+		}()
 
 		c.Agent.Count(ctx, resp.Usage)
 
@@ -601,6 +636,7 @@ func (c *CompactExtension) Compact(ctx context.Context, instructions string) err
 		if err := c.Agent.Restart(ctx, newMsgs); err != nil {
 			return err
 		}
+		compacted = true
 		if hasSystem {
 			_ = c.Store.Update("sections", checksums)
 		}
@@ -676,7 +712,7 @@ func (c *CompactExtension) onAgentMore(call *core.Call) error {
 		ctx = context.Background()
 	}
 	if err := c.Compact(ctx, ""); err != nil {
-		return err
+		return fmt.Errorf("automatische Kompaktierung fehlgeschlagen: %w", err)
 	}
 
 	hasToolCalls := false
@@ -715,13 +751,13 @@ func (c *CompactExtension) onKernelMessage(call *core.Call) error {
 	}
 	if c.Store != nil && len(c.Store.Messages()) > 0 {
 		if err := c.Compact(ctx, ""); err != nil {
-			return err
+			return fmt.Errorf("Vorab-Kompaktierung fehlgeschlagen: %w", err)
 		}
 	}
 
 	if afterSize := c.Size(); afterSize+msgTokens >= limit {
 		return fmt.Errorf(
-			"Nachricht überschreitet das Kontextlimit (%s + %s >= %s Tokens)",
+			"Nachricht überschreitet das Kontextlimit (%s + %s >= %s Tokens); bitte Nachricht kürzen oder Limit mit /context <compact> <limit> anpassen",
 			core.Number(afterSize),
 			core.Number(msgTokens),
 			core.Number(limit),
@@ -882,6 +918,10 @@ func (c *CompactExtension) collectReportLines(ctx context.Context) ([]string, er
 }
 
 func (c *CompactExtension) runCompactCommand(ctx context.Context, args string) (int, error) {
+	if c != nil && c.Agent != nil && c.Store != nil && len(c.Store.Messages()) == 0 {
+		c.ui().Write("Nothing to compact\n", core.WriteOptions{Color: "muted"})
+		return 0, nil
+	}
 	var instructions string
 	if raw, ok := core.CommandArgsFromContext(ctx); ok {
 		instructions = strings.TrimSpace(strings.Join(raw, " "))
