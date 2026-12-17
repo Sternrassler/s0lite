@@ -374,6 +374,7 @@ type WriteOptions struct {
 // UI kapselt Terminal-Ein- und Ausgabe mit injizierbaren Streams für Tests.
 type UI struct {
 	mu              sync.Mutex
+	writeMu         sync.Mutex
 	readMu          sync.Mutex
 	pending         *pendingRead
 	Stdin           io.Reader
@@ -384,6 +385,7 @@ type UI struct {
 	Marked          bool
 	ReadFunc        func(ctx context.Context) (string, error)
 	InputActiveFunc func() bool
+	Hooks           *HookRegistry
 }
 
 // DefaultUI ist die globale Standard-Terminal-UI über os.Stdin/os.Stdout/os.Stderr.
@@ -912,14 +914,18 @@ func (u *UI) Write(text string, opts WriteOptions) {
 		out = u.Paint(out, opts.Color, opts.Bold)
 	}
 
+	u.writeMu.Lock()
+	defer u.writeMu.Unlock()
 	u.mu.Lock()
-	defer u.mu.Unlock()
-	if u.Marked || opts.Marked {
+	marked := u.Marked
+	stdout := u.Stdout
+	u.mu.Unlock()
+	if marked || opts.Marked {
 		if cleanMark := sanitizeMark(opts.Mark); cleanMark != "" {
 			out = "\x1b_" + cleanMark + "\x1b\\" + out + "\x1b_\x1b\\"
 		}
 	}
-	_, _ = io.WriteString(u.Stdout, out)
+	_, _ = io.WriteString(stdout, out)
 }
 
 // Fail gibt err bereinigt als "Error: <msg>\n" auf Stderr aus.
@@ -928,19 +934,38 @@ func (u *UI) Fail(err error) {
 		return
 	}
 	msg := sanitizeTerminalText(err.Error())
+	u.writeMu.Lock()
+	defer u.writeMu.Unlock()
 	u.mu.Lock()
-	defer u.mu.Unlock()
-	_, _ = fmt.Fprintf(u.Stderr, "Error: %s\n", msg)
+	stderr := u.Stderr
+	u.mu.Unlock()
+	_, _ = fmt.Fprintf(stderr, "Error: %s\n", msg)
 }
 
-// Clear leert die Terminal-Anzeige über ANSI-Steuersequenzen (nur im TTY-Modus und nicht bei TERM=dumb).
+func (u *UI) hooks() *HookRegistry {
+	if u != nil && u.Hooks != nil {
+		return u.Hooks
+	}
+	return Hooks
+}
+
+// Clear leert die Terminal-Anzeige über ANSI-Steuersequenzen (nur im TTY-Modus und nicht bei TERM=dumb)
+// und löst anschließend den Hook "core.ui.clear" aus.
 func (u *UI) Clear() {
-	if !u.tty() || strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") {
+	if u == nil {
 		return
 	}
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	_, _ = io.WriteString(u.Stdout, "\x1b[2J\x1b[H")
+	if u.tty() && !strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") {
+		u.writeMu.Lock()
+		u.mu.Lock()
+		stdout := u.Stdout
+		u.mu.Unlock()
+		_, _ = io.WriteString(stdout, "\x1b[2J\x1b[H")
+		u.writeMu.Unlock()
+	}
+	if h := u.hooks(); h != nil {
+		_, _ = h.Invoke("core.ui.clear", nil, u)
+	}
 }
 
 // EraseLines setzt im TTY-Modus (außer bei TERM=dumb) den Cursor um upLines Zeilen nach oben
@@ -953,9 +978,12 @@ func (u *UI) EraseLines(upLines int) bool {
 	if upLines > 0 {
 		seq = fmt.Sprintf("\x1b[%dA\r\x1b[J", upLines)
 	}
+	u.writeMu.Lock()
+	defer u.writeMu.Unlock()
 	u.mu.Lock()
-	defer u.mu.Unlock()
-	_, _ = io.WriteString(u.Stdout, seq)
+	stdout := u.Stdout
+	u.mu.Unlock()
+	_, _ = io.WriteString(stdout, seq)
 	return true
 }
 

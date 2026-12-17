@@ -124,6 +124,18 @@ func resetStreamedOnRetry(ui *core.UI, partial string, wasStreamed, endedNL bool
 	}
 }
 
+func isPluginLoaded(plugins *core.PluginRegistry, name string) bool {
+	if plugins == nil {
+		return false
+	}
+	for _, p := range plugins.Loaded() {
+		if p.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 func loadTerminalToolDescription(cfg *core.Config) string {
 	if cfg != nil {
 		if content, err := cfg.Prompt("terminal"); err == nil && strings.TrimSpace(content) != "" {
@@ -230,6 +242,7 @@ func executeWithSignalStop(
 	if hooks == nil {
 		hooks = core.Hooks
 	}
+	ui.Hooks = hooks
 	if cmds == nil {
 		cmds = core.Commands
 	}
@@ -283,6 +296,9 @@ func executeWithSignalStop(
 	infoExt := extensions.NewInfoExtension(initialCfg, kernel.Hooks, kernel.Plugins, store, llmClient, ui, headerExt, contextExt, skillsExt, modelExt)
 	inputExt := extensions.NewInputExtension(initialCfg, kernel.Hooks, kernel.Commands, kernel, store, ui)
 	pasteExt := extensions.NewPasteExtension(initialCfg, kernel.Hooks, store, ag, ui)
+	mdExt := extensions.NewMarkdownExtension(kernel.Hooks, ui)
+	progressExt := extensions.NewProgressExtension(initialCfg, kernel.Hooks, store, llmClient, inputExt, ui)
+	statuslineExt := extensions.NewStatuslineExtension(initialCfg, kernel.Hooks, ui)
 	pluginsExt := extensions.NewPluginsExtension(initialCfg, kernel.Hooks, kernel.Commands, kernel.Plugins, kernel, ag, ui, skillsExt)
 	githubExt := extensions.NewGitHubExtension(kernel.Hooks, ui)
 	cmdsExt.Header = headerExt
@@ -353,50 +369,66 @@ func executeWithSignalStop(
 			infoExt.Config = kernel.Config
 			inputExt.Config = kernel.Config
 			pasteExt.Config = kernel.Config
+			progressExt.Config = kernel.Config
+			statuslineExt.Config = kernel.Config
 			pluginsExt.Config = kernel.Config
 			mgr.SetDir(kernel.Config.Cwd)
 		}
 		return nil
 	})
 
-	var streamMu sync.Mutex
-	var streamedInRound bool
-	var streamEndsWithNL bool
-	var streamedBuf strings.Builder
+	// Minimaler Fallback-Writer für Streaming/Retry/Antwortausgabe, ausschließlich
+	// aktiv wenn das gebündelte Plugin "progress" deaktiviert oder nicht geladen ist.
+	// Bei aktivem Plugin "progress" übernimmt ProgressExtension (inkl. #13-Skip via progress.begin).
+	var (
+		fallbackStreamMu      sync.Mutex
+		fallbackStreamed      strings.Builder
+		fallbackWasStreamed   bool
+		fallbackStreamEndedNL bool
+	)
 
-	kernel.Hooks.After("agent.stream", 0, func(c *core.Call) error {
-		if c != nil && len(c.Args) > 0 {
-			if chunk, ok := c.Args[0].(string); ok && chunk != "" {
-				if cleaned := core.SanitizeTerminalText(chunk); cleaned != "" {
-					streamMu.Lock()
-					streamedInRound = true
-					streamEndsWithNL = strings.HasSuffix(cleaned, "\n")
-					streamedBuf.WriteString(cleaned)
-					streamMu.Unlock()
-				}
-				ui.Write(chunk, core.WriteOptions{})
-			}
+	kernel.Hooks.After("agent.stream", 20, func(c *core.Call) error {
+		if isPluginLoaded(kernel.Plugins, "progress") {
+			return nil
 		}
+		if c == nil || len(c.Args) == 0 {
+			return nil
+		}
+		chunk, _ := c.Args[0].(string)
+		if chunk == "" {
+			return nil
+		}
+		if cleaned := core.SanitizeTerminalText(chunk); cleaned != "" {
+			fallbackStreamMu.Lock()
+			fallbackStreamed.WriteString(cleaned)
+			fallbackWasStreamed = true
+			fallbackStreamEndedNL = strings.HasSuffix(cleaned, "\n")
+			fallbackStreamMu.Unlock()
+		}
+		ui.Write(chunk, core.WriteOptions{})
 		return nil
 	})
 
-	kernel.Hooks.After("agent.state", 0, func(c *core.Call) error {
+	kernel.Hooks.After("agent.state", 20, func(c *core.Call) error {
+		if isPluginLoaded(kernel.Plugins, "progress") {
+			return nil
+		}
 		if c == nil || len(c.Args) == 0 {
 			return nil
 		}
 		state, _ := c.Args[0].(string)
 		switch state {
 		case "retry":
-			streamMu.Lock()
-			wasStreamed := streamedInRound
-			endedNL := streamEndsWithNL
-			partialText := streamedBuf.String()
-			streamedInRound = false
-			streamEndsWithNL = false
-			streamedBuf.Reset()
-			streamMu.Unlock()
+			fallbackStreamMu.Lock()
+			partial := fallbackStreamed.String()
+			wasStreamed := fallbackWasStreamed
+			endedNL := fallbackStreamEndedNL
+			fallbackStreamed.Reset()
+			fallbackWasStreamed = false
+			fallbackStreamEndedNL = false
+			fallbackStreamMu.Unlock()
 
-			resetStreamedOnRetry(ui, partialText, wasStreamed, endedNL)
+			resetStreamedOnRetry(ui, partial, wasStreamed, endedNL)
 			var attempt, maxAttempts int
 			if len(c.Args) > 1 {
 				attempt, _ = c.Args[1].(int)
@@ -410,13 +442,13 @@ func executeWithSignalStop(
 				ui.Write("Verbindung unterbrochen, neuer Versuch\n", core.WriteOptions{Color: "warning"})
 			}
 		case "":
-			streamMu.Lock()
-			wasStreamed := streamedInRound
-			endedNL := streamEndsWithNL
-			streamedInRound = false
-			streamEndsWithNL = false
-			streamedBuf.Reset()
-			streamMu.Unlock()
+			fallbackStreamMu.Lock()
+			wasStreamed := fallbackWasStreamed
+			endedNL := fallbackStreamEndedNL
+			fallbackStreamed.Reset()
+			fallbackWasStreamed = false
+			fallbackStreamEndedNL = false
+			fallbackStreamMu.Unlock()
 			if wasStreamed && !endedNL {
 				ui.Write("\n", core.WriteOptions{})
 			}
@@ -424,27 +456,30 @@ func executeWithSignalStop(
 		return nil
 	})
 
-	kernel.Hooks.After("agent.say", 0, func(c *core.Call) error {
+	kernel.Hooks.After("agent.say", 10, func(c *core.Call) error {
 		var text string
 		if c != nil && len(c.Args) > 0 {
 			text, _ = c.Args[0].(string)
 		}
-		streamMu.Lock()
-		wasStreamed := streamedInRound
-		endedNL := streamEndsWithNL
-		streamedInRound = false
-		streamEndsWithNL = false
-		streamedBuf.Reset()
-		streamMu.Unlock()
-
-		if text != "" {
-			if wasStreamed {
-				if !endedNL && !strings.HasSuffix(text, "\n") {
-					ui.Write("\n", core.WriteOptions{})
+		if !isPluginLoaded(kernel.Plugins, "progress") {
+			fallbackStreamMu.Lock()
+			wasStreamed := fallbackWasStreamed
+			endedNL := fallbackStreamEndedNL
+			fallbackStreamed.Reset()
+			fallbackWasStreamed = false
+			fallbackStreamEndedNL = false
+			fallbackStreamMu.Unlock()
+			if text != "" {
+				if wasStreamed {
+					if !endedNL && !strings.HasSuffix(text, "\n") {
+						ui.Write("\n", core.WriteOptions{})
+					}
+				} else {
+					ui.Write(strings.TrimRight(text, "\n")+"\n", core.WriteOptions{})
 				}
-			} else {
-				ui.Write(strings.TrimRight(text, "\n")+"\n", core.WriteOptions{})
 			}
+		}
+		if text != "" {
 			if err := store.AppendScrollback("out", strings.TrimRight(text, "\n")+"\n"); err != nil {
 				ui.Fail(err)
 			}
@@ -469,11 +504,6 @@ func executeWithSignalStop(
 		if strings.TrimSpace(text) == "" {
 			return nil
 		}
-		streamMu.Lock()
-		streamedInRound = false
-		streamEndsWithNL = false
-		streamedBuf.Reset()
-		streamMu.Unlock()
 		return ag.Turn(c.Context, text)
 	})
 
@@ -498,6 +528,9 @@ func executeWithSignalStop(
 	kernel.Plugins.RegisterBundled(infoExt.Plugin())
 	kernel.Plugins.RegisterBundled(inputExt.Plugin())
 	kernel.Plugins.RegisterBundled(pasteExt.Plugin())
+	kernel.Plugins.RegisterBundled(mdExt.Plugin())
+	kernel.Plugins.RegisterBundled(progressExt.Plugin())
+	kernel.Plugins.RegisterBundled(statuslineExt.Plugin())
 	kernel.Plugins.RegisterBundled(pluginsExt.Plugin())
 	kernel.Plugins.RegisterBundled(githubExt.Plugin())
 	kernel.Plugins.RegisterBundled(anthropic.Plugin())

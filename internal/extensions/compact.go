@@ -1030,6 +1030,14 @@ func (c *CompactExtension) contextCommand() core.Command {
 	}
 }
 
+func (c *CompactExtension) onStatuslineItems(call *core.Call) error {
+	appendStatuslineItem(call, Item{
+		Title: "context",
+		Text:  c.StatusItem(),
+	})
+	return nil
+}
+
 // RegisterHooks registriert alle Lebenszyklus-, Auto-Compaction- und Statusline-Hooks.
 func (c *CompactExtension) RegisterHooks(hooks *core.HookRegistry) {
 	if hooks == nil {
@@ -1048,6 +1056,7 @@ func (c *CompactExtension) RegisterHooks(hooks *core.HookRegistry) {
 	hooks.After("agent.more", -1, c.onAgentMore)
 	hooks.Before("kernel.message", 0, c.onKernelMessage)
 	hooks.After("statusline", -3, c.onStatusline)
+	hooks.After("statusline.items", -3, c.onStatuslineItems)
 }
 
 // RegisterCommands registriert /compact und /context in cmds.
@@ -1086,6 +1095,7 @@ func (c *CompactExtension) Plugin() core.Plugin {
 			reg.After("agent.more", -1, c.onAgentMore)
 			reg.Before("kernel.message", 0, c.onKernelMessage)
 			reg.After("statusline", -3, c.onStatusline)
+			reg.After("statusline.items", -3, c.onStatuslineItems)
 			reg.RegisterCommand(c.compactCommand())
 			reg.RegisterCommand(c.contextCommand())
 		},

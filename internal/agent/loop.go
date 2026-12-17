@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -117,6 +118,15 @@ func (a *Agent) Idle() bool {
 	return !a.working
 }
 
+func runWorkFuncSafely(fn func() error) (err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = fmt.Errorf("panic in agent.work: %v\n%s", rec, debug.Stack())
+		}
+	}()
+	return fn()
+}
+
 // Work führt fn innerhalb eines benannten Work-Trackers aus und aktualisiert den Idle-Zustand.
 func (a *Agent) Work(job string, fn func() error) error {
 	if fn == nil {
@@ -154,7 +164,13 @@ func (a *Agent) Work(job string, fn func() error) error {
 		a.mu.Unlock()
 	}()
 
-	return fn()
+	if hooks := a.hooks(); hooks != nil {
+		_, err := hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
+			return nil, runWorkFuncSafely(fn)
+		}, job)
+		return err
+	}
+	return runWorkFuncSafely(fn)
 }
 
 // Ready wartet, bis der Agent idle ist und der Hook agent.ready true liefert.
@@ -744,6 +760,9 @@ func (a *Agent) runLoop(ctx context.Context) error {
 			a.clearNotes()
 
 			calls := assistantMsg.ToolCalls
+			if hooks := a.hooks(); hooks != nil {
+				_, _ = hooks.InvokeContext(ctx, "tools.group", nil, len(calls))
+			}
 			results := make([]tools.Result, len(calls))
 			var wg sync.WaitGroup
 			for i, tc := range calls {

@@ -687,12 +687,27 @@ func (m *ModelExtension) modelCommand() core.Command {
 	}
 }
 
-// RegisterHooks registriert den llm.current-Hook zur Auflösung des aktiven Providers/Modells.
+func (m *ModelExtension) onStatuslineItems(call *core.Call) error {
+	_, modelID := m.ActiveSelection()
+	short := shortProgressModel(modelID)
+	text := ""
+	if short != "" {
+		text = "✻ " + short
+	}
+	appendStatuslineItem(call, Item{
+		Title: "model",
+		Text:  text,
+	})
+	return nil
+}
+
+// RegisterHooks registriert den llm.current-Hook sowie das Statusline-Item "model".
 func (m *ModelExtension) RegisterHooks(hooks *core.HookRegistry) {
 	if hooks == nil {
 		return
 	}
 	hooks.After("llm.current", -10, m.onLLMCurrent)
+	hooks.After("statusline.items", -4, m.onStatuslineItems)
 }
 
 // RegisterCommands registriert /provider und /model in cmds.
@@ -719,6 +734,7 @@ func (m *ModelExtension) Plugin() core.Plugin {
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
 			reg.After("llm.current", -10, m.onLLMCurrent)
+			reg.After("statusline.items", -4, m.onStatuslineItems)
 			reg.RegisterCommand(m.providerCommand())
 			reg.RegisterCommand(m.modelCommand())
 		},

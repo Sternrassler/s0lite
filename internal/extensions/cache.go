@@ -318,8 +318,22 @@ func (c *CacheExtension) onContextInfo(call *core.Call) error {
 	return nil
 }
 
+func (c *CacheExtension) onStatuslineItems(call *core.Call) error {
+	st := c.Stats()
+	text := ""
+	if st.Known > 0 {
+		text = fmt.Sprintf("↺ %d%%", st.Percent)
+	}
+	appendStatuslineItem(call, Item{
+		Title: "cache",
+		Text:  text,
+		Off:   !c.statuslineEnabled(),
+	})
+	return nil
+}
+
 // RegisterHooks registriert die Hooks llm.complete, Reset-Hooks (Chat/Compaction),
-// statusline und context.info.
+// statusline, statusline.items und context.info.
 func (c *CacheExtension) RegisterHooks(hooks *core.HookRegistry) {
 	if hooks == nil {
 		return
@@ -336,6 +350,7 @@ func (c *CacheExtension) RegisterHooks(hooks *core.HookRegistry) {
 		hooks.After(name, 0, c.onReset)
 	}
 	hooks.After("statusline", 0, c.onStatusline)
+	hooks.After("statusline.items", -1, c.onStatuslineItems)
 	hooks.After("context.info", 0, c.onContextInfo)
 	hooks.After("compact.report", 0, c.onCompactReport)
 }
@@ -360,6 +375,7 @@ func (c *CacheExtension) Plugin() core.Plugin {
 				reg.After(name, 0, c.onReset)
 			}
 			reg.After("statusline", 0, c.onStatusline)
+			reg.After("statusline.items", -1, c.onStatuslineItems)
 			reg.After("context.info", 0, c.onContextInfo)
 			reg.After("compact.report", 0, c.onCompactReport)
 		},

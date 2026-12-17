@@ -1,6 +1,7 @@
 package extensions
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -1588,6 +1589,7 @@ func FilterChoices(choices []Choice, query string) []Choice {
 // Screen verwaltet das flickerfreie Scrollback-only-Rendering am unteren Terminalrand
 // und puffert abgegebene Slash-Commands via Trace bis zum ersten Output.
 type Screen struct {
+	writeSerMu          sync.Mutex
 	mu                  sync.Mutex
 	out                 io.Writer
 	drawnLines          int
@@ -1596,6 +1598,17 @@ type Screen struct {
 	boxSeparatedPartial bool
 	trace               []string
 	onRedraw            func()
+	onLayout            func(text, mark string) string
+	markState           int
+	markPending         string
+	markName            strings.Builder
+	markBody            strings.Builder
+}
+
+type screenSegment struct {
+	marked bool
+	mark   string
+	text   string
 }
 
 // NewScreen erzeugt einen Screen-Wrapper um out.
@@ -1726,12 +1739,116 @@ func (s *Screen) advanceWriteStateLocked(written []byte) {
 	}
 }
 
+func trailingPrefixLen(s string, target string) int {
+	maxLen := min(len(s), len(target)-1)
+	for n := maxLen; n > 0; n-- {
+		if strings.HasSuffix(s, target[:n]) {
+			return n
+		}
+	}
+	return 0
+}
+
+func (s *Screen) parseMarkedSegmentsLocked(chunk string) []screenSegment {
+	data := s.markPending + chunk
+	s.markPending = ""
+	var segs []screenSegment
+
+	for len(data) > 0 {
+		switch s.markState {
+		case 0:
+			idx := strings.Index(data, "\x1b_")
+			if idx < 0 {
+				if strings.HasSuffix(data, "\x1b") {
+					if len(data) > 1 {
+						segs = append(segs, screenSegment{text: data[:len(data)-1]})
+					}
+					s.markPending = "\x1b"
+				} else {
+					segs = append(segs, screenSegment{text: data})
+				}
+				return segs
+			}
+			if idx > 0 {
+				segs = append(segs, screenSegment{text: data[:idx]})
+			}
+			data = data[idx+2:]
+			s.markName.Reset()
+			s.markBody.Reset()
+			s.markState = 1
+
+		case 1:
+			end := strings.Index(data, "\x1b\\")
+			if end < 0 {
+				if strings.HasSuffix(data, "\x1b") {
+					s.markName.WriteString(data[:len(data)-1])
+					s.markPending = "\x1b"
+				} else {
+					s.markName.WriteString(data)
+				}
+				return segs
+			}
+			s.markName.WriteString(data[:end])
+			data = data[end+2:]
+			if s.markName.Len() == 0 {
+				// Eigenständige CutSequence ohne Mark-Namen unverändert durchreichen.
+				segs = append(segs, screenSegment{text: CutSequence})
+				s.markState = 0
+			} else {
+				s.markState = 2
+			}
+
+		case 2:
+			end := strings.Index(data, CutSequence)
+			if end < 0 {
+				if keep := trailingPrefixLen(data, CutSequence); keep > 0 {
+					s.markBody.WriteString(data[:len(data)-keep])
+					s.markPending = data[len(data)-keep:]
+				} else {
+					s.markBody.WriteString(data)
+				}
+				return segs
+			}
+			s.markBody.WriteString(data[:end])
+			segs = append(segs, screenSegment{
+				marked: true,
+				mark:   s.markName.String(),
+				text:   s.markBody.String(),
+			})
+			s.markName.Reset()
+			s.markBody.Reset()
+			s.markState = 0
+			data = data[end+len(CutSequence):]
+		}
+	}
+	return segs
+}
+
+func (s *Screen) prepareWriteLocked(hasOutput bool) (wasDrawn bool, err error) {
+	s.flushTraceLocked()
+	wasDrawn = s.drawnLines > 0
+	if wasDrawn {
+		s.eraseDrawnLocked()
+	}
+	if s.boxSeparatedPartial && s.partialLine != "" && hasOutput {
+		if _, err := io.WriteString(s.out, "\x1b[1A\r\x1b[J"+s.partialLine); err != nil {
+			return wasDrawn, err
+		}
+		s.boxSeparatedPartial = false
+		s.colDirty = true
+	}
+	return wasDrawn, nil
+}
+
 // Write implementiert io.Writer für UI.Stdout, flusht ausstehende Traces und hält eine
 // aktuell angezeigte Eingabebox sauber unterhalb neuer Scrollback-Ausgaben.
 func (s *Screen) Write(p []byte) (int, error) {
 	if s == nil {
 		return len(p), nil
 	}
+	s.writeSerMu.Lock()
+	defer s.writeSerMu.Unlock()
+
 	s.mu.Lock()
 	if bytesContainsClear(p) {
 		s.trace = nil
@@ -1739,24 +1856,59 @@ func (s *Screen) Write(p []byte) (int, error) {
 		s.colDirty = false
 		s.partialLine = ""
 		s.boxSeparatedPartial = false
+		s.markState = 0
+		s.markPending = ""
+		s.markName.Reset()
+		s.markBody.Reset()
 		n, err := s.out.Write(p)
 		s.mu.Unlock()
 		return n, err
 	}
 
-	s.flushTraceLocked()
+	layoutFn := s.onLayout
+	hasMarkActivity := s.markState != 0 || s.markPending != "" || bytes.Contains(p, []byte("\x1b_"))
+	if layoutFn != nil && hasMarkActivity {
+		segs := s.parseMarkedSegmentsLocked(string(p))
+		s.mu.Unlock()
 
-	wasDrawn := s.drawnLines > 0
-	if wasDrawn {
-		s.eraseDrawnLocked()
-	}
-	if s.boxSeparatedPartial && s.partialLine != "" && len(p) > 0 {
-		if _, err := io.WriteString(s.out, "\x1b[1A\r\x1b[J"+s.partialLine); err != nil {
+		for idx := range segs {
+			if segs[idx].marked {
+				segs[idx].text = layoutFn(segs[idx].text, segs[idx].mark)
+			}
+		}
+
+		s.mu.Lock()
+		wasDrawn, err := s.prepareWriteLocked(len(segs) > 0)
+		if err != nil {
 			s.mu.Unlock()
 			return 0, err
 		}
-		s.boxSeparatedPartial = false
-		s.colDirty = true
+		for _, seg := range segs {
+			if seg.text == "" {
+				continue
+			}
+			b := []byte(seg.text)
+			n, err := s.out.Write(b)
+			if n > 0 {
+				s.advanceWriteStateLocked(b[:n])
+			}
+			if err != nil {
+				s.mu.Unlock()
+				return 0, err
+			}
+		}
+		redraw := s.onRedraw
+		s.mu.Unlock()
+		if wasDrawn && redraw != nil {
+			redraw()
+		}
+		return len(p), nil
+	}
+
+	wasDrawn, err := s.prepareWriteLocked(len(p) > 0)
+	if err != nil {
+		s.mu.Unlock()
+		return 0, err
 	}
 	n, err := s.out.Write(p)
 	if n > 0 {
@@ -2035,9 +2187,87 @@ func (i *InputExtension) Screen() *Screen {
 	if i.screen == nil {
 		s := NewScreen(out)
 		s.onRedraw = i.Refresh
+		s.onLayout = i.layoutForScreen
 		i.screen = s
+	} else if i.screen.onLayout == nil {
+		i.screen.onLayout = i.layoutForScreen
 	}
 	return i.screen
+}
+
+func (i *InputExtension) layoutForScreen(text, mark string) string {
+	return i.LayoutMarked(text, mark, i.ui().Columns())
+}
+
+// LayoutMarked formatiert markierte Ausgaben über den Hook "input.layout" auf die Zielbreite.
+func (i *InputExtension) LayoutMarked(text, mark string, width int) string {
+	if i == nil {
+		return text
+	}
+	if width <= 0 {
+		width = i.ui().Columns()
+	}
+	res, err := i.hooks().Invoke("input.layout", func(c *core.Call) (any, error) {
+		t, _ := c.Args[0].(string)
+		w, _ := c.Args[2].(int)
+		if w <= 0 {
+			w = width
+		}
+		if t == "" {
+			return "", nil
+		}
+		trailingNL := strings.HasSuffix(t, "\n")
+		trimmed := strings.TrimSuffix(t, "\n")
+		wrapped := Wrap(trimmed, w)
+		out := strings.Join(wrapped, "\n")
+		if trailingNL {
+			out += "\n"
+		}
+		return out, nil
+	}, text, mark, width)
+	if err != nil {
+		return text
+	}
+	if s, ok := res.(string); ok {
+		return s
+	}
+	return text
+}
+
+// SetLive setzt die veränderlichen Live-Zeilen über der Box threadsicher und stößt ein Refresh an.
+func (i *InputExtension) SetLive(lines []string) {
+	if i == nil {
+		return
+	}
+	var cp []string
+	if len(lines) > 0 {
+		cp = make([]string, len(lines))
+		copy(cp, lines)
+	}
+	i.mu.Lock()
+	i.Live = cp
+	i.mu.Unlock()
+	i.Refresh()
+}
+
+// ClearLive leert die Live-Zeilen threadsicher und stößt ein Refresh an.
+func (i *InputExtension) ClearLive() {
+	i.SetLive(nil)
+}
+
+// LiveLines liefert eine threadsichere Kopie der aktuellen Live-Zeilen.
+func (i *InputExtension) LiveLines() []string {
+	if i == nil {
+		return nil
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if len(i.Live) == 0 {
+		return nil
+	}
+	cp := make([]string, len(i.Live))
+	copy(cp, i.Live)
+	return cp
 }
 
 // Above sammelt optionale Zeilen über der Box über den Hook "input.above".
@@ -3401,6 +3631,7 @@ func (i *InputExtension) install() {
 		origStderr = stderr
 		scr = NewScreen(stdout)
 		scr.onRedraw = i.Refresh
+		scr.onLayout = i.layoutForScreen
 		var newStderr io.Writer
 		if stderr != nil {
 			newStderr = &stderrTraceWriter{screen: scr, errOut: stderr}

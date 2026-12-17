@@ -249,12 +249,22 @@ func (c *CwdExtension) cwdCommand() core.Command {
 	}
 }
 
-// RegisterHooks registriert die Section "cwd" am Hook agent.sections (Order -1).
+func (c *CwdExtension) onStatuslineItems(call *core.Call) error {
+	appendStatuslineItem(call, Item{
+		Title: "cwd",
+		Text:  shortenHome(c.currentCwd()),
+	})
+	return nil
+}
+
+// RegisterHooks registriert die Section "cwd" am Hook agent.sections (Order -1)
+// sowie das Statusline-Item "cwd" an statusline.items (Order -5).
 func (c *CwdExtension) RegisterHooks(hooks *core.HookRegistry) {
 	if hooks == nil {
 		return
 	}
 	hooks.After("agent.sections", -1, c.onAgentSections)
+	hooks.After("statusline.items", -5, c.onStatuslineItems)
 }
 
 // RegisterCommands registriert /cwd in cmds.
@@ -280,6 +290,7 @@ func (c *CwdExtension) Plugin() core.Plugin {
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
 			reg.After("agent.sections", -1, c.onAgentSections)
+			reg.After("statusline.items", -5, c.onStatuslineItems)
 			reg.RegisterCommand(c.cwdCommand())
 		},
 	}

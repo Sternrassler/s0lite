@@ -111,6 +111,28 @@ func (t *TitleExtension) titleCommand() core.Command {
 	}
 }
 
+func (t *TitleExtension) onStatuslineItems(call *core.Call) error {
+	text := ""
+	if t != nil && t.Store != nil {
+		if title := strings.TrimSpace(t.Store.Title()); title != "" {
+			text = "T " + title
+		}
+	}
+	appendStatuslineItem(call, Item{
+		Title: "title",
+		Text:  text,
+	})
+	return nil
+}
+
+// RegisterHooks registriert das Statusline-Item "title" am Hook statusline.items (Order 0).
+func (t *TitleExtension) RegisterHooks(hooks *core.HookRegistry) {
+	if hooks == nil {
+		return
+	}
+	hooks.After("statusline.items", 0, t.onStatuslineItems)
+}
+
 // RegisterCommands registriert /title in cmds.
 func (t *TitleExtension) RegisterCommands(cmds *core.CommandRegistry) {
 	if cmds == nil {
@@ -119,8 +141,9 @@ func (t *TitleExtension) RegisterCommands(cmds *core.CommandRegistry) {
 	cmds.Register(t.titleCommand())
 }
 
-// Register registriert Commands der TitleExtension.
-func (t *TitleExtension) Register(_ *core.HookRegistry, cmds *core.CommandRegistry) {
+// Register registriert Hooks und Commands der TitleExtension.
+func (t *TitleExtension) Register(hooks *core.HookRegistry, cmds *core.CommandRegistry) {
+	t.RegisterHooks(hooks)
 	t.RegisterCommands(cmds)
 }
 
@@ -132,6 +155,7 @@ func (t *TitleExtension) Plugin() core.Plugin {
 			Description: "Chat-Titel setzen und anzeigen (/title)",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
+			reg.After("statusline.items", 0, t.onStatuslineItems)
 			reg.RegisterCommand(t.titleCommand())
 		},
 	}
