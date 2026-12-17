@@ -367,6 +367,7 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 		"trust", "context", "skills", "compact", "header", "info",
 		"input", "paste", "markdown", "progress", "statusline",
 		"plugins", "github",
+		"s0lite/acp", "s0lite/pipe",
 		"s0lite/anthropic", "s0lite/gemini", "s0lite/codex",
 	} {
 		if !loadedNames[wantPlugin] {
@@ -376,8 +377,8 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 
 	out := stdout.String()
 	for _, wantCmd := range []string{
-		"cleanup", "clear", "compact", "context", "continue", "cwd", "exit", "help", "info", "init",
-		"model", "params", "plugins", "provider", "reasoning", "redraw", "reload",
+		"acp", "cleanup", "clear", "compact", "context", "continue", "cwd", "exit", "help", "info", "init",
+		"model", "params", "pipe", "plugins", "provider", "reasoning", "redraw", "reload",
 		"resume", "statusline", "terminals", "title", "trust", "verbosity", "version", "wait",
 	} {
 		if !strings.Contains(out, wantCmd) {
@@ -1681,3 +1682,108 @@ func TestExecuteSteerAndSessionPluginsForwardingAndIsolatedMessage(t *testing.T)
 		t.Fatalf("--isolated message Ausgabe fehlt Antwort: %q", stdout.String())
 	}
 }
+
+func TestExecuteACPAndPipeCheckAndIsolatedResumeNoOrphanDir(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("S0LITE_SESSION", "nicht-existierend")
+	t.Setenv("NO_COLOR", "1")
+	t.Cleanup(func() {
+		_ = os.RemoveAll(extensions.SessionSocketDir())
+	})
+
+	// 1. --session= pipe --check gibt "s0lite pipe 1" aus und legt keinen Chat-Ordner an.
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		[]string{"--session=", "pipe", "--check"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("--session= pipe --check Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	if strings.TrimSpace(stdout.String()) != "s0lite pipe 1" {
+		t.Fatalf("--session= pipe --check Ausgabe = %q, erwartet %q", stdout.String(), "s0lite pipe 1")
+	}
+	if entries, err := os.ReadDir(filepath.Join(home, "chats")); err == nil && len(entries) > 0 {
+		t.Fatalf("pipe --check darf keinen Chat-Ordner anlegen: %v", entries)
+	}
+
+	// 2. --isolated resume <unbekannt> legt keinen verwaisten Chat-Ordner an.
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		[]string{"--isolated", "resume", "missing123", "version"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code == 0 {
+		t.Fatal("--isolated resume missing123 hätte fehlschlagen müssen")
+	}
+	if entries, err := os.ReadDir(filepath.Join(home, "chats")); err == nil && len(entries) > 0 {
+		t.Fatalf("fehlgeschlagenes --isolated resume darf keinen verwaisten Chat-Ordner anlegen: %v", entries)
+	}
+
+	// 3. Vorhandenen isolierten Chat erzeugen und mit --isolated resume <id> pipe wiederaufnehmen:
+	// Es darf exakt 1 Chat-Ordner existieren (kein verwaister temporärer Chat-Ordner).
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		[]string{"--isolated", "pipe"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("--isolated pipe Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	entries, err := os.ReadDir(filepath.Join(home, "chats"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("erwartete exakt 1 Chat-Ordner nach --isolated pipe, bekam %v (err=%v)", entries, err)
+	}
+	chatID := entries[0].Name()
+
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		[]string{"--isolated", "resume", chatID, "pipe"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("--isolated resume %s pipe Exit-Code = %d, stderr=%q", chatID, code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `"`+chatID+`"`) {
+		t.Fatalf("--isolated resume pipe Ausgabe enthält nicht Chat-ID %q: %q", chatID, stdout.String())
+	}
+	entriesAfter, err := os.ReadDir(filepath.Join(home, "chats"))
+	if err != nil || len(entriesAfter) != 1 || entriesAfter[0].Name() != chatID {
+		t.Fatalf("--isolated resume legte verwaisten Chat-Ordner an: %v (err=%v)", entriesAfter, err)
+	}
+}
+
