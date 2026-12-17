@@ -728,7 +728,7 @@ func TestParityChatSaveResumeCompactContextTranscriptGoalAndInfo(t *testing.T) {
 	if code, err := st.cmds.Run(context.Background(), "/context 120000 180000"); err != nil || code != 0 {
 		t.Fatalf("/context Limits Fehler (%d, %v)", code, err)
 	}
-	if !strings.Contains(st.stdout.String(), "120,000") || !strings.Contains(st.stdout.String(), "180,000") {
+	if !strings.Contains(st.stdout.String(), "120K") || !strings.Contains(st.stdout.String(), "180K") {
 		t.Fatalf("/context Limits Ausgabe unerwartet: %q", st.stdout.String())
 	}
 
@@ -962,8 +962,18 @@ func TestParityGoModZeroDepsSingleBinaryBuildACPAndPipeRoundtrip(t *testing.T) {
 		"NO_COLOR=1",
 	}
 
+	pipeWorkDir := filepath.Join(base, "pipe-work")
+	if err := os.MkdirAll(pipeWorkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	workDir := filepath.Join(base, "acp-work")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
 	// 3. Single-Binary Pipe-Roundtrip.
 	checkCmd := exec.Command(binPath, "--session=", "pipe", "--check")
+	checkCmd.Dir = pipeWorkDir
 	checkCmd.Env = baseEnv
 	checkOut, err := checkCmd.CombinedOutput()
 	if err != nil || strings.TrimSpace(string(checkOut)) != pipe.CheckBanner {
@@ -971,6 +981,7 @@ func TestParityGoModZeroDepsSingleBinaryBuildACPAndPipeRoundtrip(t *testing.T) {
 	}
 
 	pipeCmd := exec.Command(binPath, "--isolated", "pipe")
+	pipeCmd.Dir = pipeWorkDir
 	pipeCmd.Env = baseEnv
 	pipeCmd.Stdin = strings.NewReader("{\"command\":\"/context\"}\n{\"message\":\"Hallo Pipe\"}\n")
 	var pipeOut, pipeErr bytes.Buffer
@@ -995,6 +1006,7 @@ func TestParityGoModZeroDepsSingleBinaryBuildACPAndPipeRoundtrip(t *testing.T) {
 	defer acpCancel()
 
 	acpCmd := exec.CommandContext(acpCtx, binPath, "acp")
+	acpCmd.Dir = workDir
 	acpCmd.Env = baseEnv
 	acpIn, err := acpCmd.StdinPipe()
 	if err != nil {
@@ -1074,10 +1086,6 @@ func TestParityGoModZeroDepsSingleBinaryBuildACPAndPipeRoundtrip(t *testing.T) {
 		t.Fatalf("ACP initialize Fehler: %#v", initResp["error"])
 	}
 
-	workDir := filepath.Join(base, "acp-work")
-	if err := os.MkdirAll(workDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	sendRPC(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      2,
