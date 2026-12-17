@@ -75,20 +75,43 @@ type GuardSpec struct {
 	Priority        int
 	Message         string
 	argRegexps      []*regexp.Regexp
+	invalid         bool
 }
 
 // RouterConfig enthält die aufgelöste und validierte Router-Konfiguration.
 type RouterConfig struct {
-	Mode        string
-	ModeFromEnv bool
-	AutoReset   bool
-	ResetTier   string
-	Statusline  bool
-	Tiers       map[string]map[string]TierSpec
-	Rules       []RuleSpec
-	Guards      []GuardSpec
-	TierOrder   []string
-	Errors      []string
+	Mode            string
+	ModeFromEnv     bool
+	ModeFromRuntime bool
+	AutoReset       bool
+	ResetTier       string
+	Statusline      bool
+	Tiers           map[string]map[string]TierSpec
+	Rules           []RuleSpec
+	Guards          []GuardSpec
+	TierOrder       []string
+	Errors          []string
+}
+
+type parsedRouterSection struct {
+	configMode        string
+	hasConfigMode     bool
+	invalidConfigMode bool
+	autoReset         bool
+	resetTier         string
+	statusline        bool
+	tierOrder         []string
+	tiers             map[string]map[string]TierSpec
+	rules             []RuleSpec
+	guards            []GuardSpec
+	errors            []string
+}
+
+type routerConfigCache struct {
+	valid  bool
+	cfg    *core.Config
+	rawKey string
+	parsed parsedRouterSection
 }
 
 // Decision protokolliert die letzte aktive Routing-Entscheidung oder Empfehlung.
@@ -112,6 +135,8 @@ type Extension struct {
 	UI     *core.UI
 
 	registeredAsPlugin atomic.Bool
+	hooksRegistered    atomic.Bool
+	continueWorkDepth  atomic.Int32
 
 	mu                   sync.Mutex
 	activeTier           string
@@ -122,8 +147,10 @@ type Extension struct {
 	lastDecision         Decision
 	hasRuntimeMode       bool
 	runtimeMode          string
+	runtimeModeEnvSnap   string
 	hasRuntimeStatusline bool
 	runtimeStatusline    bool
+	cfgCache             routerConfigCache
 }
 
 // NewExtension erzeugt eine konfigurierte Router-Extension.
@@ -226,11 +253,20 @@ func (e *Extension) isPluginActive() bool {
 	return false
 }
 
-// Sync synchronisiert die registrierten Tools mit der aktuellen Konfiguration und dem Plugin-Status.
+// Sync synchronisiert die registrierten Tools mit der aktuellen Konfiguration und dem Plugin-Status
+// und invalidiert den Konfigurations-Cache sowie sitzungsbezogene Laufzeit-Overrides.
 func (e *Extension) Sync() {
 	if e == nil {
 		return
 	}
+	e.mu.Lock()
+	e.cfgCache = routerConfigCache{}
+	e.hasRuntimeMode = false
+	e.runtimeMode = ""
+	e.runtimeModeEnvSnap = ""
+	e.hasRuntimeStatusline = false
+	e.runtimeStatusline = false
+	e.mu.Unlock()
 	e.syncTools()
 }
 
@@ -239,119 +275,172 @@ func (e *Extension) Validate() []string {
 	return e.LoadConfig().Errors
 }
 
+func parseRouterSection(rawRouter any, exists bool) parsedRouterSection {
+	parsed := parsedRouterSection{
+		autoReset:  true,
+		statusline: true,
+		tiers:      make(map[string]map[string]TierSpec),
+	}
+	if !exists || rawRouter == nil {
+		return parsed
+	}
+	routerMap, isMap := rawRouter.(map[string]any)
+	if !isMap {
+		parsed.errors = append(parsed.errors, fmt.Sprintf("router: Objekt erwartet (bekam %T)", rawRouter))
+		return parsed
+	}
+
+	if rawMode, ok := routerMap["mode"]; ok && rawMode != nil {
+		if s, isStr := rawMode.(string); isStr {
+			if norm, valid := parseRouterMode(s); valid {
+				parsed.configMode = norm
+				parsed.hasConfigMode = true
+			} else if strings.TrimSpace(s) != "" {
+				parsed.invalidConfigMode = true
+				parsed.errors = append(parsed.errors, fmt.Sprintf("router.mode: ungültiger Modus %q (erlaubt: auto, hint, off)", s))
+			}
+		} else {
+			parsed.invalidConfigMode = true
+			parsed.errors = append(parsed.errors, fmt.Sprintf("router.mode: Zeichenkette erwartet (bekam %T)", rawMode))
+		}
+	}
+
+	if rawAR, ok := routerMap["autoReset"]; ok && rawAR != nil {
+		if b, valid := parseConfigBool(rawAR); valid {
+			parsed.autoReset = b
+		} else {
+			parsed.errors = append(parsed.errors, fmt.Sprintf("router.autoReset: bool erwartet (bekam %T)", rawAR))
+		}
+	}
+
+	if rawRT, ok := routerMap["resetTier"]; ok && rawRT != nil {
+		if s, isStr := rawRT.(string); isStr {
+			parsed.resetTier = strings.TrimSpace(s)
+		} else {
+			parsed.errors = append(parsed.errors, fmt.Sprintf("router.resetTier: Zeichenkette erwartet (bekam %T)", rawRT))
+		}
+	}
+
+	if rawSL, ok := routerMap["statusline"]; ok && rawSL != nil {
+		if b, valid := parseConfigBool(rawSL); valid {
+			parsed.statusline = b
+		} else {
+			parsed.errors = append(parsed.errors, fmt.Sprintf("router.statusline: bool erwartet (bekam %T)", rawSL))
+		}
+	}
+
+	if rawOrder, ok := routerMap["order"]; ok && rawOrder != nil {
+		order, err := parseStringSlice(rawOrder, "router.order")
+		if err != nil {
+			parsed.errors = append(parsed.errors, err.Error())
+		} else {
+			parsed.tierOrder = order
+		}
+	}
+
+	if rawTiers, ok := routerMap["tiers"]; ok && rawTiers != nil {
+		tiersMap, isMap := rawTiers.(map[string]any)
+		if !isMap {
+			parsed.errors = append(parsed.errors, fmt.Sprintf("router.tiers: Objekt erwartet (bekam %T)", rawTiers))
+		} else {
+			parseTiersMap(tiersMap, parsed.tiers, &parsed.errors)
+		}
+	}
+
+	if rawRules, ok := routerMap["rules"]; ok && rawRules != nil {
+		rulesSlice, isSlice := rawRules.([]any)
+		if !isSlice {
+			parsed.errors = append(parsed.errors, fmt.Sprintf("router.rules: Array erwartet (bekam %T)", rawRules))
+		} else {
+			parsed.rules = parseRulesSlice(rulesSlice, &parsed.errors)
+		}
+	}
+
+	if rawGuards, ok := routerMap["guards"]; ok && rawGuards != nil {
+		guardsSlice, isSlice := rawGuards.([]any)
+		if !isSlice {
+			parsed.errors = append(parsed.errors, fmt.Sprintf("router.guards: Array erwartet (bekam %T)", rawGuards))
+		} else {
+			parsed.guards = parseGuardsSlice(guardsSlice, &parsed.errors)
+		}
+	}
+
+	return parsed
+}
+
 // LoadConfig liest und validiert router.* aus core.Config inklusive S0LITE_ROUTER_MODE-Override.
+// Der geparste Konfigurationsabschnitt (inkl. kompilierter Regexes) wird zwischengespeichert
+// und bei Konfigurationsänderungen oder Sync() automatisch erneuert.
 func (e *Extension) LoadConfig() RouterConfig {
-	out := RouterConfig{
-		AutoReset:  true,
-		Statusline: true,
-		Tiers:      make(map[string]map[string]TierSpec),
-	}
-
 	cfg := e.config()
-	var routerMap map[string]any
+	var rawRouter any
+	var hasRouter bool
 	if cfg != nil {
-		if rawRouter, ok := cfg.Get("router"); ok && rawRouter != nil {
-			m, isMap := rawRouter.(map[string]any)
-			if !isMap {
-				out.Errors = append(out.Errors, fmt.Sprintf("router: Objekt erwartet (bekam %T)", rawRouter))
-			} else {
-				routerMap = m
-			}
-		}
+		rawRouter, hasRouter = cfg.Get("router")
 	}
 
-	var configMode string
-	var hasConfigMode bool
-	var invalidConfigMode bool
-	if routerMap != nil {
-		if rawMode, ok := routerMap["mode"]; ok && rawMode != nil {
-			if s, isStr := rawMode.(string); isStr {
-				if norm, valid := parseRouterMode(s); valid {
-					configMode = norm
-					hasConfigMode = true
-				} else if strings.TrimSpace(s) != "" {
-					invalidConfigMode = true
-					out.Errors = append(out.Errors, fmt.Sprintf("router.mode: ungültiger Modus %q (erlaubt: auto, hint, off)", s))
-				}
-			} else {
-				invalidConfigMode = true
-				out.Errors = append(out.Errors, fmt.Sprintf("router.mode: Zeichenkette erwartet (bekam %T)", rawMode))
-			}
-		}
-
-		if rawAR, ok := routerMap["autoReset"]; ok && rawAR != nil {
-			if b, valid := parseConfigBool(rawAR); valid {
-				out.AutoReset = b
-			} else {
-				out.Errors = append(out.Errors, fmt.Sprintf("router.autoReset: bool erwartet (bekam %T)", rawAR))
-			}
-		}
-
-		if rawRT, ok := routerMap["resetTier"]; ok && rawRT != nil {
-			if s, isStr := rawRT.(string); isStr {
-				out.ResetTier = strings.TrimSpace(s)
-			} else {
-				out.Errors = append(out.Errors, fmt.Sprintf("router.resetTier: Zeichenkette erwartet (bekam %T)", rawRT))
-			}
-		}
-
-		if rawSL, ok := routerMap["statusline"]; ok && rawSL != nil {
-			if b, valid := parseConfigBool(rawSL); valid {
-				out.Statusline = b
-			} else {
-				out.Errors = append(out.Errors, fmt.Sprintf("router.statusline: bool erwartet (bekam %T)", rawSL))
-			}
-		}
-
-		if rawOrder, ok := routerMap["order"]; ok && rawOrder != nil {
-			order, err := parseStringSlice(rawOrder, "router.order")
-			if err != nil {
-				out.Errors = append(out.Errors, err.Error())
-			} else {
-				out.TierOrder = order
-			}
-		}
-
-		if rawTiers, ok := routerMap["tiers"]; ok && rawTiers != nil {
-			tiersMap, isMap := rawTiers.(map[string]any)
-			if !isMap {
-				out.Errors = append(out.Errors, fmt.Sprintf("router.tiers: Objekt erwartet (bekam %T)", rawTiers))
-			} else {
-				parseTiersMap(tiersMap, out.Tiers, &out.Errors)
-			}
-		}
-
-		if rawRules, ok := routerMap["rules"]; ok && rawRules != nil {
-			rulesSlice, isSlice := rawRules.([]any)
-			if !isSlice {
-				out.Errors = append(out.Errors, fmt.Sprintf("router.rules: Array erwartet (bekam %T)", rawRules))
-			} else {
-				out.Rules = parseRulesSlice(rulesSlice, &out.Errors)
-			}
-		}
-
-		if rawGuards, ok := routerMap["guards"]; ok && rawGuards != nil {
-			guardsSlice, isSlice := rawGuards.([]any)
-			if !isSlice {
-				out.Errors = append(out.Errors, fmt.Sprintf("router.guards: Array erwartet (bekam %T)", rawGuards))
-			} else {
-				out.Guards = parseGuardsSlice(guardsSlice, &out.Errors)
-			}
-		}
+	cacheKey := ""
+	cacheable := false
+	if !hasRouter || rawRouter == nil {
+		cacheKey = "null"
+		cacheable = true
+	} else if encoded, err := json.Marshal(rawRouter); err == nil {
+		cacheKey = string(encoded)
+		cacheable = true
 	}
 
-	// Effektiven Modus nach Priorität auflösen: Runtime (/router) > Env > config.json > Default.
+	var (
+		hasRTMode     bool
+		rtMode        string
+		rtModeEnvSnap string
+		hasRTSL       bool
+		rtSL          bool
+		parsed        parsedRouterSection
+		cacheHit      bool
+	)
+
 	e.mu.Lock()
-	hasRTMode := e.hasRuntimeMode
-	rtMode := e.runtimeMode
-	hasRTSL := e.hasRuntimeStatusline
-	rtSL := e.runtimeStatusline
+	hasRTMode = e.hasRuntimeMode
+	rtMode = e.runtimeMode
+	rtModeEnvSnap = e.runtimeModeEnvSnap
+	hasRTSL = e.hasRuntimeStatusline
+	rtSL = e.runtimeStatusline
+	if cacheable && e.cfgCache.valid && e.cfgCache.cfg == cfg && e.cfgCache.rawKey == cacheKey {
+		parsed = e.cfgCache.parsed
+		cacheHit = true
+	}
 	e.mu.Unlock()
+
+	if !cacheHit {
+		parsed = parseRouterSection(rawRouter, hasRouter)
+		if cacheable {
+			e.mu.Lock()
+			e.cfgCache = routerConfigCache{
+				valid:  true,
+				cfg:    cfg,
+				rawKey: cacheKey,
+				parsed: parsed,
+			}
+			e.mu.Unlock()
+		}
+	}
+
+	out := RouterConfig{
+		AutoReset:  parsed.autoReset,
+		ResetTier:  parsed.resetTier,
+		Statusline: parsed.statusline,
+		Tiers:      parsed.tiers,
+		Rules:      parsed.rules,
+		Guards:     parsed.guards,
+		TierOrder:  parsed.tierOrder,
+		Errors:     slices.Clone(parsed.errors),
+	}
 
 	if hasRTSL {
 		out.Statusline = rtSL
 	}
 
+	// Effektiven Modus nach Priorität auflösen: aktiver Laufzeit-Override > Env > config.json > Default.
 	envModeRaw := strings.TrimSpace(os.Getenv(EnvRouterMode))
 	invalidEnvMode := false
 	if envModeRaw != "" {
@@ -363,14 +452,15 @@ func (e *Extension) LoadConfig() RouterConfig {
 			out.Errors = append(out.Errors, fmt.Sprintf("%s: ungültiger Modus %q (erlaubt: auto, hint, off)", EnvRouterMode, envModeRaw))
 		}
 	}
-	if hasRTMode {
+	if hasRTMode && rtModeEnvSnap == envModeRaw {
 		out.Mode = rtMode
 		out.ModeFromEnv = false
+		out.ModeFromRuntime = true
 	} else if out.Mode == "" {
-		if invalidEnvMode || invalidConfigMode {
+		if invalidEnvMode || parsed.invalidConfigMode {
 			out.Mode = ModeOff
-		} else if hasConfigMode {
-			out.Mode = configMode
+		} else if parsed.hasConfigMode {
+			out.Mode = parsed.configMode
 		} else if len(out.Tiers) > 0 {
 			out.Mode = ModeAuto
 		} else {
@@ -378,12 +468,33 @@ func (e *Extension) LoadConfig() RouterConfig {
 		}
 	}
 
-	if out.ResetTier != "" && cfg != nil {
-		baseProv, _ := extensions.ActiveProviderAndModel(cfg)
-		if tierMap, _ := tiersForProvider(out, baseProv); len(tierMap) > 0 {
-			if _, ok := resolveTierInMap(tierMap, out.ResetTier); !ok {
-				out.Errors = append(out.Errors, fmt.Sprintf("router.resetTier: Tier %q für Provider %q nicht definiert", out.ResetTier, baseProv))
-			}
+	var baseProv string
+	var tierMap map[string]TierSpec
+	if cfg != nil {
+		baseProv, _ = extensions.ActiveProviderAndModel(cfg)
+		tierMap, _ = tiersForProvider(out, baseProv)
+	}
+
+	if out.ResetTier != "" && len(tierMap) > 0 {
+		if _, ok := resolveTierInMap(tierMap, out.ResetTier); !ok {
+			out.Errors = append(out.Errors, fmt.Sprintf("router.resetTier: Tier %q für Provider %q nicht definiert", out.ResetTier, baseProv))
+		}
+	}
+
+	for idx, guard := range out.Guards {
+		if guard.invalid || guard.MinTier == "" {
+			continue
+		}
+		order := guard.Order
+		if len(order) == 0 {
+			order = out.TierOrder
+		}
+		_, inTierMap := resolveTierInMap(tierMap, guard.MinTier)
+		_, rankKnown := resolveTierRank(guard.MinTier, order, tierMap)
+		if !inTierMap && !rankKnown {
+			out.Errors = append(out.Errors, fmt.Sprintf("router.guards[%d].minTier: unbekanntes Tier %q (nicht in tiers, order oder Standard-Rangfolge definiert)", idx, guard.MinTier))
+		} else if len(tierMap) > 0 && !inTierMap && suggestTierForGuard(guard, tierMap, out.TierOrder) == "" {
+			out.Errors = append(out.Errors, fmt.Sprintf("router.guards[%d].minTier: kein konfiguriertes Tier für Provider %q erfüllt %q", idx, baseProv, guard.MinTier))
 		}
 	}
 
@@ -649,6 +760,7 @@ func parseGuardsSlice(raw []any, errs *[]string) []GuardSpec {
 			list, err := parseStringSlice(v, fmt.Sprintf("router.guards[%d].tools", idx))
 			if err != nil {
 				*errs = append(*errs, err.Error())
+				g.invalid = true
 			} else {
 				g.Tools = list
 			}
@@ -657,10 +769,12 @@ func parseGuardsSlice(raw []any, errs *[]string) []GuardSpec {
 			list, err := parseStringSlice(v, fmt.Sprintf("router.guards[%d].pathGlobs", idx))
 			if err != nil {
 				*errs = append(*errs, err.Error())
+				g.invalid = true
 			} else {
 				for _, glob := range list {
 					if err := validateGlobSyntax(glob); err != nil {
 						*errs = append(*errs, fmt.Sprintf("router.guards[%d].pathGlobs: ungültiger Glob %q: %v", idx, glob, err))
+						g.invalid = true
 						continue
 					}
 					g.PathGlobs = append(g.PathGlobs, glob)
@@ -672,12 +786,14 @@ func parseGuardsSlice(raw []any, errs *[]string) []GuardSpec {
 				list, err := parseStringSlice(v, fmt.Sprintf("router.guards[%d].%s", idx, patKey))
 				if err != nil {
 					*errs = append(*errs, err.Error())
+					g.invalid = true
 					continue
 				}
 				for _, pat := range list {
 					re, err := regexp.Compile(pat)
 					if err != nil {
 						*errs = append(*errs, fmt.Sprintf("router.guards[%d].%s: ungültige Regex %q: %v", idx, patKey, pat, err))
+						g.invalid = true
 						continue
 					}
 					if patKey == "commandPatterns" {
@@ -698,6 +814,7 @@ func parseGuardsSlice(raw []any, errs *[]string) []GuardSpec {
 					g.MinTier = strconv.Itoa(n)
 				} else {
 					*errs = append(*errs, fmt.Sprintf("router.guards[%d].minTier: Zeichenkette oder Zahl erwartet", idx))
+					g.invalid = true
 				}
 			}
 		}
@@ -707,6 +824,7 @@ func parseGuardsSlice(raw []any, errs *[]string) []GuardSpec {
 				list, err := parseStringSlice(ov, fmt.Sprintf("router.guards[%d].order", idx))
 				if err != nil {
 					*errs = append(*errs, err.Error())
+					g.invalid = true
 				} else {
 					g.Order = list
 				}
@@ -715,6 +833,7 @@ func parseGuardsSlice(raw []any, errs *[]string) []GuardSpec {
 					g.Priority = p
 				} else {
 					*errs = append(*errs, fmt.Sprintf("router.guards[%d].order: Array oder Ganzzahl erwartet", idx))
+					g.invalid = true
 				}
 			}
 		}
@@ -968,8 +1087,9 @@ func (e *Extension) onLLMCurrentPhaseA(call *core.Call) error {
 
 	e.mu.Lock()
 	activeName := e.activeTier
+	activeSource := e.activeSource
 	e.mu.Unlock()
-	if activeName == "" {
+	if activeName == "" || (rc.Mode == ModeHint && activeSource != "manual") {
 		return nil
 	}
 
@@ -1011,8 +1131,9 @@ func (e *Extension) onLLMCurrentPhaseB(call *core.Call) error {
 
 	e.mu.Lock()
 	activeName := e.activeTier
+	activeSource := e.activeSource
 	e.mu.Unlock()
-	if activeName == "" {
+	if activeName == "" || (rc.Mode == ModeHint && activeSource != "manual") {
 		return nil
 	}
 
@@ -1056,8 +1177,30 @@ func ruleMatches(rule RuleSpec, prompt string) bool {
 	return true
 }
 
+func (e *Extension) onWrapAgentWork(call *core.Call, next func() error) error {
+	isContinue := false
+	if call != nil && len(call.Args) > 0 {
+		if job, ok := call.Args[0].(string); ok && job == "continue" {
+			isContinue = true
+		}
+	}
+	if !isContinue {
+		return next()
+	}
+	e.continueWorkDepth.Add(1)
+	defer e.continueWorkDepth.Add(-1)
+	return next()
+}
+
+// onBeforeAgentTurn klassifiziert ausschließlich neue User-Prompts (keine agent.Continue-
+// bzw. /continue-Fortsetzungen). Bei autoReset == false bleibt ein zuvor aktives Tier
+// absichtlich bestehen, wenn ein Folgeprompt keine Regel trifft, bis eine neue Regel greift,
+// switch_model_tier umschaltet oder /router reset aufgerufen wird.
 func (e *Extension) onBeforeAgentTurn(call *core.Call) error {
 	if call == nil || !e.isPluginActive() || len(call.Args) == 0 {
+		return nil
+	}
+	if e.continueWorkDepth.Load() > 0 {
 		return nil
 	}
 	prompt, ok := call.Args[0].(string)
@@ -1146,7 +1289,7 @@ func (e *Extension) onBeforeAgentTurn(call *core.Call) error {
 	return nil
 }
 
-func (e *Extension) resetOverride(rc RouterConfig) {
+func (e *Extension) resetOverride(rc RouterConfig, clearHint bool) {
 	cfg := e.config()
 	baseProv, baseModel := extensions.ActiveProviderAndModel(cfg)
 	tierMap, _ := tiersForProvider(rc, baseProv)
@@ -1154,10 +1297,13 @@ func (e *Extension) resetOverride(rc RouterConfig) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	e.hintTier = ""
-	e.hintReason = ""
+	if clearHint {
+		e.hintTier = ""
+		e.hintReason = ""
+	}
 
-	if rc.ResetTier != "" && len(tierMap) > 0 {
+	// resetTier greift nur im auto-Modus; im hint-/off-Modus erfolgt kein automatisches Umschalten.
+	if rc.Mode == ModeAuto && rc.ResetTier != "" && len(tierMap) > 0 {
 		if tier, ok := resolveTierInMap(tierMap, rc.ResetTier); ok {
 			targetProv := effectiveProviderForTier(cfg, llm.Provider{Name: baseProv}, baseProv, tier)
 			targetModel := effectiveModelForTier(tier, baseModel)
@@ -1191,7 +1337,9 @@ func (e *Extension) onAfterAgentTurn(call *core.Call) error {
 	if !rc.AutoReset {
 		return nil
 	}
-	e.resetOverride(rc)
+	// Im Hint-Modus bleiben Empfehlungen nach Turn-Ende sichtbar, damit der Nutzer
+	// den Hinweis am nächsten Prompt in input.notes und Statuszeile sehen und anwenden kann.
+	e.resetOverride(rc, false)
 	e.refresh()
 	return nil
 }
@@ -1204,7 +1352,7 @@ func (e *Extension) onChatLifecycle(_ *core.Call) error {
 	if !rc.AutoReset {
 		return nil
 	}
-	e.resetOverride(rc)
+	e.resetOverride(rc, true)
 	e.refresh()
 	return nil
 }
@@ -1610,6 +1758,50 @@ func guardMatchesArgs(guard GuardSpec, args map[string]any) bool {
 	return false
 }
 
+func suggestTierForGuard(guard GuardSpec, tierMap map[string]TierSpec, globalOrder []string) string {
+	minTier := strings.TrimSpace(guard.MinTier)
+	if minTier == "" || len(tierMap) == 0 {
+		return ""
+	}
+	if spec, ok := resolveTierInMap(tierMap, minTier); ok {
+		return spec.Name
+	}
+	order := guard.Order
+	if len(order) == 0 {
+		order = globalOrder
+	}
+	minRank, minKnown := resolveTierRank(minTier, order, tierMap)
+	if !minKnown {
+		return ""
+	}
+	bestName := ""
+	bestRank := 0
+	for _, name := range sortedTierNames(tierMap) {
+		rank, ok := resolveTierRank(name, order, tierMap)
+		if !ok || rank < minRank {
+			continue
+		}
+		if bestName == "" || rank < bestRank {
+			bestName = tierMap[name].Name
+			bestRank = rank
+		}
+	}
+	return bestName
+}
+
+func ensureSentencePunctuation(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return ""
+	}
+	switch trimmed[len(trimmed)-1] {
+	case '.', '!', '?':
+		return trimmed
+	default:
+		return trimmed + "."
+	}
+}
+
 func (e *Extension) onToolsInvoke(call *core.Call) error {
 	if call == nil || call.HasResult() || call.Err != nil || !e.isPluginActive() {
 		return nil
@@ -1627,7 +1819,11 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 	}
 
 	rc := e.LoadConfig()
-	if rc.Mode == ModeOff || len(rc.Guards) == 0 {
+	if len(rc.Guards) == 0 {
+		return nil
+	}
+	active, tierMap, _, _ := e.isRouterActiveForTools(rc)
+	if !active {
 		return nil
 	}
 
@@ -1636,14 +1832,18 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 		return cmp.Compare(a.Priority, b.Priority)
 	})
 
-	baseProv, _ := extensions.ActiveProviderAndModel(e.config())
-	tierMap, _ := tiersForProvider(rc, baseProv)
-
 	e.mu.Lock()
 	curTier := e.activeTier
+	curSource := e.activeSource
 	e.mu.Unlock()
+	if rc.Mode == ModeHint && curSource != "manual" {
+		curTier = ""
+	}
 
 	for _, guard := range guards {
+		if guard.invalid {
+			continue
+		}
 		if !guardMatchesTool(guard, tool.Name) {
 			continue
 		}
@@ -1658,27 +1858,43 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 		if curLabel == "" {
 			curLabel = "base"
 		}
-		detail := guard.Message
-		if detail == "" {
-			detail = fmt.Sprintf("Tool %q erfordert mindestens Tier %q (aktuell: %s).", tool.Name, guard.MinTier, curLabel)
+		suggestedTier := suggestTierForGuard(guard, tierMap, rc.TierOrder)
+		minLabel := guard.MinTier
+		if suggestedTier != "" && !strings.EqualFold(suggestedTier, guard.MinTier) {
+			minLabel = fmt.Sprintf("%s (Rang %s)", suggestedTier, guard.MinTier)
 		}
-		blockMsg := fmt.Sprintf("Error: router guard blocked tool %q — %s Nutze %s(tier=%q, reason=\"...\") zum Hochschalten.",
-			tool.Name, detail, ToolSwitchModelTier, guard.MinTier)
+		detail := strings.TrimSpace(guard.Message)
+		if detail == "" {
+			detail = fmt.Sprintf("Tool %q erfordert mindestens Tier %q (aktuell: %s).", tool.Name, minLabel, curLabel)
+		}
+		detailSentence := ensureSentencePunctuation(detail)
+
+		var actionHint string
+		switch {
+		case suggestedTier == "":
+			actionHint = fmt.Sprintf("Kein konfiguriertes Tier erfüllt die Anforderung %q (siehe /router status).", guard.MinTier)
+		case rc.Mode == ModeHint:
+			actionHint = fmt.Sprintf("Im Hint-Modus schaltet %s nicht automatisch um; nutze /router set %s zum manuellen Hochschalten.", ToolSwitchModelTier, suggestedTier)
+		default:
+			actionHint = fmt.Sprintf("Nutze %s(tier=%q, reason=\"...\") zum Hochschalten.", ToolSwitchModelTier, suggestedTier)
+		}
+		blockMsg := fmt.Sprintf("Fehler: Router-Guard blockiert Tool %q — %s %s",
+			tool.Name, detailSentence, actionHint)
 
 		if extensions.Asking(call.Context, e.hooks(), e.ui()) {
 			box := extensions.NewBox()
-			box.Label = fmt.Sprintf("Router Guard (%s)", core.SanitizeTerminalText(tool.Name))
+			box.Label = fmt.Sprintf("Router Guard (%s)", singleLineSanitized(tool.Name))
 			box.Note = core.SanitizeTerminalText(detail)
 			box.Choices = []extensions.Choice{
 				{
 					Value:       "allow",
 					Label:       "allow",
-					Description: fmt.Sprintf("Tool %s trotz Tier %s einmalig ausführen", tool.Name, curLabel),
+					Description: singleLineSanitized(fmt.Sprintf("Tool %s trotz Tier %s einmalig ausführen", tool.Name, curLabel)),
 				},
 				{
 					Value:       "block",
 					Label:       "block",
-					Description: fmt.Sprintf("Ausführung blockieren (erfordert %s)", guard.MinTier),
+					Description: singleLineSanitized(fmt.Sprintf("Ausführung blockieren (erfordert %s)", minLabel)),
 				},
 			}
 			chosen, cancelled, err := extensions.RunDialog(call.Context, e.hooks(), e.ui(), box)
@@ -1719,8 +1935,14 @@ func singleLineSanitized(s string) string {
 }
 
 // StatusLine formatiert die aktuelle separate Router-Statuszeile (ohne Breitenkürzung).
+// Sie wird bewusst angezeigt, sobald Tiers für den aktiven Provider konfiguriert sind
+// (inkl. Modus "off", damit Status und /router sichtbar bleiben); onInputAbove blendet sie
+// aus, wenn das Plugin deaktiviert ist, keine passenden Tiers existieren oder statusline == false.
 func (e *Extension) StatusLine() string {
-	rc := e.LoadConfig()
+	return e.statusLineWithConfig(e.LoadConfig())
+}
+
+func (e *Extension) statusLineWithConfig(rc RouterConfig) string {
 	cfg := e.config()
 	baseProv, baseModel := extensions.ActiveProviderAndModel(cfg)
 	tierMap, _ := tiersForProvider(rc, baseProv)
@@ -1730,6 +1952,7 @@ func (e *Extension) StatusLine() string {
 
 	e.mu.Lock()
 	activeName := e.activeTier
+	activeSource := e.activeSource
 	activeReason := e.activeReason
 	hintTier := e.hintTier
 	hintReason := e.hintReason
@@ -1752,7 +1975,8 @@ func (e *Extension) StatusLine() string {
 		}
 	}
 
-	if rc.Mode != ModeOff && activeName != "" {
+	tierApplies := rc.Mode == ModeAuto || (rc.Mode == ModeHint && activeSource == "manual")
+	if tierApplies && activeName != "" {
 		if tier, ok := resolveTierInMap(tierMap, activeName); ok {
 			tierDisplay = tier.Name
 			prov = effectiveProviderForTier(cfg, prov, baseProv, tier)
@@ -1783,7 +2007,7 @@ func (e *Extension) StatusLine() string {
 			hintPart += " (" + singleLineSanitized(hintReason) + ")"
 		}
 		line += " · " + hintPart
-	} else if activeReason != "" && activeName != "" {
+	} else if tierApplies && activeReason != "" && activeName != "" {
 		line += " · " + singleLineSanitized(activeReason)
 	}
 
@@ -1812,7 +2036,7 @@ func (e *Extension) onInputAbove(call *core.Call) error {
 	if !rc.Statusline {
 		return nil
 	}
-	line := e.StatusLine()
+	line := e.statusLineWithConfig(rc)
 	if line == "" {
 		return nil
 	}
@@ -1865,7 +2089,13 @@ func (e *Extension) onInputNotes(call *core.Call) error {
 		notes = append(notes, u.Paint(core.SanitizeTerminalText(msg), "warning", false))
 	}
 	if len(rc.Errors) > 0 {
-		notes = append(notes, u.Paint(core.SanitizeTerminalText("Router-Konfiguration: "+rc.Errors[0]), "warning", false))
+		errLine := "Router-Konfiguration: " + rc.Errors[0]
+		if len(rc.Errors) > 1 {
+			errLine += fmt.Sprintf(" (+%d weitere, siehe /router status)", len(rc.Errors)-1)
+		} else {
+			errLine += " (siehe /router status)"
+		}
+		notes = append(notes, u.Paint(core.SanitizeTerminalText(errLine), "warning", false))
 	}
 	if len(notes) == 0 {
 		return nil
@@ -1967,36 +2197,48 @@ func (e *Extension) runRouterStatus() (int, error) {
 	}
 
 	u := e.ui()
-	modeNote := rc.Mode
-	if rc.ModeFromEnv {
+	modeNote := singleLineSanitized(rc.Mode)
+	if rc.ModeFromRuntime {
+		modeNote += " (Laufzeit-Override)"
+	} else if rc.ModeFromEnv {
 		modeNote += fmt.Sprintf(" (via %s)", EnvRouterMode)
 	}
 	u.Write(fmt.Sprintf("Router mode: %s\n", modeNote), core.WriteOptions{})
-	u.Write(fmt.Sprintf("Auto-Reset: %v (resetTier: %s)\n", rc.AutoReset, emptyDash(rc.ResetTier)), core.WriteOptions{})
+	u.Write(fmt.Sprintf("Auto-Reset: %v (resetTier: %s)\n", rc.AutoReset, singleLineSanitized(emptyDash(rc.ResetTier))), core.WriteOptions{})
 	u.Write(fmt.Sprintf("Statusline: %s\n", boolOnOff(rc.Statusline)), core.WriteOptions{})
-	u.Write(fmt.Sprintf("Base: %s/%s\n", emptyDash(baseProv), emptyDash(baseModel)), core.WriteOptions{})
-	u.Write(fmt.Sprintf("Active tier: %s (source: %s)\n", core.SanitizeTerminalText(activeTier), core.SanitizeTerminalText(emptyDash(activeSource))), core.WriteOptions{})
-	if activeReason != "" {
-		u.Write(fmt.Sprintf("Reason: %s\n", core.SanitizeTerminalText(activeReason)), core.WriteOptions{})
+	u.Write(fmt.Sprintf("Base: %s/%s\n", singleLineSanitized(emptyDash(baseProv)), singleLineSanitized(emptyDash(baseModel))), core.WriteOptions{})
+	activeLine := fmt.Sprintf("Active tier: %s (source: %s)", singleLineSanitized(activeTier), singleLineSanitized(emptyDash(activeSource)))
+	if activeSource == "manual" {
+		if rc.Mode == ModeOff {
+			activeLine += " — inaktiv (Modus off)"
+		} else if rc.AutoReset {
+			activeLine += " — Regel-Routing pausiert; wird nach dem Turn zurückgesetzt"
+		} else {
+			activeLine += " — Regel-Routing pausiert bis /router reset"
+		}
 	}
-	if line := e.StatusLine(); line != "" {
+	u.Write(activeLine+"\n", core.WriteOptions{})
+	if activeReason != "" {
+		u.Write(fmt.Sprintf("Reason: %s\n", singleLineSanitized(activeReason)), core.WriteOptions{})
+	}
+	if line := e.statusLineWithConfig(rc); line != "" {
 		u.Write(fmt.Sprintf("Effective: %s\n", line), core.WriteOptions{})
 	}
 	if hintTier != "" {
-		u.Write(fmt.Sprintf("Hint: %s (%s)\n", core.SanitizeTerminalText(hintTier), core.SanitizeTerminalText(hintReason)), core.WriteOptions{})
+		u.Write(fmt.Sprintf("Hint: %s (%s)\n", singleLineSanitized(hintTier), singleLineSanitized(hintReason)), core.WriteOptions{})
 	}
 	if lastDec.Tier != "" {
 		u.Write(fmt.Sprintf("Last decision: %s [%s] -> %s/%s (%s)\n",
-			core.SanitizeTerminalText(lastDec.Tier),
-			core.SanitizeTerminalText(lastDec.Source),
-			core.SanitizeTerminalText(emptyDash(lastDec.Provider)),
-			core.SanitizeTerminalText(emptyDash(lastDec.Model)),
-			core.SanitizeTerminalText(emptyDash(lastDec.Reason)),
+			singleLineSanitized(lastDec.Tier),
+			singleLineSanitized(lastDec.Source),
+			singleLineSanitized(emptyDash(lastDec.Provider)),
+			singleLineSanitized(emptyDash(lastDec.Model)),
+			singleLineSanitized(emptyDash(lastDec.Reason)),
 		), core.WriteOptions{})
 	}
 
 	if len(tierMap) > 0 {
-		u.Write(fmt.Sprintf("Tiers (%s):\n", core.SanitizeTerminalText(matchedProv)), core.WriteOptions{})
+		u.Write(fmt.Sprintf("Tiers (%s):\n", singleLineSanitized(matchedProv)), core.WriteOptions{})
 		for _, name := range sortedTierNames(tierMap) {
 			t := tierMap[name]
 			targetProv := effectiveProviderForTier(cfg, llm.Provider{Name: baseProv}, baseProv, t)
@@ -2006,7 +2248,7 @@ func (e *Extension) runRouterStatus() (int, error) {
 			if t.Description != "" {
 				line += " — " + t.Description
 			}
-			u.Write(core.SanitizeTerminalText(line)+"\n", core.WriteOptions{})
+			u.Write(singleLineSanitized(line)+"\n", core.WriteOptions{})
 		}
 	} else {
 		u.Write("Tiers: (keine für aktiven Provider konfiguriert)\n", core.WriteOptions{})
@@ -2014,29 +2256,47 @@ func (e *Extension) runRouterStatus() (int, error) {
 
 	u.Write(fmt.Sprintf("Rules: %d · Guards: %d\n", len(rc.Rules), len(rc.Guards)), core.WriteOptions{})
 	for _, errMsg := range rc.Errors {
-		u.Write("Warnung: "+core.SanitizeTerminalText(errMsg)+"\n", core.WriteOptions{Color: "warning"})
+		u.Write("Warnung: "+singleLineSanitized(errMsg)+"\n", core.WriteOptions{Color: "warning"})
 	}
 	return 0, nil
 }
 
 func (e *Extension) runRouterMode(mode string) (int, error) {
+	cfg := e.persistentConfig()
+	if cfg != nil {
+		if err := cfg.Save(map[string]any{"router": map[string]any{"mode": mode}}, true); err != nil {
+			return 1, err
+		}
+	}
+
+	envModeRaw := strings.TrimSpace(os.Getenv(EnvRouterMode))
 	e.mu.Lock()
-	e.hasRuntimeMode = true
-	e.runtimeMode = mode
-	if mode == ModeOff {
+	e.cfgCache = routerConfigCache{}
+	if cfg == nil || envModeRaw != "" {
+		e.hasRuntimeMode = true
+		e.runtimeMode = mode
+		e.runtimeModeEnvSnap = envModeRaw
+	} else {
+		e.hasRuntimeMode = false
+		e.runtimeMode = ""
+		e.runtimeModeEnvSnap = ""
+	}
+	switch mode {
+	case ModeOff:
 		e.activeTier = ""
 		e.activeSource = "base"
 		e.activeReason = ""
 		e.hintTier = ""
 		e.hintReason = ""
+	case ModeHint:
+		if e.activeSource != "manual" {
+			e.activeTier = ""
+			e.activeSource = "base"
+			e.activeReason = ""
+		}
 	}
 	e.mu.Unlock()
 
-	if cfg := e.persistentConfig(); cfg != nil {
-		if err := cfg.Save(map[string]any{"router": map[string]any{"mode": mode}}, true); err != nil {
-			return 1, err
-		}
-	}
 	e.syncTools()
 	e.refresh()
 	e.ui().Write(fmt.Sprintf("Router mode: %s\n", mode), core.WriteOptions{})
@@ -2077,18 +2337,38 @@ func (e *Extension) runRouterSet(tierName string) (int, error) {
 	e.mu.Unlock()
 	e.refresh()
 
-	e.ui().Write(fmt.Sprintf("Router tier: %s -> %s/%s [%s]\n",
-		core.SanitizeTerminalText(tier.Name),
-		core.SanitizeTerminalText(emptyDash(targetProv.Name)),
-		core.SanitizeTerminalText(emptyDash(targetModel)),
-		core.SanitizeTerminalText(targetReasoning),
+	if rc.Mode == ModeOff {
+		e.ui().Write(fmt.Sprintf("Warnung: Router ist aus (Modus off) — Tier %s -> %s/%s [%s] wurde nur vorgemerkt und ist inaktiv; zuerst /router auto oder /router hint ausführen.\n",
+			singleLineSanitized(tier.Name),
+			singleLineSanitized(emptyDash(targetProv.Name)),
+			singleLineSanitized(emptyDash(targetModel)),
+			singleLineSanitized(targetReasoning),
+		), core.WriteOptions{Color: "warning"})
+		return 0, nil
+	}
+
+	lifecycleNote := " (Regel-Routing pausiert bis /router reset)"
+	if rc.AutoReset {
+		if rc.ResetTier != "" {
+			lifecycleNote = fmt.Sprintf(" (Regel-Routing pausiert; wird nach dem Turn auf %s zurückgesetzt)", singleLineSanitized(rc.ResetTier))
+		} else {
+			lifecycleNote = " (Regel-Routing pausiert; wird nach dem Turn auf Benutzer-Basis zurückgesetzt)"
+		}
+	}
+
+	e.ui().Write(fmt.Sprintf("Router tier: %s -> %s/%s [%s]%s\n",
+		singleLineSanitized(tier.Name),
+		singleLineSanitized(emptyDash(targetProv.Name)),
+		singleLineSanitized(emptyDash(targetModel)),
+		singleLineSanitized(targetReasoning),
+		lifecycleNote,
 	), core.WriteOptions{})
 	return 0, nil
 }
 
 func (e *Extension) runRouterReset() (int, error) {
 	rc := e.LoadConfig()
-	e.resetOverride(rc)
+	e.resetOverride(rc, true)
 	e.refresh()
 
 	e.mu.Lock()
@@ -2097,7 +2377,7 @@ func (e *Extension) runRouterReset() (int, error) {
 	if tier == "" {
 		tier = "base"
 	}
-	e.ui().Write(fmt.Sprintf("Router reset: %s\n", core.SanitizeTerminalText(tier)), core.WriteOptions{})
+	e.ui().Write(fmt.Sprintf("Router reset: %s\n", singleLineSanitized(tier)), core.WriteOptions{})
 	return 0, nil
 }
 
@@ -2106,16 +2386,23 @@ func (e *Extension) runRouterStatusline(arg string) (int, error) {
 	if !ok {
 		return 1, fmt.Errorf("ungültiger Wert %q (erwartet: on|off)", arg)
 	}
-	e.mu.Lock()
-	e.hasRuntimeStatusline = true
-	e.runtimeStatusline = enabled
-	e.mu.Unlock()
-
-	if cfg := e.persistentConfig(); cfg != nil {
+	cfg := e.persistentConfig()
+	if cfg != nil {
 		if err := cfg.Save(map[string]any{"router": map[string]any{"statusline": enabled}}, true); err != nil {
 			return 1, err
 		}
 	}
+	e.mu.Lock()
+	e.cfgCache = routerConfigCache{}
+	if cfg == nil {
+		e.hasRuntimeStatusline = true
+		e.runtimeStatusline = enabled
+	} else {
+		e.hasRuntimeStatusline = false
+		e.runtimeStatusline = false
+	}
+	e.mu.Unlock()
+
 	e.refresh()
 	e.ui().Write(fmt.Sprintf("Router statusline: %s\n", boolOnOff(enabled)), core.WriteOptions{})
 	return 0, nil
@@ -2144,7 +2431,7 @@ func (e *Extension) routerCommand() core.Command {
 			"auto":              "Aktiviert automatisches Regel- und Tool-Routing",
 			"hint":              "Zeigt Routing-Empfehlungen ohne automatisches Umschalten",
 			"off":               "Deaktiviert das Routing vollständig",
-			"set <tier>":        "Setzt das aktive Tier manuell für den laufenden Betrieb",
+			"set <tier>":        "Setzt das aktive Tier manuell (pausiert Regel-Routing; bei autoReset bis Turn-Ende)",
 			"reset":             "Setzt den Override auf resetTier oder die Benutzer-Basis zurück",
 			"statusline on|off": "Blendet die separate Router-Statuszeile ein oder aus",
 		},
@@ -2152,22 +2439,39 @@ func (e *Extension) routerCommand() core.Command {
 	}
 }
 
+type hookRegistrar interface {
+	Before(name string, order int, fn core.BeforeFunc)
+	After(name string, order int, fn core.AfterFunc)
+	Wrap(name string, order int, fn core.WrapFunc)
+}
+
+func (e *Extension) registerHooksOn(target hookRegistrar) {
+	if e == nil || target == nil {
+		return
+	}
+	if !e.hooksRegistered.CompareAndSwap(false, true) {
+		return
+	}
+	target.After("llm.current", -5, e.onLLMCurrentPhaseA)
+	target.After("llm.current", 10, e.onLLMCurrentPhaseB)
+	target.Wrap("agent.work", 0, e.onWrapAgentWork)
+	target.Before("agent.turn", 0, e.onBeforeAgentTurn)
+	target.After("agent.turn", 0, e.onAfterAgentTurn)
+	target.After("chat.start", 0, e.onChatLifecycle)
+	target.After("chat.end", 0, e.onChatLifecycle)
+	target.After("agent.sections", 0, e.onAgentSections)
+	target.After("tools.list", 0, e.onToolsList)
+	target.Before("tools.invoke", 0, e.onToolsInvoke)
+	target.After("input.above", 10, e.onInputAbove)
+	target.After("input.notes", 0, e.onInputNotes)
+}
+
 // RegisterHooks registriert sämtliche Lifecycle-, Routing-, Guard- und UI-Hooks.
 func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
 	if hooks == nil {
 		return
 	}
-	hooks.After("llm.current", -5, e.onLLMCurrentPhaseA)
-	hooks.After("llm.current", 10, e.onLLMCurrentPhaseB)
-	hooks.Before("agent.turn", 0, e.onBeforeAgentTurn)
-	hooks.After("agent.turn", 0, e.onAfterAgentTurn)
-	hooks.After("chat.start", 0, e.onChatLifecycle)
-	hooks.After("chat.end", 0, e.onChatLifecycle)
-	hooks.After("agent.sections", 0, e.onAgentSections)
-	hooks.After("tools.list", 0, e.onToolsList)
-	hooks.Before("tools.invoke", 0, e.onToolsInvoke)
-	hooks.After("input.above", 10, e.onInputAbove)
-	hooks.After("input.notes", 0, e.onInputNotes)
+	e.registerHooksOn(hooks)
 }
 
 // RegisterCommands registriert /router in cmds.
@@ -2206,18 +2510,10 @@ func (e *Extension) Plugin() core.Plugin {
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
 			e.registeredAsPlugin.Store(true)
-			reg.After("llm.current", -5, e.onLLMCurrentPhaseA)
-			reg.After("llm.current", 10, e.onLLMCurrentPhaseB)
-			reg.Before("agent.turn", 0, e.onBeforeAgentTurn)
-			reg.After("agent.turn", 0, e.onAfterAgentTurn)
-			reg.After("chat.start", 0, e.onChatLifecycle)
-			reg.After("chat.end", 0, e.onChatLifecycle)
-			reg.After("agent.sections", 0, e.onAgentSections)
-			reg.After("tools.list", 0, e.onToolsList)
-			reg.Before("tools.invoke", 0, e.onToolsInvoke)
-			reg.After("input.above", 10, e.onInputAbove)
-			reg.After("input.notes", 0, e.onInputNotes)
-			reg.RegisterCommand(e.routerCommand())
+			if reg != nil {
+				e.registerHooksOn(reg)
+				reg.RegisterCommand(e.routerCommand())
+			}
 			e.syncTools()
 		},
 	}

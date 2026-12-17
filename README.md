@@ -185,14 +185,14 @@ Einzelbefehle können auch direkt beim Start übergeben werden, z. B. `s0lite in
 - **Modell-Router (`s0lite/router`):**
   - **Flüchtiges Laufzeit-Routing ohne Mutation der Benutzer-Basis:** Automatisches Regel-Routing (`Before("agent.turn")`), das LLM-Tool `switch_model_tier` sowie `/router set <tier>` und `/router reset` wirken ausschließlich flüchtig im RAM über `llm.current` (Phase A vor `params` für Provider/Modell, Phase B nach `params` für `reasoning.field` und Tier-`body`). `/model`, `/provider` und `/reasoning` bleiben die unveränderte Benutzer-Basis in `config.json`.
   - **Konfigurationsschlüssel (`router` in `config.json`):**
-    - `router.mode`: `"auto"` (Standard, sobald `router.tiers` konfiguriert sind), `"hint"` (nur Hinweise über `input.notes` und Statuszeile) oder `"off"`.
-    - `router.autoReset`: `bool` (Standard `true`) — setzt Overrides nach erfolgreichem Turn (`call.Err == nil`) sowie bei `chat.start`/`chat.end` auf `router.resetTier` (falls auflösbar) bzw. auf die Benutzer-Basis zurück.
-    - `router.resetTier`: optionaler Tier-Name für den Auto-Reset.
-    - `router.statusline`: `bool` (Standard `true`) — zeigt bei konfigurierten Tiers im Session-Prompt (`box == nil || box.Session`) eine separate Statuszeile über `input.above` (Order `10`, nach `StatuslineExtension`) an.
+    - `router.mode`: `"auto"` (Standard, sobald `router.tiers` konfiguriert sind), `"hint"` (nur Hinweise über `input.notes` und Statuszeile, kein automatisches Umschalten) oder `"off"`.
+    - `router.autoReset`: `bool` (Standard `true`) — setzt Overrides nach erfolgreichem Turn (`call.Err == nil`) sowie bei `chat.start`/`chat.end` auf `router.resetTier` (nur im Modus `"auto"`, falls auflösbar) bzw. auf die Benutzer-Basis zurück. Bei `autoReset: false` bleibt das zuletzt gesetzte Tier über Folgeturns aktiv (auch wenn ein Folgeprompt keine Regel trifft), bis eine neue Regel greift, `switch_model_tier` umschaltet oder `/router reset` aufgerufen wird.
+    - `router.resetTier`: optionaler Tier-Name für den Auto-Reset im Modus `"auto"`.
+    - `router.statusline`: `bool` (Standard `true`) — zeigt bei konfigurierten Tiers für den aktiven Provider (bewusst auch im Modus `"off"`, solange das Plugin aktiv und `router.statusline != false` ist) im Session-Prompt (`box == nil || box.Session`) eine separate Statuszeile über `input.above` (Order `10`, nach `StatuslineExtension`) an.
     - `router.tiers`: `<provider>` (exakt, normalisiert oder `"*"`-Fallback) → `<tier>` → `{ model, models, provider, reasoning, description, body }`.
     - `router.rules`: Liste aus `{ tier, match, minLen, maxLen, reason }` (Go-Regexp).
-    - `router.guards`: optionale Liste aus `{ tools, pathGlobs, commandPatterns, matchArgs, minTier, order, message }` über `Before("tools.invoke")`.
-  - **Umgebungsvariable:** `S0LITE_ROUTER_MODE` (`auto`/`hint`/`off`) überschreibt `router.mode`. `/router auto|hint|off` und `/router statusline on|off` steuern den Laufzeitzustand und speichern `router.mode` bzw. `router.statusline` analog anderen Konfigurationsbefehlen in `Closest()/config.json`; `/router set` und `/router reset` wirken rein flüchtig im RAM.
+    - `router.guards`: optionale Liste aus `{ tools, pathGlobs, commandPatterns, matchArgs, minTier, order, message }` über `Before("tools.invoke")` (greift nur bei aktivem Router mit konfigurierten Tiers für den aktiven Provider).
+  - **Umgebungsvariable & Befehle:** `S0LITE_ROUTER_MODE` (`auto`/`hint`/`off`) überschreibt `router.mode`. `/router auto|hint|off` und `/router statusline on|off` steuern den Laufzeitzustand und speichern `router.mode` bzw. `router.statusline` analog anderen Konfigurationsbefehlen in der aktiven `config.json`. `/router set <tier>` wirkt rein flüchtig im RAM, pausiert das Regel-Routing und wird bei `router.autoReset: true` nach dem nächsten erfolgreichen Turn wieder zurückgesetzt (bei `autoReset: false` bis `/router reset`).
 
 ## Entwickler-Verifikation
 

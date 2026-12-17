@@ -840,7 +840,13 @@ func TestRouterStatuslineInputAboveAndSlashCommands(t *testing.T) {
 		sessBox := extensions.NewBox()
 		sessBox.Session = true
 		sessAbove := h.inputExt.Above(sessBox)
+		if len(sessAbove) < 2 {
+			t.Fatalf("erwartete Statusline + separate Router-Zeile für Session-Box, bekam %#v", sessAbove)
+		}
 		last := sessAbove[len(sessAbove)-1]
+		if !strings.HasPrefix(last, "router:") {
+			t.Fatalf("letzte above-Zeile ist keine Router-Statuszeile: %q", last)
+		}
 		if extensions.Cells(last) > 32 {
 			t.Fatalf("Router-Statuszeile überschreitet Terminalbreite 32: cells=%d line=%q", extensions.Cells(last), last)
 		}
@@ -895,5 +901,394 @@ func TestRouterStatuslineInputAboveAndSlashCommands(t *testing.T) {
 	}
 	if code, err := h.cmds.Run(context.Background(), "/router invalidsub"); err == nil || code == 0 {
 		t.Fatal("unbekannter Subcommand hätte fehlschlagen müssen")
+	}
+}
+
+func TestRouterGuardsNoProviderTiersInvalidPatternsMessagesAndSanitization(t *testing.T) {
+	// 1. Guards ohne konfigurierte Tiers für den aktiven Provider dürfen Tools nicht blockieren.
+	hNoTiers := newRouterTestHarness(t, map[string]any{
+		"provider": "prov-b",
+		"model":    "b-base",
+		"providers": map[string]any{
+			"prov-a": map[string]any{"url": "https://a.invalid/v1", "key": ""},
+			"prov-b": map[string]any{"url": "https://b.invalid/v1", "key": ""},
+		},
+		"router": map[string]any{
+			"tiers": map[string]any{
+				"prov-a": map[string]any{
+					"worker": map[string]any{"model": "a-worker"},
+				},
+			},
+			"guards": []map[string]any{
+				{
+					"tools":     []string{"shell_sim"},
+					"pathGlobs": []string{"secret/**"},
+					"minTier":   "worker",
+				},
+			},
+		},
+	})
+	var ranNoTiers atomic.Int32
+	hNoTiers.toolsReg.Register(tools.Tool{
+		Name: "shell_sim",
+		Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
+			ranNoTiers.Add(1)
+			return tools.Result{Text: "ok", OK: tools.BoolPtr(true)}, nil
+		},
+	})
+	resNoTiers := hNoTiers.toolsReg.Run(context.Background(), llm.ToolCall{
+		ID:       "nt1",
+		Function: llm.ToolCallFunction{Name: "shell_sim", Arguments: `{"path":"secret/file.txt"}`},
+	})
+	if resNoTiers.OK == nil || !*resNoTiers.OK || ranNoTiers.Load() != 1 {
+		t.Fatalf("Guard ohne Tiers für aktiven Provider hätte nicht blockieren dürfen: res=%#v ran=%d", resNoTiers, ranNoTiers.Load())
+	}
+
+	// 2. Ungültige Guard-Muster deaktivieren den Guard statt alles zu überblockieren;
+	// numerisches minTier schlägt echtes Tier vor; unbekanntes minTier erzeugt Validierungswarnung;
+	// benutzerdefinierte Meldung ohne Schlusspunkt wird sauber formatiert; hint-Modus verweist auf /router set.
+	h := newRouterTestHarness(t, map[string]any{
+		"provider": "mock",
+		"model":    "mock-base",
+		"providers": map[string]any{
+			"mock": map[string]any{"url": "https://mock.invalid/v1", "key": ""},
+		},
+		"router": map[string]any{
+			"tiers": map[string]any{
+				"mock": map[string]any{
+					"fast":   map[string]any{"model": "mock-fast", "rank": 1},
+					"worker": map[string]any{"model": "mock-worker", "rank": 2},
+				},
+			},
+			"guards": []map[string]any{
+				{
+					"tools":     []string{"broken_tool"},
+					"pathGlobs": []string{"[invalid-glob"},
+					"minTier":   "worker",
+				},
+				{
+					"tools":           []string{"broken_regex_tool"},
+					"commandPatterns": []string{"[invalid-regex"},
+					"minTier":         "worker",
+				},
+				{
+					"tools":   []string{"unknown_tier_tool"},
+					"minTier": "phantom-tier",
+				},
+				{
+					"tools":   []string{"ranked_tool"},
+					"minTier": 2,
+					"message": "Nur mit höherem Tier erlaubt",
+				},
+			},
+		},
+	})
+
+	errs := h.routerExt.Validate()
+	joinedErrs := strings.Join(errs, "\n")
+	if !strings.Contains(joinedErrs, "ungültiger Glob") || !strings.Contains(joinedErrs, "ungültige Regex") || !strings.Contains(joinedErrs, "unbekanntes Tier") {
+		t.Fatalf("erwartete Validierungswarnungen für Glob, Regex und unbekanntes minTier, bekam: %v", errs)
+	}
+	notes := strings.Join(h.inputExt.Notes(), "\n")
+	if !strings.Contains(notes, "weitere, siehe /router status") {
+		t.Fatalf("input.notes sollte bei mehreren Konfigurationsfehlern auf weitere Fehler und /router status hinweisen: %q", notes)
+	}
+
+	var ranBroken atomic.Int32
+	for _, name := range []string{"broken_tool", "broken_regex_tool", "ranked_tool"} {
+		toolName := name
+		h.toolsReg.Register(tools.Tool{
+			Name: toolName,
+			Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
+				ranBroken.Add(1)
+				return tools.Result{Text: "ok", OK: tools.BoolPtr(true)}, nil
+			},
+		})
+	}
+
+	// Ungültige Guards dürfen nicht überblockieren.
+	if res := h.toolsReg.Run(context.Background(), llm.ToolCall{
+		ID:       "b1",
+		Function: llm.ToolCallFunction{Name: "broken_tool", Arguments: `{"path":"any.txt"}`},
+	}); res.OK == nil || !*res.OK {
+		t.Fatalf("ungültiger Glob-Guard hätte nicht blockieren dürfen: %#v", res)
+	}
+	if res := h.toolsReg.Run(context.Background(), llm.ToolCall{
+		ID:       "b2",
+		Function: llm.ToolCallFunction{Name: "broken_regex_tool", Arguments: `{"command":"echo hi"}`},
+	}); res.OK == nil || !*res.OK {
+		t.Fatalf("ungültiger Regex-Guard hätte nicht blockieren dürfen: %#v", res)
+	}
+
+	// Numerisches minTier=2 schlägt im auto-Modus konkretes Tier "worker" vor und trennt Detail sauber mit Punkt.
+	if code, err := h.cmds.Run(context.Background(), "/router set fast"); err != nil || code != 0 {
+		t.Fatal(err)
+	}
+	resRanked := h.toolsReg.Run(context.Background(), llm.ToolCall{
+		ID:       "r1",
+		Function: llm.ToolCallFunction{Name: "ranked_tool", Arguments: `{}`},
+	})
+	if resRanked.OK == nil || *resRanked.OK {
+		t.Fatalf("ranked_tool hätte blockiert werden müssen: %#v", resRanked)
+	}
+	if !strings.Contains(resRanked.Text, `Fehler: Router-Guard blockiert Tool "ranked_tool"`) {
+		t.Fatalf("erwartete deutsche Blockiermeldung, bekam: %q", resRanked.Text)
+	}
+	if !strings.Contains(resRanked.Text, "Nur mit höherem Tier erlaubt. Nutze switch_model_tier(tier=\"worker\"") {
+		t.Fatalf("erwartete saubere Zeichensetzung und konkretes Tier worker statt Rang 2: %q", resRanked.Text)
+	}
+
+	// Im hint-Modus empfiehlt die Blockiermeldung /router set worker statt automatischem switch_model_tier.
+	if code, err := h.cmds.Run(context.Background(), "/router hint"); err != nil || code != 0 {
+		t.Fatal(err)
+	}
+	resHintGuard := h.toolsReg.Run(context.Background(), llm.ToolCall{
+		ID:       "r2",
+		Function: llm.ToolCallFunction{Name: "ranked_tool", Arguments: `{}`},
+	})
+	if resHintGuard.OK == nil || *resHintGuard.OK {
+		t.Fatalf("ranked_tool hätte im hint-Modus blockiert werden müssen: %#v", resHintGuard)
+	}
+	if !strings.Contains(resHintGuard.Text, "/router set worker") {
+		t.Fatalf("hint-Guard-Meldung sollte /router set worker empfehlen: %q", resHintGuard.Text)
+	}
+
+	// 3. Interaktiver Guard-Dialog bereinigt Steuerzeichen in Label, Note und Choice-Descriptions.
+	hEsc := newRouterTestHarness(t, map[string]any{
+		"provider": "mock",
+		"model":    "mock-base",
+		"providers": map[string]any{
+			"mock": map[string]any{"url": "https://mock.invalid/v1", "key": ""},
+		},
+		"router": map[string]any{
+			"tiers": map[string]any{
+				"mock": map[string]any{
+					"fast\x1b[31m":       map[string]any{"model": "mock-fast", "rank": 1},
+					"worker\x1b]0;x\x07": map[string]any{"model": "mock-worker", "rank": 2},
+				},
+			},
+			"guards": []map[string]any{
+				{
+					"tools":   []string{"guarded_tool"},
+					"minTier": "worker\x1b]0;x\x07",
+					"message": "Achtung\x1b[31m",
+				},
+			},
+		},
+	})
+	hEsc.toolsReg.Register(tools.Tool{
+		Name: "guarded_tool",
+		Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
+			return tools.Result{Text: "ok", OK: tools.BoolPtr(true)}, nil
+		},
+	})
+	if code, err := hEsc.cmds.Run(context.Background(), "/router set fast\x1b[31m"); err != nil || code != 0 {
+		t.Fatal(err)
+	}
+	hEsc.hooks.After("input.asking", 10, func(c *core.Call) error {
+		c.SetResult(true)
+		return nil
+	})
+	var capturedBox *extensions.Box
+	hEsc.hooks.Before("input.run", -10, func(c *core.Call) error {
+		if len(c.Args) > 0 {
+			capturedBox, _ = c.Args[0].(*extensions.Box)
+		}
+		c.SetResult("block")
+		return nil
+	})
+	_ = hEsc.toolsReg.Run(context.Background(), llm.ToolCall{
+		ID:       "e1",
+		Function: llm.ToolCallFunction{Name: "guarded_tool", Arguments: `{}`},
+	})
+	if capturedBox == nil {
+		t.Fatal("erwartete Dialog-Box im interaktiven Guard-Test")
+	}
+	for _, field := range []string{capturedBox.Label, capturedBox.Note} {
+		if strings.Contains(field, "\x1b") || strings.Contains(field, "\x07") {
+			t.Fatalf("Dialogfeld enthält unbereinigte Steuerzeichen: %q", field)
+		}
+	}
+	for _, ch := range capturedBox.Choices {
+		if strings.Contains(ch.Description, "\x1b") || strings.Contains(ch.Description, "\x07") || strings.Contains(ch.Description, "\n") {
+			t.Fatalf("Dialog-Choice-Description enthält unbereinigte Steuerzeichen: %q", ch.Description)
+		}
+	}
+}
+
+func TestRouterHintPersistenceContinueModeSwitchingSanitizationAndNoDoubleRegister(t *testing.T) {
+	var mu sync.Mutex
+	var requestedModels []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		if m, ok := body["model"].(string); ok {
+			requestedModels = append(requestedModels, m)
+		}
+		mu.Unlock()
+		writeMockSSE(w, "ok")
+	}))
+	defer srv.Close()
+
+	h := newRouterTestHarness(t, map[string]any{
+		"provider": "mock",
+		"model":    "mock-base",
+		"providers": map[string]any{
+			"mock": map[string]any{"url": srv.URL, "key": ""},
+		},
+		"router": map[string]any{
+			"autoReset": true,
+			"resetTier": "fast",
+			"tiers": map[string]any{
+				"mock": map[string]any{
+					"fast": map[string]any{"model": "mock-fast", "reasoning": "low"},
+					"deep": map[string]any{"model": "mock-deep", "reasoning": "high"},
+				},
+			},
+			"rules": []map[string]any{
+				{"tier": "deep", "match": `(?i)architektur`, "reason": "Architektur-Check"},
+			},
+		},
+	})
+
+	// 1. Doppelte Hook-Registrierung über RegisterHooks nach Plugin().InitWith darf nicht doppeln.
+	h.routerExt.RegisterHooks(h.hooks)
+	aboveCount := 0
+	for _, line := range h.inputExt.Above(nil) {
+		if strings.HasPrefix(line, "router:") {
+			aboveCount++
+		}
+	}
+	if aboveCount != 1 {
+		t.Fatalf("erwartete genau 1 Router-Statuszeile trotz zusätzlichem RegisterHooks, bekam %d", aboveCount)
+	}
+
+	// 2. /continue <grund> bzw. agent.Continue darf Grund-String nicht als User-Prompt klassifizieren.
+	if err := h.store.AppendMessage(llm.Message{Role: "user", Content: "hallo"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.ag.Continue(context.Background(), "architektur"); err != nil {
+		t.Fatalf("agent.Continue fehlgeschlagen: %v", err)
+	}
+	mu.Lock()
+	if len(requestedModels) != 1 || requestedModels[0] != "mock-base" {
+		mu.Unlock()
+		t.Fatalf("agent.Continue mit Grund 'architektur' hätte mock-base senden müssen, bekam %v", requestedModels)
+	}
+	mu.Unlock()
+
+	// 3. Wechsel von auto (mit aktivem Regel-Tier) nach hint räumt Regel-Tier sofort ab;
+	// nach Turn-Ende im hint-Modus (mit autoReset=true und resetTier=fast) bleibt Hint sichtbar
+	// UND resetTier schaltet im hint-Modus NICHT automatisch um!
+	if err := h.cfg.Save(map[string]any{"router": map[string]any{"autoReset": false}}, false); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = h.hooks.Invoke("agent.turn", func(_ *core.Call) (any, error) {
+		return nil, nil
+	}, "Bitte Architektur prüfen")
+	cur, _ := h.modelExt.Current(context.Background())
+	if cur.Model != "mock-deep" {
+		t.Fatalf("erwartete mock-deep im auto-Modus, bekam %q", cur.Model)
+	}
+
+	if code, err := h.cmds.Run(context.Background(), "/router hint"); err != nil || code != 0 {
+		t.Fatal(err)
+	}
+	cur, _ = h.modelExt.Current(context.Background())
+	if cur.Model != "mock-base" {
+		t.Fatalf("Wechsel nach hint hätte Regel-Tier abräumen müssen, bekam %q", cur.Model)
+	}
+
+	if err := h.cfg.Save(map[string]any{"router": map[string]any{"autoReset": true}}, false); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = h.hooks.Invoke("agent.turn", func(_ *core.Call) (any, error) {
+		return nil, nil
+	}, "Noch eine Architektur-Frage")
+	// Nach Turn-Ende: Hinweis noch vorhanden, aber kein Auto-Switch auf resetTier ("fast")!
+	joinedNotes := strings.Join(h.inputExt.Notes(), "\n")
+	if !strings.Contains(joinedNotes, "deep") || !strings.Contains(joinedNotes, "Architektur-Check") {
+		t.Fatalf("Hint-Empfehlung hätte nach Turn-Ende sichtbar bleiben müssen: %q", joinedNotes)
+	}
+	if sl := h.routerExt.StatusLine(); !strings.Contains(sl, "hint -> deep") || !strings.Contains(sl, "tier: base") {
+		t.Fatalf("Statusline nach Hint-Turn unerwartet: %q", sl)
+	}
+	cur, _ = h.modelExt.Current(context.Background())
+	if cur.Model != "mock-base" {
+		t.Fatalf("im hint-Modus darf autoReset/resetTier nicht automatisch auf mock-fast umschalten, bekam %q", cur.Model)
+	}
+	// chat.end räumt Hint sauber ab.
+	_, _ = h.hooks.Invoke("chat.end", nil, h.store)
+	if sl := h.routerExt.StatusLine(); strings.Contains(sl, "hint ->") {
+		t.Fatalf("chat.end hätte Hint entfernen müssen: %q", sl)
+	}
+
+	// 4. Env S0LITE_ROUTER_MODE wirkt auch nach vorherigem /router hint; /router auto während Env zeigt Laufzeit-Override;
+	// Sync() räumt Laufzeit-Override wieder zugunsten von Env/Config ab.
+	t.Setenv(EnvRouterMode, "off")
+	if rc := h.routerExt.LoadConfig(); rc.Mode != ModeOff || !rc.ModeFromEnv {
+		t.Fatalf("Env S0LITE_ROUTER_MODE=off hätte nach /router hint greifen müssen: %#v", rc)
+	}
+	h.stdout.Reset()
+	if code, err := h.cmds.Run(context.Background(), "/router set deep"); err != nil || code != 0 {
+		t.Fatalf("/router set im mode=off Fehler (%d, %v)", code, err)
+	}
+	if out := h.stdout.String(); !strings.Contains(out, "inaktiv") || !strings.Contains(out, "/router auto") {
+		t.Fatalf("/router set im mode=off hätte deutliche Warnung ausgeben müssen, bekam %q", out)
+	}
+
+	if code, err := h.cmds.Run(context.Background(), "/router auto"); err != nil || code != 0 {
+		t.Fatal(err)
+	}
+	h.stdout.Reset()
+	if code, err := h.cmds.Run(context.Background(), "/router status"); err != nil || code != 0 {
+		t.Fatal(err)
+	}
+	if out := h.stdout.String(); !strings.Contains(out, "Laufzeit-Override") {
+		t.Fatalf("/router status sollte aktiven Laufzeit-Override anzeigen, bekam %q", out)
+	}
+
+	// /router set im auto-Modus mit autoReset=true dokumentiert Turn-Reset und pausiertes Regel-Routing.
+	h.stdout.Reset()
+	if code, err := h.cmds.Run(context.Background(), "/router set deep"); err != nil || code != 0 {
+		t.Fatal(err)
+	}
+	if out := h.stdout.String(); !strings.Contains(out, "Regel-Routing pausiert") || !strings.Contains(out, "zurückgesetzt") {
+		t.Fatalf("/router set Ausgabe fehlt Auto-Reset-/Regel-Hinweis: %q", out)
+	}
+
+	h.routerExt.Sync()
+	if rc := h.routerExt.LoadConfig(); rc.Mode != ModeOff || !rc.ModeFromEnv {
+		t.Fatalf("Sync() hätte Laufzeit-Override zurücksetzen müssen, bekam %#v", rc)
+	}
+
+	// 5. /router status bereinigt Steuerzeichen in resetTier, provider und model.
+	hSan := newRouterTestHarness(t, map[string]any{
+		"provider": "mock\x1b[31m",
+		"model":    "base\x1b]0;evil\x07",
+		"providers": map[string]any{
+			"mock\x1b[31m": map[string]any{"url": "https://mock.invalid/v1", "key": ""},
+		},
+		"router": map[string]any{
+			"resetTier": "bad\x1b[31m\x1b]0;title\x07",
+			"tiers": map[string]any{
+				"mock\x1b[31m": map[string]any{
+					"fast": map[string]any{"model": "m-fast"},
+				},
+			},
+		},
+	})
+	hSan.stdout.Reset()
+	if code, err := hSan.cmds.Run(context.Background(), "/router status"); err != nil || code != 0 {
+		t.Fatalf("/router status Sanitization-Test Fehler (%d, %v)", code, err)
+	}
+	statusOut := hSan.stdout.String()
+	if strings.Contains(statusOut, "\x1b") || strings.Contains(statusOut, "\x07") {
+		t.Fatalf("/router status enthält unbereinigte Steuerzeichen: %q", statusOut)
 	}
 }
