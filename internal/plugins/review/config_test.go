@@ -328,6 +328,31 @@ func TestLoadConfigFailClosedValidation(t *testing.T) {
 			section:   map[string]any{"rateLimitMaxAgeSeconds": 0},
 			wantInErr: "rateLimitMaxAgeSeconds",
 		},
+		{
+			name:      "unknown-top-level-key-typo",
+			section:   map[string]any{"recorddir": "/tmp/x"},
+			wantInErr: "review.recorddir: unbekannter Konfigurationsschlüssel",
+		},
+		{
+			name:      "unknown-top-level-key-glob",
+			section:   map[string]any{"excludeGlob": []any{"*.tmp"}},
+			wantInErr: "review.excludeGlob: unbekannter Konfigurationsschlüssel",
+		},
+		{
+			name:      "unknown-budget-key",
+			section:   map[string]any{"budget": map[string]any{"maxDiffByte": 100}},
+			wantInErr: "review.budget.maxDiffByte: unbekannter Konfigurationsschlüssel",
+		},
+		{
+			name:      "unknown-model-trigger-key",
+			section:   map[string]any{"models": map[string]any{"s2": map[string]any{"provder": "codex"}}},
+			wantInErr: "review.models.s2.provder: unbekannter Konfigurationsschlüssel",
+		},
+		{
+			name:      "duplicate-budget-top-and-sub",
+			section:   map[string]any{"budget": map[string]any{"maxDiffBytes": 1000}, "maxDiffBytes": 2000},
+			wantInErr: "doppelte Budget-Definition",
+		},
 	}
 
 	for _, tc := range cases {
@@ -413,5 +438,8 @@ func TestMatchGlob(t *testing.T) {
 	}
 	if !MatchGlob("AGENTS.md", "AGENTS.md") {
 		t.Fatal("AGENTS.md muss exakt passen")
+	}
+	if MatchGlob("*.go", "evil.go ") {
+		t.Fatal("*.go darf Dateinamen mit nachgestelltem Leerzeichen nicht treffen")
 	}
 }

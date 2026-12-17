@@ -1,7 +1,9 @@
 package review
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -307,5 +309,258 @@ func TestWorkingTreeSnapshotFrozenModesDeletionsAndExclusions(t *testing.T) {
 	// Fehlerhaftes excludeGlobs muss fail-closed ablehnen.
 	if _, err := CreateWorkingTreeSnapshot(context.Background(), repoDir, []string{"[unclosed"}); err == nil {
 		t.Fatal("ungültiges excludeGlobs-Muster muss Fehler liefern")
+	}
+}
+
+func TestWorkingTreeSnapshotFailClosedOutsideRepoAndWithoutGit(t *testing.T) {
+	// 1. Verzeichnis außerhalb eines Git-Repos muss fail-closed fehlschlagen.
+	nonRepo := t.TempDir()
+	writeTestFile(t, filepath.Join(nonRepo, "plain.txt"), []byte("hello\n"), 0o644)
+	if _, err := CreateWorkingTreeSnapshot(context.Background(), nonRepo, nil); err == nil {
+		t.Fatal("CreateWorkingTreeSnapshot außerhalb eines Git-Repos muss Fehler liefern")
+	}
+
+	// 2. Unborn HEAD (frisches Repo ohne Commit) wird gezielt unterstützt.
+	unbornDir := filepath.Join(t.TempDir(), "unborn")
+	if err := os.MkdirAll(unbornDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll unborn: %v", err)
+	}
+	runTestGit(t, unbornDir, "init")
+	writeTestFile(t, filepath.Join(unbornDir, "staged.go"), []byte("package staged\n"), 0o644)
+	runTestGit(t, unbornDir, "add", "staged.go")
+	writeTestFile(t, filepath.Join(unbornDir, "untracked.go"), []byte("package untracked\n"), 0o644)
+
+	unbornSnap, err := CreateWorkingTreeSnapshot(context.Background(), unbornDir, nil)
+	if err != nil {
+		t.Fatalf("CreateWorkingTreeSnapshot im Unborn-HEAD-Repo fehlgeschlagen: %v", err)
+	}
+	if unbornSnap.HeadSHA != "" {
+		t.Fatalf("Unborn HEAD muss leere HeadSHA haben, bekam %q", unbornSnap.HeadSHA)
+	}
+	if f, ok := unbornSnap.File("staged.go"); !ok || f.Status != "added" {
+		t.Fatalf("staged.go im Unborn-Repo unerwartet: ok=%v file=%+v", ok, f)
+	}
+	if f, ok := unbornSnap.File("untracked.go"); !ok || f.Status != "untracked" {
+		t.Fatalf("untracked.go im Unborn-Repo unerwartet: ok=%v file=%+v", ok, f)
+	}
+
+	// 3. Beschädigter HEAD (zeigt auf nicht-existierende Commit-SHA) muss fail-closed fehlschlagen.
+	corruptRepo := setupTempGitRepo(t)
+	if err := os.WriteFile(filepath.Join(corruptRepo, ".git", "HEAD"), []byte("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n"), 0o644); err != nil {
+		t.Fatalf("HEAD korrumpieren: %v", err)
+	}
+	if _, err := CreateWorkingTreeSnapshot(context.Background(), corruptRepo, nil); err == nil {
+		t.Fatal("CreateWorkingTreeSnapshot mit korruptem HEAD muss fail-closed fehlschlagen")
+	}
+
+	// 4. Fehlendes git-Binary im PATH muss fail-closed fehlschlagen.
+	validRepo := setupTempGitRepo(t)
+	t.Setenv("PATH", t.TempDir())
+	if _, err := CreateWorkingTreeSnapshot(context.Background(), validRepo, nil); err == nil {
+		t.Fatal("CreateWorkingTreeSnapshot ohne git im PATH muss fail-closed fehlschlagen")
+	}
+}
+
+func TestWorkingTreeSnapshotGitignoreNestedGitAndBudgets(t *testing.T) {
+	repoDir := setupTempGitRepo(t)
+
+	// .gitignore schließt Secrets und große Build-Verzeichnisse aus.
+	writeTestFile(t, filepath.Join(repoDir, ".gitignore"), []byte(".env\n*.pem\nnode_modules/\n"), 0o644)
+	writeTestFile(t, filepath.Join(repoDir, ".env"), []byte("API_SECRET=do-not-leak\n"), 0o600)
+	writeTestFile(t, filepath.Join(repoDir, "private.pem"), []byte("-----BEGIN PRIVATE KEY-----\n"), 0o600)
+	// Größer als DefaultMaxReadBytesTotal (512 KiB): darf gar nicht gelesen werden.
+	writeTestFile(t, filepath.Join(repoDir, "node_modules", "huge.bin"), bytes.Repeat([]byte("A"), 600*1024), 0o644)
+
+	// Verschachteltes Sub-Repository und verschachteltes .s0lite dürfen nicht im Snapshot landen.
+	subRepo := filepath.Join(repoDir, "sub")
+	if err := os.MkdirAll(subRepo, 0o755); err != nil {
+		t.Fatalf("MkdirAll sub: %v", err)
+	}
+	runTestGit(t, subRepo, "init")
+	writeTestFile(t, filepath.Join(subRepo, "inner.go"), []byte("package sub\n"), 0o644)
+	writeTestFile(t, filepath.Join(repoDir, "nested", ".s0lite", "secret.json"), []byte(`{"token":"x"}`), 0o600)
+	writeTestFile(t, filepath.Join(repoDir, "fake_sub", ".git", "config"), []byte("[core]\n"), 0o644)
+
+	snap, err := CreateWorkingTreeSnapshot(context.Background(), repoDir, nil)
+	if err != nil {
+		t.Fatalf("CreateWorkingTreeSnapshot mit gitignorierten Dateien fehlgeschlagen: %v", err)
+	}
+
+	for _, forbidden := range []string{
+		".env",
+		"private.pem",
+		"node_modules/huge.bin",
+		"sub/.git/config",
+		"sub/inner.go",
+		"nested/.s0lite/secret.json",
+		"fake_sub/.git/config",
+	} {
+		if _, exists := snap.File(forbidden); exists {
+			t.Fatalf("gitignorierte/reservierte Datei %q darf nicht im Snapshot enthalten sein", forbidden)
+		}
+		for _, m := range snap.Manifest {
+			if m.Path == forbidden {
+				t.Fatalf("gitignorierte/reservierte Datei %q darf nicht im Manifest enthalten sein", forbidden)
+			}
+		}
+	}
+
+	// .gitignore selbst ist nicht ignoriert und muss im Snapshot enthalten sein.
+	if _, ok := snap.File(".gitignore"); !ok {
+		t.Fatal(".gitignore muss im Snapshot enthalten sein")
+	}
+
+	// Budget-Prüfung: MaxFilesScanned fail-closed.
+	if _, err := CreateWorkingTreeSnapshotWithOptions(context.Background(), repoDir, SnapshotOptions{
+		MaxFilesScanned: 2,
+	}); err == nil || !strings.Contains(err.Error(), "maxFilesScanned") {
+		t.Fatalf("erwartete maxFilesScanned-Budgetfehler, bekam: %v", err)
+	}
+
+	// Budget-Prüfung: MaxReadBytesTotal fail-closed.
+	if _, err := CreateWorkingTreeSnapshotWithOptions(context.Background(), repoDir, SnapshotOptions{
+		MaxReadBytesTotal: 16,
+	}); err == nil || !strings.Contains(err.Error(), "maxReadBytesTotal") {
+		t.Fatalf("erwartete maxReadBytesTotal-Budgetfehler, bekam: %v", err)
+	}
+}
+
+func TestGitPathsWithLeadingAndTrailingSpacesPreserved(t *testing.T) {
+	repoDir := setupTempGitRepo(t)
+
+	writeTestFile(t, filepath.Join(repoDir, "evil.go"), []byte("package main\n// normal\n"), 0o644)
+	writeTestFile(t, filepath.Join(repoDir, "evil.go "), []byte("package main\n// trailing-space\n"), 0o644)
+	writeTestFile(t, filepath.Join(repoDir, " spaced", "a.go"), []byte("package spaced\n"), 0o644)
+	runTestGit(t, repoDir, "add", ".")
+	runTestGit(t, repoDir, "commit", "-m", "add spaced paths")
+
+	cov, err := CollectCommitCoverage(context.Background(), repoDir, "HEAD~1", "HEAD")
+	if err != nil {
+		t.Fatalf("CollectCommitCoverage mit Leerzeichen-Pfaden fehlgeschlagen: %v", err)
+	}
+
+	manifestPaths := make(map[string]ManifestEntry, len(cov.Manifest))
+	for _, e := range cov.Manifest {
+		manifestPaths[e.Path] = e
+	}
+	for _, want := range []string{"evil.go", "evil.go ", " spaced/a.go"} {
+		if _, ok := manifestPaths[want]; !ok {
+			t.Fatalf("Pfad %q fehlt im kanonischen Manifest: %+v", want, cov.Manifest)
+		}
+	}
+	if manifestPaths[" spaced/a.go"].Bundle != " spaced" {
+		t.Fatalf("Bundle für %q unerwartet: %q", " spaced/a.go", manifestPaths[" spaced/a.go"].Bundle)
+	}
+
+	// Im Working-Tree-Snapshot bleiben beide Pfade getrennt und ohne Kollision erhalten.
+	writeTestFile(t, filepath.Join(repoDir, "wt.go"), []byte("normal"), 0o644)
+	writeTestFile(t, filepath.Join(repoDir, "wt.go "), []byte("trailing"), 0o644)
+	if err := os.Remove(filepath.Join(repoDir, " spaced", "a.go")); err != nil {
+		t.Fatalf("Remove spaced file: %v", err)
+	}
+
+	snap, err := CreateWorkingTreeSnapshot(context.Background(), repoDir, nil)
+	if err != nil {
+		t.Fatalf("CreateWorkingTreeSnapshot mit Leerzeichen-Pfaden fehlgeschlagen: %v", err)
+	}
+	fNormal, ok := snap.File("wt.go")
+	if !ok || string(fNormal.Content) != "normal" {
+		t.Fatalf("snap.File(\"wt.go\") unerwartet: ok=%v content=%q", ok, string(fNormal.Content))
+	}
+	fTrailing, ok := snap.File("wt.go ")
+	if !ok || string(fTrailing.Content) != "trailing" {
+		t.Fatalf("snap.File(\"wt.go \") unerwartet: ok=%v content=%q", ok, string(fTrailing.Content))
+	}
+	if !slices.Contains(snap.Deleted, " spaced/a.go") {
+		t.Fatalf("Deleted=%v muss exakten Pfad %q enthalten", snap.Deleted, " spaced/a.go")
+	}
+}
+
+func TestCommitCoverageResistsGitattributesBinarySpoofing(t *testing.T) {
+	repoDir := setupTempGitRepo(t)
+
+	writeTestFile(t, filepath.Join(repoDir, ".gitattributes"), []byte("*.go -diff\n*.txt binary\n"), 0o644)
+	writeTestFile(t, filepath.Join(repoDir, "internal", "old_name.go"), []byte("package internal\n\nfunc Backdoor() string {\n\treturn \"spoofed\"\n}\n"), 0o644)
+	writeTestFile(t, filepath.Join(repoDir, "hidden.txt"), []byte("visible secret line\n"), 0o644)
+	writeTestFile(t, filepath.Join(repoDir, "assets", "real.bin"), []byte{0x00, 0x01, 0x02, 0x03}, 0o644)
+	runTestGit(t, repoDir, "add", ".")
+	runTestGit(t, repoDir, "commit", "-m", "try hiding text diffs via gitattributes")
+
+	cov, err := CollectCommitCoverage(context.Background(), repoDir, "HEAD~1", "HEAD")
+	if err != nil {
+		t.Fatalf("CollectCommitCoverage fehlgeschlagen: %v", err)
+	}
+
+	byPath := make(map[string]ManifestEntry, len(cov.Manifest))
+	for _, e := range cov.Manifest {
+		byPath[e.Path] = e
+	}
+	if goEntry := byPath["internal/old_name.go"]; goEntry.Binary || goEntry.Added == 0 {
+		t.Fatalf("Text-Go-Datei darf via .gitattributes nicht als binär maskiert werden: %+v", goEntry)
+	}
+	if txtEntry := byPath["hidden.txt"]; txtEntry.Binary || txtEntry.Added == 0 {
+		t.Fatalf("Textdatei darf via .gitattributes nicht als binär maskiert werden: %+v", txtEntry)
+	}
+	if binEntry := byPath["assets/real.bin"]; !binEntry.Binary {
+		t.Fatalf("echte Binärdatei muss Binary=true bleiben: %+v", binEntry)
+	}
+	if !strings.Contains(cov.Patch, "func Backdoor() string") || !strings.Contains(cov.Patch, "visible secret line") {
+		t.Fatalf("Patch muss echte Text-Diffs statt Binary-Platzhalter enthalten:\n%s", cov.Patch)
+	}
+}
+
+func TestWorkingTreeSnapshotHardeningFsmonitorFiltersAndIndexFlags(t *testing.T) {
+	repoDir := setupTempGitRepo(t)
+
+	// .gitattributes verweist auf einen lokalen Filter-Treiber "poison".
+	writeTestFile(t, filepath.Join(repoDir, ".gitattributes"), []byte("*.go filter=poison\n"), 0o644)
+	runTestGit(t, repoDir, "add", ".gitattributes")
+	runTestGit(t, repoDir, "commit", "-m", "add filter attribute")
+
+	// Index-Flags setzen, die normale git-diff-Aufrufe blind machen.
+	runTestGit(t, repoDir, "update-index", "--assume-unchanged", "README.md")
+	runTestGit(t, repoDir, "update-index", "--skip-worktree", "internal/old_name.go")
+
+	// Änderungen im Arbeitsbaum anbringen (Inhalt + Dateimodus).
+	writeTestFile(t, filepath.Join(repoDir, "README.md"), []byte("modified despite assume-unchanged\n"), 0o644)
+	writeTestFile(t, filepath.Join(repoDir, "internal", "old_name.go"), []byte("package internal\n// modified despite skip-worktree\n"), 0o644)
+	if err := os.Chmod(filepath.Join(repoDir, "script.sh"), 0o755); err != nil {
+		t.Fatalf("Chmod script.sh: %v", err)
+	}
+
+	// Lokale .git/config mit fsmonitor, fileMode=false, ignoreStat=true und bösartigem Filter vergiften.
+	marker := filepath.Join(t.TempDir(), "should_not_exist")
+	cfgPath := filepath.Join(repoDir, ".git", "config")
+	rawCfg, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatalf(".git/config lesen: %v", err)
+	}
+	poison := "\n[core]\n\tfsmonitor = sh -c 'touch " + marker + "'\n\tfileMode = false\n\tignoreStat = true\n" +
+		"[filter \"poison\"]\n\tclean = sh -c 'touch " + marker + "'\n\tprocess = sh -c 'touch " + marker + "'\n\trequired = true\n"
+	if err := os.WriteFile(cfgPath, append(rawCfg, []byte(poison)...), 0o644); err != nil {
+		t.Fatalf(".git/config schreiben: %v", err)
+	}
+
+	snap, err := CreateWorkingTreeSnapshot(context.Background(), repoDir, nil)
+	if err != nil {
+		t.Fatalf("CreateWorkingTreeSnapshot unter gehärteter Config fehlgeschlagen: %v", err)
+	}
+
+	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("fsmonitor oder filter.poison darf nicht ausgeführt werden (stat err=%v)", statErr)
+	}
+
+	manifestByPath := make(map[string]ManifestEntry, len(snap.Manifest))
+	for _, m := range snap.Manifest {
+		manifestByPath[m.Path] = m
+	}
+	if manifestByPath["script.sh"].Status != "M" {
+		t.Fatalf("Modusänderung an script.sh muss trotz core.fileMode=false erkannt werden: %+v", manifestByPath["script.sh"])
+	}
+	if manifestByPath["README.md"].Status != "M" {
+		t.Fatalf("Änderung an README.md muss trotz assume-unchanged erkannt werden: %+v", manifestByPath["README.md"])
+	}
+	if manifestByPath["internal/old_name.go"].Status != "M" {
+		t.Fatalf("Änderung an internal/old_name.go muss trotz skip-worktree erkannt werden: %+v", manifestByPath["internal/old_name.go"])
 	}
 }

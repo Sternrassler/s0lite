@@ -171,7 +171,69 @@ func LoadConfig(cfg *core.Config) (Config, error) {
 	return out, nil
 }
 
+var (
+	knownReviewKeys = map[string]struct{}{
+		"mode":                    {},
+		"recordDir":               {},
+		"cascade":                 {},
+		"models":                  {},
+		"vendors":                 {},
+		"modelVendors":            {},
+		"planGlobs":               {},
+		"criticalGlobs":           {},
+		"stage3Globs":             {},
+		"excludeGlobs":            {},
+		"allowedReadGlobs":        {},
+		"stage1MaxFiles":          {},
+		"stage1MaxBundles":        {},
+		"budget":                  {},
+		"candidateTimeoutSeconds": {},
+		"totalTimeoutSeconds":     {},
+		"maxDiffBytes":            {},
+		"maxStepsPerReview":       {},
+		"maxToolCallsTotal":       {},
+		"maxReadBytesTotal":       {},
+		"maxFilesScanned":         {},
+		"maxToolOutputBytes":      {},
+		"rateLimitMaxAgeSeconds":  {},
+	}
+
+	knownBudgetKeys = map[string]struct{}{
+		"candidateTimeoutSeconds": {},
+		"totalTimeoutSeconds":     {},
+		"maxDiffBytes":            {},
+		"maxStepsPerReview":       {},
+		"maxToolCallsTotal":       {},
+		"maxReadBytesTotal":       {},
+		"maxFilesScanned":         {},
+		"maxToolOutputBytes":      {},
+		"rateLimitMaxAgeSeconds":  {},
+	}
+
+	knownModelTriggerKeys = map[string]struct{}{
+		"provider":  {},
+		"model":     {},
+		"reasoning": {},
+		"body":      {},
+	}
+)
+
+func rejectUnknownKeys(m map[string]any, prefix string, allowed map[string]struct{}, errs *[]string) {
+	var unknown []string
+	for k := range m {
+		if _, ok := allowed[k]; !ok {
+			unknown = append(unknown, k)
+		}
+	}
+	slices.Sort(unknown)
+	for _, k := range unknown {
+		*errs = append(*errs, fmt.Sprintf("%s%s: unbekannter Konfigurationsschlüssel", prefix, k))
+	}
+}
+
 func parseReviewMap(m map[string]any, out *Config, errs *[]string) {
+	rejectUnknownKeys(m, "review.", knownReviewKeys, errs)
+
 	if rawMode, exists := m["mode"]; exists && rawMode != nil {
 		s, ok := rawMode.(string)
 		if !ok {
@@ -239,18 +301,22 @@ func parseReviewMap(m map[string]any, out *Config, errs *[]string) {
 	parseThresholdField(m, "stage1MaxFiles", &out.Stage1MaxFiles, errs)
 	parseThresholdField(m, "stage1MaxBundles", &out.Stage1MaxBundles, errs)
 
+	// Budget-Felder dürfen gruppiert unter review.budget.* oder direkt unter review.*
+	// konfiguriert werden, jedoch fail-closed nicht doppelt an beiden Stellen gleichzeitig.
+	var budgetKeysFromSub map[string]struct{}
 	if rawBudget, exists := m["budget"]; exists && rawBudget != nil {
 		budgetMap, ok := rawBudget.(map[string]any)
 		if !ok {
 			*errs = append(*errs, fmt.Sprintf("review.budget: Objekt erwartet (bekam %T)", rawBudget))
 		} else {
-			parseBudgetFields(budgetMap, "review.budget.", out, errs)
+			rejectUnknownKeys(budgetMap, "review.budget.", knownBudgetKeys, errs)
+			budgetKeysFromSub = parseBudgetFields(budgetMap, "review.budget.", nil, out, errs)
 		}
 	}
-	parseBudgetFields(m, "review.", out, errs)
+	parseBudgetFields(m, "review.", budgetKeysFromSub, out, errs)
 }
 
-func parseBudgetFields(m map[string]any, prefix string, out *Config, errs *[]string) {
+func parseBudgetFields(m map[string]any, prefix string, alreadySet map[string]struct{}, out *Config, errs *[]string) map[string]struct{} {
 	type intField struct {
 		key string
 		dst *int
@@ -266,11 +332,19 @@ func parseBudgetFields(m map[string]any, prefix string, out *Config, errs *[]str
 		{key: "maxToolOutputBytes", dst: &out.MaxToolOutputBytes},
 		{key: "rateLimitMaxAgeSeconds", dst: &out.RateLimitMaxAgeSeconds},
 	}
+	seen := make(map[string]struct{})
 	for _, f := range fields {
 		raw, exists := m[f.key]
 		if !exists || raw == nil {
 			continue
 		}
+		if alreadySet != nil {
+			if _, dup := alreadySet[f.key]; dup {
+				*errs = append(*errs, fmt.Sprintf("%s%s: doppelte Budget-Definition (bereits unter review.budget.%s gesetzt)", prefix, f.key, f.key))
+				continue
+			}
+		}
+		seen[f.key] = struct{}{}
 		n, ok := parseIntValue(raw)
 		if !ok {
 			*errs = append(*errs, fmt.Sprintf("%s%s: Ganzzahl erwartet (bekam %T)", prefix, f.key, raw))
@@ -278,6 +352,7 @@ func parseBudgetFields(m map[string]any, prefix string, out *Config, errs *[]str
 		}
 		*f.dst = n
 	}
+	return seen
 }
 
 func parseThresholdField(m map[string]any, key string, dst *int, errs *[]string) {
@@ -304,6 +379,15 @@ func parseGlobListField(m map[string]any, key string, dst *[]string, errs *[]str
 		return
 	}
 	*dst = list
+}
+
+// SnapshotOptions leitet die Snapshot-Ausschlüsse und Budgetgrenzen aus der Konfiguration ab.
+func (c Config) SnapshotOptions() SnapshotOptions {
+	return SnapshotOptions{
+		ExcludeGlobs:      slices.Clone(c.ExcludeGlobs),
+		MaxFilesScanned:   c.MaxFilesScanned,
+		MaxReadBytesTotal: c.MaxReadBytesTotal,
+	}
 }
 
 // Validate prüft alle Felder der Konfiguration fail-closed.
@@ -479,7 +563,7 @@ func ValidateGlob(pattern string) error {
 // MatchGlob prüft, ob target auf das Glob-Muster pattern (inkl. "**"-Segmenten) passt.
 func MatchGlob(pattern, target string) bool {
 	pat := normalizeSlashPath(pattern)
-	tgt := normalizeSlashPath(target)
+	tgt := normalizeRepoPath(target)
 	if pat == "" || tgt == "" {
 		return false
 	}
@@ -532,7 +616,23 @@ func matchGlobSegments(patSegs, tgtSegs []string) bool {
 
 func normalizeSlashPath(p string) string {
 	s := strings.TrimSpace(filepath.ToSlash(p))
-	s = strings.TrimPrefix(s, "./")
+	for strings.HasPrefix(s, "./") {
+		s = strings.TrimPrefix(s, "./")
+	}
+	s = strings.Trim(s, "/")
+	if s == "." {
+		return ""
+	}
+	return s
+}
+
+// normalizeRepoPath normalisiert echte Git- und Dateisystempfade verlustfrei,
+// ohne führende oder nachgestellte Leerzeichen in Dateinamen zu entfernen.
+func normalizeRepoPath(p string) string {
+	s := filepath.ToSlash(p)
+	for strings.HasPrefix(s, "./") {
+		s = strings.TrimPrefix(s, "./")
+	}
 	s = strings.Trim(s, "/")
 	if s == "." {
 		return ""
@@ -720,6 +820,16 @@ func parseModelsMap(val any) (map[string]ModelTriggerConfig, error) {
 			entryMap, ok := rawEntry.(map[string]any)
 			if !ok {
 				return nil, fmt.Errorf("review.models.%s: Objekt erwartet (bekam %T)", ck, rawEntry)
+			}
+			var unknownModelKeys []string
+			for fieldKey := range entryMap {
+				if _, known := knownModelTriggerKeys[fieldKey]; !known {
+					unknownModelKeys = append(unknownModelKeys, fieldKey)
+				}
+			}
+			if len(unknownModelKeys) > 0 {
+				slices.Sort(unknownModelKeys)
+				return nil, fmt.Errorf("review.models.%s.%s: unbekannter Konfigurationsschlüssel", ck, unknownModelKeys[0])
 			}
 			var spec ModelTriggerConfig
 			if rawProv, exists := entryMap["provider"]; exists && rawProv != nil {

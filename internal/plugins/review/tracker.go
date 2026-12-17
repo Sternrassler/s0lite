@@ -54,6 +54,7 @@ type WriterSnapshot struct {
 	Calls         []WriterCall `json:"calls,omitempty"`
 	WriterVendors []string     `json:"writer_vendors"`
 	WriterModels  []string     `json:"writer_models"`
+	ConfigError   string       `json:"config_error,omitempty"`
 }
 
 // IndependenceResult beschreibt das Ergebnis der Anbieterunabhängigkeitsprüfung.
@@ -82,15 +83,23 @@ type WriterTracker struct {
 	mu           sync.RWMutex
 	activeTaskID string
 	tasks        map[string]*taskRecord
+	configLoaded bool
+	cachedConfig Config
+	configErr    error
 }
 
-// NewWriterTracker erzeugt einen neuen WriterTracker für das Review-Plugin.
+// NewWriterTracker erzeugt einen neuen WriterTracker für das Review-Plugin und
+// lädt eine ggf. vorhandene Review-Konfiguration einmalig (fail-closed bei Fehlern).
 func NewWriterTracker(cfg *core.Config, store *chat.Store) *WriterTracker {
-	return &WriterTracker{
+	t := &WriterTracker{
 		Config: cfg,
 		Store:  store,
 		tasks:  make(map[string]*taskRecord),
 	}
+	if cfg != nil {
+		_ = t.ReloadConfig()
+	}
+	return t
 }
 
 func (t *WriterTracker) now() time.Time {
@@ -100,16 +109,99 @@ func (t *WriterTracker) now() time.Time {
 	return time.Now().UTC()
 }
 
-func (t *WriterTracker) effectiveReviewConfig() Config {
-	if t != nil && t.ReviewConfig != nil {
-		return *t.ReviewConfig
+// ReloadConfig lädt die Review-Konfiguration explizit (neu) und hält etwaige
+// Validierungsfehler für eine fail-closed Vendor-Auflösung sichtbar fest.
+func (t *WriterTracker) ReloadConfig() error {
+	if t == nil {
+		return nil
 	}
-	if t != nil && t.Config != nil {
-		if rc, err := LoadConfig(t.Config); err == nil {
-			return rc
+	if t.ReviewConfig != nil {
+		cp := *t.ReviewConfig
+		err := cp.Validate()
+		t.mu.Lock()
+		t.configLoaded = true
+		if err != nil {
+			t.cachedConfig = Config{}
+			t.configErr = err
+		} else {
+			t.cachedConfig = cp
+			t.configErr = nil
 		}
+		t.mu.Unlock()
+		return err
 	}
-	return DefaultConfig()
+	if t.Config == nil {
+		t.mu.Lock()
+		t.configLoaded = true
+		t.cachedConfig = DefaultConfig()
+		t.configErr = nil
+		t.mu.Unlock()
+		return nil
+	}
+	rc, err := LoadConfig(t.Config)
+	t.mu.Lock()
+	t.configLoaded = true
+	if err != nil {
+		t.cachedConfig = Config{}
+		t.configErr = err
+	} else {
+		t.cachedConfig = rc
+		t.configErr = nil
+	}
+	t.mu.Unlock()
+	return err
+}
+
+// ConfigError liefert einen beim Laden der Review-Konfiguration aufgetretenen Fehler.
+func (t *WriterTracker) ConfigError() error {
+	if t == nil {
+		return nil
+	}
+	_, err := t.effectiveReviewConfig()
+	return err
+}
+
+func (t *WriterTracker) effectiveReviewConfig() (Config, error) {
+	if t == nil {
+		return DefaultConfig(), nil
+	}
+	if t.ReviewConfig != nil {
+		cp := *t.ReviewConfig
+		if err := cp.Validate(); err != nil {
+			return Config{}, err
+		}
+		return cp, nil
+	}
+
+	t.mu.RLock()
+	loaded := t.configLoaded
+	cached := t.cachedConfig
+	cachedErr := t.configErr
+	t.mu.RUnlock()
+	if loaded {
+		return cached, cachedErr
+	}
+
+	var (
+		rc  Config
+		err error
+	)
+	if t.Config != nil {
+		rc, err = LoadConfig(t.Config)
+	} else {
+		rc = DefaultConfig()
+	}
+
+	t.mu.Lock()
+	if !t.configLoaded {
+		t.configLoaded = true
+		t.cachedConfig = rc
+		t.configErr = err
+	}
+	cached = t.cachedConfig
+	cachedErr = t.configErr
+	t.mu.Unlock()
+	return cached, cachedErr
 }
 
 // SetActiveTaskID setzt die aktive Fallback-Session-/Task-ID für Aufrufe ohne Kontext-ID.
@@ -218,11 +310,13 @@ func (t *WriterTracker) recordCall(taskID, provider, model string, failed bool) 
 		cleanTask = DefaultTaskID
 	}
 
-	rc := t.effectiveReviewConfig()
-	resolution := ResolveVendor(rc, provider, model)
-	vendor := resolution.Vendor
-	if vendor == "" {
-		vendor = VendorUnknown
+	rc, cfgErr := t.effectiveReviewConfig()
+	vendor := VendorUnknown
+	if cfgErr == nil {
+		resolution := ResolveVendor(rc, provider, model)
+		if resolution.Vendor != "" {
+			vendor = resolution.Vendor
+		}
 	}
 
 	entry := WriterCall{
@@ -278,6 +372,10 @@ func (t *WriterTracker) Snapshot(taskID string) WriterSnapshot {
 		return snap
 	}
 
+	if _, cfgErr := t.effectiveReviewConfig(); cfgErr != nil {
+		snap.ConfigError = cfgErr.Error()
+	}
+
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	rec, ok := t.tasks[cleanTask]
@@ -310,9 +408,17 @@ func (t *WriterTracker) normalizeLookupTaskID(taskID string) string {
 }
 
 // CheckIndependence prüft fail-loud, ob reviewerVendor gegenüber den im Snapshot
-// erfassten writerVendors unabhängig ist. Bei leerem oder unbekanntem writerVendors
-// sowie unbekanntem reviewerVendor bleibt die Unabhängigkeit offen (Open=true, Independent=false).
+// erfassten writerVendors unabhängig ist. Bei ungültiger Review-Konfiguration, leerem oder
+// unbekanntem writerVendors sowie unbekanntem reviewerVendor bleibt die Unabhängigkeit offen
+// (Open=true, Independent=false).
 func (s WriterSnapshot) CheckIndependence(reviewerVendor string) IndependenceResult {
+	if strings.TrimSpace(s.ConfigError) != "" {
+		return IndependenceResult{
+			Independent: false,
+			Open:        true,
+			Reason:      "Review-Konfiguration ungültig (" + s.ConfigError + "): Unabhängigkeit bleibt fail-loud offen",
+		}
+	}
 	return CheckVendorIndependence(s.WriterVendors, reviewerVendor)
 }
 

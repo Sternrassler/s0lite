@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -233,5 +234,81 @@ func TestWriterTrackerConcurrentSafety(t *testing.T) {
 	}
 	if !slices.Equal(snap.WriterVendors, []string{VendorOpenAI}) {
 		t.Fatalf("WriterVendors=%v, erwartet [openai]", snap.WriterVendors)
+	}
+}
+
+func TestWriterTrackerInvalidConfigFailClosedAndCached(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+	t.Setenv(EnvReviewMode, "bogus-mode")
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	cfg, err := core.NewConfigWithHooks(base, "", hooks)
+	if err != nil {
+		t.Fatalf("NewConfigWithHooks fehlgeschlagen: %v", err)
+	}
+	if err := cfg.Save(map[string]any{
+		"review": map[string]any{
+			"modelVendors": map[string]any{
+				"gpt-5.4": "custom-vendor",
+			},
+		},
+	}, false); err != nil {
+		t.Fatalf("cfg.Save fehlgeschlagen: %v", err)
+	}
+	store := chat.NewStore(cfg, hooks, cmds, nil)
+	tracker := NewWriterTracker(cfg, store)
+	tracker.RegisterHooks(hooks)
+
+	if cfgErr := tracker.ConfigError(); cfgErr == nil || !strings.Contains(cfgErr.Error(), EnvReviewMode) {
+		t.Fatalf("erwartete sichtbaren ConfigError zu %s, bekam: %v", EnvReviewMode, cfgErr)
+	}
+
+	ctx := WithTaskID(context.Background(), "broken-cfg-task")
+	_, _ = hooks.InvokeContext(ctx, "llm.complete", func(_ context.Context, _ *core.Call) (any, error) {
+		return llm.Response{Provider: "openai", Model: "gpt-5.4"}, nil
+	}, llm.Response{Provider: "openai", Model: "gpt-5.4"}, llm.Request{
+		Provider: llm.Provider{Name: "openai"},
+		Model:    "gpt-5.4",
+	})
+
+	snap := tracker.Snapshot("broken-cfg-task")
+	if snap.ConfigError == "" {
+		t.Fatal("Snapshot.ConfigError muss bei fehlerhafter Konfiguration gesetzt sein")
+	}
+	if !slices.Equal(snap.WriterVendors, []string{VendorUnknown}) {
+		t.Fatalf("bei fehlerhafter Config darf kein Default-Fallback greifen: WriterVendors=%v, erwartet [unknown]", snap.WriterVendors)
+	}
+	if res := snap.CheckIndependence(VendorGoogle); res.Independent || !res.Open {
+		t.Fatalf("Unabhängigkeit muss bei fehlerhafter Config fail-loud offen bleiben: %+v", res)
+	}
+
+	// Gültige Konfiguration wird einmalig geladen/gecacht und nicht bei jedem Hook neu geparst.
+	t.Setenv(EnvReviewMode, "")
+	if err := tracker.ReloadConfig(); err != nil {
+		t.Fatalf("ReloadConfig mit gültiger Konfiguration fehlgeschlagen: %v", err)
+	}
+	if tracker.ConfigError() != nil {
+		t.Fatalf("unerwarteter ConfigError nach gültigem ReloadConfig: %v", tracker.ConfigError())
+	}
+
+	// Nachträgliche Änderung von S0LITE_REVIEW_MODE beeinflusst laufende Calls nicht vor ReloadConfig.
+	t.Setenv(EnvReviewMode, "broken-after-load")
+	ctxCached := WithTaskID(context.Background(), "cached-cfg-task")
+	_, _ = hooks.InvokeContext(ctxCached, "llm.complete", func(_ context.Context, _ *core.Call) (any, error) {
+		return llm.Response{Provider: "openai", Model: "gpt-5.4"}, nil
+	}, llm.Response{Provider: "openai", Model: "gpt-5.4"}, llm.Request{
+		Provider: llm.Provider{Name: "openai"},
+		Model:    "gpt-5.4",
+	})
+
+	cachedSnap := tracker.Snapshot("cached-cfg-task")
+	if !slices.Equal(cachedSnap.WriterVendors, []string{"custom-vendor"}) {
+		t.Fatalf("gecachte Overrides müssen greifen: WriterVendors=%v, erwartet [custom-vendor]", cachedSnap.WriterVendors)
+	}
+	if err := tracker.ReloadConfig(); err == nil {
+		t.Fatal("ReloadConfig hätte ungültige Env-Änderung fail-closed melden müssen")
 	}
 }
