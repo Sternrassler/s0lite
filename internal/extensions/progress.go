@@ -662,7 +662,7 @@ func countProgressCursorUpLines(text string, cols int) int {
 	return lines
 }
 
-func (p *ProgressExtension) screenLayoutFunc() func(string, string) string {
+func (p *ProgressExtension) stdoutScreen() *Screen {
 	u := p.ui()
 	if u == nil {
 		return nil
@@ -670,10 +670,7 @@ func (p *ProgressExtension) screenLayoutFunc() func(string, string) string {
 	w, _ := u.Writers()
 	for w != nil {
 		if scr, ok := w.(*Screen); ok {
-			scr.mu.Lock()
-			fn := scr.onLayout
-			scr.mu.Unlock()
-			return fn
+			return scr
 		}
 		unwrapper, ok := w.(interface{ Unwrap() io.Writer })
 		if !ok {
@@ -688,6 +685,30 @@ func (p *ProgressExtension) screenLayoutFunc() func(string, string) string {
 	return nil
 }
 
+func (p *ProgressExtension) activeScreen() *Screen {
+	if scr := p.stdoutScreen(); scr != nil {
+		return scr
+	}
+	if p != nil && p.Input != nil {
+		p.Input.mu.Lock()
+		scr := p.Input.screen
+		p.Input.mu.Unlock()
+		return scr
+	}
+	return nil
+}
+
+func (p *ProgressExtension) screenLayoutFunc() func(string, string) string {
+	scr := p.stdoutScreen()
+	if scr == nil {
+		return nil
+	}
+	scr.mu.Lock()
+	fn := scr.onLayout
+	scr.mu.Unlock()
+	return fn
+}
+
 func (p *ProgressExtension) writeScrollbackTextAndCount(text string, markMD bool) int {
 	if text == "" {
 		return 0
@@ -698,12 +719,15 @@ func (p *ProgressExtension) writeScrollbackTextAndCount(text string, markMD bool
 		if cols <= 0 {
 			cols = 80
 		}
-		rendered := text
 		if layoutFn := p.screenLayoutFunc(); layoutFn != nil {
-			rendered = layoutFn(text, "md")
+			rendered := layoutFn(text, "md")
+			u.Write(text, core.WriteOptions{Mark: "md", Marked: true})
+			return countProgressCursorUpLines(rendered, cols)
 		}
-		u.Write(text, core.WriteOptions{Mark: "md", Marked: true})
-		return countProgressCursorUpLines(rendered, cols)
+		// Ohne gebundenen Screen mit onLayout keine rohen APC-Marks emittieren;
+		// der bereinigte Klartext stimmt dann 1:1 mit der gezählten Zeilenhöhe überein.
+		u.Write(text, core.WriteOptions{})
+		return countProgressCursorUpLines(text, cols)
 	}
 	u.Write(text, core.WriteOptions{})
 	return 0
@@ -905,6 +929,22 @@ func (p *ProgressExtension) onWorkBegin(call *core.Call) error {
 	}
 	p.mu.Unlock()
 
+	committed := false
+	defer func() {
+		if !committed {
+			p.stopTicker()
+			p.mu.Lock()
+			if p.workDepth > 0 {
+				p.workDepth--
+			}
+			if p.workDepth == 0 {
+				p.turnActive = false
+				p.skipped = false
+			}
+			p.mu.Unlock()
+		}
+	}()
+
 	allowed := p.shouldBegin(job)
 
 	p.mu.Lock()
@@ -936,7 +976,33 @@ func (p *ProgressExtension) onWorkBegin(call *core.Call) error {
 	if allowed && p.ui().TTY() {
 		p.updateLive("")
 	}
+	committed = true
 	return nil
+}
+
+func (p *ProgressExtension) wrapWork(call *core.Call, next func() error) error {
+	if err := p.onWorkBegin(call); err != nil {
+		return err
+	}
+	finished := false
+	defer func() {
+		if !finished {
+			endCall := &core.Call{Err: errors.New("panic in agent.work hook")}
+			if call != nil && call.Err != nil {
+				endCall.Err = call.Err
+			}
+			_ = p.onWorkEnd(endCall)
+		}
+	}()
+	runErr := next()
+	finished = true
+	if call != nil {
+		call.Err = runErr
+		_ = p.onWorkEnd(call)
+	} else {
+		_ = p.onWorkEnd(&core.Call{Err: runErr})
+	}
+	return runErr
 }
 
 func (p *ProgressExtension) onWorkEnd(call *core.Call) error {
@@ -1046,7 +1112,13 @@ func (p *ProgressExtension) onWorkEnd(call *core.Call) error {
 	}
 
 	if tty {
+		if scr := p.activeScreen(); scr != nil {
+			scr.Clear()
+		}
 		if streamLost && flushedLines > 0 {
+			// EraseLines nutzt relative Cursor-Bewegung (\x1b[NA); Zeilen, die bei sehr
+			// langen Teilantworten bereits aus dem sichtbaren Terminal-Viewport gescrollt
+			// sind, können bauartbedingt nicht rückwirkend gelöscht werden.
 			p.ui().EraseLines(flushedLines)
 		}
 		if compactToWrite != "" {
@@ -1113,11 +1185,17 @@ func (p *ProgressExtension) onAgentState(call *core.Call) error {
 		p.mu.Unlock()
 
 		tty := p.ui().TTY()
-		if p.Input != nil && tty {
-			p.updateLive("")
-		}
 		if tty {
+			if p.Input != nil {
+				p.Input.ClearLive()
+			}
+			if scr := p.activeScreen(); scr != nil {
+				scr.Clear()
+			}
 			if flushedLines > 0 {
+				// EraseLines nutzt relative Cursor-Bewegung (\x1b[NA); Zeilen, die bei sehr
+				// langen Teilantworten bereits aus dem sichtbaren Terminal-Viewport gescrollt
+				// sind, können bauartbedingt nicht rückwirkend gelöscht werden.
 				p.ui().EraseLines(flushedLines)
 			}
 		} else if wasStreamed && !endedNL {
@@ -1127,6 +1205,9 @@ func (p *ProgressExtension) onAgentState(call *core.Call) error {
 			p.ui().Write(fmt.Sprintf("Verbindung unterbrochen, neuer Versuch (%d/%d)\n", attempt, maxAttempts), core.WriteOptions{Color: "warning"})
 		} else {
 			p.ui().Write("Verbindung unterbrochen, neuer Versuch\n", core.WriteOptions{Color: "warning"})
+		}
+		if p.Input != nil && tty {
+			p.updateLive("")
 		}
 		p.writeMu.Unlock()
 		return nil
@@ -1562,8 +1643,7 @@ func (p *ProgressExtension) RegisterHooks(hooks *core.HookRegistry) {
 	if hooks == nil {
 		return
 	}
-	hooks.Before("agent.work", 0, p.onWorkBegin)
-	hooks.After("agent.work", 0, p.onWorkEnd)
+	hooks.Wrap("agent.work", 0, p.wrapWork)
 	hooks.After("agent.state", 0, p.onAgentState)
 	hooks.After("agent.stream", 0, p.onAgentStream)
 	hooks.After("agent.count", 0, p.onAgentCount)
@@ -1596,8 +1676,7 @@ func (p *ProgressExtension) Plugin() core.Plugin {
 			Description: "Animierter Turn-/Step-Fortschritt, Streaming-Markdown-Flush und /verbosity",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.Before("agent.work", 0, p.onWorkBegin)
-			reg.After("agent.work", 0, p.onWorkEnd)
+			reg.Wrap("agent.work", 0, p.wrapWork)
 			reg.After("agent.state", 0, p.onAgentState)
 			reg.After("agent.stream", 0, p.onAgentStream)
 			reg.After("agent.count", 0, p.onAgentCount)

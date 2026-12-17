@@ -815,8 +815,8 @@ func TestWorkPanicRunsAfterHookAndResetsState(t *testing.T) {
 	err := ag.Work("turn", func() error {
 		panic("unerwarteter boom")
 	})
-	if err == nil || !strings.Contains(err.Error(), "panic in agent.work") {
-		t.Fatalf("Work-Fehler = %v, erwartet panic-Fehler", err)
+	if err == nil || !strings.Contains(err.Error(), "panic in agent.work") || !strings.Contains(err.Error(), "goroutine ") {
+		t.Fatalf("Work-Fehler = %v, erwartet panic-Fehler inkl. Stacktrace", err)
 	}
 	if beforeCount != 1 || afterCount != 1 {
 		t.Fatalf("Before/After Zähler nach Panic = (%d, %d), erwartet (1, 1)", beforeCount, afterCount)
@@ -826,6 +826,10 @@ func TestWorkPanicRunsAfterHookAndResetsState(t *testing.T) {
 	}
 	if !ag.Idle() {
 		t.Fatal("Agent muss nach abgefangener Panic in Work wieder idle sein")
+	}
+
+	if directErr := runWorkFuncSafely(func() error { panic("direkte boom") }); directErr == nil || !strings.Contains(directErr.Error(), "panic in agent.work: direkte boom") || !strings.Contains(directErr.Error(), "goroutine ") {
+		t.Fatalf("runWorkFuncSafely-Fehler = %v, erwartet panic-Fehler inkl. Stacktrace", directErr)
 	}
 
 	if err := ag.Work("turn", func() error { return nil }); err != nil {

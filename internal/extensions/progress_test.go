@@ -6,11 +6,13 @@ import (
 	"errors"
 	"io"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
@@ -527,5 +529,301 @@ func TestProgressConcurrentTickerAndToolFinishNoRace(t *testing.T) {
 	}, "turn")
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func simulateProgressTerminal(raw string) (lines []string, cursorRow, cursorCol int) {
+	var rows [][]rune
+	ensureRow := func(r int) {
+		for len(rows) <= r {
+			rows = append(rows, nil)
+		}
+	}
+	row, col := 0, 0
+	for i := 0; i < len(raw); {
+		if raw[i] == 0x1b && i+1 < len(raw) && raw[i+1] == '[' {
+			j := i + 2
+			for j < len(raw) && raw[j] >= 0x30 && raw[j] <= 0x3f {
+				j++
+			}
+			for j < len(raw) && raw[j] >= 0x20 && raw[j] <= 0x2f {
+				j++
+			}
+			if j < len(raw) && raw[j] >= 0x40 && raw[j] <= 0x7e {
+				paramStr := raw[i+2 : j]
+				final := raw[j]
+				i = j + 1
+				switch final {
+				case 'A':
+					n := 1
+					if parsed, err := strconv.Atoi(paramStr); err == nil && parsed > 0 {
+						n = parsed
+					}
+					row -= n
+					if row < 0 {
+						row = 0
+					}
+				case 'K':
+					ensureRow(row)
+					if col < len(rows[row]) {
+						rows[row] = rows[row][:col]
+					}
+				case 'J':
+					ensureRow(row)
+					if col < len(rows[row]) {
+						rows[row] = rows[row][:col]
+					}
+					if row+1 < len(rows) {
+						rows = rows[:row+1]
+					}
+				}
+				continue
+			}
+		}
+		if raw[i] == '\r' {
+			col = 0
+			i++
+			continue
+		}
+		if raw[i] == '\n' {
+			row++
+			col = 0
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(raw[i:])
+		i += size
+		if r < 0x20 {
+			continue
+		}
+		ensureRow(row)
+		for len(rows[row]) < col {
+			rows[row] = append(rows[row], ' ')
+		}
+		if col < len(rows[row]) {
+			rows[row][col] = r
+		} else {
+			rows[row] = append(rows[row], r)
+		}
+		col++
+	}
+	lines = make([]string, len(rows))
+	for idx, r := range rows {
+		lines[idx] = string(r)
+	}
+	return lines, row, col
+}
+
+type progressRetryOrderSpy struct {
+	dst                io.Writer
+	inp                *InputExtension
+	sawErase           bool
+	liveLenDuringErase int
+}
+
+func (s *progressRetryOrderSpy) Write(p []byte) (int, error) {
+	if !s.sawErase && strings.Contains(string(p), "\x1b[2A\r\x1b[J") {
+		s.sawErase = true
+		s.liveLenDuringErase = len(s.inp.LiveLines())
+	}
+	return s.dst.Write(p)
+}
+
+func TestProgressRetryClearsLiveBoxBeforeEraseLinesAndPreservesCursorPosition(t *testing.T) {
+	cfg, hooks, cmds, ui, inp, stdout := setupProgressTestEnv(t, true)
+	md := NewMarkdownExtension(hooks, ui)
+	md.RegisterHooks(hooks)
+
+	spy := &progressRetryOrderSpy{dst: stdout, inp: inp}
+	var scr *Screen
+	ui.WrapWriters(func(_, err io.Writer) (io.Writer, io.Writer) {
+		scr = NewScreen(spy)
+		scr.onLayout = func(text, mark string) string {
+			return inp.LayoutMarked(text, mark, 80)
+		}
+		return scr, err
+	})
+
+	curNow := time.Date(2026, 5, 1, 15, 0, 0, 0, time.UTC)
+	prog := NewProgressExtension(cfg, hooks, nil, nil, inp, ui)
+	prog.Now = func() time.Time { return curNow }
+	prog.TickInterval = time.Hour
+	prog.Register(hooks, cmds)
+
+	// Vorherige Scrollback-Zeile darf beim Retry nicht überschrieben werden.
+	ui.Write("Vorherige Zeile\n", core.WriteOptions{})
+
+	_, err := hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
+		_, _ = hooks.Invoke("agent.stream", nil, "# Abgebrochener Kopf\nAbgebrochene Zeile 2\nOffener Rest")
+		prog.FlushStream()
+
+		liveBeforeRetry := inp.LiveLines()
+		if len(liveBeforeRetry) != 2 {
+			t.Fatalf("Erwartete 2 Live-Zeilen vor Retry, bekam %d: %#v", len(liveBeforeRetry), liveBeforeRetry)
+		}
+		// Live-Box real auf den Screen zeichnen, sodass der Cursor am Ende der Box steht.
+		scr.Draw(liveBeforeRetry, false)
+		if scr.DrawnLines() != 2 {
+			t.Fatalf("scr.DrawnLines() = %d, erwartet 2", scr.DrawnLines())
+		}
+
+		beforeRetry := stdout.Len()
+		_, _ = hooks.Invoke("agent.state", nil, "retry", 1, 3)
+
+		if !spy.sawErase {
+			t.Fatalf("EraseLines(2) wurde beim Retry nicht aufgerufen: %q", stdout.String()[beforeRetry:])
+		}
+		if spy.liveLenDuringErase != 0 {
+			t.Fatalf("Live-Box war beim EraseLines-Aufruf nicht geleert (len=%d)", spy.liveLenDuringErase)
+		}
+		if scr.DrawnLines() != 0 {
+			t.Fatalf("scr.DrawnLines() nach Retry = %d, erwartet 0", scr.DrawnLines())
+		}
+
+		retrySlice := stdout.String()[beforeRetry:]
+		boxClearIdx := strings.Index(retrySlice, "\r\x1b[1A\x1b[J")
+		eraseIdx := strings.Index(retrySlice, "\x1b[2A\r\x1b[J")
+		warnIdx := strings.Index(retrySlice, "Verbindung unterbrochen, neuer Versuch (1/3)")
+		if boxClearIdx < 0 || eraseIdx < 0 || warnIdx < 0 || !(boxClearIdx < eraseIdx && eraseIdx < warnIdx) {
+			t.Fatalf("Reihenfolge im Retry-Pfad fehlerhaft (boxClear=%d, erase=%d, warn=%d): %q", boxClearIdx, eraseIdx, warnIdx, retrySlice)
+		}
+
+		linesAfterRetry, curRow, curCol := simulateProgressTerminal(stdout.String())
+		if curRow != 2 || curCol != 0 {
+			t.Fatalf("Cursor nach Retry = (%d, %d), erwartet (2, 0); Zeilen=%#v", curRow, curCol, linesAfterRetry)
+		}
+		if len(linesAfterRetry) != 2 || linesAfterRetry[0] != "Vorherige Zeile" || linesAfterRetry[1] != "Verbindung unterbrochen, neuer Versuch (1/3)" {
+			t.Fatalf("Terminal-Inhalt nach Retry unerwartet: %#v", linesAfterRetry)
+		}
+
+		liveAfterRetry := inp.LiveLines()
+		if len(liveAfterRetry) != 1 || !strings.Contains(core.SanitizeTerminalText(liveAfterRetry[0]), "Thinking...") {
+			t.Fatalf("Live-Statuszeile nach Retry unerwartet: %#v", liveAfterRetry)
+		}
+
+		// Aktualisierte Live-Box wird sauber ab Zeile 2 gezeichnet und beim neuen Stream korrekt ersetzt.
+		scr.Draw(liveAfterRetry, false)
+		linesWithLive, liveRow, liveCol := simulateProgressTerminal(stdout.String())
+		if liveRow != 2 || liveCol != 0 || len(linesWithLive) != 3 || !strings.Contains(linesWithLive[2], "Thinking...") {
+			t.Fatalf("Live-Box nach Retry fehlerhaft (cursor=(%d,%d)): %#v", liveRow, liveCol, linesWithLive)
+		}
+
+		_, _ = hooks.Invoke("agent.stream", nil, "Neue Antwort\n")
+		prog.FlushStream()
+		_, _ = hooks.Invoke("agent.say", nil, "Neue Antwort\n")
+
+		finalLines, finalRow, finalCol := simulateProgressTerminal(stdout.String())
+		if finalRow != 3 || finalCol != 0 {
+			t.Fatalf("Cursor nach neuer Antwort = (%d, %d), erwartet (3, 0); Zeilen=%#v", finalRow, finalCol, finalLines)
+		}
+		if len(finalLines) != 3 || finalLines[0] != "Vorherige Zeile" || finalLines[1] != "Verbindung unterbrochen, neuer Versuch (1/3)" || finalLines[2] != "Neue Antwort" {
+			t.Fatalf("Finaler Terminal-Inhalt nach Retry unerwartet: %#v", finalLines)
+		}
+		return nil, nil
+	}, "turn")
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProgressWriteScrollbackWithoutScreenDoesNotEmitAPCMarks(t *testing.T) {
+	cfg, hooks, cmds, ui, inp, stdout := setupProgressTestEnv(t, true)
+	ui.SetMarked(true)
+
+	prog := NewProgressExtension(cfg, hooks, nil, nil, inp, ui)
+	prog.TickInterval = time.Hour
+	prog.Register(hooks, cmds)
+
+	_, err := hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
+		_, _ = hooks.Invoke("agent.stream", nil, "Zeile 1\nZeile 2\n")
+		prog.FlushStream()
+		if strings.Contains(stdout.String(), "\x1b_") {
+			t.Fatalf("Ohne Screen mit onLayout dürfen keine rohen APC-Marks emittiert werden: %q", stdout.String())
+		}
+		if !strings.Contains(stdout.String(), "Zeile 1\nZeile 2\n") {
+			t.Fatalf("Klartext-Fallback im TTY ohne Screen fehlt: %q", stdout.String())
+		}
+		_, _ = hooks.Invoke("agent.state", nil, "retry", 1, 3)
+		if !strings.Contains(stdout.String(), "\x1b[2A\r\x1b[J") {
+			t.Fatalf("Retry-EraseLines muss exakt 2 Zeilen zurücknehmen: %q", stdout.String())
+		}
+		return nil, nil
+	}, "turn")
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProgressPanicInBeforeHookDoesNotLeakWorkDepth(t *testing.T) {
+	cfg, hooks, cmds, ui, inp, stdout := setupProgressTestEnv(t, true)
+	prog := NewProgressExtension(cfg, hooks, nil, nil, inp, ui)
+	prog.TickInterval = 5 * time.Millisecond
+	prog.Register(hooks, cmds)
+
+	// 1. Panic in einem Before("progress.begin")-Hook innerhalb von onWorkBegin
+	panicBegin := true
+	hooks.Before("progress.begin", 0, func(_ *core.Call) error {
+		if panicBegin {
+			panic("kaputter progress.begin hook")
+		}
+		return nil
+	})
+	var recBegin any
+	func() {
+		defer func() { recBegin = recover() }()
+		_, _ = hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
+			return nil, nil
+		}, "turn")
+	}()
+	if recBegin == nil {
+		t.Fatal("Erwartete Panic aus progress.begin")
+	}
+	prog.mu.Lock()
+	depthAfterBegin := prog.workDepth
+	activeAfterBegin := prog.turnActive
+	prog.mu.Unlock()
+	if depthAfterBegin != 0 || activeAfterBegin {
+		t.Fatalf("workDepth/turnActive nach Panic in progress.begin = (%d, %v), erwartet (0, false)", depthAfterBegin, activeAfterBegin)
+	}
+	panicBegin = false
+
+	// 2. Panic in einem Before("agent.work")-Hook nach onWorkBegin
+	panicWorkBefore := true
+	hooks.Before("agent.work", 0, func(_ *core.Call) error {
+		if panicWorkBefore {
+			panic("kaputter agent.work before hook")
+		}
+		return nil
+	})
+	var recWork any
+	func() {
+		defer func() { recWork = recover() }()
+		_, _ = hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
+			return nil, nil
+		}, "turn")
+	}()
+	if recWork == nil {
+		t.Fatal("Erwartete Panic aus Before(agent.work)")
+	}
+	prog.mu.Lock()
+	depthAfterWork := prog.workDepth
+	activeAfterWork := prog.turnActive
+	tickDoneAfterWork := prog.tickDone
+	prog.mu.Unlock()
+	if depthAfterWork != 0 || activeAfterWork || tickDoneAfterWork != nil {
+		t.Fatalf("Zustand nach Panic in Before(agent.work) nicht bereinigt: depth=%d active=%v tickDone=%v", depthAfterWork, activeAfterWork, tickDoneAfterWork != nil)
+	}
+	panicWorkBefore = false
+
+	// 3. Nachfolgender Turn funktioniert wieder vollständig
+	stdout.Reset()
+	_, err := hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
+		return nil, nil
+	}, "turn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stdout.String(), "✔ Done") {
+		t.Fatalf("Nachfolgender Turn nach Hook-Panic hat keine FinishLine geschrieben: %q", stdout.String())
 	}
 }
