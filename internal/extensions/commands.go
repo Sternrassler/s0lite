@@ -178,6 +178,7 @@ func (c *CommandsExtension) runHelpCommand(ctx context.Context, args string) (in
 	ui.Write(fmt.Sprintf("s0lite %s\n\n", core.Version), core.WriteOptions{})
 	ui.Write("Startoptionen:\n", core.WriteOptions{Bold: true})
 	ui.Write("  --isolated             Startet einen isolierten Chat im eigenen Chat-Ordner\n", core.WriteOptions{})
+	ui.Write("  --session=<id>         Leitet Befehle an eine laufende Session weiter (--session= deaktiviert)\n", core.WriteOptions{})
 	ui.Write("  resume <id> [command]  Setzt einen gespeicherten Chat fort\n", core.WriteOptions{})
 	ui.Write("  --version, -v          Zeigt die Version an\n", core.WriteOptions{})
 	ui.Write("  --help, -h             Zeigt diese Hilfe an\n\n", core.WriteOptions{})

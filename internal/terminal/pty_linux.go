@@ -103,7 +103,7 @@ func mergeEnv(base []string, overrides map[string]string) []string {
 }
 
 func openPTY() (master *os.File, slave *os.File, slavePath string, err error) {
-	master, err = os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
+	master, err = os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("/dev/ptmx öffnen: %w", err)
 	}
@@ -126,7 +126,7 @@ func openPTY() (master *os.File, slave *os.File, slavePath string, err error) {
 	}
 	slavePath = fmt.Sprintf("/dev/pts/%d", ptyNum)
 
-	slave, err = os.OpenFile(slavePath, os.O_RDWR|syscall.O_NOCTTY, 0)
+	slave, err = os.OpenFile(slavePath, os.O_RDWR|syscall.O_NOCTTY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return cleanup(fmt.Errorf("%s öffnen: %w", slavePath, err))
 	}

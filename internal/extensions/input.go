@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode"
@@ -629,6 +630,22 @@ func parseCSISequence(seq string) (KeyEvent, bool) {
 			base = "end"
 		}
 		return KeyEvent{Name: modNamePrefix(mod) + base, Raw: seq}, true
+	case 'P', 'Q', 'R', 'S':
+		if len(params) >= 2 && params[1] > 0 {
+			mod = params[1]
+		}
+		base := ""
+		switch final {
+		case 'P':
+			base = "f1"
+		case 'Q':
+			base = "f2"
+		case 'R':
+			base = "f3"
+		case 'S':
+			base = "f4"
+		}
+		return KeyEvent{Name: modNamePrefix(mod) + base, Raw: seq}, true
 	case 'Z':
 		return KeyEvent{Name: "shift+tab", Raw: seq}, true
 	case '~':
@@ -651,6 +668,30 @@ func parseCSISequence(seq string) (KeyEvent, bool) {
 			return KeyEvent{Name: modNamePrefix(mod) + "delete", Raw: seq}, true
 		case 4, 8:
 			return KeyEvent{Name: modNamePrefix(mod) + "end", Raw: seq}, true
+		case 11:
+			return KeyEvent{Name: modNamePrefix(mod) + "f1", Raw: seq}, true
+		case 12:
+			return KeyEvent{Name: modNamePrefix(mod) + "f2", Raw: seq}, true
+		case 13:
+			return KeyEvent{Name: modNamePrefix(mod) + "f3", Raw: seq}, true
+		case 14:
+			return KeyEvent{Name: modNamePrefix(mod) + "f4", Raw: seq}, true
+		case 15:
+			return KeyEvent{Name: modNamePrefix(mod) + "f5", Raw: seq}, true
+		case 17:
+			return KeyEvent{Name: modNamePrefix(mod) + "f6", Raw: seq}, true
+		case 18:
+			return KeyEvent{Name: modNamePrefix(mod) + "f7", Raw: seq}, true
+		case 19:
+			return KeyEvent{Name: modNamePrefix(mod) + "f8", Raw: seq}, true
+		case 20:
+			return KeyEvent{Name: modNamePrefix(mod) + "f9", Raw: seq}, true
+		case 21:
+			return KeyEvent{Name: modNamePrefix(mod) + "f10", Raw: seq}, true
+		case 23:
+			return KeyEvent{Name: modNamePrefix(mod) + "f11", Raw: seq}, true
+		case 24:
+			return KeyEvent{Name: modNamePrefix(mod) + "f12", Raw: seq}, true
 		default:
 			return KeyEvent{Name: fmt.Sprintf("%scsi-%d", modNamePrefix(mod), params[0]), Raw: seq}, true
 		}
@@ -2059,8 +2100,10 @@ type InputExtension struct {
 	winchStop      func()
 	refreshCh      chan struct{}
 	pump           *stdinPump
+	rawModeDepth   int
 	rawModeEnable  func(uintptr) (*termiosState, error)
 	rawModeRestore func(uintptr, *termiosState) error
+	suppressAsking atomic.Int32
 }
 
 // NewInputExtension erzeugt eine konfigurierte InputExtension.
@@ -2150,9 +2193,43 @@ func (i *InputExtension) keyHandler(keyName string) KeyHandler {
 	return getGlobalKeyHandler(name)
 }
 
+// SuppressAsking unterdrückt Asking() referenzgezählt (z. B. während Remote-IPC-Befehlen)
+// und liefert eine Restore-Funktion.
+func (i *InputExtension) SuppressAsking() func() {
+	if i == nil {
+		return func() {}
+	}
+	i.suppressAsking.Add(1)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			i.suppressAsking.Add(-1)
+		})
+	}
+}
+
+// ActiveBox liefert die aktuell laufende Eingabe- oder Dialog-Box.
+func (i *InputExtension) ActiveBox() *Box {
+	if i == nil {
+		return nil
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.activeBox
+}
+
+// HasMenu meldet, ob für box aktuell ein offenes Command- oder Choice-Menü vorliegt.
+func (i *InputExtension) HasMenu(box *Box) bool {
+	if i == nil || box == nil {
+		return false
+	}
+	items, _ := i.menuItemsForBox(box)
+	return len(items) > 0
+}
+
 // Asking meldet, ob interaktive Dialoge über Terminal-Eingabe möglich sind.
 func (i *InputExtension) Asking() bool {
-	if i == nil {
+	if i == nil || i.suppressAsking.Load() > 0 {
 		return false
 	}
 	if i.AskingFunc != nil {
@@ -3400,15 +3477,41 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 		if i.rawModeRestore != nil {
 			restoreTermFn = i.rawModeRestore
 		}
-		if st, err := enableFn(f.Fd()); err == nil {
-			if !isDumbTerm() {
-				scr.WriteRaw(termRawEnableSeq)
-			}
+		i.mu.Lock()
+		if i.rawModeDepth > 0 {
+			i.rawModeDepth++
+			i.mu.Unlock()
 			restoreFn = func() {
-				if !isDumbTerm() {
-					scr.WriteRaw(termRawDisableSeq)
+				i.mu.Lock()
+				if i.rawModeDepth > 0 {
+					i.rawModeDepth--
 				}
-				_ = restoreTermFn(f.Fd(), st)
+				i.mu.Unlock()
+			}
+		} else {
+			i.mu.Unlock()
+			if st, err := enableFn(f.Fd()); err == nil {
+				i.mu.Lock()
+				i.rawModeDepth++
+				i.mu.Unlock()
+				if !isDumbTerm() {
+					scr.WriteRaw(termRawEnableSeq)
+				}
+				restoreFn = func() {
+					i.mu.Lock()
+					shouldRestore := false
+					if i.rawModeDepth > 0 {
+						i.rawModeDepth--
+						shouldRestore = i.rawModeDepth == 0
+					}
+					i.mu.Unlock()
+					if shouldRestore {
+						if !isDumbTerm() {
+							scr.WriteRaw(termRawDisableSeq)
+						}
+						_ = restoreTermFn(f.Fd(), st)
+					}
+				}
 			}
 		}
 	}
@@ -3418,6 +3521,7 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 
 	cols, rows := u.Size()
 	i.mu.Lock()
+	prevActiveBox := i.activeBox
 	i.activeBox = box
 	i.lastCols = cols
 	i.lastRows = rows
@@ -3425,7 +3529,7 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 	defer func() {
 		i.mu.Lock()
 		if i.activeBox == box {
-			i.activeBox = nil
+			i.activeBox = prevActiveBox
 		}
 		i.mu.Unlock()
 	}()
@@ -3454,17 +3558,20 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 
 	handleEvents := func(events []KeyEvent) (bool, string, error) {
 		c, _ := u.Size()
-		for idx, ev := range events {
+		queue := events
+		for len(queue) > 0 {
+			ev := queue[0]
+			var remBytes []byte
+			for _, remEv := range queue[1:] {
+				remBytes = append(remBytes, remEv.Raw...)
+			}
+			remBytes = append(remBytes, pending...)
+			pending = nil
+			queue = nil
+			pump.putLeftover(remBytes)
+
 			done, res, err := i.ProcessKey(ctx, box, ev, c)
 			if done {
-				var remBytes []byte
-				for _, remEv := range events[idx+1:] {
-					remBytes = append(remBytes, remEv.Raw...)
-				}
-				remBytes = append(remBytes, pending...)
-				pending = nil
-				pump.putLeftover(remBytes)
-
 				if err != nil {
 					scr.Clear()
 					if !box.Session && errors.Is(err, ErrDialogCancelled) {
@@ -3484,6 +3591,12 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 					scr.Clear()
 				}
 				return true, res, nil
+			}
+
+			if leftover := pump.takeLeftover(); len(leftover) > 0 {
+				nextEvents, n := ParseKeys(leftover, false)
+				pending = leftover[n:]
+				queue = nextEvents
 			}
 		}
 		drawCurrent()
@@ -3534,6 +3647,11 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 						return res, err
 					}
 				}
+				if len(pending) > 0 {
+					escTimer = time.NewTimer(30 * time.Millisecond)
+					escC = escTimer.C
+				}
+				pump.requestRead()
 			}
 
 		case chunk, ok := <-pump.resCh:
@@ -3698,12 +3816,16 @@ func (i *InputExtension) onAsking(call *core.Call) error {
 	if call == nil {
 		return nil
 	}
+	if isAskingSuppressed(call.Context) {
+		call.Result = false
+		return nil
+	}
 	call.Result = i.Asking()
 	return nil
 }
 
 func (i *InputExtension) onRun(call *core.Call) error {
-	if call == nil {
+	if call == nil || call.HasResult() {
 		return nil
 	}
 	if len(call.Args) == 0 {
@@ -3823,7 +3945,28 @@ func (i *InputExtension) Plugin() core.Plugin {
 // Dialog-Hilfsfunktionen für andere Extensions (funktionieren sowohl mit InputExtension
 // als auch über gemockte input.asking / input.run Hooks).
 
+type suppressAskingContextKey struct{}
+
+// WithAskingSuppressed markiert ctx so, dass interaktive Rückfragen (input.asking) deaktiviert sind.
+func WithAskingSuppressed(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, suppressAskingContextKey{}, true)
+}
+
+func isAskingSuppressed(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(suppressAskingContextKey{}).(bool)
+	return v
+}
+
 func asking(ctx context.Context, hooks *core.HookRegistry, ui *core.UI) bool {
+	if isAskingSuppressed(ctx) {
+		return false
+	}
 	if hooks == nil {
 		return ui != nil && ui.TTY() && ui.StdinIsTTY()
 	}

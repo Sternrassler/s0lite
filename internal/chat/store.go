@@ -1139,103 +1139,165 @@ func (s *Store) Resume(ctx context.Context, id string) error {
 		return fmt.Errorf("Chat %q enthält keine gespeicherten Daten", trimmed)
 	}
 
-	meta := map[string]any{
-		"id": trimmed,
-	}
-	if metaErr == nil {
-		raw, err := os.ReadFile(metaPath)
+	loadAndSwitch := func(callCtx context.Context) error {
+		meta := map[string]any{
+			"id": trimmed,
+		}
+		if metaErr == nil {
+			raw, err := os.ReadFile(metaPath)
+			if err != nil {
+				return err
+			}
+			if len(bytes.TrimSpace(raw)) > 0 {
+				var parsed map[string]any
+				if err := json.Unmarshal(raw, &parsed); err != nil {
+					return fmt.Errorf("meta.json von Chat %q ungültig: %w", trimmed, err)
+				}
+				if parsed != nil {
+					meta = parsed
+				}
+			}
+		}
+		meta["id"] = trimmed
+
+		msgs, err := readJSONLMessages(msgPath)
 		if err != nil {
 			return err
 		}
-		if len(bytes.TrimSpace(raw)) > 0 {
-			var parsed map[string]any
-			if err := json.Unmarshal(raw, &parsed); err != nil {
-				return fmt.Errorf("meta.json von Chat %q ungültig: %w", trimmed, err)
-			}
-			if parsed != nil {
-				meta = parsed
+		sb, err := readJSONLScrollback(filepath.Join(targetDir, "scrollback.jsonl"))
+		if err != nil {
+			return err
+		}
+		inputs, err := readInputsFile(filepath.Join(targetDir, "inputs.json"))
+		if err != nil {
+			return err
+		}
+
+		isolated := false
+		if rawCfg, err := os.ReadFile(filepath.Join(targetDir, "config.json")); err == nil && len(bytes.TrimSpace(rawCfg)) > 0 {
+			var cfgMap map[string]any
+			if err := json.Unmarshal(rawCfg, &cfgMap); err == nil {
+				if iso, ok := cfgMap["isolated"].(bool); ok && iso {
+					isolated = true
+				}
 			}
 		}
-	}
-	meta["id"] = trimmed
 
-	msgs, err := readJSONLMessages(msgPath)
-	if err != nil {
-		return err
-	}
-	sb, err := readJSONLScrollback(filepath.Join(targetDir, "scrollback.jsonl"))
-	if err != nil {
-		return err
-	}
-	inputs, err := readInputsFile(filepath.Join(targetDir, "inputs.json"))
-	if err != nil {
-		return err
-	}
+		shouldEmitEnd := s.stopWorkers()
 
-	isolated := false
-	if rawCfg, err := os.ReadFile(filepath.Join(targetDir, "config.json")); err == nil && len(bytes.TrimSpace(rawCfg)) > 0 {
-		var cfgMap map[string]any
-		if err := json.Unmarshal(rawCfg, &cfgMap); err == nil {
-			if iso, ok := cfgMap["isolated"].(bool); ok && iso {
-				isolated = true
+		release, err := s.acquireReady(callCtx)
+		if err != nil {
+			if shouldEmitEnd {
+				s.restoreChatLifecycle()
 			}
+			return err
 		}
-	}
+		defer release()
 
-	shouldEmitEnd := s.stopWorkers()
-
-	release, err := s.acquireReady(ctx)
-	if err != nil {
 		if shouldEmitEnd {
-			s.restoreChatLifecycle()
+			s.emitEndHook()
 		}
-		return err
-	}
-	defer release()
 
-	if shouldEmitEnd {
-		s.emitEndHook()
-	}
+		s.opMu.Lock()
+		s.mu.Lock()
+		chatCtx, chatCancel := context.WithCancel(context.Background())
+		s.id = trimmed
+		s.isolated = isolated
+		s.persisted = true
+		s.meta = meta
+		s.messages = msgs
+		s.scrollback = sb
+		s.inputs = inputs
+		s.chatCtx = chatCtx
+		s.chatCancel = chatCancel
+		s.ended = false
+		s.mu.Unlock()
 
-	s.opMu.Lock()
-	s.mu.Lock()
-	chatCtx, chatCancel := context.WithCancel(context.Background())
-	s.id = trimmed
-	s.isolated = isolated
-	s.persisted = true
-	s.meta = meta
-	s.messages = msgs
-	s.scrollback = sb
-	s.inputs = inputs
-	s.chatCtx = chatCtx
-	s.chatCancel = chatCancel
-	s.ended = false
-	s.mu.Unlock()
+		if s.Config != nil {
+			if isolated {
+				s.Config.LocalDir = targetDir
+			} else {
+				s.Config.LocalDir = ""
+			}
+			if err := s.Config.Reload(); err != nil {
+				s.opMu.Unlock()
+				return err
+			}
+			if err := s.Config.ApplyEnv(); err != nil {
+				s.opMu.Unlock()
+				return err
+			}
+		}
+		s.opMu.Unlock()
 
-	if s.Config != nil {
-		if isolated {
-			s.Config.LocalDir = targetDir
-		} else {
-			s.Config.LocalDir = ""
+		if hooks := s.hooks(); hooks != nil {
+			_, _ = hooks.InvokeContext(callCtx, "chat.start", nil, s)
 		}
-		if err := s.Config.Reload(); err != nil {
-			s.opMu.Unlock()
-			return err
-		}
-		if err := s.Config.ApplyEnv(); err != nil {
-			s.opMu.Unlock()
-			return err
-		}
+		return nil
 	}
-	s.opMu.Unlock()
 
 	if hooks := s.hooks(); hooks != nil {
-		_, _ = hooks.InvokeContext(ctx, "chat.start", nil, s)
+		_, err := hooks.InvokeContext(ctx, "chat.resume", func(callCtx context.Context, _ *core.Call) (any, error) {
+			return nil, loadAndSwitch(callCtx)
+		}, trimmed, s)
+		return err
 	}
-	return nil
+	return loadAndSwitch(ctx)
 }
 
-// Cleanup löscht gespeicherte Chat-Ordner älter als days Tage (niemals den aktuell offenen Chat).
+// Old ermittelt alle gespeicherten inaktiven Chat-IDs älter als days Tage über den Hook "chat.old".
+// After-Hooks auf "chat.old" können call.Result ([]string) filtern (z. B. aktive Sessions schützen).
+func (s *Store) Old(days int) ([]string, error) {
+	if days < 0 {
+		days = 0
+	}
+	collect := func() ([]string, error) {
+		base := ChatsDir()
+		entries, err := os.ReadDir(base)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, nil
+			}
+			return nil, err
+		}
+
+		activeID := s.ID()
+		cutoff := s.now().Add(-time.Duration(days) * 24 * time.Hour)
+		var oldIDs []string
+		for _, entry := range entries {
+			if !entry.IsDir() || entry.Name() == activeID || !isValidChatID(entry.Name()) {
+				continue
+			}
+			dir := filepath.Join(base, entry.Name())
+			sum, ok := readChatSummary(entry.Name(), dir)
+			var lastActive time.Time
+			if ok && !sum.Updated.IsZero() {
+				lastActive = sum.Updated
+			} else if info, err := entry.Info(); err == nil {
+				lastActive = info.ModTime()
+			}
+			if !lastActive.IsZero() && lastActive.Before(cutoff) {
+				oldIDs = append(oldIDs, entry.Name())
+			}
+		}
+		return oldIDs, nil
+	}
+
+	if hooks := s.hooks(); hooks != nil {
+		res, err := hooks.Invoke("chat.old", func(_ *core.Call) (any, error) {
+			return collect()
+		}, days)
+		if err != nil {
+			return nil, err
+		}
+		ids, _ := res.([]string)
+		return ids, nil
+	}
+	return collect()
+}
+
+// Cleanup löscht gespeicherte Chat-Ordner älter als days Tage (niemals den aktuell offenen Chat
+// und unter Berücksichtigung des Hooks "chat.old").
 func (s *Store) Cleanup(days int) (int, error) {
 	if days < 0 {
 		days = 0
@@ -1243,37 +1305,24 @@ func (s *Store) Cleanup(days int) (int, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 
-	base := ChatsDir()
-	entries, err := os.ReadDir(base)
+	oldIDs, err := s.Old(days)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return 0, nil
-		}
 		return 0, err
 	}
 
+	base := ChatsDir()
 	activeID := s.ID()
-	cutoff := s.now().Add(-time.Duration(days) * 24 * time.Hour)
 	deleted := 0
 
-	for _, entry := range entries {
-		if !entry.IsDir() || entry.Name() == activeID || !isValidChatID(entry.Name()) {
+	for _, id := range oldIDs {
+		if id == activeID || !isValidChatID(id) {
 			continue
 		}
-		dir := filepath.Join(base, entry.Name())
-		sum, ok := readChatSummary(entry.Name(), dir)
-		var lastActive time.Time
-		if ok && !sum.Updated.IsZero() {
-			lastActive = sum.Updated
-		} else if info, err := entry.Info(); err == nil {
-			lastActive = info.ModTime()
+		dir := filepath.Join(base, id)
+		if err := os.RemoveAll(dir); err != nil {
+			return deleted, err
 		}
-		if !lastActive.IsZero() && lastActive.Before(cutoff) {
-			if err := os.RemoveAll(dir); err != nil {
-				return deleted, err
-			}
-			deleted++
-		}
+		deleted++
 	}
 
 	return deleted, nil

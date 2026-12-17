@@ -30,6 +30,53 @@ func getDirMutex(dir string) *sync.Mutex {
 	return m
 }
 
+func flockExclusive(fd int) error {
+	for {
+		err := syscall.Flock(fd, syscall.LOCK_EX)
+		if !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+	}
+}
+
+// Locked serialisiert fn für path mit einem In-Process-Mutex sowie einem exklusiven flock.
+// Existiert path als Verzeichnis, wird es direkt gesperrt; andernfalls wird eine
+// Lock-Datei unter path (Mode 0600, Elternverzeichnis 0700, ohne Symlink-Verfolgung)
+// angelegt und exklusiv gesperrt.
+func Locked(path string, fn func() error) error {
+	if fn == nil {
+		return nil
+	}
+	clean := absClean(path)
+	m := getDirMutex(clean)
+	m.Lock()
+	defer m.Unlock()
+
+	var f *os.File
+	var err error
+	if info, statErr := os.Lstat(clean); statErr == nil && info.IsDir() {
+		f, err = os.Open(clean)
+	} else {
+		if mkErr := os.MkdirAll(filepath.Dir(clean), 0o700); mkErr != nil {
+			return mkErr
+		}
+		f, err = os.OpenFile(clean, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	if err := flockExclusive(int(f.Fd())); err != nil {
+		return err
+	}
+	defer func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	}()
+
+	return fn()
+}
+
 // withDirLock schützt Dateisystemoperationen in dir mit einem In-Process-Mutex
 // sowie einem exklusiven flock auf das Verzeichnis.
 func withDirLock(dir string, fn func() error) error {
@@ -47,7 +94,7 @@ func withDirLock(dir string, fn func() error) error {
 	}
 	defer f.Close()
 
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err := flockExclusive(int(f.Fd())); err != nil {
 		return err
 	}
 	defer func() {

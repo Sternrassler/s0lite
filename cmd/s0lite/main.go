@@ -25,26 +25,63 @@ import (
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
-func parseLaunchArgs(argv []string) (isolated bool, rest []string, err error) {
+type launchOptions struct {
+	isolated   bool
+	sessionID  string
+	sessionSet bool
+	rest       []string
+}
+
+func isLaunchFlag(arg string) bool {
+	if arg == "--isolated" || arg == "-isolated" {
+		return true
+	}
+	if arg == "--session" || arg == "-session" {
+		return true
+	}
+	if strings.HasPrefix(arg, "--session=") || strings.HasPrefix(arg, "-session=") {
+		return true
+	}
+	return false
+}
+
+func parseLaunchArgs(argv []string) (launchOptions, error) {
+	var opts launchOptions
 	i := 0
 	for i < len(argv) {
-		if argv[i] == "--isolated" || argv[i] == "-isolated" {
-			isolated = true
+		arg := argv[i]
+		switch {
+		case arg == "--isolated" || arg == "-isolated":
+			opts.isolated = true
 			i++
-			continue
+		case strings.HasPrefix(arg, "--session="):
+			opts.sessionSet = true
+			opts.sessionID = strings.TrimSpace(strings.TrimPrefix(arg, "--session="))
+			i++
+		case strings.HasPrefix(arg, "-session="):
+			opts.sessionSet = true
+			opts.sessionID = strings.TrimSpace(strings.TrimPrefix(arg, "-session="))
+			i++
+		case arg == "--session" || arg == "-session":
+			return launchOptions{}, fmt.Errorf("Startoption %q erwartet die Form --session=<id>", arg)
+		default:
+			goto doneFlags
 		}
-		break
 	}
-	rest = argv[i:]
-	for _, arg := range rest {
+doneFlags:
+	opts.rest = argv[i:]
+	for _, arg := range opts.rest {
 		if arg == "--" {
 			break
 		}
-		if arg == "--isolated" || arg == "-isolated" {
-			return false, nil, fmt.Errorf("Startoption %q muss vor Befehlen angegeben werden", arg)
+		if isLaunchFlag(arg) {
+			return launchOptions{}, fmt.Errorf("Startoption %q muss vor Befehlen angegeben werden", arg)
 		}
 	}
-	return isolated, rest, nil
+	if opts.isolated && opts.sessionSet && opts.sessionID != "" {
+		return launchOptions{}, errors.New("Startoptionen --isolated und --session=<id> können nicht kombiniert werden")
+	}
+	return opts, nil
 }
 
 func shouldEnterSessionAfterCLI(argv []string) bool {
@@ -234,11 +271,38 @@ func executeWithSignalStop(
 	}
 
 	ui := core.NewUI(stdin, stdout, stderr, nil)
-	isolated, runArgv, argErr := parseLaunchArgs(argv)
+	launchOpts, argErr := parseLaunchArgs(argv)
 	if argErr != nil {
 		ui.Fail(argErr)
 		return 1
 	}
+	isolated := launchOpts.isolated
+	runArgv := launchOpts.rest
+
+	targetSession := ""
+	if !isolated {
+		if launchOpts.sessionSet {
+			targetSession = launchOpts.sessionID
+		} else if len(runArgv) > 0 {
+			targetSession = strings.TrimSpace(os.Getenv("S0LITE_SESSION"))
+		}
+	}
+	if targetSession != "" {
+		if len(runArgv) == 0 {
+			ui.Fail(errors.New("--session=<id> erfordert einen Befehl"))
+			return 1
+		}
+		code, fwdErr := extensions.ForwardSessionCommand(runCtx, targetSession, runArgv, ui)
+		if fwdErr != nil {
+			ui.Fail(fwdErr)
+			if code == 0 {
+				return 1
+			}
+			return code
+		}
+		return code
+	}
+
 	if hooks == nil {
 		hooks = core.Hooks
 	}
@@ -301,6 +365,9 @@ func executeWithSignalStop(
 	statuslineExt := extensions.NewStatuslineExtension(initialCfg, kernel.Hooks, ui)
 	pluginsExt := extensions.NewPluginsExtension(initialCfg, kernel.Hooks, kernel.Commands, kernel.Plugins, kernel, ag, ui, skillsExt)
 	githubExt := extensions.NewGitHubExtension(kernel.Hooks, ui)
+	sessionExt := extensions.NewSessionExtension(initialCfg, kernel.Hooks, kernel.Commands, kernel, store, inputExt, ui)
+	sessionExt.DisableForward = true
+	steerExt := extensions.NewSteerExtension(initialCfg, kernel.Hooks, kernel.Commands, kernel, store, ag, inputExt, sessionExt, ui)
 	cmdsExt.Header = headerExt
 
 	var cleanExit atomic.Bool
@@ -372,6 +439,8 @@ func executeWithSignalStop(
 			progressExt.Config = kernel.Config
 			statuslineExt.Config = kernel.Config
 			pluginsExt.Config = kernel.Config
+			sessionExt.Config = kernel.Config
+			steerExt.Config = kernel.Config
 			mgr.SetDir(kernel.Config.Cwd)
 		}
 		return nil
@@ -488,7 +557,7 @@ func executeWithSignalStop(
 	})
 
 	kernel.Hooks.After("agent.turn", 50, func(c *core.Call) error {
-		if c != nil && c.Err != nil && !errors.Is(c.Err, context.Canceled) {
+		if c != nil && c.Err != nil && !errors.Is(c.Err, context.Canceled) && !errors.Is(c.Err, extensions.ErrPaused) {
 			if err := store.AppendScrollback("err", c.Err.Error()); err != nil {
 				ui.Fail(err)
 			}
@@ -533,13 +602,17 @@ func executeWithSignalStop(
 	kernel.Plugins.RegisterBundled(statuslineExt.Plugin())
 	kernel.Plugins.RegisterBundled(pluginsExt.Plugin())
 	kernel.Plugins.RegisterBundled(githubExt.Plugin())
+	kernel.Plugins.RegisterBundled(steerExt.Plugin())
+	kernel.Plugins.RegisterBundled(sessionExt.Plugin())
 	kernel.Plugins.RegisterBundled(anthropic.Plugin())
 	kernel.Plugins.RegisterBundled(gemini.Plugin())
 	kernel.Plugins.RegisterBundled(codex.Plugin())
 
 	defer func() {
+		steerExt.Stop()
 		waitExt.Stop()
 		store.End()
+		sessionExt.Close()
 		bg.Stop()
 		mgr.CloseAll()
 	}()

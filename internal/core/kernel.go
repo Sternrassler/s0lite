@@ -19,6 +19,21 @@ type turnCanceledError struct {
 func (e turnCanceledError) Error() string { return e.err.Error() }
 func (e turnCanceledError) Unwrap() error { return e.err }
 
+// IsTurnCanceled meldet, ob err aus einem gezielten CancelTurn()-Abbruch stammt.
+func IsTurnCanceled(err error) bool {
+	var tcErr turnCanceledError
+	return errors.As(err, &tcErr)
+}
+
+type silentTurnError interface {
+	TurnSilent() bool
+}
+
+func isSilentTurnError(err error) bool {
+	var se silentTurnError
+	return errors.As(err, &se) && se.TurnSilent()
+}
+
 // Kernel koordiniert Konfiguration, Plugins, Hooks, Commands und Terminal-UI
 // über eine vollständig hookbare Dispatch-Kette.
 type Kernel struct {
@@ -347,6 +362,11 @@ func (k *Kernel) Session(ctx context.Context) error {
 		if interactive && !inputUI {
 			k.UI.Write(fmt.Sprintf("s0lite %s (/help für Befehle, Strg+D oder Strg+C zum Beenden)\n", Version), WriteOptions{Color: "muted"})
 		}
+		var turnWG sync.WaitGroup
+		defer func() {
+			k.CancelTurn()
+			turnWG.Wait()
+		}()
 		for {
 			if err := callCtx.Err(); err != nil {
 				return nil, err
@@ -368,15 +388,38 @@ func (k *Kernel) Session(ctx context.Context) error {
 			if strings.TrimSpace(line) == "" {
 				continue
 			}
+			if inputUI && !k.isSyncSessionCommand(line) {
+				turnCtx, finish, wasCanceled := k.beginTurn(callCtx)
+				turnWG.Add(1)
+				go func(input string) {
+					defer turnWG.Done()
+					defer finish()
+					if err := k.Handle(turnCtx, input); err != nil {
+						if callCtx.Err() != nil {
+							return
+						}
+						if IsTurnCanceled(err) || (wasCanceled() && errors.Is(err, context.Canceled)) {
+							return
+						}
+						if isSilentTurnError(err) {
+							return
+						}
+						k.UI.Fail(err)
+					}
+				}(line)
+				continue
+			}
 			if err := k.Handle(callCtx, line); err != nil {
 				if callCtx.Err() != nil {
 					return nil, callCtx.Err()
 				}
-				var tcErr turnCanceledError
-				if errors.As(err, &tcErr) {
-					if interactive {
+				if IsTurnCanceled(err) {
+					if interactive && !inputUI {
 						k.UI.Write("Turn abgebrochen\n", WriteOptions{Color: "muted"})
 					}
+					continue
+				}
+				if isSilentTurnError(err) {
 					continue
 				}
 				k.UI.Fail(err)
@@ -536,12 +579,92 @@ func (k *Kernel) Answered(ctx context.Context) error {
 	return err
 }
 
+func (k *Kernel) isSyncSessionCommand(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "/") {
+		return false
+	}
+	head := trimmed
+	rest := ""
+	if idx := strings.IndexAny(trimmed, " \t\n\r"); idx >= 0 {
+		head = trimmed[:idx]
+		rest = strings.TrimSpace(trimmed[idx+1:])
+	}
+	candidate := head[1:]
+	if candidate == "" {
+		return false
+	}
+	if cmd, ok := k.Commands.Find(head); ok {
+		return !strings.EqualFold(cmd.Name, "continue")
+	}
+	if strings.Contains(candidate, "/") || rest != "" {
+		return false
+	}
+	if _, statErr := os.Stat(head); statErr == nil {
+		return false
+	}
+	return true
+}
+
+func (k *Kernel) beginTurn(ctx context.Context) (context.Context, func(), func() bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var canceled atomic.Bool
+	turnCtx, cancel := context.WithCancel(ctx)
+	cancelFn := func() {
+		canceled.Store(true)
+		cancel()
+	}
+	k.mu.Lock()
+	if k.activeHandles == nil {
+		k.activeHandles = make(map[uint64]context.CancelFunc)
+	}
+	k.nextHandleID++
+	handleID := k.nextHandleID
+	k.activeHandles[handleID] = cancelFn
+	k.busy.Store(true)
+	k.mu.Unlock()
+
+	var once sync.Once
+	finish := func() {
+		once.Do(func() {
+			cancel()
+			k.mu.Lock()
+			delete(k.activeHandles, handleID)
+			k.busy.Store(len(k.activeHandles) > 0)
+			k.mu.Unlock()
+		})
+	}
+	return turnCtx, finish, canceled.Load
+}
+
+// WithTurn führt fn als abbrechbaren Turn (Busy() == true, CancelTurn()) aus.
+func (k *Kernel) WithTurn(ctx context.Context, fn func(context.Context) error) error {
+	if fn == nil {
+		return nil
+	}
+	if k == nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		return fn(ctx)
+	}
+	turnCtx, finish, wasCanceled := k.beginTurn(ctx)
+	defer finish()
+	err := fn(turnCtx)
+	if err != nil && wasCanceled() && errors.Is(err, context.Canceled) {
+		return turnCanceledError{err: err}
+	}
+	return err
+}
+
 // Handle verarbeitet eine Eingabe über Attempt (Befehl) oder Message (Freitext) via "kernel.handle".
 func (k *Kernel) Handle(ctx context.Context, text string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	var canceled atomic.Bool
+	var wasCanceled func() bool
 	_, err := k.Hooks.InvokeContext(ctx, "kernel.handle", func(callCtx context.Context, c *Call) (any, error) {
 		input := text
 		if len(c.Args) > 0 {
@@ -550,38 +673,21 @@ func (k *Kernel) Handle(ctx context.Context, text string) error {
 			}
 		}
 
-		turnCtx, cancel := context.WithCancel(callCtx)
-		cancelFn := func() {
-			canceled.Store(true)
-			cancel()
-		}
-		k.mu.Lock()
-		if k.activeHandles == nil {
-			k.activeHandles = make(map[uint64]context.CancelFunc)
-		}
-		k.nextHandleID++
-		handleID := k.nextHandleID
-		k.activeHandles[handleID] = cancelFn
-		k.busy.Store(true)
-		k.mu.Unlock()
-		defer func() {
-			cancel()
-			k.mu.Lock()
-			delete(k.activeHandles, handleID)
-			k.busy.Store(len(k.activeHandles) > 0)
-			k.mu.Unlock()
-		}()
-
-		handled, err := k.Attempt(turnCtx, input)
+		handled, err := k.Attempt(callCtx, input)
 		if err != nil {
 			return nil, err
 		}
 		if handled {
 			return nil, nil
 		}
+
+		turnCtx, finish, canceledFn := k.beginTurn(callCtx)
+		wasCanceled = canceledFn
+		defer finish()
+
 		return nil, k.Message(turnCtx, input)
 	}, text)
-	if err != nil && canceled.Load() && errors.Is(err, context.Canceled) {
+	if err != nil && wasCanceled != nil && wasCanceled() && errors.Is(err, context.Canceled) {
 		return turnCanceledError{err: err}
 	}
 	return err
