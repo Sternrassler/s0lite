@@ -743,48 +743,51 @@ func repairSpoofedTextStatsAndPatch(
 	patchRaw *[]byte,
 ) error {
 	spoofedSet := make(map[int]struct{}, len(spoofedIndices))
+	spoofedPathSeen := make(map[string]struct{}, len(spoofedIndices)*2)
 	var spoofedPaths []string
+	addUniquePath := func(dst *[]string, seen map[string]struct{}, p string) {
+		if p == "" {
+			return
+		}
+		if _, exists := seen[p]; exists {
+			return
+		}
+		seen[p] = struct{}{}
+		*dst = append(*dst, p)
+	}
 	for _, idx := range spoofedIndices {
 		spoofedSet[idx] = struct{}{}
 		e := manifest[idx]
-		if e.OldPath != "" {
-			spoofedPaths = append(spoofedPaths, e.OldPath)
-		}
-		spoofedPaths = append(spoofedPaths, e.Path)
+		addUniquePath(&spoofedPaths, spoofedPathSeen, e.OldPath)
+		addUniquePath(&spoofedPaths, spoofedPathSeen, e.Path)
 	}
 
-	textNumArgs := append([]string{"--literal-pathspecs"}, buildDiffArgs("--numstat", "-z", "--text", baseSHA, headSHA, "--")...)
-	textNumArgs = append(textNumArgs, spoofedPaths...)
-	textNumRaw, err := runGitRaw(ctx, repoDir, extraCfgArgs, textNumArgs...)
-	if err != nil {
-		return err
-	}
-	textNumstats, err := parseNumstatZ(textNumRaw)
-	if err != nil {
-		return err
-	}
-	for _, idx := range spoofedIndices {
-		manifest[idx].Binary = false
-		if ns, ok := textNumstats[manifest[idx].Path]; ok {
-			manifest[idx].Added = ns.Added
-			manifest[idx].Deleted = ns.Deleted
-		} else if manifest[idx].OldPath != "" {
-			if ns, ok := textNumstats[manifest[idx].OldPath]; ok {
-				manifest[idx].Added = ns.Added
-				manifest[idx].Deleted = ns.Deleted
-			}
-		}
-	}
-
+	normalPathSeen := make(map[string]struct{}, len(manifest))
 	var normalPaths []string
 	for i, e := range manifest {
 		if _, isSpoofed := spoofedSet[i]; isSpoofed {
 			continue
 		}
-		if e.OldPath != "" {
-			normalPaths = append(normalPaths, e.OldPath)
-		}
-		normalPaths = append(normalPaths, e.Path)
+		addUniquePath(&normalPaths, normalPathSeen, e.OldPath)
+		addUniquePath(&normalPaths, normalPathSeen, e.Path)
+	}
+
+	// Hinweis: git diff --numstat ignoriert --text bei .gitattributes (-diff/binary),
+	// während git diff --text (Patch-Ausgabe) den echten Text-Diff erzeugt.
+	// Deshalb werden die Zeilenstatistiken direkt aus dem kanonischen --text-Patch bestimmt.
+	textPatchArgs := append([]string{"--literal-pathspecs"}, buildDiffArgs("--text", baseSHA, headSHA, "--")...)
+	textPatchArgs = append(textPatchArgs, spoofedPaths...)
+	textPatchRaw, err := runGitRaw(ctx, repoDir, extraCfgArgs, textPatchArgs...)
+	if err != nil {
+		return err
+	}
+
+	textStats := parseUnifiedDiffStats(textPatchRaw, manifest, spoofedIndices)
+	for _, idx := range spoofedIndices {
+		manifest[idx].Binary = false
+		st := textStats[idx]
+		manifest[idx].Added = st.Added
+		manifest[idx].Deleted = st.Deleted
 	}
 
 	var combined bytes.Buffer
@@ -797,16 +800,177 @@ func repairSpoofedTextStatsAndPatch(
 		}
 		combined.Write(normalRaw)
 	}
-	textPatchArgs := append([]string{"--literal-pathspecs"}, buildDiffArgs("--text", baseSHA, headSHA, "--")...)
-	textPatchArgs = append(textPatchArgs, spoofedPaths...)
-	textPatchRaw, err := runGitRaw(ctx, repoDir, extraCfgArgs, textPatchArgs...)
-	if err != nil {
-		return err
-	}
 	combined.Write(textPatchRaw)
 
 	*patchRaw = combined.Bytes()
 	return nil
+}
+
+// parseUnifiedDiffStats zählt hinzugefügte und gelöschte Zeilen je Ziel-Manifesteintrag
+// anhand der Hunk-Kopfzeilen (@@ -a,b +c,d @@) eines kanonischen Unified-Diff-Patches.
+func parseUnifiedDiffStats(patch []byte, manifest []ManifestEntry, targetIndices []int) map[int]numstatEntry {
+	headerToIdx := make(map[string]int, len(targetIndices))
+	pathToIdx := make(map[string]int, len(targetIndices))
+	for _, idx := range targetIndices {
+		e := manifest[idx]
+		oldPath := e.Path
+		if e.OldPath != "" {
+			oldPath = e.OldPath
+		}
+		headerToIdx["diff --git a/"+oldPath+" b/"+e.Path] = idx
+		if e.Path != "" {
+			pathToIdx[e.Path] = idx
+		}
+	}
+
+	stats := make(map[int]numstatEntry, len(targetIndices))
+	lines := strings.Split(string(patch), "\n")
+	currentIdx := -1
+	inFileHeader := false
+	oldRemaining := 0
+	newRemaining := 0
+
+	lookupPath := func(raw string) (int, bool) {
+		if idx, ok := pathToIdx[raw]; ok {
+			return idx, true
+		}
+		if trimmed, hadTab := strings.CutSuffix(raw, "\t"); hadTab {
+			if idx, ok := pathToIdx[trimmed]; ok {
+				return idx, true
+			}
+		}
+		return -1, false
+	}
+
+	for _, line := range lines {
+		if oldRemaining > 0 || newRemaining > 0 {
+			if len(line) == 0 {
+				if oldRemaining > 0 {
+					oldRemaining--
+				}
+				if newRemaining > 0 {
+					newRemaining--
+				}
+				continue
+			}
+			switch line[0] {
+			case ' ':
+				if oldRemaining > 0 {
+					oldRemaining--
+				}
+				if newRemaining > 0 {
+					newRemaining--
+				}
+			case '+':
+				if newRemaining > 0 {
+					newRemaining--
+				}
+				if currentIdx >= 0 {
+					st := stats[currentIdx]
+					st.Added++
+					stats[currentIdx] = st
+				}
+			case '-':
+				if oldRemaining > 0 {
+					oldRemaining--
+				}
+				if currentIdx >= 0 {
+					st := stats[currentIdx]
+					st.Deleted++
+					stats[currentIdx] = st
+				}
+			case '\\':
+				// "\ No newline at end of file" ändert keinen Hunk-Zeilenzähler.
+			}
+			continue
+		}
+
+		if strings.HasPrefix(line, "diff --git ") {
+			currentIdx = -1
+			inFileHeader = true
+			if idx, ok := headerToIdx[line]; ok {
+				currentIdx = idx
+			}
+			continue
+		}
+
+		if inFileHeader {
+			if currentIdx < 0 {
+				switch {
+				case strings.HasPrefix(line, "rename to "):
+					if idx, ok := lookupPath(strings.TrimPrefix(line, "rename to ")); ok {
+						currentIdx = idx
+					}
+				case strings.HasPrefix(line, "copy to "):
+					if idx, ok := lookupPath(strings.TrimPrefix(line, "copy to ")); ok {
+						currentIdx = idx
+					}
+				case strings.HasPrefix(line, "+++ b/"):
+					if idx, ok := lookupPath(strings.TrimPrefix(line, "+++ b/")); ok {
+						currentIdx = idx
+					}
+				case strings.HasPrefix(line, "--- a/"):
+					if idx, ok := lookupPath(strings.TrimPrefix(line, "--- a/")); ok {
+						currentIdx = idx
+					}
+				}
+			}
+			if oldCnt, newCnt, ok := parseHunkHeader(line); ok {
+				inFileHeader = false
+				oldRemaining = oldCnt
+				newRemaining = newCnt
+			}
+			continue
+		}
+
+		if oldCnt, newCnt, ok := parseHunkHeader(line); ok {
+			oldRemaining = oldCnt
+			newRemaining = newCnt
+		}
+	}
+
+	return stats
+}
+
+func parseHunkHeader(line string) (oldCount, newCount int, ok bool) {
+	if !strings.HasPrefix(line, "@@ -") {
+		return 0, 0, false
+	}
+	rest := line[len("@@ "):]
+	end := strings.Index(rest, " @@")
+	if end <= 0 {
+		return 0, 0, false
+	}
+	fields := strings.Fields(rest[:end])
+	if len(fields) != 2 {
+		return 0, 0, false
+	}
+	oldCnt, okOld := parseHunkRangeCount(fields[0], '-')
+	newCnt, okNew := parseHunkRangeCount(fields[1], '+')
+	if !okOld || !okNew {
+		return 0, 0, false
+	}
+	return oldCnt, newCnt, true
+}
+
+func parseHunkRangeCount(spec string, prefix byte) (int, bool) {
+	if len(spec) < 2 || spec[0] != prefix {
+		return 0, false
+	}
+	body := spec[1:]
+	if startStr, countStr, hasComma := strings.Cut(body, ","); hasComma {
+		start, errStart := strconv.Atoi(startStr)
+		count, errCount := strconv.Atoi(countStr)
+		if errStart != nil || errCount != nil || start < 0 || count < 0 {
+			return 0, false
+		}
+		return count, true
+	}
+	start, err := strconv.Atoi(body)
+	if err != nil || start < 0 {
+		return 0, false
+	}
+	return 1, true
 }
 
 func ensureGitWorkTree(ctx context.Context, repoDir string) error {
