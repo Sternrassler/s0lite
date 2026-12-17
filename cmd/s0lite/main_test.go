@@ -369,7 +369,7 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 		"plugins", "github",
 		"s0lite/acp", "s0lite/pipe",
 		"s0lite/goal", "s0lite/transcript", "s0lite/image", "s0lite/heal", "s0lite/tips", "s0lite/update",
-		"s0lite/anthropic", "s0lite/gemini", "s0lite/codex",
+		"s0lite/anthropic", "s0lite/gemini", "s0lite/codex", "s0lite/kimi",
 	} {
 		if !loadedNames[wantPlugin] {
 			t.Errorf("Plugin %q wurde nicht geladen: %v", wantPlugin, plugins.Loaded())
@@ -385,6 +385,25 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 		if !strings.Contains(out, wantCmd) {
 			t.Errorf("--help Ausgabe fehlt Befehl %q:\n%s", wantCmd, out)
 		}
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if provCode := executeWithRegistries(
+		context.Background(),
+		[]string{"--provider"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	); provCode != 0 {
+		t.Fatalf("--provider Exit-Code = %d, stderr=%q", provCode, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "kimi") {
+		t.Errorf("--provider Ausgabe fehlt Preset %q:\n%s", "kimi", stdout.String())
 	}
 }
 

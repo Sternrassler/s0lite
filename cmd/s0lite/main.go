@@ -25,6 +25,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/plugins/goal"
 	"github.com/Sternrassler/s0lite/internal/plugins/heal"
 	"github.com/Sternrassler/s0lite/internal/plugins/image"
+	"github.com/Sternrassler/s0lite/internal/plugins/kimi"
 	"github.com/Sternrassler/s0lite/internal/plugins/pipe"
 	"github.com/Sternrassler/s0lite/internal/plugins/tips"
 	"github.com/Sternrassler/s0lite/internal/plugins/transcript"
@@ -650,6 +651,7 @@ func executeWithSignalStop(
 	kernel.Plugins.RegisterBundled(anthropic.Plugin())
 	kernel.Plugins.RegisterBundled(gemini.Plugin())
 	kernel.Plugins.RegisterBundled(codex.Plugin())
+	kernel.Plugins.RegisterBundled(kimi.Plugin())
 
 	defer func() {
 		updateExt.Stop()
