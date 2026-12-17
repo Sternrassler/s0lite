@@ -1268,3 +1268,77 @@ func TestInputAskingSuppression(t *testing.T) {
 		t.Fatal("Asking() hätte nach vollständiger Freigabe wieder true sein müssen")
 	}
 }
+
+func TestInputCutWideTailPrefillAnyKeyAndResize(t *testing.T) {
+	// 1. Cut terminiert sicher auch bei avail <= 0 mit breitem Tail nach CutSequence.
+	gotCut := Cut("a"+CutSequence+"abcdef", 3)
+	if gotCut != CutSequence+"ab…" || Cells(gotCut) > 3 {
+		t.Fatalf("Cut mit breitem Tail unerwartet: %q (Cells=%d)", gotCut, Cells(gotCut))
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+
+	var out bytes.Buffer
+	ui := core.NewUI(r, &out, io.Discard, func() bool { return true })
+	ui.IsStdinTTY = func() bool { return true }
+	hooks := core.NewHookRegistry()
+	inp := NewInputExtension(nil, hooks, core.NewCommandRegistry(), nil, nil, ui)
+	inp.RegisterHooks(hooks)
+	inp.rawModeEnable = func(_ uintptr) (*termiosState, error) { return &termiosState{}, nil }
+	inp.rawModeRestore = func(_ uintptr, _ *termiosState) error { return nil }
+
+	// 2. AnyKey-Hints und Schließen bei beliebiger Taste + OnResize-Callback.
+	anyBox := NewBox()
+	anyBox.KeysOnly = true
+	anyBox.AnyKey = true
+	hints := inp.Hints(anyBox)
+	if !slices.Contains(hints, "Press any key to exit") {
+		t.Fatalf("Hints für AnyKey unerwartet: %v", hints)
+	}
+
+	var resizedCols, resizedRows int
+	anyBox.OnResize = func(cols, rows int) {
+		resizedCols = cols
+		resizedRows = rows
+	}
+	inp.mu.Lock()
+	inp.lastCols = 80
+	inp.lastRows = 24
+	inp.activeBox = anyBox
+	inp.mu.Unlock()
+	if !inp.HandleResize(120, 40, 2) {
+		t.Fatal("HandleResize hätte Breitenänderung mit true melden müssen")
+	}
+	if resizedCols != 120 || resizedRows != 40 {
+		t.Fatalf("OnResize unerwartet: (%d, %d), erwartet (120, 40)", resizedCols, resizedRows)
+	}
+	inp.mu.Lock()
+	inp.activeBox = nil
+	inp.mu.Unlock()
+
+	go func() {
+		_, _ = io.WriteString(w, "x\r")
+	}()
+	keyRes, err := inp.Run(context.Background(), anyBox)
+	if err != nil {
+		t.Fatalf("AnyKey Run Fehler: %v", err)
+	}
+	if keyRes != "char" {
+		t.Fatalf("AnyKey Run Ergebnis = %q, erwartet %q", keyRes, "char")
+	}
+
+	// 3. Prefill vorbelegt die nächste Session-Eingabebox bei Read().
+	inp.Prefill("/goal weiter")
+	readRes, err := inp.Read(context.Background())
+	if err != nil {
+		t.Fatalf("Prefill Read Fehler: %v", err)
+	}
+	if readRes != "/goal weiter" {
+		t.Fatalf("Prefill Read Ergebnis = %q, erwartet %q", readRes, "/goal weiter")
+	}
+}

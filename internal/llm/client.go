@@ -1483,6 +1483,12 @@ func (c *Client) invokeToolText(ctx context.Context, apiFn APIFunc, req Request)
 // Complete führt eine LLM-Anfrage über den passenden API-Adapter inklusive
 // llm.current-Merge, Patient-Retry, automatischem tooltext-Fallback und
 // llm.complete-Hook aus.
+//
+// Hinweis für Plugin-Autoren: Der Hook "llm.complete" wird auch bei
+// fehlgeschlagenen API-Aufrufen ausgelöst (mit leerer Response{} und gesetztem
+// call.Err != nil sowie Request als zweitem Argument). After-Hooks auf
+// "llm.complete" müssen daher stets call.Err prüfen, bevor sie call.Result
+// bzw. Response auswerten.
 func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 	if c == nil {
 		c = DefaultClient
@@ -1537,13 +1543,13 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 			resp, err = c.invokeToolText(ctx, apiFn, prepared)
 		}
 	}
-	if err != nil {
-		return Response{}, err
-	}
-
+	completeErr := err
 	hookRes, hookErr := c.hooks().InvokeContext(ctx, "llm.complete", func(_ context.Context, _ *core.Call) (any, error) {
+		if completeErr != nil {
+			return Response{}, completeErr
+		}
 		return resp, nil
-	}, resp, prepared)
+	}, resp, prepared, c)
 	if hookErr != nil {
 		return Response{}, hookErr
 	}
