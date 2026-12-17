@@ -17,11 +17,12 @@ import (
 )
 
 type tarTestEntry struct {
-	Name     string
-	Typeflag byte
-	Body     string
-	Linkname string
-	Mode     int64
+	Name       string
+	Typeflag   byte
+	Body       string
+	Linkname   string
+	Mode       int64
+	PAXRecords map[string]string
 }
 
 func buildTarGzBytes(t *testing.T, entries []tarTestEntry) []byte {
@@ -30,6 +31,21 @@ func buildTarGzBytes(t *testing.T, entries []tarTestEntry) []byte {
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
 	for _, e := range entries {
+		if e.Typeflag == tar.TypeXGlobalHeader {
+			pax := e.PAXRecords
+			if len(pax) == 0 {
+				pax = map[string]string{"comment": "pax-global-header"}
+			}
+			hdr := &tar.Header{
+				Typeflag:   tar.TypeXGlobalHeader,
+				Format:     tar.FormatPAX,
+				PAXRecords: pax,
+			}
+			if err := tw.WriteHeader(hdr); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
 		mode := e.Mode
 		if mode == 0 {
 			if e.Typeflag == tar.TypeDir {
@@ -65,8 +81,16 @@ func buildTarGzBytes(t *testing.T, entries []tarTestEntry) []byte {
 
 func TestGitHubManifestDownloadAndRevisionExtraction(t *testing.T) {
 	const rev = "a1b2c3d4e5f6"
-	var sawRawPath, sawTarPath string
+	var sawRawPath atomic.Value
+	var sawTarPath atomic.Value
 	var sawAuthHeader atomic.Value
+
+	demoTarball := buildTarGzBytes(t, []tarTestEntry{
+		{Typeflag: tar.TypeXGlobalHeader, PAXRecords: map[string]string{"comment": rev}},
+		{Name: "acme-demo-" + rev + "/", Typeflag: tar.TypeDir},
+		{Name: "acme-demo-" + rev + "/plugin.json", Typeflag: tar.TypeReg, Body: `{"name":"acme/demo","version":"1.2.0"}`},
+		{Name: "acme-demo-" + rev + "/prompts/hello.md", Typeflag: tar.TypeReg, Body: "Hello from GitHub"},
+	})
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if auth := r.Header.Get("Authorization"); auth != "" {
@@ -74,20 +98,14 @@ func TestGitHubManifestDownloadAndRevisionExtraction(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/acme/demo/HEAD/plugin.json":
-			sawRawPath = r.URL.Path
+			sawRawPath.Store(r.URL.Path)
 			_, _ = w.Write([]byte(`{"name":"acme/demo","title":"Demo","version":"1.2.0"}`))
 		case "/acme/demo/v1.2.0/plugin.json":
-			sawRawPath = r.URL.Path
+			sawRawPath.Store(r.URL.Path)
 			_, _ = w.Write([]byte(`{"name":"acme/demo","title":"Demo","version":"1.2.0"}`))
 		case "/repos/acme/demo/tarball/v1.2.0":
-			sawTarPath = r.URL.Path
-			tb := buildTarGzBytes(t, []tarTestEntry{
-				{Name: "pax_global_header", Typeflag: tar.TypeXGlobalHeader},
-				{Name: "acme-demo-" + rev + "/", Typeflag: tar.TypeDir},
-				{Name: "acme-demo-" + rev + "/plugin.json", Typeflag: tar.TypeReg, Body: `{"name":"acme/demo","version":"1.2.0"}`},
-				{Name: "acme-demo-" + rev + "/prompts/hello.md", Typeflag: tar.TypeReg, Body: "Hello from GitHub"},
-			})
-			_, _ = w.Write(tb)
+			sawTarPath.Store(r.URL.Path)
+			_, _ = w.Write(demoTarball)
 		default:
 			http.NotFound(w, r)
 		}
@@ -111,8 +129,8 @@ func TestGitHubManifestDownloadAndRevisionExtraction(t *testing.T) {
 		t.Fatalf("Manifest HEAD Fehler: %v", err)
 	}
 	metaHead := resHead.(core.PluginMeta)
-	if sawRawPath != "/acme/demo/HEAD/plugin.json" || metaHead.Version != "1.2.0" {
-		t.Fatalf("Manifest HEAD unerwartet: path=%q meta=%+v", sawRawPath, metaHead)
+	if gotRaw, _ := sawRawPath.Load().(string); gotRaw != "/acme/demo/HEAD/plugin.json" || metaHead.Version != "1.2.0" {
+		t.Fatalf("Manifest HEAD unerwartet: path=%q meta=%+v", gotRaw, metaHead)
 	}
 
 	// Explizite Ref -> v1.2.0 + Download
@@ -120,8 +138,8 @@ func TestGitHubManifestDownloadAndRevisionExtraction(t *testing.T) {
 	if _, err := hooks.InvokeContext(context.Background(), "plugins.manifest", nil, src); err != nil {
 		t.Fatalf("Manifest v1.2.0 Fehler: %v", err)
 	}
-	if sawRawPath != "/acme/demo/v1.2.0/plugin.json" {
-		t.Fatalf("Manifest Pfad = %q", sawRawPath)
+	if gotRaw, _ := sawRawPath.Load().(string); gotRaw != "/acme/demo/v1.2.0/plugin.json" {
+		t.Fatalf("Manifest Pfad = %q", gotRaw)
 	}
 
 	destDir := filepath.Join(t.TempDir(), "plugins", "acme", "demo")
@@ -129,8 +147,8 @@ func TestGitHubManifestDownloadAndRevisionExtraction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Download Fehler: %v", err)
 	}
-	if sawTarPath != "/repos/acme/demo/tarball/v1.2.0" {
-		t.Fatalf("Tarball Pfad = %q", sawTarPath)
+	if gotTar, _ := sawTarPath.Load().(string); gotTar != "/repos/acme/demo/tarball/v1.2.0" {
+		t.Fatalf("Tarball Pfad = %q", gotTar)
 	}
 	if dlRes != rev {
 		t.Fatalf("extrahierte Revision = %q, erwartet %q", dlRes, rev)
@@ -215,6 +233,10 @@ func TestGitHubEphemeralSecretDialogOn401And404NotPersisted(t *testing.T) {
 	for _, failStatus := range []int{http.StatusUnauthorized, http.StatusNotFound} {
 		t.Run(http.StatusText(failStatus), func(t *testing.T) {
 			t.Setenv("GITHUB_TOKEN", "")
+			privTarball := buildTarGzBytes(t, []tarTestEntry{
+				{Name: "acme-priv-rev999/", Typeflag: tar.TypeDir},
+				{Name: "acme-priv-rev999/plugin.json", Typeflag: tar.TypeReg, Body: `{"name":"acme/priv","version":"1.0.0"}`},
+			})
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer "+secretToken {
 					http.Error(w, "denied", failStatus)
@@ -224,11 +246,7 @@ func TestGitHubEphemeralSecretDialogOn401And404NotPersisted(t *testing.T) {
 				case "/acme/priv/HEAD/plugin.json":
 					_, _ = w.Write([]byte(`{"name":"acme/priv","version":"1.0.0"}`))
 				case "/repos/acme/priv/tarball/HEAD":
-					tb := buildTarGzBytes(t, []tarTestEntry{
-						{Name: "acme-priv-rev999/", Typeflag: tar.TypeDir},
-						{Name: "acme-priv-rev999/plugin.json", Typeflag: tar.TypeReg, Body: `{"name":"acme/priv","version":"1.0.0"}`},
-					})
-					_, _ = w.Write(tb)
+					_, _ = w.Write(privTarball)
 				default:
 					http.NotFound(w, r)
 				}
