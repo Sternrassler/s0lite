@@ -363,7 +363,7 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 	for _, wantPlugin := range []string{
 		"terminal", "background", "params", "reasoning", "cache", "model",
 		"chat", "agent", "cwd", "today", "title", "wait", "commands",
-		"trust", "context", "skills", "header", "info",
+		"trust", "context", "skills", "compact", "header", "info",
 	} {
 		if !loadedNames[wantPlugin] {
 			t.Errorf("Plugin %q wurde nicht geladen: %v", wantPlugin, plugins.Loaded())
@@ -372,7 +372,7 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 
 	out := stdout.String()
 	for _, wantCmd := range []string{
-		"cleanup", "clear", "continue", "cwd", "exit", "help", "info", "init",
+		"cleanup", "clear", "compact", "context", "continue", "cwd", "exit", "help", "info", "init",
 		"model", "params", "provider", "reasoning", "redraw", "reload",
 		"resume", "terminals", "title", "trust", "version", "wait",
 	} {
@@ -915,5 +915,76 @@ func TestExecuteTrustInfoHeaderContextAndSkillsIntegration(t *testing.T) {
 	}
 	if v, err := core.Trust(proj); err != nil || v == nil || *v {
 		t.Fatalf("Trust(proj) nach trust off = (%v, %v), erwartet false", v, err)
+	}
+}
+
+func TestExecuteCompactPluginContextCommandsAndLimitRejection(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+
+	var llmCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		llmCalls.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	globalRoot := filepath.Join(home, "config", ".s0lite")
+	if err := os.MkdirAll(globalRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgJSON, err := json.Marshal(map[string]any{
+		"provider": "mock",
+		"model":    "mock-model",
+		"context": map[string]any{
+			"compact": 50,
+			"limit":   100,
+		},
+		"providers": map[string]any{
+			"mock": map[string]any{
+				"url": srv.URL,
+				"key": "",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalRoot, "config.json"), cfgJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	hugeInput := strings.Repeat("a", 800) + "\n/context\n/exit\n"
+	code := executeWithRegistries(
+		context.Background(),
+		nil,
+		strings.NewReader(hugeInput),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	if llmCalls.Load() != 0 {
+		t.Fatalf("Bei c.Err != nil nach kernel.message Before-Hook durfte ag.Turn/LLM nicht laufen (calls=%d)", llmCalls.Load())
+	}
+	if !strings.Contains(stderr.String(), "Kontextlimit") {
+		t.Fatalf("stderr fehlt Kontextlimit-Ablehnung: %q", stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "compacts at 50 · limit 100") {
+		t.Fatalf("stdout fehlt /context-Ausgabe: %q", stdout.String())
 	}
 }

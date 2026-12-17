@@ -413,13 +413,89 @@ func (a *Agent) consumeNotes() []string {
 	return out
 }
 
-func (a *Agent) emitState(ctx context.Context, state string, extra ...any) {
+// State emittiert den Hook agent.state zur Statussignalisierung (z. B. "working", "thinking", "tools", "Compacting", "").
+func (a *Agent) State(ctx context.Context, state string, extra ...any) {
+	if a == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if hooks := a.hooks(); hooks != nil {
 		args := make([]any, 0, 1+len(extra))
 		args = append(args, state)
 		args = append(args, extra...)
 		_, _ = hooks.InvokeContext(ctx, "agent.state", nil, args...)
 	}
+}
+
+// Keep hängt Nachrichten über den Hook agent.keep an den Chat-Store an.
+func (a *Agent) Keep(ctx context.Context, msgs ...llm.Message) error {
+	if a == nil || a.Store == nil {
+		return errors.New("Agent oder Store darf nicht nil sein")
+	}
+	if len(msgs) == 0 {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, err := a.hooks().InvokeContext(ctx, "agent.keep", func(_ context.Context, c *core.Call) (any, error) {
+		toKeep := msgs
+		if len(c.Args) > 0 {
+			switch passed := c.Args[0].(type) {
+			case []llm.Message:
+				toKeep = passed
+			case llm.Message:
+				toKeep = []llm.Message{passed}
+			}
+		}
+		if len(toKeep) == 0 {
+			return toKeep, nil
+		}
+		if err := a.Store.AppendMessage(toKeep...); err != nil {
+			return nil, err
+		}
+		return toKeep, nil
+	}, msgs)
+	return err
+}
+
+// Count emittiert den Hook agent.count zur Erfassung der Token-Nutzung.
+func (a *Agent) Count(ctx context.Context, usage llm.Usage) {
+	if a == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if hooks := a.hooks(); hooks != nil {
+		_, _ = hooks.InvokeContext(ctx, "agent.count", nil, usage)
+	}
+}
+
+// Restart archiviert den bisherigen Verlauf über Store.Restart (messages.<n>.jsonl)
+// und ersetzt die Nachrichtenliste atomar über den Hook agent.restart.
+func (a *Agent) Restart(ctx context.Context, msgs []llm.Message) error {
+	if a == nil || a.Store == nil {
+		return errors.New("Agent oder Store darf nicht nil sein")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, err := a.hooks().InvokeContext(ctx, "agent.restart", func(_ context.Context, c *core.Call) (any, error) {
+		nextMsgs := msgs
+		if len(c.Args) > 0 {
+			if passed, ok := c.Args[0].([]llm.Message); ok {
+				nextMsgs = passed
+			}
+		}
+		if err := a.Store.Restart(nextMsgs); err != nil {
+			return nil, err
+		}
+		return nextMsgs, nil
+	}, msgs)
+	return err
 }
 
 func (a *Agent) applyContentHook(ctx context.Context, text string) (string, error) {
@@ -465,8 +541,8 @@ func (a *Agent) Turn(ctx context.Context, text string) error {
 				}
 			}
 
-			a.emitState(turnCtx, "working")
-			defer a.emitState(context.Background(), "")
+			a.State(turnCtx, "working")
+			defer a.State(context.Background(), "")
 
 			if err := a.Store.AddInput(input); err != nil {
 				return nil, err
@@ -500,7 +576,7 @@ func (a *Agent) Turn(ctx context.Context, text string) error {
 			} else {
 				userMsg = llm.Message{Role: "user", Content: processed}
 			}
-			if err := a.Store.AppendMessage(userMsg); err != nil {
+			if err := a.Keep(turnCtx, userMsg); err != nil {
 				return nil, err
 			}
 
@@ -529,8 +605,8 @@ func (a *Agent) Continue(ctx context.Context, args string) error {
 
 	return a.Work("continue", func() error {
 		_, err := a.hooks().InvokeContext(ctx, "agent.turn", func(turnCtx context.Context, _ *core.Call) (any, error) {
-			a.emitState(turnCtx, "working")
-			defer a.emitState(context.Background(), "")
+			a.State(turnCtx, "working")
+			defer a.State(context.Background(), "")
 
 			msgs := a.Store.Messages()
 			if len(msgs) == 0 {
@@ -539,11 +615,11 @@ func (a *Agent) Continue(ctx context.Context, args string) error {
 			if err := a.Renew(turnCtx); err != nil {
 				return nil, err
 			}
-			if err := a.repairDanglingToolCalls(msgs); err != nil {
+			if err := a.repairDanglingToolCalls(turnCtx, msgs); err != nil {
 				return nil, err
 			}
 			if attached := a.drainAttachments(); len(attached) > 0 {
-				if err := a.Store.AppendMessage(llm.Message{Role: "user", Content: attached}); err != nil {
+				if err := a.Keep(turnCtx, llm.Message{Role: "user", Content: attached}); err != nil {
 					return nil, err
 				}
 			}
@@ -554,7 +630,7 @@ func (a *Agent) Continue(ctx context.Context, args string) error {
 	})
 }
 
-func (a *Agent) repairDanglingToolCalls(msgs []llm.Message) error {
+func (a *Agent) repairDanglingToolCalls(ctx context.Context, msgs []llm.Message) error {
 	if len(msgs) == 0 {
 		return nil
 	}
@@ -582,7 +658,7 @@ func (a *Agent) repairDanglingToolCalls(msgs []llm.Message) error {
 		if answered[tc.ID] {
 			continue
 		}
-		if err := a.Store.AppendMessage(llm.Message{
+		if err := a.Keep(ctx, llm.Message{
 			Role:       "tool",
 			ToolCallID: tc.ID,
 			Name:       tc.Function.Name,
@@ -599,7 +675,7 @@ func (a *Agent) runLoop(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		a.emitState(ctx, "thinking")
+		a.State(ctx, "thinking")
 
 		toolDefs := a.tools().ToolDefs(ctx)
 		msgs := a.Store.Messages()
@@ -626,7 +702,7 @@ func (a *Agent) runLoop(ctx context.Context) error {
 			}
 			if errors.Is(completeErr, llm.ErrStreamLost) {
 				if cuts < CUTS {
-					a.emitState(ctx, "retry", cuts+1, CUTS)
+					a.State(ctx, "retry", cuts+1, CUTS)
 					continue
 				}
 				return completeErr
@@ -637,7 +713,7 @@ func (a *Agent) runLoop(ctx context.Context) error {
 					cancelErr = ctx.Err()
 				}
 				if partial := streamed.String(); partial != "" {
-					if appendErr := a.Store.AppendMessage(llm.Message{
+					if appendErr := a.Keep(context.Background(), llm.Message{
 						Role:    "assistant",
 						Content: partial,
 					}); appendErr != nil {
@@ -650,8 +726,6 @@ func (a *Agent) runLoop(ctx context.Context) error {
 			return completeErr
 		}
 
-		_, _ = a.hooks().InvokeContext(ctx, "agent.count", nil, resp.Usage)
-
 		assistantMsg := resp.Message
 		if assistantMsg.Role == "" {
 			assistantMsg.Role = "assistant"
@@ -659,12 +733,14 @@ func (a *Agent) runLoop(ctx context.Context) error {
 		if sayText := assistantMsg.Text(); sayText != "" {
 			_, _ = a.hooks().InvokeContext(ctx, "agent.say", nil, sayText)
 		}
-		if err := a.Store.AppendMessage(assistantMsg); err != nil {
+		if err := a.Keep(ctx, assistantMsg); err != nil {
 			return err
 		}
+		a.Count(ctx, resp.Usage)
 
-		if len(assistantMsg.ToolCalls) > 0 {
-			a.emitState(ctx, "tools")
+		hasToolCalls := len(assistantMsg.ToolCalls) > 0
+		if hasToolCalls {
+			a.State(ctx, "tools")
 			a.clearNotes()
 
 			calls := assistantMsg.ToolCalls
@@ -704,7 +780,7 @@ func (a *Agent) runLoop(ctx context.Context) error {
 					Name:       tc.Function.Name,
 					Content:    res.Text,
 				}
-				if err := a.Store.AppendMessage(toolMsg); err != nil {
+				if err := a.Keep(ctx, toolMsg); err != nil {
 					return err
 				}
 			}
@@ -712,7 +788,6 @@ func (a *Agent) runLoop(ctx context.Context) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			continue
 		}
 
 		var injected []string
@@ -725,24 +800,28 @@ func (a *Agent) runLoop(ctx context.Context) error {
 		if extraList, ok := moreRes.([]string); ok && len(extraList) > 0 {
 			injected = append(injected, extraList...)
 		}
+		continued := hasToolCalls
 		if len(injected) > 0 {
 			for _, m := range injected {
 				if strings.TrimSpace(m) == "" {
 					continue
 				}
-				if err := a.Store.AppendMessage(llm.Message{Role: "user", Content: m}); err != nil {
+				if err := a.Keep(ctx, llm.Message{Role: "user", Content: m}); err != nil {
 					return err
 				}
+				continued = true
 			}
-			continue
 		}
 		if b, ok := moreRes.(bool); ok && b {
 			if attached := a.drainAttachments(); len(attached) > 0 {
-				if err := a.Store.AppendMessage(llm.Message{Role: "user", Content: attached}); err != nil {
+				if err := a.Keep(ctx, llm.Message{Role: "user", Content: attached}); err != nil {
 					return err
 				}
-				continue
+				continued = true
 			}
+		}
+		if continued {
+			continue
 		}
 		return nil
 	}

@@ -131,7 +131,7 @@ func (a *Agent) Opening(ctx context.Context) error {
 	if err := a.Store.Update("sections", checksums); err != nil {
 		return err
 	}
-	return a.Store.AppendMessage(llm.Message{
+	return a.Keep(ctx, llm.Message{
 		Role:    "system",
 		Content: sysText,
 	})

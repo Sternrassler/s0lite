@@ -1,4 +1,8 @@
 {
+  "context": {
+    "compact": 150000,
+    "limit": 200000
+  },
   "providers": {
     "a0": {
       "url": "https://llm.agent-zero.ai/v1",

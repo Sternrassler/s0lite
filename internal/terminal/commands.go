@@ -149,7 +149,38 @@ func killTerminals(mgr *Manager, ui *core.UI, target string) (int, error) {
 	return 0, nil
 }
 
-// RegisterHooks registriert den chat.end-Cleanup-Hook für alle offenen Shells.
+func onCompactSummary(mgr *Manager) core.AfterFunc {
+	return func(call *core.Call) error {
+		if call == nil || mgr == nil {
+			return nil
+		}
+		sessions := mgr.RunningSessions()
+		if len(sessions) == 0 {
+			return nil
+		}
+		now := time.Now()
+		var b strings.Builder
+		b.WriteString("Running terminals:")
+		for _, s := range sessions {
+			elapsed := formatElapsed(now.Sub(s.StartedAt))
+			cmdFlat := flattenSingleLine(Clean(s.Command))
+			if s.Background {
+				fmt.Fprintf(&b, "\n- session %d (background, %s): %s", s.Session, elapsed, cmdFlat)
+			} else {
+				fmt.Fprintf(&b, "\n- session %d (%s): %s", s.Session, elapsed, cmdFlat)
+			}
+		}
+		cur, _ := call.Result.(string)
+		if strings.TrimSpace(cur) == "" {
+			call.SetResult(b.String())
+		} else {
+			call.SetResult(strings.TrimRight(cur, "\r\n") + "\n\n" + b.String())
+		}
+		return nil
+	}
+}
+
+// RegisterHooks registriert den chat.end-Cleanup-Hook sowie compact.summary für alle offenen Shells.
 func RegisterHooks(hooks *core.HookRegistry, mgr *Manager) {
 	if hooks == nil || mgr == nil {
 		return
@@ -158,6 +189,7 @@ func RegisterHooks(hooks *core.HookRegistry, mgr *Manager) {
 		mgr.CloseAll()
 		return nil
 	})
+	hooks.After("compact.summary", 0, onCompactSummary(mgr))
 }
 
 // RegisterCommands registriert den Befehl /terminals (Alias /terminal, Option kill).
@@ -187,6 +219,7 @@ func Plugin(mgr *Manager, ui *core.UI) core.Plugin {
 					mgr.CloseAll()
 					return nil
 				})
+				reg.After("compact.summary", 0, onCompactSummary(mgr))
 			}
 			reg.RegisterCommand(buildTerminalsCommand(mgr, ui))
 		},

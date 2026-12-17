@@ -275,6 +275,7 @@ func executeWithSignalStop(
 	trustExt.OrigArgs = append([]string(nil), argv...)
 	contextExt := extensions.NewContextExtension(initialCfg, kernel.Hooks)
 	skillsExt := extensions.NewSkillsExtension(initialCfg, kernel.Hooks, kernel.Plugins)
+	compactExt := extensions.NewCompactExtension(initialCfg, kernel.Hooks, store, llmClient, ag, ui, contextExt, skillsExt)
 	headerExt := extensions.NewHeaderExtension(initialCfg, kernel.Hooks, kernel.Plugins, ui, contextExt, skillsExt)
 	infoExt := extensions.NewInfoExtension(initialCfg, kernel.Hooks, kernel.Plugins, store, llmClient, ui, headerExt, contextExt, skillsExt, modelExt)
 	cmdsExt.Header = headerExt
@@ -315,6 +316,7 @@ func executeWithSignalStop(
 			trustExt.Config = kernel.Config
 			contextExt.Config = kernel.Config
 			skillsExt.Config = kernel.Config
+			compactExt.Config = kernel.Config
 			headerExt.Config = kernel.Config
 			infoExt.Config = kernel.Config
 			mgr.SetDir(kernel.Config.Cwd)
@@ -425,7 +427,7 @@ func executeWithSignalStop(
 	})
 
 	kernel.Hooks.After("kernel.message", 0, func(c *core.Call) error {
-		if c == nil || len(c.Args) == 0 {
+		if c == nil || c.Err != nil || len(c.Args) == 0 {
 			return nil
 		}
 		text, _ := c.Args[0].(string)
@@ -456,6 +458,7 @@ func executeWithSignalStop(
 	kernel.Plugins.RegisterBundled(trustExt.Plugin())
 	kernel.Plugins.RegisterBundled(contextExt.Plugin())
 	kernel.Plugins.RegisterBundled(skillsExt.Plugin())
+	kernel.Plugins.RegisterBundled(compactExt.Plugin())
 	kernel.Plugins.RegisterBundled(headerExt.Plugin())
 	kernel.Plugins.RegisterBundled(infoExt.Plugin())
 

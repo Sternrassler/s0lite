@@ -680,3 +680,117 @@ func TestLoopClearAndResumeNoDeadlockWithStoreStartTurn(t *testing.T) {
 		t.Fatalf("Store.ID() = %q, erwartet %q", store.ID(), firstID)
 	}
 }
+
+func TestLoopKeepCountAfterAssistantStateRestartAndMoreAfterToolCalls(t *testing.T) {
+	var round atomic.Int32
+	var seenSecondReq []llm.Message
+
+	ag, store, toolsReg, hooks, _ := setupLoopTestAgent(t, func(_ context.Context, _ *llm.Client, req llm.Request) (llm.Response, error) {
+		r := round.Add(1)
+		if r == 1 {
+			return llm.Response{
+				Message: llm.Message{
+					Role: "assistant",
+					ToolCalls: []llm.ToolCall{
+						{ID: "tc1", Type: "function", Function: llm.ToolCallFunction{Name: "work", Arguments: `{}`}},
+					},
+				},
+				Usage: llm.Usage{PromptTokens: 40, CompletionTokens: 10, TotalTokens: 50},
+			}, nil
+		}
+		seenSecondReq = llm.CloneMessages(req.Messages)
+		return llm.Response{
+			Message: llm.Message{Role: "assistant", Content: "abgeschlossen"},
+			Usage:   llm.Usage{PromptTokens: 20, CompletionTokens: 5, TotalTokens: 25},
+		}, nil
+	})
+
+	toolsReg.Register(tools.Tool{
+		Name: "work",
+		Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
+			return tools.Result{Text: "tool-output", OK: tools.BoolPtr(true)}, nil
+		},
+	})
+
+	// Prüfen, dass Count erst nach Keep(assistantMsg) ausgelöst wird (assistantMsg ist bereits im Store).
+	var assistantAlreadyInStoreAtCount atomic.Bool
+	var countEvents []int
+	hooks.After("agent.count", 0, func(c *core.Call) error {
+		if u, ok := c.Args[0].(llm.Usage); ok {
+			countEvents = append(countEvents, u.TotalTokens)
+		}
+		msgs := store.Messages()
+		if len(msgs) > 0 && msgs[len(msgs)-1].Role == "assistant" {
+			assistantAlreadyInStoreAtCount.Store(true)
+		}
+		return nil
+	})
+
+	// agent.more läuft nach jedem Step (auch mit Tool-Calls) und kann per Order -1 kompaktieren + Continue injizieren.
+	var moreToolCallCounts []int
+	var compactArchiveChecked atomic.Bool
+	hooks.After("agent.more", -1, func(c *core.Call) error {
+		tcs, _ := c.Args[1].([]llm.ToolCall)
+		moreToolCallCounts = append(moreToolCallCounts, len(tcs))
+		if len(tcs) > 0 {
+			// Alle Tool-Results müssen bereits vor agent.more im Store liegen (keine Summary zwischen Call und Result).
+			msgs := store.Messages()
+			if len(msgs) < 2 || msgs[len(msgs)-2].Role != "assistant" || msgs[len(msgs)-1].Role != "tool" {
+				t.Fatalf("Tool-Result steht vor agent.more nicht direkt nach Tool-Call: %#v", msgs)
+			}
+			// Restart (Archivierung als messages.1.jsonl) + compaction-continue injizieren.
+			if err := ag.Restart(c.Context, []llm.Message{
+				{Role: "system", Content: "sys"},
+				{Role: "user", Content: "summary"},
+			}); err != nil {
+				return err
+			}
+			if _, err := os.Stat(filepath.Join(store.Dir(), "messages.1.jsonl")); err == nil {
+				compactArchiveChecked.Store(true)
+			}
+			if dst, ok := c.Args[0].(*[]string); ok && dst != nil {
+				contPrompt, err := core.Prompt("compaction-continue")
+				if err != nil {
+					return err
+				}
+				*dst = append(*dst, strings.TrimSpace(contPrompt))
+			}
+		}
+		return nil
+	})
+
+	// Keep, State und Count explizit aufrufen.
+	var statesSeen []string
+	hooks.After("agent.state", 0, func(c *core.Call) error {
+		if c != nil && len(c.Args) > 0 {
+			if s, ok := c.Args[0].(string); ok {
+				statesSeen = append(statesSeen, s)
+			}
+		}
+		return nil
+	})
+	ag.State(context.Background(), "Compacting")
+
+	if err := ag.Turn(context.Background(), "los"); err != nil {
+		t.Fatalf("Turn Fehler: %v", err)
+	}
+
+	if !assistantAlreadyInStoreAtCount.Load() {
+		t.Fatal("agent.count wurde aufgerufen, bevor assistantMsg per Keep im Store gespeichert war")
+	}
+	if !compactArchiveChecked.Load() {
+		t.Fatal("ag.Restart hat messages.1.jsonl nicht archiviert")
+	}
+	if !slices.Equal(moreToolCallCounts, []int{1, 0}) {
+		t.Fatalf("agent.more ToolCall-Anzahlen je Step = %v, erwartet [1 0]", moreToolCallCounts)
+	}
+	if !slices.Contains(statesSeen, "Compacting") {
+		t.Fatalf("agent.State(\"Compacting\") fehlt in %v", statesSeen)
+	}
+	if len(countEvents) != 2 || countEvents[0] != 50 || countEvents[1] != 25 {
+		t.Fatalf("agent.count Events unerwartet: %v", countEvents)
+	}
+	if len(seenSecondReq) != 3 || !strings.Contains(seenSecondReq[2].Text(), "continue the work from the summary") {
+		t.Fatalf("Runde 2 hat compaction-continue nicht erhalten: %#v", seenSecondReq)
+	}
+}
