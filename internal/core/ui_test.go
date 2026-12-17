@@ -883,4 +883,14 @@ func TestUIMarkedSizeStdinTTYAndReadFuncTakeover(t *testing.T) {
 	if err != nil || got != "via-read-func" {
 		t.Fatalf("Read nach SetReadFunc = (%q, %v), erwartet (\"via-read-func\", nil)", got, err)
 	}
+
+	// SetInputActiveFunc steuert InputActive unabhängig von Marked/ReadFunc und fällt bei nil zurück
+	ui.SetInputActiveFunc(func() bool { return false })
+	if ui.InputActive() {
+		t.Fatal("InputActive() muss false liefern, wenn InputActiveFunc false zurückgibt")
+	}
+	ui.SetInputActiveFunc(nil)
+	if !ui.InputActive() {
+		t.Fatal("InputActive() muss nach Zurücksetzen von InputActiveFunc wieder auf Marked/ReadFunc zurückfallen")
+	}
 }

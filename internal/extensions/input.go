@@ -538,6 +538,35 @@ func normalizePasteText(raw string) string {
 	return b.String()
 }
 
+func sanitizeBoxText(s string) string {
+	cleaned := core.SanitizeTerminalText(s)
+	cleaned = strings.ReplaceAll(cleaned, "\t", "    ")
+	var b strings.Builder
+	b.Grow(len(cleaned))
+	for _, r := range cleaned {
+		if r == '\n' {
+			b.WriteRune(r)
+			continue
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func sanitizeSingleLine(s string) string {
+	cleaned := core.SanitizeTerminalText(s)
+	cleaned = strings.ReplaceAll(cleaned, "\n", " ")
+	cleaned = strings.ReplaceAll(cleaned, "\t", " ")
+	return cleaned
+}
+
+func isDumbTerm() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb")
+}
+
 func parseCSIParams(raw string) []int {
 	if raw == "" {
 		return nil
@@ -644,7 +673,8 @@ func keyFromCodepoint(code, mod int, raw string) KeyEvent {
 	case 127, 8:
 		return KeyEvent{Name: modNamePrefix(mod) + "backspace", Raw: raw}
 	}
-	if mod <= 1 && code >= 0x20 && utf8.ValidRune(rune(code)) {
+	isPrintable := code >= 0x20 && code != 0x7f && (code < 0x80 || code > 0x9f) && utf8.ValidRune(rune(code))
+	if mod <= 1 && isPrintable {
 		return KeyEvent{Name: "char", Rune: rune(code), Raw: raw}
 	}
 	if code >= 'A' && code <= 'Z' {
@@ -657,7 +687,7 @@ func keyFromCodepoint(code, mod int, raw string) KeyEvent {
 	if code >= 'a' && code <= 'z' {
 		return KeyEvent{Name: modNamePrefix(mod) + string(rune(code)), Raw: raw}
 	}
-	if mod == 2 && code >= 0x20 && utf8.ValidRune(rune(code)) {
+	if mod == 2 && isPrintable {
 		return KeyEvent{Name: "char", Rune: rune(code), Raw: raw}
 	}
 	return KeyEvent{Name: fmt.Sprintf("%scode-%d", modNamePrefix(mod), code), Raw: raw}
@@ -841,8 +871,8 @@ func ParseKeys(buf []byte, flushESC bool) ([]KeyEvent, int) {
 				return events, i
 			}
 			r, size := utf8.DecodeRune(buf[i:])
-			if r == utf8.RuneError && size == 1 {
-				i++
+			if (r == utf8.RuneError && size == 1) || (r >= 0x80 && r <= 0x9f) {
+				i += size
 				continue
 			}
 			events = append(events, KeyEvent{
@@ -889,6 +919,8 @@ type Box struct {
 	mu                sync.Mutex
 	refreshCh         chan struct{}
 	pendingChoiceSync bool
+	validationActive  bool
+	savedNote         string
 	undo              []undoSnapshot
 	redo              []undoSnapshot
 	undoKind          string
@@ -942,6 +974,8 @@ func (b *Box) SetUpdate(choices []Choice, note string) {
 		b.pendingChoiceSync = true
 	}
 	b.Note = note
+	b.validationActive = false
+	b.savedNote = ""
 	ch := b.refreshCh
 	b.mu.Unlock()
 
@@ -951,6 +985,32 @@ func (b *Box) SetUpdate(choices []Choice, note string) {
 		default:
 		}
 	}
+}
+
+func (b *Box) setValidationNote(msg string) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	if !b.validationActive {
+		b.savedNote = b.Note
+		b.validationActive = true
+	}
+	b.Note = msg
+	b.mu.Unlock()
+}
+
+func (b *Box) clearValidationNote() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	if b.validationActive {
+		b.Note = b.savedNote
+		b.savedNote = ""
+		b.validationActive = false
+	}
+	b.mu.Unlock()
 }
 
 func (b *Box) syncPendingChoices() {
@@ -1097,6 +1157,10 @@ func (b *Box) deleteSelectionLocked(undoKind string) bool {
 // Insert fügt Text an der Cursor-Position ein (mit wortweiser Undo-Gruppierung).
 func (b *Box) Insert(s string) {
 	if b == nil || s == "" {
+		return
+	}
+	s = sanitizeBoxText(s)
+	if s == "" {
 		return
 	}
 	b.ensureInit()
@@ -1368,7 +1432,7 @@ func (b *Box) displayText() string {
 	if b.Secret {
 		return strings.Repeat("•", utf8.RuneCountInString(b.Text))
 	}
-	return b.Text
+	return sanitizeBoxText(b.Text)
 }
 
 func (b *Box) visualCursor(width int) (row, col int, spans []wrappedSpan) {
@@ -1498,6 +1562,7 @@ type Screen struct {
 	mu         sync.Mutex
 	out        io.Writer
 	drawnLines int
+	colDirty   bool
 	trace      []string
 	onRedraw   func()
 }
@@ -1558,6 +1623,10 @@ func (s *Screen) flushTraceLocked() {
 		return
 	}
 	var buf strings.Builder
+	if s.colDirty {
+		buf.WriteString("\r\n")
+		s.colDirty = false
+	}
 	for _, line := range s.trace {
 		buf.WriteString(line)
 		buf.WriteString("\x1b[K\r\n")
@@ -1570,13 +1639,16 @@ func (s *Screen) eraseDrawnLocked() {
 	if s.drawnLines <= 0 {
 		return
 	}
-	var seq string
+	var buf strings.Builder
 	if s.drawnLines > 1 {
-		seq = fmt.Sprintf("\r\x1b[%dA\x1b[J\x1b[?25h", s.drawnLines-1)
+		fmt.Fprintf(&buf, "\r\x1b[%dA\x1b[J", s.drawnLines-1)
 	} else {
-		seq = "\r\x1b[J\x1b[?25h"
+		buf.WriteString("\r\x1b[J")
 	}
-	_, _ = io.WriteString(s.out, seq)
+	if !isDumbTerm() {
+		buf.WriteString("\x1b[?25h")
+	}
+	_, _ = io.WriteString(s.out, buf.String())
 	s.drawnLines = 0
 }
 
@@ -1590,6 +1662,7 @@ func (s *Screen) Write(p []byte) (int, error) {
 	if bytesContainsClear(p) {
 		s.trace = nil
 		s.drawnLines = 0
+		s.colDirty = false
 		n, err := s.out.Write(p)
 		s.mu.Unlock()
 		return n, err
@@ -1602,6 +1675,9 @@ func (s *Screen) Write(p []byte) (int, error) {
 		s.eraseDrawnLocked()
 	}
 	n, err := s.out.Write(p)
+	if len(p) > 0 {
+		s.colDirty = p[len(p)-1] != '\n'
+	}
 	redraw := s.onRedraw
 	s.mu.Unlock()
 	if wasDrawn && redraw != nil {
@@ -1655,6 +1731,9 @@ func (s *Screen) Draw(lines []string, final bool) {
 		fmt.Fprintf(&buf, "\r\x1b[%dA", s.drawnLines-1)
 	} else if s.drawnLines == 1 {
 		buf.WriteByte('\r')
+	} else if s.colDirty {
+		buf.WriteString("\r\n")
+		s.colDirty = false
 	}
 
 	for i, line := range lines {
@@ -1666,20 +1745,20 @@ func (s *Screen) Draw(lines []string, final bool) {
 	}
 
 	if s.drawnLines > len(lines) {
-		extra := s.drawnLines - len(lines)
-		for k := 0; k < extra; k++ {
-			buf.WriteString("\r\n\x1b[K")
-		}
-		if !final {
-			fmt.Fprintf(&buf, "\x1b[%dA", extra)
-		}
+		buf.WriteString("\x1b[J")
 	}
 
 	if final {
-		buf.WriteString("\r\n\x1b[?25h")
+		buf.WriteString("\r\n")
+		if !isDumbTerm() {
+			buf.WriteString("\x1b[?25h")
+		}
 		s.drawnLines = 0
 	} else {
-		buf.WriteString("\r\x1b[?25l")
+		buf.WriteByte('\r')
+		if !isDumbTerm() {
+			buf.WriteString("\x1b[?25l")
+		}
 		s.drawnLines = len(lines)
 	}
 
@@ -2154,7 +2233,7 @@ func (i *InputExtension) renderBoxLines(box *Box, cols int, final bool) []string
 	ruleText := strings.Repeat("─", cols)
 	topRule := ruleText
 	if box.Label != "" {
-		prefix := "─ " + core.SanitizeTerminalText(box.Label) + " "
+		prefix := "─ " + sanitizeSingleLine(box.Label) + " "
 		rem := cols - Cells(prefix)
 		if rem > 0 {
 			topRule = prefix + strings.Repeat("─", rem)
@@ -2211,17 +2290,20 @@ func (i *InputExtension) renderBoxLines(box *Box, cols int, final bool) []string
 }
 
 func renderCursorCell(u *core.UI, cell string) string {
-	if u != nil && u.TTY() && !strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") && os.Getenv("NO_COLOR") == "" {
+	if u == nil || !u.TTY() || isDumbTerm() {
+		return cell
+	}
+	if os.Getenv("NO_COLOR") == "" {
 		return "\x1b[7;" + core.Colors["highlight"] + "m" + cell + "\x1b[0m"
 	}
-	return cell
+	return "\x1b[7m" + cell + "\x1b[0m"
 }
 
 func renderSelectionCell(u *core.UI, cell string) string {
-	if u != nil && u.TTY() && !strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") && os.Getenv("NO_COLOR") == "" {
-		return "\x1b[7m" + cell + "\x1b[0m"
+	if u == nil || !u.TTY() || isDumbTerm() {
+		return cell
 	}
-	return cell
+	return "\x1b[7m" + cell + "\x1b[0m"
 }
 
 // RenderMenuLines formatiert Menüeinträge mit max. MENU_ROWS (bzw. rows-10), umbrochener
@@ -2244,9 +2326,13 @@ func RenderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int,
 		selectedIdx = len(items) - 1
 	}
 
+	cleanLabels := make([]string, len(items))
+	cleanDescs := make([]string, len(items))
 	labelWidth := 0
-	for _, it := range items {
-		if w := Cells(it.label); w > labelWidth {
+	for idx, it := range items {
+		cleanLabels[idx] = sanitizeSingleLine(it.label)
+		cleanDescs[idx] = sanitizeSingleLine(it.description)
+		if w := Cells(cleanLabels[idx]); w > labelWidth {
 			labelWidth = w
 		}
 	}
@@ -2276,8 +2362,9 @@ func RenderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int,
 		descWidth = 8
 	}
 
-	buildItemLines := func(idx int, it menuItem) []string {
-		lbl := Cut(it.label, labelWidth)
+	buildItemLines := func(idx int, _ menuItem) []string {
+		lbl := Cut(cleanLabels[idx], labelWidth)
+		desc := cleanDescs[idx]
 		pad := strings.Repeat(" ", max(0, labelWidth-Cells(lbl)))
 		prefix := "  "
 		lblOut := lbl
@@ -2285,8 +2372,8 @@ func RenderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int,
 			prefix = u.Paint("▸ ", "highlight", true)
 			lblOut = u.Paint(lbl, "highlight", true)
 		}
-		if idx == selectedIdx && it.description != "" {
-			wrappedDesc := Wrap(it.description, descWidth)
+		if idx == selectedIdx && desc != "" {
+			wrappedDesc := Wrap(desc, descWidth)
 			out := make([]string, len(wrappedDesc))
 			out[0] = Cut(prefix+lblOut+pad+"  "+wrappedDesc[0], availCols)
 			contPrefix := strings.Repeat(" ", 2+labelWidth+2)
@@ -2296,8 +2383,8 @@ func RenderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int,
 			return out
 		}
 		line := prefix + lblOut + pad
-		if it.description != "" {
-			line += "  " + u.Paint(it.description, "muted", false)
+		if desc != "" {
+			line += "  " + u.Paint(desc, "muted", false)
 		}
 		return []string{Cut(line, availCols)}
 	}
@@ -2386,8 +2473,8 @@ func (i *InputExtension) renderAllLines(box *Box, cols, rows int) []string {
 	}
 
 	_, note := box.Snapshot()
-	if strings.TrimSpace(note) != "" {
-		lines = append(lines, Cut(u.Paint(note, "warning", false), cols))
+	if cleanNote := sanitizeSingleLine(note); strings.TrimSpace(cleanNote) != "" {
+		lines = append(lines, Cut(u.Paint(cleanNote, "warning", false), cols))
 	}
 
 	lines = append(lines, i.renderBoxLines(box, cols, false)...)
@@ -2398,7 +2485,7 @@ func (i *InputExtension) renderAllLines(box *Box, cols, rows int) []string {
 		lines = append(lines, menuLines...)
 	} else {
 		for _, h := range i.Hints(box) {
-			lines = append(lines, Cut(u.Paint(h, "muted", false), cols))
+			lines = append(lines, Cut(u.Paint(sanitizeSingleLine(h), "muted", false), cols))
 		}
 	}
 	return lines
@@ -2571,6 +2658,7 @@ func (i *InputExtension) ProcessKey(ctx context.Context, box *Box, key KeyEvent,
 			return false, "", nil
 		}
 		if !box.Session && !box.AllowEmpty && len(choices) == 0 && box.Text == "" {
+			box.setValidationNote("Eingabe erforderlich (Esc zum Abbrechen)")
 			return false, "", nil
 		}
 		return true, box.Text, nil
@@ -2592,6 +2680,7 @@ func (i *InputExtension) ProcessKey(ctx context.Context, box *Box, key KeyEvent,
 		}
 
 	case "paste":
+		box.clearValidationNote()
 		if box.Session {
 			replaced, _ := i.invokePasteHook(ctx, key.Text)
 			if replaced != "" {
@@ -2602,6 +2691,7 @@ func (i *InputExtension) ProcessKey(ctx context.Context, box *Box, key KeyEvent,
 		}
 
 	case "char":
+		box.clearValidationNote()
 		box.Insert(string(key.Rune))
 		box.menuIdx = 0
 		box.menuScroll = 0
@@ -2846,9 +2936,13 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 	var restoreFn func()
 	if f, ok := u.StdinFile(); ok && u.StdinIsTTY() {
 		if st, err := enableRawMode(f.Fd()); err == nil {
-			scr.WriteRaw("\x1b[?2004h")
+			if !isDumbTerm() {
+				scr.WriteRaw("\x1b[?2004h")
+			}
 			restoreFn = func() {
-				scr.WriteRaw("\x1b[?2004l\x1b[?25h")
+				if !isDumbTerm() {
+					scr.WriteRaw("\x1b[?2004l\x1b[?25h")
+				}
 				_ = restoreTermios(f.Fd(), st)
 			}
 		}
@@ -3021,10 +3115,13 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 }
 
 // Read übernimmt UI.Read im TTY-Modus als interaktive Session-Box
-// und fällt bei Non-TTY-Stdin automatisch auf den Plain-Line-Reader zurück.
+// und fällt bei Non-TTY-Stdin oder Non-TTY-Stdout automatisch auf den Plain-Line-Reader zurück.
 func (i *InputExtension) Read(ctx context.Context) (string, error) {
 	u := i.ui()
-	if u == nil || !u.StdinIsTTY() {
+	if u == nil {
+		return "", io.EOF
+	}
+	if !u.TTY() || !u.StdinIsTTY() {
 		return u.ReadLine(ctx)
 	}
 	box := NewBox()
@@ -3042,6 +3139,9 @@ func (i *InputExtension) install() {
 	}
 	u.Marked = true
 	u.SetReadFunc(i.Read)
+	u.SetInputActiveFunc(func() bool {
+		return u.TTY() && u.StdinIsTTY()
+	})
 
 	i.mu.Lock()
 	if !i.installed && u.TTY() && u.StdinIsTTY() {
@@ -3072,8 +3172,11 @@ func (i *InputExtension) uninstall() {
 		i.screen.DiscardTrace()
 		i.screen.Clear()
 	}
+	u := i.ui()
+	if u != nil {
+		u.SetInputActiveFunc(nil)
+	}
 	if i.installed {
-		u := i.ui()
 		if u != nil {
 			if i.origStdout != nil {
 				u.Stdout = i.origStdout

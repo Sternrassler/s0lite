@@ -373,16 +373,17 @@ type WriteOptions struct {
 
 // UI kapselt Terminal-Ein- und Ausgabe mit injizierbaren Streams für Tests.
 type UI struct {
-	mu         sync.Mutex
-	readMu     sync.Mutex
-	pending    *pendingRead
-	Stdin      io.Reader
-	Stdout     io.Writer
-	Stderr     io.Writer
-	IsTTY      func() bool
-	IsStdinTTY func() bool
-	Marked     bool
-	ReadFunc   func(ctx context.Context) (string, error)
+	mu              sync.Mutex
+	readMu          sync.Mutex
+	pending         *pendingRead
+	Stdin           io.Reader
+	Stdout          io.Writer
+	Stderr          io.Writer
+	IsTTY           func() bool
+	IsStdinTTY      func() bool
+	Marked          bool
+	ReadFunc        func(ctx context.Context) (string, error)
+	InputActiveFunc func() bool
 }
 
 // DefaultUI ist die globale Standard-Terminal-UI über os.Stdin/os.Stdout/os.Stderr.
@@ -515,10 +516,26 @@ func (u *UI) HasReadFunc() bool {
 	return has
 }
 
+// SetInputActiveFunc setzt eine benutzerdefinierte Prüfung für InputActive threadsicher.
+func (u *UI) SetInputActiveFunc(fn func() bool) {
+	if u == nil {
+		return
+	}
+	u.readMu.Lock()
+	u.InputActiveFunc = fn
+	u.readMu.Unlock()
+}
+
 // InputActive meldet, ob eine interaktive Input-UI (z. B. Marked oder ReadFunc) aktiv ist.
 func (u *UI) InputActive() bool {
 	if u == nil {
 		return false
+	}
+	u.readMu.Lock()
+	fn := u.InputActiveFunc
+	u.readMu.Unlock()
+	if fn != nil {
+		return fn()
 	}
 	return u.Marked || u.HasReadFunc()
 }

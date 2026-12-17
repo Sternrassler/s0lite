@@ -549,3 +549,173 @@ func TestInputExtensionRegistersPlugin(t *testing.T) {
 		t.Fatalf("Session mit input-Plugin im Non-TTY-Fallback fehlgeschlagen: %q", stdout.String())
 	}
 }
+
+func TestInputSanitizationCursorAccessibilityAndScreenEdgeCases(t *testing.T) {
+	// 1. C1-/Steuerzeichen-Filter in ParseKeys, Box.Insert und Box.displayText (ID 19c41ee629e3)
+	c1Seq := []byte("a\u0085\u009bb\x1b[155uc")
+	evs, n := ParseKeys(c1Seq, true)
+	if n != len(c1Seq) {
+		t.Fatalf("ParseKeys(c1) consumed = %d, erwartet %d", n, len(c1Seq))
+	}
+	var chars []rune
+	for _, ev := range evs {
+		if ev.Name == "char" {
+			chars = append(chars, ev.Rune)
+		}
+	}
+	if string(chars) != "abc" {
+		t.Fatalf("C1-Runen dürfen keine char-Events erzeugen: got %q (%#v)", string(chars), evs)
+	}
+
+	bSan := NewBox()
+	bSan.Insert("ok\u0085\u009b2J\x1b[31m\nnext")
+	if bSan.Text != "ok\nnext" {
+		t.Fatalf("Box.Insert muss Steuer-/C1-Sequenzen filtern: got %q", bSan.Text)
+	}
+	bSan.Text = "raw\x1b]52;c;YWJj\x07\u009b31mtxt"
+	if got := bSan.displayText(); got != "rawtxt" {
+		t.Fatalf("Box.displayText muss direkte Steuersequenzen bereinigen: got %q", got)
+	}
+
+	// 2. NO_COLOR vs. TERM=dumb für Cursor/Selektion und echten Cursor (ID 2941a8fded7b)
+	ttyUI := core.NewUI(strings.NewReader(""), io.Discard, io.Discard, func() bool { return true })
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("NO_COLOR", "1")
+	if got := renderCursorCell(ttyUI, " "); got != "\x1b[7m \x1b[0m" {
+		t.Fatalf("renderCursorCell mit NO_COLOR=1 = %q, erwartet %q", got, "\x1b[7m \x1b[0m")
+	}
+	if got := renderSelectionCell(ttyUI, "x"); got != "\x1b[7mx\x1b[0m" {
+		t.Fatalf("renderSelectionCell mit NO_COLOR=1 = %q, erwartet %q", got, "\x1b[7mx\x1b[0m")
+	}
+	t.Setenv("NO_COLOR", "")
+	wantColorCur := "\x1b[7;" + core.Colors["highlight"] + "ma\x1b[0m"
+	if got := renderCursorCell(ttyUI, "a"); got != wantColorCur {
+		t.Fatalf("renderCursorCell ohne NO_COLOR = %q, erwartet %q", got, wantColorCur)
+	}
+
+	t.Setenv("TERM", "dumb")
+	if got := renderCursorCell(ttyUI, "a"); got != "a" {
+		t.Fatalf("renderCursorCell bei TERM=dumb = %q, erwartet \"a\"", got)
+	}
+	if got := renderSelectionCell(ttyUI, "a"); got != "a" {
+		t.Fatalf("renderSelectionCell bei TERM=dumb = %q, erwartet \"a\"", got)
+	}
+	var dumbOut bytes.Buffer
+	dumbScr := NewScreen(&dumbOut)
+	dumbScr.Draw([]string{"zeile"}, false)
+	if strings.Contains(dumbOut.String(), "\x1b[?25l") {
+		t.Fatalf("Screen.Draw darf bei TERM=dumb den echten Cursor nicht verstecken: %q", dumbOut.String())
+	}
+
+	// 3. Screen.Draw(final=true) nutzt \x1b[J statt Leerzeilen bei kürzerer finaler Box (ID a56b6a115883)
+	t.Setenv("TERM", "xterm-256color")
+	var finalOut bytes.Buffer
+	finalScr := NewScreen(&finalOut)
+	finalScr.Draw([]string{"above", "top", "body", "bottom", "hint1", "hint2"}, false)
+	finalOut.Reset()
+	finalScr.Draw([]string{"top", "body", "bottom"}, true)
+	gotFinal := finalOut.String()
+	wantFinal := "\r\x1b[5Atop\x1b[K\r\nbody\x1b[K\r\nbottom\x1b[K\x1b[J\r\n\x1b[?25h"
+	if gotFinal != wantFinal {
+		t.Fatalf("Screen.Draw(final=true) nach höherer Ansicht =\n%q\nerwartet:\n%q", gotFinal, wantFinal)
+	}
+
+	// 4. Screen.Write mit Teilzeile (ohne \n) während gezeichneter Box trennt Box per \r\n (ID 71d4ab2c5b48)
+	var partOut bytes.Buffer
+	partScr := NewScreen(&partOut)
+	partScr.onRedraw = func() {
+		partScr.Draw([]string{"box1", "box2"}, false)
+	}
+	partScr.Draw([]string{"box1", "box2"}, false)
+	partOut.Reset()
+	if _, err := partScr.Write([]byte("teilzeile")); err != nil {
+		t.Fatal(err)
+	}
+	gotPart := partOut.String()
+	if !strings.Contains(gotPart, "teilzeile\r\nbox1\x1b[K\r\nbox2\x1b[K") {
+		t.Fatalf("Teilzeile während aktiver Box muss vor Redraw per \\r\\n abgeschlossen werden: %q", gotPart)
+	}
+
+	// 5. Escaping-Schutz für Box.Note, Menu-Labels, Menu-Beschreibungen und Hints (ID cd33fefee82c)
+	t.Setenv("NO_COLOR", "1")
+	escUI := core.NewUI(strings.NewReader(""), io.Discard, io.Discard, func() bool { return true })
+	escInp := NewInputExtension(nil, core.NewHookRegistry(), core.NewCommandRegistry(), nil, nil, escUI)
+	escBox := NewBox()
+	escBox.Label = "Titel\x1b]52;c;YWJj\x07"
+	escBox.Note = "Hinweis\x1b[2J\x1b]0;pwn\x07"
+	escBox.Choices = []Choice{
+		{
+			Value:       "m1",
+			Label:       "model\x1b]52;c;YWJj\x07-1",
+			Description: "desc\x1b[2J\x1b]8;;https://bad\x07ok",
+		},
+		{
+			Value:       "m2",
+			Label:       "model-2\x1b[31m",
+			Description: "other\x1b]0;evil\x07desc",
+		},
+	}
+	renderedLines := escInp.renderAllLines(escBox, 80, 24)
+	allRendered := strings.Join(renderedLines, "\n")
+	for _, forbidden := range []string{"\x1b]52", "\x1b]0;", "\x1b]8;", "\x1b[2J", "YWJj", "pwn", "evil"} {
+		if strings.Contains(allRendered, forbidden) {
+			t.Fatalf("renderAllLines enthält unsanitisierte Escape-Sequenz %q:\n%q", forbidden, allRendered)
+		}
+	}
+	if !strings.Contains(allRendered, "Hinweis") || !strings.Contains(allRendered, "model-1") || !strings.Contains(allRendered, "descok") {
+		t.Fatalf("Bereinigter Nutztext fehlt in renderAllLines:\n%q", allRendered)
+	}
+
+	// 6. Leeres Enter in Pflicht-Dialog zeigt Hinweis-Note und löscht sie beim Tippen (ID 5b2c2f52f11c)
+	reqBox := NewBox()
+	reqBox.Secret = true
+	reqBox.Label = "API Key"
+	done, _, err := escInp.ProcessKey(context.Background(), reqBox, KeyEvent{Name: "enter"}, 80)
+	if done || err != nil {
+		t.Fatalf("Leeres Enter im Pflicht-Dialog = (%v, %v), erwartet (false, nil)", done, err)
+	}
+	_, noteAfterEnter := reqBox.Snapshot()
+	if !strings.Contains(noteAfterEnter, "Eingabe erforderlich") {
+		t.Fatalf("Hinweis nach leerem Enter fehlt: %q", noteAfterEnter)
+	}
+	_, _, _ = escInp.ProcessKey(context.Background(), reqBox, KeyEvent{Name: "char", Rune: 'x'}, 80)
+	_, noteAfterType := reqBox.Snapshot()
+	if noteAfterType != "" {
+		t.Fatalf("Validierungshinweis muss beim Tippen verschwinden, got %q", noteAfterType)
+	}
+
+	// 7. Read-Fallback bei Stdin=TTY, Stdout=Non-TTY (ID 58e28be6d1a2)
+	var pipeStdout bytes.Buffer
+	mixedOutUI := core.NewUI(strings.NewReader("piped-stdout-line\n"), &pipeStdout, io.Discard, func() bool { return false })
+	mixedOutUI.IsStdinTTY = func() bool { return true }
+	mixedInp := NewInputExtension(nil, core.NewHookRegistry(), core.NewCommandRegistry(), nil, nil, mixedOutUI)
+	mixedInp.install()
+	gotLine, err := mixedOutUI.Read(context.Background())
+	if err != nil || gotLine != "piped-stdout-line" {
+		t.Fatalf("Read bei Stdin=TTY/Stdout=Non-TTY = (%q, %v), erwartet (\"piped-stdout-line\", nil)", gotLine, err)
+	}
+	if pipeStdout.Len() != 0 {
+		t.Fatalf("Umgeleitetes Stdout darf keine Box-/Escape-Sequenzen erhalten: %q", pipeStdout.String())
+	}
+
+	// 8. Kernel.Session mit InputExtension bei Stdout=TTY, Stdin=Non-TTY zeigt Banner/Prompt (ID 7d4b974d9663)
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+	var sessOut, sessErr bytes.Buffer
+	sessUI := core.NewUI(strings.NewReader("/version\n"), &sessOut, &sessErr, func() bool { return true })
+	k := core.NewKernel(nil, hooks, cmds, plugins, sessUI)
+	sessInp := NewInputExtension(nil, hooks, cmds, k, nil, sessUI)
+	plugins.RegisterBundled(sessInp.Plugin())
+
+	code, err := k.Run(context.Background(), nil)
+	if err != nil || code != 0 {
+		t.Fatalf("Kernel.Run (Stdout=TTY, Stdin=Non-TTY) = (%d, %v), erwartet (0, nil)", code, err)
+	}
+	if !strings.Contains(sessOut.String(), "> ") || !strings.Contains(sessOut.String(), "Strg+D oder Strg+C") {
+		t.Fatalf("Bei Stdout=TTY und Non-TTY-Stdin muss Kernel.Session im Fallback Banner und '> '-Prompt anzeigen: %q", sessOut.String())
+	}
+}
