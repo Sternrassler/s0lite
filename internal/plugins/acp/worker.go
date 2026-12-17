@@ -552,7 +552,7 @@ func (e *Extension) onToolsFinish(call *core.Call) error {
 	if step.Output != "" {
 		update["content"] = []map[string]any{
 			{
-				"type":    "content",
+				"type": "content",
 				"content": map[string]any{
 					"type": "text",
 					"text": step.Output,

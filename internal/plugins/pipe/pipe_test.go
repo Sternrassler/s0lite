@@ -122,8 +122,8 @@ func newPipeHarness(t *testing.T, stdin io.Reader, stdout, stderr io.Writer, moc
 			t.Fatal(err)
 		}
 		cfgBytes, err := json.Marshal(map[string]any{
-			"provider":  "mock",
-			"model":     "mock-model",
+			"provider": "mock",
+			"model":    "mock-model",
 			"providers": map[string]any{
 				"mock": map[string]any{
 					"url": mockURL,

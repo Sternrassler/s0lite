@@ -342,7 +342,7 @@ func handleInitialize(msg rpcMessage, lw *lineWriter) {
 		JSONRPC: "2.0",
 		ID:      msg.ID,
 		Result: map[string]any{
-			"protocolVersion":   ProtocolVersion,
+			"protocolVersion": ProtocolVersion,
 			"agentCapabilities": map[string]any{
 				"loadSession": true,
 				"promptCapabilities": map[string]any{
@@ -351,7 +351,7 @@ func handleInitialize(msg rpcMessage, lw *lineWriter) {
 					"embeddedContext": true,
 				},
 			},
-			"agentInfo":         map[string]any{
+			"agentInfo": map[string]any{
 				"name":    "s0lite",
 				"title":   "s0lite",
 				"version": core.Version,

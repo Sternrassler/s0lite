@@ -525,8 +525,8 @@ func TestACPE2ERouterWorkerHandshakeToolsSetOptionCancelResumeAndEOF(t *testing.
 	defer srv.Close()
 
 	cfgBytes, err := json.Marshal(map[string]any{
-		"provider":  "mock",
-		"model":     "model-a",
+		"provider": "mock",
+		"model":    "model-a",
 		"providers": map[string]any{
 			"mock": map[string]any{
 				"url": srv.URL,

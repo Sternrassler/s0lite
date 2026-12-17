@@ -780,4 +780,3 @@ func TestChatChangeHookBlocksClearContextAndResumeBeforeMutation(t *testing.T) {
 		t.Fatalf("seenOps = %v, erwartet %v", seenOps, wantOps)
 	}
 }
-

@@ -1786,4 +1786,3 @@ func TestExecuteACPAndPipeCheckAndIsolatedResumeNoOrphanDir(t *testing.T) {
 		t.Fatalf("--isolated resume legte verwaisten Chat-Ordner an: %v (err=%v)", entriesAfter, err)
 	}
 }
-
