@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
@@ -50,10 +51,21 @@ func Preset() llm.Provider {
 	}
 }
 
-// Adapter implementiert die Anthropic Messages API sowie Preset-, Auth- und Models-Hooks.
+// Adapter implementiert die Anthropic Messages API sowie Preset-, OAuth-, Auth- und Models-Hooks.
 type Adapter struct {
+	AuthURL    string
+	TokenURL   string
+	ClientID   string
+	Scopes     []string
+	HTTPClient *http.Client
+	Now        func() time.Time
+	Config     *core.Config
+
 	mu             sync.RWMutex
 	maxTokensCache map[string]int
+	authMu         sync.Mutex
+	cfgMu          sync.RWMutex
+	observedCfg    *core.Config
 }
 
 // NewAdapter erzeugt einen neuen Anthropic-Provider-Adapter mit leerem max_tokens-Cache.
@@ -74,13 +86,15 @@ func (a *Adapter) Plugin() core.Plugin {
 		Name: PluginName,
 		Meta: core.PluginMeta{
 			Title:       "Anthropic",
-			Description: "Anthropic Messages API Provider (s0lite/anthropic)",
+			Description: "Anthropic Messages API Provider & OAuth Subscription Login (s0lite/anthropic)",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
 			reg.After("core.config.load", 0, a.onConfigLoad)
 			reg.Before("llm.auth", 0, a.onLLMAuth)
 			reg.Before("llm.models", 0, a.onLLMModels)
 			reg.Before("llm.api", 0, a.onLLMAPI)
+			reg.Wrap("model.choose_provider", 0, a.wrapChooseProvider)
+			reg.Wrap("input.run", -100, a.wrapInputRun)
 		},
 	}
 }
@@ -88,6 +102,11 @@ func (a *Adapter) Plugin() core.Plugin {
 func (a *Adapter) onConfigLoad(call *core.Call) error {
 	if call == nil {
 		return nil
+	}
+	if len(call.Args) > 0 {
+		if cfg, ok := call.Args[0].(*core.Config); ok && cfg != nil {
+			a.rememberConfig(cfg)
+		}
 	}
 	m, _ := call.Result.(map[string]any)
 	call.Result = llm.MergeProviderPreset(m, Preset())
@@ -110,6 +129,30 @@ func (a *Adapter) onLLMAuth(call *core.Call) error {
 	if len(call.Args) > 2 {
 		resolvedKey, _ = call.Args[2].(string)
 	}
+
+	cfg := a.config()
+	toks := readTokensFromEnv(cfg)
+	if isSubscriptionAuthActive(prov, cfg, req, resolvedKey, toks) {
+		ctx := call.Context
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		accessToken, err := a.ensureFreshToken(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		if accessToken == "" {
+			return errors.New("nicht bei Claude angemeldet (keine Anthropic-OAuth-Tokens gefunden) – wähle anthropic → Claude-Subscription-OAuth im interaktiven /provider-Dialog zur Anmeldung")
+		}
+		req.Header.Del("x-api-key")
+		req.Header.Set("Authorization", "Bearer "+accessToken)
+		if req.Header.Get("anthropic-version") == "" {
+			req.Header.Set("anthropic-version", DefaultVersion)
+		}
+		call.SetResult(req)
+		return nil
+	}
+
 	if resolvedKey != "" && req.Header.Get("x-api-key") == "" {
 		req.Header.Set("x-api-key", resolvedKey)
 	}
