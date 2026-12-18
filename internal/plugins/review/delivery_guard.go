@@ -1,11 +1,13 @@
 package review
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -14,10 +16,25 @@ import (
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
+// Delivery-Guard-Grenzen: Der Guard prüft terminal-Aufrufe im Modus enforce strikt
+// fail-closed (inkl. gängiger Kommando-Wrapper, Git-Aliase, effektiver Push-Konfiguration
+// und Blockade zustandsverändernder Shell-/Alias-/Config-Mutationen). Beliebige opake
+// Skriptdateien oder Binaries (z. B. ./deploy.sh), die intern Delivery-Befehle ausführen,
+// sind konstruktionsbedingt nicht vollständig statisch analysierbar.
+
 type deliveryIntent struct {
-	CommandLabel string
-	DirChanges   []string
-	TargetRef    string
+	CommandLabel        string
+	DirChanges          []string
+	TargetRef           string
+	IsGitPush           bool
+	IsGhDelivery        bool
+	ImplicitPushRefspec bool
+	PushRemote          string
+	PendingGitAlias     bool
+	GitSubcommand       string
+	GitSubArgs          []shellWord
+	GitAssigns          []envAssign
+	GitForbiddenOpt     string
 }
 
 type shellWord struct {
@@ -65,15 +82,6 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 		return nil
 	}
 
-	var args map[string]any
-	if len(call.Args) > 1 && call.Args[1] != nil {
-		var mapOK bool
-		args, mapOK = call.Args[1].(map[string]any)
-		if !mapOK {
-			return nil
-		}
-	}
-
 	rc, _, cfgErr := e.effectiveConfig()
 	if cfgErr != nil {
 		e.blockTerminalCall(call, fmt.Sprintf("Review-Konfiguration ungültig: %v", cfgErr))
@@ -81,6 +89,16 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 	}
 	if rc.Mode != ModeEnforce {
 		return nil
+	}
+
+	var args map[string]any
+	if len(call.Args) > 1 && call.Args[1] != nil {
+		var mapOK bool
+		args, mapOK = call.Args[1].(map[string]any)
+		if !mapOK {
+			e.blockTerminalCall(call, fmt.Sprintf("ungültig typisierte Tool-Argumente (%T) im Modus enforce nicht erlaubt", call.Args[1]))
+			return nil
+		}
 	}
 
 	if rawInput, exists := args["input"]; exists && rawInput != nil {
@@ -185,6 +203,35 @@ func (e *Extension) verifyDeliveryIntent(
 		}
 	}
 
+	if envErr := checkInheritedProcessEnv(intent.IsGhDelivery); envErr != "" {
+		e.blockTerminalCall(call, fmt.Sprintf("%s: %s", intent.CommandLabel, envErr))
+		return
+	}
+
+	if intent.PendingGitAlias {
+		resolved, isDeliv, extraDirs, aliasErr := resolveConfiguredGitAlias(ctx, effectiveCwd, intent)
+		if aliasErr != "" {
+			e.blockTerminalCall(call, aliasErr)
+			return
+		}
+		if !isDeliv {
+			return
+		}
+		intent = resolved
+		for _, dirChange := range extraDirs {
+			nextDir := dirChange
+			if !filepath.IsAbs(nextDir) {
+				nextDir = filepath.Join(effectiveCwd, nextDir)
+			}
+			effectiveCwd = filepath.Clean(nextDir)
+			info, statErr := os.Stat(effectiveCwd)
+			if statErr != nil || !info.IsDir() {
+				e.blockTerminalCall(call, fmt.Sprintf("%s: Zielverzeichnis %q existiert nicht oder ist kein Verzeichnis", intent.CommandLabel, effectiveCwd))
+				return
+			}
+		}
+	}
+
 	topRaw, topErr := runGit(ctx, effectiveCwd, "rev-parse", "--show-toplevel")
 	if topErr != nil || strings.TrimSpace(string(topRaw)) == "" {
 		e.blockTerminalCall(call, fmt.Sprintf("%s: Verzeichnis %q ist kein Git-Repository", intent.CommandLabel, effectiveCwd))
@@ -215,6 +262,14 @@ func (e *Extension) verifyDeliveryIntent(
 	}
 
 	targetRef := strings.TrimSpace(intent.TargetRef)
+	if intent.IsGitPush && intent.ImplicitPushRefspec {
+		resolvedRef, pushCfgErr := resolveImplicitGitPushTargetRef(ctx, repoRoot, intent.PushRemote)
+		if pushCfgErr != "" {
+			e.blockTerminalCall(call, fmt.Sprintf("%s: %s", intent.CommandLabel, pushCfgErr))
+			return
+		}
+		targetRef = resolvedRef
+	}
 	if targetRef == "" {
 		targetRef = "HEAD"
 	}
@@ -245,6 +300,228 @@ func (e *Extension) verifyDeliveryIntent(
 			intent.CommandLabel, repoRoot, cleanRef, runID, detail))
 		return
 	}
+}
+
+func checkInheritedProcessEnv(isGh bool) string {
+	gitVars := []string{
+		"GIT_DIR",
+		"GIT_WORK_TREE",
+		"GIT_COMMON_DIR",
+		"GIT_EXEC_PATH",
+		"GIT_CONFIG",
+		"GIT_CONFIG_GLOBAL",
+		"GIT_CONFIG_SYSTEM",
+		"GIT_CONFIG_PARAMETERS",
+		"GIT_CONFIG_COUNT",
+	}
+	for _, key := range gitVars {
+		if val, ok := os.LookupEnv(key); ok && strings.TrimSpace(val) != "" {
+			return fmt.Sprintf("geerbte Prozess-Umgebungsvariable %s ist im Modus enforce für Delivery-Kommandos blockiert", key)
+		}
+	}
+	if isGh {
+		for _, key := range []string{"GH_REPO", "GH_CONFIG_DIR", "GH_HOST"} {
+			if val, ok := os.LookupEnv(key); ok && strings.TrimSpace(val) != "" {
+				return fmt.Sprintf("geerbte Prozess-Umgebungsvariable %s ist im Modus enforce für gh-Delivery-Kommandos blockiert", key)
+			}
+		}
+	}
+	return ""
+}
+
+func gitConfigQueryEnv() []string {
+	env := make([]string, 0, 6)
+	for _, key := range []string{"PATH", "HOME", "XDG_CONFIG_HOME"} {
+		if val, ok := os.LookupEnv(key); ok {
+			env = append(env, key+"="+val)
+		}
+	}
+	env = append(env,
+		"LANG=C",
+		"LC_ALL=C",
+		"GIT_TERMINAL_PROMPT=0",
+	)
+	return env
+}
+
+func queryGitConfigValues(ctx context.Context, dir string, args ...string) ([]string, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	fullArgs := append([]string{"config", "--includes", "--null"}, args...)
+	cmd := exec.CommandContext(ctx, "git", fullArgs...)
+	cmd.Dir = dir
+	cmd.Env = gitConfigQueryEnv()
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 && strings.TrimSpace(stderr.String()) == "" {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("git %s fehlgeschlagen: %w (%s)", strings.Join(fullArgs, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	raw := strings.TrimSuffix(stdout.String(), "\x00")
+	if raw == "" {
+		return []string{""}, true, nil
+	}
+	return strings.Split(raw, "\x00"), true, nil
+}
+
+func queryGitConfigValue(ctx context.Context, dir string, args ...string) (string, bool, error) {
+	vals, found, err := queryGitConfigValues(ctx, dir, args...)
+	if err != nil || !found || len(vals) == 0 {
+		return "", found, err
+	}
+	return vals[len(vals)-1], true, nil
+}
+
+func resolveConfiguredGitAlias(ctx context.Context, effectiveCwd string, intent *deliveryIntent) (*deliveryIntent, bool, []string, string) {
+	sub := strings.TrimSpace(intent.GitSubcommand)
+	if sub == "" {
+		return nil, false, nil, "leeres git-Subkommando ist im Modus enforce blockiert"
+	}
+	if sub == "send-email" {
+		return nil, false, nil, "git send-email ist im Modus enforce blockiert"
+	}
+
+	aliasVal, found, err := queryGitConfigValue(ctx, effectiveCwd, "--get", "alias."+sub)
+	if err != nil {
+		return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s konnte nicht geprüft werden: %v", sub, err)
+	}
+	if !found {
+		if _, lookErr := exec.LookPath("git-" + sub); lookErr == nil {
+			return nil, false, nil, fmt.Sprintf("externes Git-Subkommando %q (git-%s) ist im Modus enforce blockiert", sub, sub)
+		}
+		return nil, false, nil, ""
+	}
+
+	trimmedAlias := strings.TrimSpace(aliasVal)
+	if trimmedAlias == "" {
+		return nil, false, nil, fmt.Sprintf("leerer Git-Alias alias.%s ist im Modus enforce blockiert", sub)
+	}
+	if strings.HasPrefix(trimmedAlias, "!") {
+		return nil, false, nil, fmt.Sprintf("Git-Shell-Alias alias.%s ist im Modus enforce blockiert", sub)
+	}
+
+	aliasStmts, parseErr := parseShellStatements(trimmedAlias)
+	if parseErr != nil || len(aliasStmts) != 1 || len(aliasStmts[0].words) == 0 ||
+		aliasStmts[0].hasSubshell || aliasStmts[0].hasCompound || len(aliasStmts[0].cmdSubs) > 0 {
+		return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s konnte im Modus enforce nicht sicher aufgelöst werden", sub)
+	}
+
+	expandedArgs := make([]shellWord, 0, len(aliasStmts[0].words)+len(intent.GitSubArgs))
+	expandedArgs = append(expandedArgs, aliasStmts[0].words...)
+	expandedArgs = append(expandedArgs, intent.GitSubArgs...)
+
+	res := analyzeGitCommand(intent.GitAssigns, nil, expandedArgs)
+	if res.reason != "" {
+		return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s blockiert: %s", sub, res.reason)
+	}
+	if res.pendingAlias {
+		return nil, false, nil, fmt.Sprintf("verschachtelter oder unbekannter Git-Alias alias.%s -> %q ist im Modus enforce blockiert", sub, res.gitSubcommand)
+	}
+	if !res.isDelivery {
+		return nil, false, nil, ""
+	}
+	if intent.GitForbiddenOpt != "" {
+		return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s blockiert: %s", sub, intent.GitForbiddenOpt)
+	}
+	if envErr := hasForbiddenGitEnv(intent.GitAssigns); envErr != "" {
+		return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s blockiert: %s", sub, envErr)
+	}
+
+	resolved := &deliveryIntent{
+		CommandLabel:        fmt.Sprintf("git %s (Alias -> git push)", sub),
+		DirChanges:          intent.DirChanges,
+		TargetRef:           res.targetRef,
+		IsGitPush:           true,
+		ImplicitPushRefspec: res.implicitPushRefspec,
+		PushRemote:          res.pushRemote,
+	}
+	return resolved, true, res.dirChanges, ""
+}
+
+func resolveImplicitGitPushTargetRef(ctx context.Context, repoRoot, explicitRemote string) (string, string) {
+	if pushDef, found, err := queryGitConfigValue(ctx, repoRoot, "--get", "push.default"); err != nil {
+		return "", fmt.Sprintf("push.default konnte nicht geprüft werden: %v", err)
+	} else if found {
+		mode := strings.ToLower(strings.TrimSpace(pushDef))
+		switch mode {
+		case "", "simple", "current", "upstream", "tracking", "nothing":
+		case "matching":
+			return "", "git push ohne explizite Refspec ist bei push.default=matching im Modus enforce blockiert"
+		default:
+			return "", fmt.Sprintf("git push ohne explizite Refspec ist bei unbekanntem push.default=%q im Modus enforce blockiert", pushDef)
+		}
+	}
+
+	curBranch := ""
+	if curRaw, branchErr := runGit(ctx, repoRoot, "symbolic-ref", "--short", "-q", "HEAD"); branchErr == nil {
+		curBranch = strings.TrimSpace(string(curRaw))
+	}
+
+	remote := strings.TrimSpace(explicitRemote)
+	if remote == "" {
+		if curBranch != "" {
+			if val, found, err := queryGitConfigValue(ctx, repoRoot, "--get", "branch."+curBranch+".pushRemote"); err != nil {
+				return "", fmt.Sprintf("branch.%s.pushRemote konnte nicht geprüft werden: %v", curBranch, err)
+			} else if found && strings.TrimSpace(val) != "" {
+				remote = strings.TrimSpace(val)
+			}
+		}
+		if remote == "" {
+			if val, found, err := queryGitConfigValue(ctx, repoRoot, "--get", "remote.pushDefault"); err != nil {
+				return "", fmt.Sprintf("remote.pushDefault konnte nicht geprüft werden: %v", err)
+			} else if found && strings.TrimSpace(val) != "" {
+				remote = strings.TrimSpace(val)
+			}
+		}
+		if remote == "" && curBranch != "" {
+			if val, found, err := queryGitConfigValue(ctx, repoRoot, "--get", "branch."+curBranch+".remote"); err != nil {
+				return "", fmt.Sprintf("branch.%s.remote konnte nicht geprüft werden: %v", curBranch, err)
+			} else if found && strings.TrimSpace(val) != "" {
+				remote = strings.TrimSpace(val)
+			}
+		}
+		if remote == "" {
+			remote = "origin"
+		}
+	}
+
+	if remote != "" && !looksLikeRemoteURL(remote) && !strings.ContainsAny(remote, `/\`) {
+		if mirrorVal, found, err := queryGitConfigValue(ctx, repoRoot, "--bool", "--get", "remote."+remote+".mirror"); err != nil {
+			return "", fmt.Sprintf("remote.%s.mirror konnte nicht geprüft werden: %v", remote, err)
+		} else if found && strings.EqualFold(strings.TrimSpace(mirrorVal), "true") {
+			return "", fmt.Sprintf("git push mit remote.%s.mirror=true ist im Modus enforce wegen nicht eindeutiger Ziel-Ref blockiert", remote)
+		}
+
+		specs, found, err := queryGitConfigValues(ctx, repoRoot, "--get-all", "remote."+remote+".push")
+		if err != nil {
+			return "", fmt.Sprintf("remote.%s.push konnte nicht geprüft werden: %v", remote, err)
+		}
+		if found && len(specs) > 0 {
+			if len(specs) > 1 {
+				return "", fmt.Sprintf("mehrere konfigurierte Push-Refspecs in remote.%s.push sind im Modus enforce nicht eindeutig", remote)
+			}
+			rawSpec := strings.TrimSpace(specs[0])
+			parsedRef, specErr := parseGitPushRefspec(shellWord{
+				value:       rawSpec,
+				hasWildcard: strings.ContainsAny(rawSpec, "*?["),
+			})
+			if specErr != "" {
+				return "", fmt.Sprintf("konfigurierte Push-Refspec remote.%s.push=%q blockiert: %s", remote, rawSpec, specErr)
+			}
+			return parsedRef, ""
+		}
+	}
+
+	if curBranch == "" {
+		return "", "git push ohne explizite Refspec auf detached HEAD ist im Modus enforce nicht eindeutig"
+	}
+	return "HEAD", ""
 }
 
 func parseTerminalBoolArg(v any) (bool, error) {
@@ -338,16 +615,25 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 	}
 
 	type analyzedStmt struct {
-		stmt          shellStmt
-		isEmpty       bool
-		isQueryOnly   bool
-		isCD          bool
-		cdDir         string
-		cdErr         string
-		isDelivery    bool
-		deliveryLabel string
-		targetRef     string
-		dirChanges    []string
+		stmt                shellStmt
+		isEmpty             bool
+		isQueryOnly         bool
+		isCD                bool
+		cdDir               string
+		cdErr               string
+		isDelivery          bool
+		isGitPush           bool
+		isGhDelivery        bool
+		implicitPushRefspec bool
+		pushRemote          string
+		pendingGitAlias     bool
+		gitSubcommand       string
+		gitSubArgs          []shellWord
+		gitAssigns          []envAssign
+		gitForbiddenOpt     string
+		deliveryLabel       string
+		targetRef           string
+		dirChanges          []string
 	}
 
 	analyzed := make([]analyzedStmt, 0, len(stmts))
@@ -371,8 +657,16 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 			continue
 		}
 		if len(unwrapped) == 0 {
+			if reason := checkBareEnvAssignments(assigns); reason != "" {
+				return nil, reason
+			}
 			analyzed = append(analyzed, analyzedStmt{stmt: st, isEmpty: true})
 			continue
+		}
+
+		if st.sepAfter == "(" && len(unwrapped) == 1 && !unwrapped[0].isEnvAssign &&
+			idx+1 < len(stmts) && len(stmts[idx+1].words) == 0 && stmts[idx+1].sepAfter == ")" {
+			return nil, fmt.Sprintf("Definieren der Shell-Funktion %q ist im Modus enforce blockiert", unwrapped[0].value)
 		}
 
 		cmdWord := unwrapped[0]
@@ -398,6 +692,30 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 			if reason := checkXargsInvocation(unwrapped[1:]); reason != "" {
 				return nil, reason
 			}
+		case "function":
+			return nil, "Definieren von Shell-Funktionen (function) ist im Modus enforce blockiert"
+		case "alias":
+			if reason := checkAliasInvocation(unwrapped[1:]); reason != "" {
+				return nil, reason
+			}
+		case "trap":
+			if reason := checkTrapInvocation(unwrapped[1:]); reason != "" {
+				return nil, reason
+			}
+		case "export":
+			if reason := checkExportInvocation(unwrapped[1:]); reason != "" {
+				return nil, reason
+			}
+		case "declare", "typeset", "readonly", "local":
+			if reason := checkDeclareInvocation(cmdBase, unwrapped[1:]); reason != "" {
+				return nil, reason
+			}
+		case "set":
+			if reason := checkSetInvocation(unwrapped[1:]); reason != "" {
+				return nil, reason
+			}
+		case "source", ".":
+			return nil, fmt.Sprintf("Einbinden externer Shell-Skripte (%s) ist im Modus enforce blockiert", cmdBase)
 		case "cd":
 			if len(assigns) == 0 && len(envDirs) == 0 {
 				cdDir, cdErr := parseLiteralCdDir(unwrapped[1:])
@@ -419,19 +737,38 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 
 		switch cmdBase {
 		case "git":
-			isDeliv, dirChanges, ref, reason := analyzeGitCommand(assigns, envDirs, unwrapped[1:])
-			if reason != "" {
-				return nil, reason
+			gitRes := analyzeGitCommand(assigns, envDirs, unwrapped[1:])
+			if gitRes.reason != "" {
+				return nil, gitRes.reason
 			}
-			if isDeliv {
+			if gitRes.isDelivery {
 				deliveryCount++
 				deliveryIdx = len(analyzed)
 				analyzed = append(analyzed, analyzedStmt{
-					stmt:          st,
-					isDelivery:    true,
-					deliveryLabel: "git push",
-					targetRef:     ref,
-					dirChanges:    dirChanges,
+					stmt:                st,
+					isDelivery:          true,
+					isGitPush:           true,
+					implicitPushRefspec: gitRes.implicitPushRefspec,
+					pushRemote:          gitRes.pushRemote,
+					deliveryLabel:       "git push",
+					targetRef:           gitRes.targetRef,
+					dirChanges:          gitRes.dirChanges,
+				})
+				continue
+			}
+			if gitRes.pendingAlias {
+				deliveryCount++
+				deliveryIdx = len(analyzed)
+				analyzed = append(analyzed, analyzedStmt{
+					stmt:            st,
+					isDelivery:      true,
+					pendingGitAlias: true,
+					gitSubcommand:   gitRes.gitSubcommand,
+					gitSubArgs:      gitRes.gitSubArgs,
+					gitAssigns:      assigns,
+					gitForbiddenOpt: gitRes.forbiddenOptReason,
+					deliveryLabel:   "git " + gitRes.gitSubcommand,
+					dirChanges:      gitRes.dirChanges,
 				})
 				continue
 			}
@@ -446,6 +783,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 				analyzed = append(analyzed, analyzedStmt{
 					stmt:          st,
 					isDelivery:    true,
+					isGhDelivery:  true,
 					deliveryLabel: label,
 					targetRef:     ref,
 					dirChanges:    envDirs,
@@ -455,7 +793,6 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 		}
 
 		analyzed = append(analyzed, analyzedStmt{stmt: st})
-		_ = idx
 	}
 
 	if deliveryCount == 0 {
@@ -464,9 +801,18 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 	if insideNested {
 		deliv := analyzed[deliveryIdx]
 		return &deliveryIntent{
-			CommandLabel: deliv.deliveryLabel,
-			DirChanges:   deliv.dirChanges,
-			TargetRef:    deliv.targetRef,
+			CommandLabel:        deliv.deliveryLabel,
+			DirChanges:          deliv.dirChanges,
+			TargetRef:           deliv.targetRef,
+			IsGitPush:           deliv.isGitPush,
+			IsGhDelivery:        deliv.isGhDelivery,
+			ImplicitPushRefspec: deliv.implicitPushRefspec,
+			PushRemote:          deliv.pushRemote,
+			PendingGitAlias:     deliv.pendingGitAlias,
+			GitSubcommand:       deliv.gitSubcommand,
+			GitSubArgs:          deliv.gitSubArgs,
+			GitAssigns:          deliv.gitAssigns,
+			GitForbiddenOpt:     deliv.gitForbiddenOpt,
 		}, ""
 	}
 	if deliveryCount > 1 {
@@ -513,9 +859,18 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 
 	dirChanges = append(dirChanges, deliv.dirChanges...)
 	return &deliveryIntent{
-		CommandLabel: deliv.deliveryLabel,
-		DirChanges:   dirChanges,
-		TargetRef:    deliv.targetRef,
+		CommandLabel:        deliv.deliveryLabel,
+		DirChanges:          dirChanges,
+		TargetRef:           deliv.targetRef,
+		IsGitPush:           deliv.isGitPush,
+		IsGhDelivery:        deliv.isGhDelivery,
+		ImplicitPushRefspec: deliv.implicitPushRefspec,
+		PushRemote:          deliv.pushRemote,
+		PendingGitAlias:     deliv.pendingGitAlias,
+		GitSubcommand:       deliv.gitSubcommand,
+		GitSubArgs:          deliv.gitSubArgs,
+		GitAssigns:          deliv.gitAssigns,
+		GitForbiddenOpt:     deliv.gitForbiddenOpt,
 	}, ""
 }
 
@@ -654,28 +1009,450 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 			}
 			continue
 
-		case "exec", "nohup", "builtin":
+		case "exec":
 			i++
-			for i < len(words) && !words[i].isDynamic() && words[i].value == "--" {
+			for i < len(words) {
+				cur := words[i]
+				if cur.isDynamic() {
+					return assigns, nil, dirChanges, false, "dynamisches Argument bei exec ist im Modus enforce blockiert"
+				}
+				val := cur.value
+				if val == "--" {
+					i++
+					break
+				}
+				if !strings.HasPrefix(val, "-") || val == "-" {
+					break
+				}
+				switch val {
+				case "-c", "-l":
+					i++
+				case "-a":
+					if i+1 >= len(words) {
+						return assigns, nil, dirChanges, false, "exec-Option \"-a\" ohne Wert"
+					}
+					if words[i+1].isDynamic() {
+						return assigns, nil, dirChanges, false, "dynamisches Argument bei exec -a ist im Modus enforce blockiert"
+					}
+					i += 2
+				default:
+					return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte exec-Option %q ist im Modus enforce blockiert", val)
+				}
+			}
+			continue
+
+		case "nohup", "builtin", "eatmydata":
+			i++
+			if i < len(words) && !words[i].isDynamic() && words[i].value == "--" {
 				i++
-				break
 			}
 			continue
 
 		case "time":
 			i++
-			for i < len(words) && !words[i].isDynamic() && (words[i].value == "-p" || words[i].value == "--") {
-				isEnd := words[i].value == "--"
-				i++
-				if isEnd {
+			for i < len(words) {
+				cur := words[i]
+				if cur.isDynamic() {
+					return assigns, nil, dirChanges, false, "dynamisches Argument bei time ist im Modus enforce blockiert"
+				}
+				val := cur.value
+				if val == "--" {
+					i++
 					break
 				}
+				if !strings.HasPrefix(val, "-") || val == "-" {
+					break
+				}
+				switch {
+				case val == "-p" || val == "--portability" || val == "-v" || val == "--verbose" ||
+					val == "-a" || val == "--append" || val == "-q" || val == "--quiet":
+					i++
+				case val == "-f" || val == "--format" || val == "-o" || val == "--output":
+					if i+1 >= len(words) {
+						return assigns, nil, dirChanges, false, fmt.Sprintf("time-Option %q ohne Wert", val)
+					}
+					if words[i+1].isDynamic() {
+						return assigns, nil, dirChanges, false, "dynamisches Argument bei time ist im Modus enforce blockiert"
+					}
+					i += 2
+				case strings.HasPrefix(val, "--format=") || strings.HasPrefix(val, "--output=") ||
+					(len(val) > 2 && (val[1] == 'f' || val[1] == 'o')):
+					i++
+				default:
+					return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte time-Option %q ist im Modus enforce blockiert", val)
+				}
+			}
+			continue
+
+		case "timeout":
+			i++
+			for i < len(words) {
+				cur := words[i]
+				if cur.isDynamic() {
+					return assigns, nil, dirChanges, false, "dynamisches Argument bei timeout ist im Modus enforce blockiert"
+				}
+				val := cur.value
+				if val == "--" {
+					i++
+					break
+				}
+				if !strings.HasPrefix(val, "-") || val == "-" {
+					break
+				}
+				switch {
+				case val == "--help" || val == "--version":
+					return assigns, nil, dirChanges, true, ""
+				case val == "-v" || val == "--verbose" || val == "--preserve-status" || val == "--foreground":
+					i++
+				case val == "-k" || val == "--kill-after" || val == "-s" || val == "--signal":
+					if i+1 >= len(words) {
+						return assigns, nil, dirChanges, false, fmt.Sprintf("timeout-Option %q ohne Wert", val)
+					}
+					if words[i+1].isDynamic() {
+						return assigns, nil, dirChanges, false, "dynamisches Argument bei timeout ist im Modus enforce blockiert"
+					}
+					i += 2
+				case strings.HasPrefix(val, "--kill-after=") || strings.HasPrefix(val, "--signal=") ||
+					(len(val) > 2 && (val[1] == 'k' || val[1] == 's')):
+					i++
+				default:
+					return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte timeout-Option %q ist im Modus enforce blockiert", val)
+				}
+			}
+			if i >= len(words) {
+				break
+			}
+			if words[i].isDynamic() {
+				return assigns, nil, dirChanges, false, "dynamische Dauer bei timeout ist im Modus enforce blockiert"
+			}
+			i++
+			continue
+
+		case "nice":
+			i++
+			for i < len(words) {
+				cur := words[i]
+				if cur.isDynamic() {
+					return assigns, nil, dirChanges, false, "dynamisches Argument bei nice ist im Modus enforce blockiert"
+				}
+				val := cur.value
+				if val == "--" {
+					i++
+					break
+				}
+				if !strings.HasPrefix(val, "-") || val == "-" {
+					break
+				}
+				switch {
+				case val == "--help" || val == "--version":
+					return assigns, nil, dirChanges, true, ""
+				case val == "-n" || val == "--adjustment":
+					if i+1 >= len(words) {
+						return assigns, nil, dirChanges, false, fmt.Sprintf("nice-Option %q ohne Wert", val)
+					}
+					if words[i+1].isDynamic() {
+						return assigns, nil, dirChanges, false, "dynamisches Argument bei nice ist im Modus enforce blockiert"
+					}
+					i += 2
+				case strings.HasPrefix(val, "--adjustment=") || (strings.HasPrefix(val, "-n") && len(val) > 2) || isLegacyNiceAdjustment(val):
+					i++
+				default:
+					return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte nice-Option %q ist im Modus enforce blockiert", val)
+				}
+			}
+			continue
+
+		case "ionice":
+			i++
+			for i < len(words) {
+				cur := words[i]
+				if cur.isDynamic() {
+					return assigns, nil, dirChanges, false, "dynamisches Argument bei ionice ist im Modus enforce blockiert"
+				}
+				val := cur.value
+				if val == "--" {
+					i++
+					break
+				}
+				if !strings.HasPrefix(val, "-") || val == "-" {
+					break
+				}
+				switch {
+				case val == "-h" || val == "--help" || val == "-V" || val == "--version":
+					return assigns, nil, dirChanges, true, ""
+				case val == "-t" || val == "--ignore":
+					i++
+				case val == "-c" || val == "--class" || val == "-n" || val == "--classdata" ||
+					val == "-p" || val == "--pid" || val == "-P" || val == "--pgid" || val == "-u" || val == "--uid":
+					if i+1 >= len(words) {
+						return assigns, nil, dirChanges, false, fmt.Sprintf("ionice-Option %q ohne Wert", val)
+					}
+					if words[i+1].isDynamic() {
+						return assigns, nil, dirChanges, false, "dynamisches Argument bei ionice ist im Modus enforce blockiert"
+					}
+					i += 2
+				case strings.HasPrefix(val, "--class=") || strings.HasPrefix(val, "--classdata=") ||
+					strings.HasPrefix(val, "--pid=") || strings.HasPrefix(val, "--pgid=") || strings.HasPrefix(val, "--uid=") ||
+					(len(val) > 2 && (val[1] == 'c' || val[1] == 'n' || val[1] == 'p' || val[1] == 'P' || val[1] == 'u')):
+					i++
+				default:
+					return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte ionice-Option %q ist im Modus enforce blockiert", val)
+				}
+			}
+			continue
+
+		case "stdbuf":
+			i++
+			for i < len(words) {
+				cur := words[i]
+				if cur.isDynamic() {
+					return assigns, nil, dirChanges, false, "dynamisches Argument bei stdbuf ist im Modus enforce blockiert"
+				}
+				val := cur.value
+				if val == "--" {
+					i++
+					break
+				}
+				if !strings.HasPrefix(val, "-") || val == "-" {
+					break
+				}
+				switch {
+				case val == "--help" || val == "--version":
+					return assigns, nil, dirChanges, true, ""
+				case val == "-i" || val == "--input" || val == "-o" || val == "--output" || val == "-e" || val == "--error":
+					if i+1 >= len(words) {
+						return assigns, nil, dirChanges, false, fmt.Sprintf("stdbuf-Option %q ohne Wert", val)
+					}
+					if words[i+1].isDynamic() {
+						return assigns, nil, dirChanges, false, "dynamisches Argument bei stdbuf ist im Modus enforce blockiert"
+					}
+					i += 2
+				case strings.HasPrefix(val, "--input=") || strings.HasPrefix(val, "--output=") || strings.HasPrefix(val, "--error=") ||
+					(len(val) > 2 && (val[1] == 'i' || val[1] == 'o' || val[1] == 'e')):
+					i++
+				default:
+					return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte stdbuf-Option %q ist im Modus enforce blockiert", val)
+				}
+			}
+			continue
+
+		case "sudo":
+			i++
+			for i < len(words) {
+				cur := words[i]
+				if cur.isEnvAssign {
+					assigns = append(assigns, envAssign{name: cur.envName, dynamic: cur.envValDynamic || cur.isDynamic()})
+					i++
+					continue
+				}
+				if cur.isDynamic() {
+					return assigns, nil, dirChanges, false, "dynamisches Argument bei sudo ist im Modus enforce blockiert"
+				}
+				val := cur.value
+				if val == "--" {
+					i++
+					break
+				}
+				if !strings.HasPrefix(val, "-") || val == "-" {
+					break
+				}
+				switch {
+				case val == "--help" || val == "-V" || val == "--version" || val == "-l" || val == "--list" ||
+					val == "-v" || val == "--validate" || val == "-k" || val == "--reset-timestamp" || val == "-K" || val == "--remove-timestamp":
+					i++
+				case val == "-s" || val == "--shell" || val == "-i" || val == "--login":
+					return assigns, nil, dirChanges, false, fmt.Sprintf("sudo %s (Shell-Aufruf) ist im Modus enforce blockiert", val)
+				case val == "-R" || val == "--chroot" || strings.HasPrefix(val, "--chroot=") || (strings.HasPrefix(val, "-R") && len(val) > 2):
+					return assigns, nil, dirChanges, false, "sudo --chroot ist im Modus enforce blockiert"
+				case val == "-D" || val == "--chdir":
+					if i+1 >= len(words) {
+						return assigns, nil, dirChanges, false, fmt.Sprintf("sudo-Option %q ohne Wert", val)
+					}
+					if errMsg := validateLiteralDirWord(words[i+1], "sudo -D"); errMsg != "" {
+						return assigns, nil, dirChanges, false, errMsg
+					}
+					dirChanges = append(dirChanges, words[i+1].value)
+					i += 2
+				case strings.HasPrefix(val, "--chdir="):
+					dir := strings.TrimPrefix(val, "--chdir=")
+					if errMsg := validateLiteralDirString(dir, "sudo --chdir"); errMsg != "" {
+						return assigns, nil, dirChanges, false, errMsg
+					}
+					dirChanges = append(dirChanges, dir)
+					i++
+				case strings.HasPrefix(val, "-D") && len(val) > 2:
+					dir := val[2:]
+					if errMsg := validateLiteralDirString(dir, "sudo -D"); errMsg != "" {
+						return assigns, nil, dirChanges, false, errMsg
+					}
+					dirChanges = append(dirChanges, dir)
+					i++
+				case val == "-A" || val == "--askpass" || val == "-b" || val == "--background" ||
+					val == "-E" || val == "--preserve-env" || val == "-H" || val == "--set-home" ||
+					val == "-n" || val == "--non-interactive" || val == "-P" || val == "--preserve-groups" ||
+					val == "-S" || val == "--stdin" || strings.HasPrefix(val, "--preserve-env="):
+					i++
+				case val == "-h":
+					if i+1 < len(words) && !strings.HasPrefix(words[i+1].value, "-") {
+						if words[i+1].isDynamic() {
+							return assigns, nil, dirChanges, false, "dynamisches Argument bei sudo -h ist im Modus enforce blockiert"
+						}
+						i += 2
+					} else {
+						i++
+					}
+				case val == "-u" || val == "--user" || val == "-g" || val == "--group" ||
+					val == "--host" || val == "-p" || val == "--prompt" ||
+					val == "-r" || val == "--role" || val == "-t" || val == "--type" ||
+					val == "-C" || val == "--close-from" || val == "-T" || val == "--command-timeout" ||
+					val == "-U" || val == "--other-user":
+					if i+1 >= len(words) {
+						return assigns, nil, dirChanges, false, fmt.Sprintf("sudo-Option %q ohne Wert", val)
+					}
+					if words[i+1].isDynamic() {
+						return assigns, nil, dirChanges, false, "dynamisches Argument bei sudo ist im Modus enforce blockiert"
+					}
+					i += 2
+				case strings.HasPrefix(val, "--user=") || strings.HasPrefix(val, "--group=") ||
+					strings.HasPrefix(val, "--host=") || strings.HasPrefix(val, "--prompt=") ||
+					strings.HasPrefix(val, "--role=") || strings.HasPrefix(val, "--type=") ||
+					strings.HasPrefix(val, "--close-from=") || strings.HasPrefix(val, "--command-timeout=") ||
+					strings.HasPrefix(val, "--other-user=") ||
+					(len(val) > 2 && (val[1] == 'u' || val[1] == 'g' || val[1] == 'p' || val[1] == 'r' || val[1] == 't' || val[1] == 'C' || val[1] == 'T' || val[1] == 'U')):
+					i++
+				default:
+					return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte sudo-Option %q ist im Modus enforce blockiert", val)
+				}
+			}
+			continue
+
+		case "doas":
+			i++
+			for i < len(words) {
+				cur := words[i]
+				if cur.isDynamic() {
+					return assigns, nil, dirChanges, false, "dynamisches Argument bei doas ist im Modus enforce blockiert"
+				}
+				val := cur.value
+				if val == "--" {
+					i++
+					break
+				}
+				if !strings.HasPrefix(val, "-") || val == "-" {
+					break
+				}
+				switch {
+				case val == "-s":
+					return assigns, nil, dirChanges, false, "doas -s (Shell-Aufruf) ist im Modus enforce blockiert"
+				case val == "-L" || val == "-n":
+					i++
+				case val == "-C" || val == "-u" || val == "-a":
+					if i+1 >= len(words) {
+						return assigns, nil, dirChanges, false, fmt.Sprintf("doas-Option %q ohne Wert", val)
+					}
+					if words[i+1].isDynamic() {
+						return assigns, nil, dirChanges, false, "dynamisches Argument bei doas ist im Modus enforce blockiert"
+					}
+					i += 2
+				case len(val) > 2 && (val[1] == 'C' || val[1] == 'u' || val[1] == 'a'):
+					i++
+				default:
+					return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte doas-Option %q ist im Modus enforce blockiert", val)
+				}
+			}
+			continue
+
+		case "chronic":
+			i++
+			for i < len(words) {
+				cur := words[i]
+				if cur.isDynamic() {
+					return assigns, nil, dirChanges, false, "dynamisches Argument bei chronic ist im Modus enforce blockiert"
+				}
+				val := cur.value
+				if val == "--" {
+					i++
+					break
+				}
+				if !strings.HasPrefix(val, "-") || val == "-" {
+					break
+				}
+				if val == "-e" || val == "-v" || val == "-ev" || val == "-ve" {
+					i++
+					continue
+				}
+				return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte chronic-Option %q ist im Modus enforce blockiert", val)
+			}
+			continue
+
+		case "unbuffer":
+			i++
+			for i < len(words) {
+				cur := words[i]
+				if cur.isDynamic() {
+					return assigns, nil, dirChanges, false, "dynamisches Argument bei unbuffer ist im Modus enforce blockiert"
+				}
+				val := cur.value
+				if val == "--" {
+					i++
+					break
+				}
+				if !strings.HasPrefix(val, "-") || val == "-" {
+					break
+				}
+				if val == "-p" {
+					i++
+					continue
+				}
+				return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte unbuffer-Option %q ist im Modus enforce blockiert", val)
+			}
+			continue
+
+		case "setsid":
+			i++
+			for i < len(words) {
+				cur := words[i]
+				if cur.isDynamic() {
+					return assigns, nil, dirChanges, false, "dynamisches Argument bei setsid ist im Modus enforce blockiert"
+				}
+				val := cur.value
+				if val == "--" {
+					i++
+					break
+				}
+				if !strings.HasPrefix(val, "-") || val == "-" {
+					break
+				}
+				if val == "-c" || val == "--ctty" || val == "-f" || val == "--fork" || val == "-w" || val == "--wait" {
+					i++
+					continue
+				}
+				return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte setsid-Option %q ist im Modus enforce blockiert", val)
 			}
 			continue
 		}
 		break
 	}
 	return assigns, words[i:], dirChanges, false, ""
+}
+
+func isLegacyNiceAdjustment(val string) bool {
+	if len(val) < 2 || val[0] != '-' {
+		return false
+	}
+	rest := val[1:]
+	if len(rest) > 0 && (rest[0] == '-' || rest[0] == '+') {
+		rest = rest[1:]
+	}
+	if rest == "" {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		if rest[i] < '0' || rest[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func checkEvalInvocation(args []shellWord) string {
@@ -757,8 +1534,71 @@ func checkSubShellInvocation(shellName string, args []shellWord, st shellStmt) s
 }
 
 func checkXargsInvocation(args []shellWord) string {
-	for i := 0; i < len(args); i++ {
+	i := 0
+	for i < len(args) {
 		w := args[i]
+		if w.isDynamic() {
+			return "dynamische Option bei xargs ist im Modus enforce blockiert"
+		}
+		val := w.value
+		if val == "--" {
+			i++
+			break
+		}
+		if !strings.HasPrefix(val, "-") || val == "-" {
+			break
+		}
+		switch {
+		case val == "-0" || val == "--null" || val == "-r" || val == "--no-run-if-empty" ||
+			val == "-t" || val == "--verbose" || val == "-p" || val == "--interactive" ||
+			val == "-x" || val == "--exit" || val == "-o" || val == "--open-tty":
+			i++
+		case val == "-I" || val == "-L" || val == "-n" || val == "-P" || val == "-d" || val == "-s" || val == "-a" || val == "-E" ||
+			val == "--replace" || val == "--max-lines" || val == "--max-args" || val == "--max-procs" ||
+			val == "--delimiter" || val == "--max-chars" || val == "--arg-file" || val == "--eof":
+			i += 2
+		default:
+			i++
+		}
+	}
+	if i < len(args) {
+		assigns, unwrapped, envDirs, queryOnly, unwrapErr := unwrapCommandPrefix(args[i:])
+		if unwrapErr != "" {
+			return unwrapErr
+		}
+		if !queryOnly && len(unwrapped) > 0 {
+			if unwrapped[0].isDynamic() {
+				return "dynamisches Kommando bei xargs ist im Modus enforce blockiert"
+			}
+			base := filepath.Base(unwrapped[0].value)
+			if isShellExecutorName(base) {
+				return fmt.Sprintf("xargs mit Shell-Ausführung (%s) ist im Modus enforce blockiert", base)
+			}
+			switch base {
+			case "git":
+				gitRes := analyzeGitCommand(assigns, envDirs, unwrapped[1:])
+				if gitRes.reason != "" {
+					return gitRes.reason
+				}
+				if gitRes.isDelivery {
+					return "Delivery-Konstrukt über xargs git push ist im Modus enforce blockiert"
+				}
+				if gitRes.pendingAlias {
+					return fmt.Sprintf("Delivery- oder Alias-Konstrukt über xargs git %s ist im Modus enforce blockiert", gitRes.gitSubcommand)
+				}
+			case "gh":
+				isDeliv, label, _, reason := analyzeGhCommand(assigns, envDirs, unwrapped[1:])
+				if reason != "" {
+					return reason
+				}
+				if isDeliv {
+					return fmt.Sprintf("Delivery-Konstrukt über xargs %s ist im Modus enforce blockiert", label)
+				}
+			}
+		}
+	}
+	for j := 0; j < len(args); j++ {
+		w := args[j]
 		if w.isDynamic() {
 			continue
 		}
@@ -766,13 +1606,192 @@ func checkXargsInvocation(args []shellWord) string {
 		if isShellExecutorName(base) {
 			return fmt.Sprintf("xargs mit Shell-Ausführung (%s) ist im Modus enforce blockiert", base)
 		}
-		if base == "git" && i+1 < len(args) && !args[i+1].isDynamic() && args[i+1].value == "push" {
+		if base == "git" && j+1 < len(args) && !args[j+1].isDynamic() && args[j+1].value == "push" {
 			return "Delivery-Konstrukt über xargs git push ist im Modus enforce blockiert"
 		}
-		if base == "gh" && i+2 < len(args) && !args[i+1].isDynamic() && !args[i+2].isDynamic() {
-			if (args[i+1].value == "pr" && (args[i+2].value == "create" || args[i+2].value == "merge")) ||
-				(args[i+1].value == "release" && (args[i+2].value == "create" || args[i+2].value == "upload")) {
-				return fmt.Sprintf("Delivery-Konstrukt über xargs gh %s %s ist im Modus enforce blockiert", args[i+1].value, args[i+2].value)
+		if base == "gh" && j+2 < len(args) && !args[j+1].isDynamic() && !args[j+2].isDynamic() {
+			if (args[j+1].value == "pr" && (args[j+2].value == "create" || args[j+2].value == "merge")) ||
+				(args[j+1].value == "release" && (args[j+2].value == "create" || args[j+2].value == "upload")) {
+				return fmt.Sprintf("Delivery-Konstrukt über xargs gh %s %s ist im Modus enforce blockiert", args[j+1].value, args[j+2].value)
+			}
+		}
+	}
+	return ""
+}
+
+func isProtectedShellEnvVar(name string) bool {
+	if name == "" {
+		return false
+	}
+	if strings.HasPrefix(name, "GIT_") {
+		return true
+	}
+	switch name {
+	case "PATH", "CDPATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "IFS",
+		"SHELLOPTS", "BASHOPTS", "LD_PRELOAD", "LD_LIBRARY_PATH",
+		"GH_REPO", "GH_CONFIG_DIR", "GH_HOST":
+		return true
+	default:
+		return false
+	}
+}
+
+func checkBareEnvAssignments(assigns []envAssign) string {
+	for _, a := range assigns {
+		if isProtectedShellEnvVar(a.name) {
+			return fmt.Sprintf("Setzen der geschützten Shell-Variable %s ist im Modus enforce blockiert", a.name)
+		}
+	}
+	return ""
+}
+
+func checkAliasInvocation(args []shellWord) string {
+	for _, a := range args {
+		if a.isDynamic() {
+			return "dynamischer alias-Aufruf ist im Modus enforce blockiert"
+		}
+		if a.value == "-p" || a.value == "--" {
+			continue
+		}
+		if strings.Contains(a.value, "=") {
+			return "Setzen von Shell-Aliasen (alias) ist im Modus enforce blockiert"
+		}
+	}
+	return ""
+}
+
+func checkTrapInvocation(args []shellWord) string {
+	if len(args) == 0 {
+		return ""
+	}
+	for _, a := range args {
+		if a.isDynamic() {
+			return "dynamischer trap-Aufruf ist im Modus enforce blockiert"
+		}
+		if a.value == "-p" || a.value == "-l" {
+			continue
+		}
+		return "Setzen von Shell-Traps (trap) ist im Modus enforce blockiert"
+	}
+	return ""
+}
+
+func checkExportInvocation(args []shellWord) string {
+	afterEnd := false
+	unexport := false
+	for _, a := range args {
+		if !afterEnd && !a.isDynamic() && a.value == "--" {
+			afterEnd = true
+			continue
+		}
+		if !afterEnd && !a.isDynamic() && strings.HasPrefix(a.value, "-") && a.value != "-" {
+			if strings.ContainsRune(a.value[1:], 'f') {
+				return "Exportieren von Shell-Funktionen (export -f) ist im Modus enforce blockiert"
+			}
+			if a.value == "-n" {
+				unexport = true
+			}
+			continue
+		}
+		if unexport {
+			if a.isDynamic() {
+				return "dynamischer export-Aufruf ist im Modus enforce blockiert"
+			}
+			continue
+		}
+		if a.isEnvAssign {
+			if isProtectedShellEnvVar(a.envName) {
+				return fmt.Sprintf("Exportieren der geschützten Variable %s ist im Modus enforce blockiert", a.envName)
+			}
+			continue
+		}
+		if a.isDynamic() {
+			return "dynamischer export-Aufruf ist im Modus enforce blockiert"
+		}
+		name, _, _ := strings.Cut(a.value, "=")
+		name = strings.TrimSuffix(strings.TrimSpace(name), "+")
+		if isProtectedShellEnvVar(name) {
+			return fmt.Sprintf("Exportieren der geschützten Variable %s ist im Modus enforce blockiert", name)
+		}
+	}
+	return ""
+}
+
+func checkDeclareInvocation(cmdName string, args []shellWord) string {
+	afterEnd := false
+	hasExport := false
+	hasGlobal := false
+	hasNameref := false
+	for _, a := range args {
+		if !afterEnd && !a.isDynamic() && a.value == "--" {
+			afterEnd = true
+			continue
+		}
+		if !afterEnd && !a.isDynamic() && (strings.HasPrefix(a.value, "-") || strings.HasPrefix(a.value, "+")) && len(a.value) > 1 {
+			flags := a.value[1:]
+			if strings.HasPrefix(a.value, "-") {
+				if strings.ContainsRune(flags, 'x') {
+					hasExport = true
+				}
+				if strings.ContainsRune(flags, 'g') {
+					hasGlobal = true
+				}
+				if strings.ContainsRune(flags, 'n') {
+					hasNameref = true
+				}
+			}
+			continue
+		}
+		if a.isEnvAssign {
+			if isProtectedShellEnvVar(a.envName) {
+				return fmt.Sprintf("Änderung der geschützten Variable %s über %s ist im Modus enforce blockiert", a.envName, cmdName)
+			}
+			if hasNameref {
+				_, rhs, _ := strings.Cut(a.value, "=")
+				if a.envValDynamic || isProtectedShellEnvVar(strings.TrimSpace(rhs)) {
+					return fmt.Sprintf("Nameref-Bindung über %s -n ist im Modus enforce blockiert", cmdName)
+				}
+			}
+			continue
+		}
+		if a.isDynamic() {
+			if hasExport || hasGlobal || hasNameref {
+				return fmt.Sprintf("dynamischer %s-Aufruf ist im Modus enforce blockiert", cmdName)
+			}
+			continue
+		}
+		name, rhs, hasEq := strings.Cut(a.value, "=")
+		name = strings.TrimSuffix(strings.TrimSpace(name), "+")
+		if isProtectedShellEnvVar(name) {
+			return fmt.Sprintf("Änderung der geschützten Variable %s über %s ist im Modus enforce blockiert", name, cmdName)
+		}
+		if hasNameref && hasEq && isProtectedShellEnvVar(strings.TrimSpace(rhs)) {
+			return fmt.Sprintf("Nameref-Bindung an geschützte Variable %s über %s -n ist im Modus enforce blockiert", strings.TrimSpace(rhs), cmdName)
+		}
+	}
+	return ""
+}
+
+func checkSetInvocation(args []shellWord) string {
+	for i := 0; i < len(args); i++ {
+		w := args[i]
+		val := w.value
+		if !w.isDynamic() && (val == "--" || val == "-") {
+			break
+		}
+		if w.isDynamic() {
+			return "dynamischer set-Aufruf ist im Modus enforce blockiert"
+		}
+		if val == "-a" || (strings.HasPrefix(val, "-") && !strings.HasPrefix(val, "--") && strings.ContainsRune(val[1:], 'a')) {
+			return "set -a (allexport) ist im Modus enforce blockiert"
+		}
+		if val == "-o" {
+			if i+1 < len(args) {
+				next := args[i+1]
+				if next.isDynamic() || strings.EqualFold(strings.TrimSpace(next.value), "allexport") {
+					return "set -o allexport ist im Modus enforce blockiert"
+				}
+				i++
 			}
 		}
 	}
@@ -825,9 +1844,23 @@ func parseLiteralCdDir(args []shellWord) (string, string) {
 	return pos[0].value, ""
 }
 
+func isGitConfigOverrideEnv(name string) bool {
+	if strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_") {
+		return true
+	}
+	switch name {
+	case "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM",
+		"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_EXEC_PATH":
+		return true
+	default:
+		return false
+	}
+}
+
 func hasForbiddenGitEnv(assigns []envAssign) string {
 	for _, a := range assigns {
-		if a.name == "GIT_DIR" || a.name == "GIT_WORK_TREE" {
+		if a.name == "GIT_DIR" || a.name == "GIT_WORK_TREE" || a.name == "GIT_COMMON_DIR" ||
+			a.name == "GIT_INDEX_FILE" || a.name == "GIT_NAMESPACE" || isGitConfigOverrideEnv(a.name) {
 			return fmt.Sprintf("Umgebungsvariable %s ist im Modus enforce für Delivery-Kommandos blockiert", a.name)
 		}
 		if a.dynamic && (a.name == "PATH" || strings.HasPrefix(a.name, "GIT_") || strings.HasPrefix(a.name, "GH_")) {
@@ -837,10 +1870,80 @@ func hasForbiddenGitEnv(assigns []envAssign) string {
 	return ""
 }
 
-func analyzeGitCommand(assigns []envAssign, envDirs []string, args []shellWord) (isDelivery bool, dirChanges []string, targetRef string, reason string) {
-	dirChanges = append(dirChanges, envDirs...)
-	forbiddenGitOpt := false
-	var forbiddenOptReason string
+func hasForbiddenGhEnv(assigns []envAssign) string {
+	if errMsg := hasForbiddenGitEnv(assigns); errMsg != "" {
+		return errMsg
+	}
+	for _, a := range assigns {
+		if a.name == "GH_REPO" || a.name == "GH_CONFIG_DIR" || a.name == "GH_HOST" {
+			return fmt.Sprintf("Umgebungsvariable %s ist im Modus enforce für gh-Delivery-Kommandos blockiert", a.name)
+		}
+	}
+	return ""
+}
+
+type gitCommandAnalysis struct {
+	isDelivery          bool
+	pendingAlias        bool
+	dirChanges          []string
+	targetRef           string
+	implicitPushRefspec bool
+	pushRemote          string
+	gitSubcommand       string
+	gitSubArgs          []shellWord
+	forbiddenOptReason  string
+	reason              string
+}
+
+func isForbiddenGitConfigKey(keyLower string) bool {
+	if strings.HasPrefix(keyLower, "alias.") || strings.HasPrefix(keyLower, "push.") || strings.HasPrefix(keyLower, "includeif.") {
+		return true
+	}
+	if strings.HasPrefix(keyLower, "remote.") && (strings.HasSuffix(keyLower, ".push") ||
+		strings.HasSuffix(keyLower, ".mirror") || strings.HasSuffix(keyLower, ".url") || strings.HasSuffix(keyLower, ".pushurl")) {
+		return true
+	}
+	switch keyLower {
+	case "core.worktree", "core.hookspath", "core.sshcommand", "include.path":
+		return true
+	default:
+		return false
+	}
+}
+
+func inspectGitInlineConfigOpt(rawKV string) (immediateErr string, deliveryErr string) {
+	key, _, _ := strings.Cut(strings.TrimSpace(rawKV), "=")
+	keyLower := strings.ToLower(strings.TrimSpace(key))
+	if strings.HasPrefix(keyLower, "alias.") {
+		return fmt.Sprintf("git -c %s (Alias-Definition) ist im Modus enforce blockiert", rawKV), ""
+	}
+	if keyLower == "include.path" || strings.HasPrefix(keyLower, "includeif.") {
+		return fmt.Sprintf("git -c %s ist im Modus enforce blockiert", keyLower), ""
+	}
+	if keyLower == "core.worktree" {
+		return "", "-c core.worktree ist im Modus enforce bei Delivery-Kommandos blockiert"
+	}
+	if strings.HasPrefix(keyLower, "push.") ||
+		(strings.HasPrefix(keyLower, "remote.") && (strings.HasSuffix(keyLower, ".push") || strings.HasSuffix(keyLower, ".mirror"))) {
+		return "", fmt.Sprintf("-c %s ist im Modus enforce bei Delivery-Kommandos blockiert", keyLower)
+	}
+	return "", ""
+}
+
+func analyzeGitCommand(assigns []envAssign, envDirs []string, args []shellWord) gitCommandAnalysis {
+	var out gitCommandAnalysis
+	out.dirChanges = append(out.dirChanges, envDirs...)
+
+	for _, a := range assigns {
+		if isGitConfigOverrideEnv(a.name) {
+			out.reason = fmt.Sprintf("Umgebungsvariable %s bei git ist im Modus enforce blockiert", a.name)
+			return out
+		}
+		if a.dynamic && (a.name == "PATH" || strings.HasPrefix(a.name, "GIT_")) {
+			out.reason = fmt.Sprintf("dynamische Zuweisung an %s ist im Modus enforce blockiert", a.name)
+			return out
+		}
+	}
 
 	i := 0
 	for i < len(args) {
@@ -852,7 +1955,8 @@ func analyzeGitCommand(assigns []envAssign, envDirs []string, args []shellWord) 
 			break
 		}
 		if w.isDynamic() && (strings.HasPrefix(val, "-") || i == 0) {
-			return false, nil, "", "dynamische Option oder Subkommando bei git ist im Modus enforce blockiert"
+			out.reason = "dynamische Option oder Subkommando bei git ist im Modus enforce blockiert"
+			return out
 		}
 		if !strings.HasPrefix(val, "-") || val == "-" {
 			break
@@ -860,16 +1964,14 @@ func analyzeGitCommand(assigns []envAssign, envDirs []string, args []shellWord) 
 
 		switch {
 		case val == "--git-dir" || strings.HasPrefix(val, "--git-dir="):
-			forbiddenGitOpt = true
-			forbiddenOptReason = "--git-dir ist im Modus enforce bei Delivery-Kommandos blockiert"
+			out.forbiddenOptReason = "--git-dir ist im Modus enforce bei Delivery-Kommandos blockiert"
 			if val == "--git-dir" {
 				i += 2
 			} else {
 				i++
 			}
 		case val == "--work-tree" || strings.HasPrefix(val, "--work-tree="):
-			forbiddenGitOpt = true
-			forbiddenOptReason = "--work-tree ist im Modus enforce bei Delivery-Kommandos blockiert"
+			out.forbiddenOptReason = "--work-tree ist im Modus enforce bei Delivery-Kommandos blockiert"
 			if val == "--work-tree" {
 				i += 2
 			} else {
@@ -877,41 +1979,68 @@ func analyzeGitCommand(assigns []envAssign, envDirs []string, args []shellWord) 
 			}
 		case val == "-C":
 			if i+1 >= len(args) {
-				return false, nil, "", "git -C ohne Verzeichnisangabe"
+				out.reason = "git -C ohne Verzeichnisangabe"
+				return out
 			}
 			if errMsg := validateLiteralDirWord(args[i+1], "git -C"); errMsg != "" {
-				return false, nil, "", errMsg
+				out.reason = errMsg
+				return out
 			}
-			dirChanges = append(dirChanges, args[i+1].value)
+			out.dirChanges = append(out.dirChanges, args[i+1].value)
 			i += 2
 		case strings.HasPrefix(val, "-C") && len(val) > 2:
 			dir := val[2:]
 			if errMsg := validateLiteralDirString(dir, "git -C"); errMsg != "" {
-				return false, nil, "", errMsg
+				out.reason = errMsg
+				return out
 			}
-			dirChanges = append(dirChanges, dir)
+			out.dirChanges = append(out.dirChanges, dir)
 			i++
-		case val == "-c" || val == "--namespace" || val == "--super-prefix" || val == "--exec-path" || val == "--config-env" || val == "--attr-source":
+		case val == "--config-env" || strings.HasPrefix(val, "--config-env="):
+			out.reason = "git --config-env ist im Modus enforce blockiert"
+			return out
+		case val == "--exec-path" || strings.HasPrefix(val, "--exec-path="):
+			out.reason = "git --exec-path ist im Modus enforce blockiert"
+			return out
+		case val == "-c":
 			if i+1 >= len(args) {
-				return false, nil, "", fmt.Sprintf("git-Option %q ohne Wert", val)
+				out.reason = "git-Option \"-c\" ohne Wert"
+				return out
 			}
-			if val == "-c" && !args[i+1].isDynamic() {
-				kvLower := strings.ToLower(strings.TrimSpace(args[i+1].value))
-				if strings.HasPrefix(kvLower, "core.worktree=") {
-					forbiddenGitOpt = true
-					forbiddenOptReason = "-c core.worktree ist im Modus enforce bei Delivery-Kommandos blockiert"
-				}
+			if args[i+1].isDynamic() {
+				out.reason = "dynamische git -c Option ist im Modus enforce blockiert"
+				return out
+			}
+			immErr, delivErr := inspectGitInlineConfigOpt(args[i+1].value)
+			if immErr != "" {
+				out.reason = immErr
+				return out
+			}
+			if delivErr != "" {
+				out.forbiddenOptReason = delivErr
 			}
 			i += 2
 		case strings.HasPrefix(val, "-c") && len(val) > 2:
-			kvLower := strings.ToLower(strings.TrimSpace(val[2:]))
-			if strings.HasPrefix(kvLower, "core.worktree=") {
-				forbiddenGitOpt = true
-				forbiddenOptReason = "-c core.worktree ist im Modus enforce bei Delivery-Kommandos blockiert"
+			if w.isDynamic() {
+				out.reason = "dynamische git -c Option ist im Modus enforce blockiert"
+				return out
+			}
+			immErr, delivErr := inspectGitInlineConfigOpt(val[2:])
+			if immErr != "" {
+				out.reason = immErr
+				return out
+			}
+			if delivErr != "" {
+				out.forbiddenOptReason = delivErr
 			}
 			i++
+		case val == "--namespace" || val == "--super-prefix" || val == "--attr-source":
+			if i+1 >= len(args) {
+				out.reason = fmt.Sprintf("git-Option %q ohne Wert", val)
+				return out
+			}
+			i += 2
 		case strings.HasPrefix(val, "--namespace=") || strings.HasPrefix(val, "--super-prefix=") ||
-			strings.HasPrefix(val, "--exec-path=") || strings.HasPrefix(val, "--config-env=") ||
 			strings.HasPrefix(val, "--attr-source=") || strings.HasPrefix(val, "--list-cmds="):
 			i++
 		case val == "--version" || val == "--help" || val == "-h" || val == "--paginate" || val == "-p" ||
@@ -926,39 +2055,150 @@ func analyzeGitCommand(assigns []envAssign, envDirs []string, args []shellWord) 
 	}
 
 	if i >= len(args) {
-		return false, nil, "", ""
+		return out
 	}
 	sub := args[i]
 	if sub.isDynamic() {
-		return false, nil, "", "dynamisches git-Subkommando ist im Modus enforce blockiert"
-	}
-	if sub.value != "push" {
-		return false, nil, "", ""
+		out.reason = "dynamisches git-Subkommando ist im Modus enforce blockiert"
+		return out
 	}
 
-	if envErr := hasForbiddenGitEnv(assigns); envErr != "" {
-		return true, nil, "", envErr
-	}
-	if forbiddenGitOpt {
-		return true, nil, "", forbiddenOptReason
-	}
+	switch sub.value {
+	case "push":
+		out.isDelivery = true
+		if envErr := hasForbiddenGitEnv(assigns); envErr != "" {
+			out.reason = envErr
+			return out
+		}
+		if out.forbiddenOptReason != "" {
+			out.reason = out.forbiddenOptReason
+			return out
+		}
+		ref, implicit, remote, pushErr := parseGitPushArgs(args[i+1:])
+		if pushErr != "" {
+			out.reason = pushErr
+			return out
+		}
+		out.targetRef = ref
+		out.implicitPushRefspec = implicit
+		out.pushRemote = remote
+		return out
 
-	ref, pushErr := parseGitPushArgs(args[i+1:])
-	if pushErr != "" {
-		return true, nil, "", pushErr
+	case "config":
+		if cfgErr := checkGitConfigMutation(args[i+1:]); cfgErr != "" {
+			out.reason = cfgErr
+		}
+		return out
+
+	default:
+		if isKnownNonDeliveryGitBuiltin(sub.value) {
+			return out
+		}
+		out.pendingAlias = true
+		out.gitSubcommand = sub.value
+		out.gitSubArgs = args[i+1:]
+		return out
 	}
-	return true, dirChanges, ref, ""
 }
 
-func parseGitPushArgs(args []shellWord) (string, string) {
+func checkGitConfigMutation(args []shellWord) string {
+	var pos []shellWord
+	afterEnd := false
+	isReadOnly := false
+	isWriteFlag := false
+
+	for i := 0; i < len(args); i++ {
+		w := args[i]
+		val := w.value
+		if !afterEnd && !w.isDynamic() && val == "--" {
+			afterEnd = true
+			continue
+		}
+		if !afterEnd && !w.isDynamic() && strings.HasPrefix(val, "-") && val != "-" {
+			switch {
+			case val == "--edit" || val == "-e":
+				return "git config --edit ist im Modus enforce blockiert"
+			case val == "--get" || val == "--get-all" || val == "--get-regexp" || val == "--get-urlmatch" ||
+				val == "--list" || val == "-l" || val == "--get-color" || val == "--get-colorbool" ||
+				val == "--help" || val == "-h":
+				isReadOnly = true
+			case val == "--add" || val == "--replace-all" || val == "--unset" || val == "--unset-all" ||
+				val == "--rename-section" || val == "--remove-section":
+				isWriteFlag = true
+			case val == "-f" || val == "--file" || val == "--blob" || val == "--type" ||
+				val == "--default" || val == "--comment" || val == "--value":
+				i++
+			}
+			continue
+		}
+		pos = append(pos, w)
+	}
+
+	if isReadOnly && !isWriteFlag {
+		return ""
+	}
+	if len(pos) > 0 && !pos[0].isDynamic() {
+		switch pos[0].value {
+		case "list", "get":
+			return ""
+		case "edit":
+			return "git config edit ist im Modus enforce blockiert"
+		case "set", "unset":
+			isWriteFlag = true
+			pos = pos[1:]
+		}
+	}
+	if !isWriteFlag && len(pos) < 2 {
+		return ""
+	}
+	if len(pos) == 0 {
+		return ""
+	}
+	if pos[0].isDynamic() {
+		return "dynamischer Schlüssel bei git config ist im Modus enforce blockiert"
+	}
+	keyLower := strings.ToLower(strings.TrimSpace(pos[0].value))
+	if isForbiddenGitConfigKey(keyLower) {
+		return fmt.Sprintf("git config Änderung an %q ist im Modus enforce blockiert", pos[0].value)
+	}
+	return ""
+}
+
+func isKnownNonDeliveryGitBuiltin(sub string) bool {
+	switch sub {
+	case "add", "am", "apply", "archive", "backfill", "bisect", "blame", "branch",
+		"bugreport", "bundle", "cat-file", "check-attr", "check-ignore", "check-mailmap",
+		"check-ref-format", "checkout", "cherry", "cherry-pick", "clean", "clone",
+		"column", "commit", "commit-graph", "commit-tree", "count-objects", "describe",
+		"diagnose", "diff", "diff-files", "diff-index", "diff-tree", "difftool",
+		"fetch", "fmt-merge-msg", "for-each-ref", "format-patch", "fsck", "gc",
+		"grep", "hash-object", "help", "init", "interpret-trailers", "log",
+		"ls-files", "ls-remote", "ls-tree", "maintenance", "merge", "merge-base",
+		"merge-file", "merge-index", "merge-tree", "mergetool", "mktree", "multi-pack-index",
+		"mv", "name-rev", "notes", "pack-objects", "pack-refs", "patch-id", "prune",
+		"pull", "range-diff", "read-tree", "rebase", "reflog", "remote", "repack",
+		"replace", "replay", "rerere", "reset", "restore", "rev-list", "rev-parse",
+		"revert", "rm", "shortlog", "show", "show-branch", "show-index", "show-ref",
+		"sparse-checkout", "stage", "stash", "status", "stripspace", "submodule",
+		"switch", "symbolic-ref", "tag", "unpack-file", "update-index", "update-ref",
+		"var", "verify-commit", "verify-pack", "verify-tag", "version", "whatchanged",
+		"worktree", "write-tree":
+		return true
+	default:
+		return false
+	}
+}
+
+func parseGitPushArgs(args []shellWord) (targetRef string, implicitRefspec bool, remote string, errMsg string) {
 	var pos []shellWord
 	afterEnd := false
 	hasRepoFlag := false
+	repoFlagVal := ""
 
 	for i := 0; i < len(args); i++ {
 		w := args[i]
 		if w.isDynamic() {
-			return "", "dynamisches Argument bei git push ist im Modus enforce blockiert"
+			return "", false, "", "dynamisches Argument bei git push ist im Modus enforce blockiert"
 		}
 		val := w.value
 		if !afterEnd && val == "--" {
@@ -968,36 +2208,38 @@ func parseGitPushArgs(args []shellWord) (string, string) {
 		if !afterEnd && strings.HasPrefix(val, "-") && val != "-" {
 			switch {
 			case val == "--git-dir" || strings.HasPrefix(val, "--git-dir="):
-				return "", "--git-dir ist bei git push im Modus enforce blockiert"
+				return "", false, "", "--git-dir ist bei git push im Modus enforce blockiert"
 			case val == "--work-tree" || strings.HasPrefix(val, "--work-tree="):
-				return "", "--work-tree ist bei git push im Modus enforce blockiert"
+				return "", false, "", "--work-tree ist bei git push im Modus enforce blockiert"
 			case val == "--all":
-				return "", "git push --all ist im Modus enforce wegen nicht eindeutiger Ziel-Ref blockiert"
+				return "", false, "", "git push --all ist im Modus enforce wegen nicht eindeutiger Ziel-Ref blockiert"
 			case val == "--mirror":
-				return "", "git push --mirror ist im Modus enforce wegen nicht eindeutiger Ziel-Ref blockiert"
+				return "", false, "", "git push --mirror ist im Modus enforce wegen nicht eindeutiger Ziel-Ref blockiert"
 			case val == "--tags":
-				return "", "git push --tags ist im Modus enforce wegen nicht eindeutiger Ziel-Ref blockiert"
+				return "", false, "", "git push --tags ist im Modus enforce wegen nicht eindeutiger Ziel-Ref blockiert"
 			case val == "--delete" || val == "-d":
-				return "", fmt.Sprintf("git push %s ist im Modus enforce blockiert", val)
+				return "", false, "", fmt.Sprintf("git push %s ist im Modus enforce blockiert", val)
 			case !strings.HasPrefix(val, "--") && strings.ContainsRune(val[1:], 'd'):
-				return "", fmt.Sprintf("git push %s (delete) ist im Modus enforce blockiert", val)
+				return "", false, "", fmt.Sprintf("git push %s (delete) ist im Modus enforce blockiert", val)
 			case val == "--repo":
 				if i+1 >= len(args) {
-					return "", "git push --repo ohne Wert"
+					return "", false, "", "git push --repo ohne Wert"
 				}
 				if args[i+1].isDynamic() {
-					return "", "dynamisches --repo bei git push ist im Modus enforce blockiert"
+					return "", false, "", "dynamisches --repo bei git push ist im Modus enforce blockiert"
 				}
 				hasRepoFlag = true
+				repoFlagVal = strings.TrimSpace(args[i+1].value)
 				i++
 			case strings.HasPrefix(val, "--repo="):
 				hasRepoFlag = true
+				repoFlagVal = strings.TrimSpace(strings.TrimPrefix(val, "--repo="))
 			case val == "-o" || val == "--push-option" || val == "--receive-pack" || val == "--exec":
 				if i+1 >= len(args) {
-					return "", fmt.Sprintf("git push Option %q ohne Wert", val)
+					return "", false, "", fmt.Sprintf("git push Option %q ohne Wert", val)
 				}
 				if args[i+1].isDynamic() {
-					return "", fmt.Sprintf("dynamischer Wert für git push %s ist im Modus enforce blockiert", val)
+					return "", false, "", fmt.Sprintf("dynamischer Wert für git push %s ist im Modus enforce blockiert", val)
 				}
 				i++
 			case strings.HasPrefix(val, "-o") && len(val) > 2:
@@ -1013,7 +2255,7 @@ func parseGitPushArgs(args []shellWord) (string, string) {
 				val == "--follow-tags" || val == "--ipv4" || val == "-4" || val == "--ipv6" || val == "-6":
 			case !strings.HasPrefix(val, "--") && len(val) > 2 && isValidPushShortFlagCluster(val[1:]):
 			default:
-				return "", fmt.Sprintf("unbekannte Option %q bei git push ist im Modus enforce blockiert", val)
+				return "", false, "", fmt.Sprintf("unbekannte Option %q bei git push ist im Modus enforce blockiert", val)
 			}
 			continue
 		}
@@ -1021,32 +2263,36 @@ func parseGitPushArgs(args []shellWord) (string, string) {
 	}
 
 	if hasRepoFlag && len(pos) > 0 {
-		return "", "Kombination aus --repo und Positionsargumenten bei git push ist nicht eindeutig"
+		return "", false, "", "Kombination aus --repo und Positionsargumenten bei git push ist nicht eindeutig"
 	}
 
 	switch len(pos) {
 	case 0:
-		return "HEAD", ""
+		if hasRepoFlag && (repoFlagVal == "" || strings.ContainsAny(repoFlagVal, "*?[")) {
+			return "", false, "", fmt.Sprintf("Ziel-Repository %q bei git push --repo ist nicht eindeutig", repoFlagVal)
+		}
+		return "HEAD", true, repoFlagVal, ""
 	case 1:
 		repo := strings.TrimSpace(pos[0].value)
 		if repo == "" || pos[0].hasWildcard || strings.ContainsAny(repo, "*?[") {
-			return "", fmt.Sprintf("Ziel-Repository %q bei git push ist nicht eindeutig", pos[0].value)
+			return "", false, "", fmt.Sprintf("Ziel-Repository %q bei git push ist nicht eindeutig", pos[0].value)
 		}
 		if strings.HasPrefix(repo, ":") || strings.HasPrefix(repo, "+:") {
-			return "", fmt.Sprintf("Refspec %q (:dst) ohne Quell-Ref ist im Modus enforce blockiert", repo)
+			return "", false, "", fmt.Sprintf("Refspec %q (:dst) ohne Quell-Ref ist im Modus enforce blockiert", repo)
 		}
 		if strings.Contains(repo, ":") && !looksLikeRemoteURL(repo) {
-			return "", fmt.Sprintf("Zielargument %q bei git push ist ohne explizites Remote nicht eindeutig", repo)
+			return "", false, "", fmt.Sprintf("Zielargument %q bei git push ist ohne explizites Remote nicht eindeutig", repo)
 		}
-		return "HEAD", ""
+		return "HEAD", true, repo, ""
 	case 2:
 		repo := strings.TrimSpace(pos[0].value)
 		if repo == "" || pos[0].hasWildcard || strings.ContainsAny(repo, "*?[") {
-			return "", fmt.Sprintf("Ziel-Repository %q bei git push ist nicht eindeutig", pos[0].value)
+			return "", false, "", fmt.Sprintf("Ziel-Repository %q bei git push ist nicht eindeutig", pos[0].value)
 		}
-		return parseGitPushRefspec(pos[1])
+		ref, refErr := parseGitPushRefspec(pos[1])
+		return ref, false, repo, refErr
 	default:
-		return "", "mehrere Ziel-Refs bei git push sind im Modus enforce nicht eindeutig"
+		return "", false, "", "mehrere Ziel-Refs bei git push sind im Modus enforce nicht eindeutig"
 	}
 }
 
@@ -1111,7 +2357,48 @@ func validateDeliveryTargetRef(ref string) (string, error) {
 	return clean, nil
 }
 
+func isKnownGhBuiltin(group string) bool {
+	switch group {
+	case "alias", "api", "attestation", "auth", "browse", "cache", "codespace",
+		"completion", "config", "copilot", "extension", "gist", "gpg-key",
+		"help", "issue", "label", "org", "pr", "project", "release", "repo",
+		"ruleset", "run", "search", "secret", "ssh-key", "status", "variable",
+		"version", "workflow":
+		return true
+	default:
+		return false
+	}
+}
+
+func ghFlagTakesValue(label, flag string) bool {
+	switch label {
+	case "gh pr create":
+		switch flag {
+		case "-t", "--title", "-b", "--body", "-F", "--body-file", "-B", "--base",
+			"-a", "--assignee", "-l", "--label", "-m", "--milestone", "-p", "--project",
+			"-r", "--reviewer", "-T", "--template", "--recover":
+			return true
+		}
+	case "gh pr merge":
+		switch flag {
+		case "-b", "--body", "-F", "--body-file", "-t", "--subject",
+			"--match-head-commit", "--author-email":
+			return true
+		}
+	case "gh release create":
+		switch flag {
+		case "-t", "--title", "-n", "--notes", "-F", "--notes-file",
+			"--notes-start-tag", "--discussion-category":
+			return true
+		}
+	}
+	return false
+}
+
 func analyzeGhCommand(assigns []envAssign, _ []string, args []shellWord) (isDelivery bool, label string, targetRef string, reason string) {
+	hasRepoFlag := false
+	repoFlagName := ""
+
 	i := 0
 	for i < len(args) {
 		w := args[i]
@@ -1126,14 +2413,22 @@ func analyzeGhCommand(assigns []envAssign, _ []string, args []shellWord) (isDeli
 		if !strings.HasPrefix(val, "-") || val == "-" {
 			break
 		}
-		if val == "-R" || val == "--repo" {
+		switch {
+		case val == "-R" || val == "--repo":
 			if i+1 >= len(args) {
 				return false, "", "", fmt.Sprintf("gh-Option %q ohne Wert", val)
 			}
 			if args[i+1].isDynamic() {
 				return false, "", "", "dynamisches --repo bei gh ist im Modus enforce blockiert"
 			}
+			hasRepoFlag = true
+			repoFlagName = val
 			i += 2
+			continue
+		case strings.HasPrefix(val, "--repo=") || strings.HasPrefix(val, "-R=") || (strings.HasPrefix(val, "-R") && len(val) > 2):
+			hasRepoFlag = true
+			repoFlagName = val
+			i++
 			continue
 		}
 		i++
@@ -1145,6 +2440,18 @@ func analyzeGhCommand(assigns []envAssign, _ []string, args []shellWord) (isDeli
 	group := args[i]
 	if group.isDynamic() {
 		return false, "", "", "dynamisches gh-Subkommando ist im Modus enforce blockiert"
+	}
+	if group.value == "alias" {
+		if i+1 < len(args) {
+			act := args[i+1]
+			if act.isDynamic() || act.value == "set" || act.value == "import" {
+				return false, "", "", fmt.Sprintf("gh alias %s ist im Modus enforce blockiert", act.value)
+			}
+		}
+		return false, "", "", ""
+	}
+	if !isKnownGhBuiltin(group.value) {
+		return false, "", "", fmt.Sprintf("unbekanntes gh-Subkommando oder gh-Alias %q ist im Modus enforce blockiert", group.value)
 	}
 	if group.value != "pr" && group.value != "release" {
 		return false, "", "", ""
@@ -1164,8 +2471,11 @@ func analyzeGhCommand(assigns []envAssign, _ []string, args []shellWord) (isDeli
 	}
 
 	label = "gh " + group.value + " " + action.value
-	if envErr := hasForbiddenGitEnv(assigns); envErr != "" {
+	if envErr := hasForbiddenGhEnv(assigns); envErr != "" {
 		return true, label, "", envErr
+	}
+	if hasRepoFlag {
+		return true, label, "", fmt.Sprintf("%s: explizites Ziel-Repository (%s) ist im Modus enforce wegen nicht eindeutiger Repo-Bindung blockiert", label, repoFlagName)
 	}
 
 	ref, errMsg := parseGhDeliveryRefArgs(label, args[i+2:])
@@ -1178,6 +2488,7 @@ func analyzeGhCommand(assigns []envAssign, _ []string, args []shellWord) (isDeli
 func parseGhDeliveryRefArgs(label string, args []shellWord) (string, string) {
 	var headRef string
 	var targetRef string
+	var positionalArgs []string
 	afterEnd := false
 
 	for i := 0; i < len(args); i++ {
@@ -1249,20 +2560,21 @@ func parseGhDeliveryRefArgs(label string, args []shellWord) (string, string) {
 				}
 				continue
 
-			case val == "--repo" || val == "-R":
+			case val == "--repo" || val == "-R" || strings.HasPrefix(val, "--repo=") || strings.HasPrefix(val, "-R=") || (strings.HasPrefix(val, "-R") && len(val) > 2):
+				return "", fmt.Sprintf("%s: explizites Ziel-Repository (%s) ist im Modus enforce wegen nicht eindeutiger Repo-Bindung blockiert", label, val)
+
+			case ghFlagTakesValue(label, val):
 				if i+1 >= len(args) {
 					return "", fmt.Sprintf("%s: Option %s ohne Wert", label, val)
 				}
-				if args[i+1].isDynamic() {
-					return "", fmt.Sprintf("%s: dynamisches Ziel-Repository bei %s ist im Modus enforce blockiert", label, val)
+				next := args[i+1]
+				if next.hasCmdSub || next.hasANSI {
+					return "", fmt.Sprintf("dynamische Substitution bei %s %s ist im Modus enforce blockiert", label, val)
+				}
+				if val == "--match-head-commit" && next.isDynamic() {
+					return "", fmt.Sprintf("%s: dynamischer Wert bei --match-head-commit ist im Modus enforce blockiert", label)
 				}
 				i++
-				continue
-
-			case strings.HasPrefix(val, "--repo=") || strings.HasPrefix(val, "-R="):
-				if w.isDynamic() {
-					return "", fmt.Sprintf("%s: dynamisches Ziel-Repository ist im Modus enforce blockiert", label)
-				}
 				continue
 
 			case strings.HasPrefix(val, "-") && val != "-":
@@ -1277,10 +2589,21 @@ func parseGhDeliveryRefArgs(label string, args []shellWord) (string, string) {
 		if w.hasWildcard || strings.ContainsAny(val, "*?[") {
 			return "", fmt.Sprintf("%s: Wildcards in Zielargument %q sind im Modus enforce blockiert", label, val)
 		}
+		positionalArgs = append(positionalArgs, val)
 	}
 
 	if headRef != "" && targetRef != "" && headRef != targetRef {
 		return "", fmt.Sprintf("%s: widersprüchliche Ziel-Refs (--head=%q, --target=%q)", label, headRef, targetRef)
+	}
+	switch label {
+	case "gh pr merge":
+		if len(positionalArgs) > 0 {
+			return "", fmt.Sprintf("gh pr merge mit explizitem PR-Ziel %q ist im Modus enforce wegen nicht eindeutig verifizierbarer PR-Head-Ref blockiert", positionalArgs[0])
+		}
+	case "gh release create":
+		if targetRef == "" {
+			return "", "gh release create erfordert im Modus enforce eine explizite Ziel-Ref via --target"
+		}
 	}
 	if headRef != "" {
 		return headRef, ""
