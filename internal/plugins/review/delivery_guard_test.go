@@ -2324,13 +2324,18 @@ func TestDeliveryGuardExtendedExecutorsAndBenignAliasChaining(t *testing.T) {
 	runTestGit(t, h.repoDir, "config", "alias.st", "status")
 	runTestGit(t, h.repoDir, "config", "alias.ship", "push")
 
-	// 1. Harmlose Git-Aliase bleiben auch in Verkettungen erlaubt; Delivery-Aliase und unbekannte Subkommandos blockieren.
+	subDir := filepath.Join(h.repoDir, "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Harmlose Git-Aliase mit nachgelagerten Befehlen oder nach literalem cd bleiben erlaubt;
+	//    vorgelagerte Nicht-cd-Befehle (TOCTOU), Delivery-Aliase und unbekannte Subkommandos blockieren.
 	for _, cmd := range []string{
 		"git co && git status",
 		"git st && git status",
-		"git co && git st",
+		"cd sub && git st",
 		"(git st)",
-		"echo hi && git st",
 	} {
 		before := termCalls.Load()
 		res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
@@ -2344,12 +2349,18 @@ func TestDeliveryGuardExtendedExecutorsAndBenignAliasChaining(t *testing.T) {
 		cmd  string
 		want string
 	}{
-		// Verkettete Delivery-/unbekannte Aliase
+		// Verkettete Delivery-/unbekannte Aliase & TOCTOU-Schutz vor Pending-Aliasen
 		{name: "chained push alias trailing", cmd: "git ship origin HEAD && git status", want: "nachgelagerter Befehl"},
 		{name: "chained push alias preceding", cmd: "echo hi && git ship origin HEAD", want: "vorgelagerter Befehl"},
 		{name: "chained unknown git subcommand", cmd: "git st && git unbekannt", want: "unbekanntes Git-Subkommando"},
 		{name: "benign alias before literal push", cmd: "git co && git push origin HEAD", want: "vorgelagerter Befehl"},
 		{name: "pushd before alias", cmd: "pushd /tmp && git st", want: "Verzeichniswechsel"},
+		{name: "preceding echo before benign alias", cmd: "echo hi && git st", want: "vorgelagerter Befehl"},
+		{name: "preceding alias before benign alias", cmd: "git co && git st", want: "vorgelagerter Befehl"},
+		{name: "toctou sed rewrite git config before alias", cmd: "sed -i 's/co = checkout/co = push/' .git/config && git co origin HEAD:main", want: "vorgelagerter Befehl"},
+		{name: "toctou eval cd before push alias", cmd: "eval 'cd /other'; git ship", want: "vorgelagerter Befehl"},
+		{name: "toctou eval cd before benign alias", cmd: "eval 'cd /tmp/x'; git co", want: "vorgelagerter Befehl"},
+		{name: "toctou builtin eval cd before alias", cmd: "builtin eval 'cd /other'; git co", want: "vorgelagerter Befehl"},
 
 		// Weitere Ausführer mit literalem Delivery-Kommando
 		{name: "find -exec git push", cmd: `find . -maxdepth 0 -exec git push origin HEAD:main \;`, want: "find -exec"},
@@ -2406,6 +2417,157 @@ func TestDeliveryGuardExtendedExecutorsAndBenignAliasChaining(t *testing.T) {
 		res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
 		if res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
 			t.Fatalf("harmloser Befehl %q hätte erlaubt sein müssen: %+v", cmd, res)
+		}
+	}
+}
+
+func TestDeliveryGuardRound3Hardening(t *testing.T) {
+	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	var termCalls atomic.Int32
+	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
+
+	blockedCases := []struct {
+		name string
+		cmd  string
+		want string
+	}{
+		// git ls-remote -u, protocol.* und ext::/fd:: Transport-URLs
+		{name: "git ls-remote -u", cmd: `git ls-remote -u 'git push origin HEAD:main' /tmp/repo`, want: "--upload-pack"},
+		{name: "git ls-remote -qu", cmd: `git ls-remote -qu 'git push' /tmp/repo`, want: "--upload-pack"},
+		{name: "git -c protocol.ext.allow ls-remote ext::", cmd: `git -c protocol.ext.allow=always ls-remote 'ext::git push origin HEAD:main'`, want: "protocol.ext.allow"},
+		{name: "git -c protocol.ext.allow fetch ext::", cmd: `git -c protocol.ext.allow=always fetch 'ext::git push origin HEAD:main'`, want: "protocol.ext.allow"},
+		{name: "git -c protocol.allow clone ext::", cmd: `git -c protocol.allow=always clone 'ext::git push' /tmp/dst`, want: "protocol.allow"},
+		{name: "git -c protocol.fd.allow pull fd::", cmd: `git -c protocol.fd.allow=always pull 'fd::1/repo'`, want: "protocol.fd.allow"},
+		{name: "git config protocol.allow", cmd: `git config protocol.allow always`, want: "protocol.allow"},
+		{name: "git config protocol.ext.allow", cmd: `git config protocol.ext.allow always`, want: "protocol.ext.allow"},
+		{name: "git clone -c protocol.ext.allow", cmd: `git clone -c protocol.ext.allow=always https://example.com/repo.git /tmp/dst`, want: "protocol.ext.allow"},
+		{name: "git clone --config=protocol.ext.allow", cmd: `git clone --config=protocol.ext.allow=always https://example.com/repo.git /tmp/dst`, want: "protocol.ext.allow"},
+		{name: "git fetch ext::", cmd: `git fetch 'ext::git push origin HEAD:main'`, want: "Transport-Präfix"},
+		{name: "git clone ext::", cmd: `git clone 'ext::git push origin HEAD:main' /tmp/dst`, want: "Transport-Präfix"},
+		{name: "git pull ext::", cmd: `git pull 'ext::git push origin HEAD:main'`, want: "Transport-Präfix"},
+		{name: "git ls-remote ext::", cmd: `git ls-remote 'ext::git push origin HEAD:main'`, want: "Transport-Präfix"},
+		{name: "git ls-remote fd::", cmd: `git ls-remote 'fd::1/repo'`, want: "Transport-Präfix"},
+		{name: "git archive --remote=ext::", cmd: `git archive --remote='ext::git push origin HEAD:main' HEAD`, want: "Transport-Präfix"},
+		{name: "git archive --remote fd::", cmd: `git archive --remote 'fd::1/repo' HEAD`, want: "Transport-Präfix"},
+		{name: "git submodule add ext::", cmd: `git submodule add 'ext::git push origin HEAD:main' sub`, want: "Transport-Präfix"},
+		{name: "git remote add ext::", cmd: `git remote add evil 'ext::git push origin HEAD:main'`, want: "Transport-Präfix"},
+		{name: "git push ext::", cmd: `git push 'ext::git push origin HEAD:main' HEAD`, want: "Transport-Präfix"},
+
+		// git grep -O / --open-files-in-pager
+		{name: "git grep -O glued", cmd: `git grep -O'git push origin HEAD:main;:' -e package`, want: "--open-files-in-pager"},
+		{name: "git grep -O separate", cmd: `git grep -O 'git push' -e package`, want: "--open-files-in-pager"},
+		{name: "git grep -nO clustered", cmd: `git grep -nO'git push' package`, want: "--open-files-in-pager"},
+		{name: "git grep --open-files-in-pager=", cmd: `git grep --open-files-in-pager='git push' package`, want: "--open-files-in-pager"},
+		{name: "git grep --open-files-in-pager", cmd: `git grep --open-files-in-pager package`, want: "--open-files-in-pager"},
+
+		// gh release edit --draft ParseBool-Varianten
+		{name: "gh release edit --draft=f", cmd: `gh release edit v1 --draft=f`, want: "--draft=false"},
+		{name: "gh release edit --draft=F", cmd: `gh release edit v1 --draft=F`, want: "--draft=false"},
+		{name: "gh release edit --draft=FALSE", cmd: `gh release edit v1 --draft=FALSE`, want: "--draft=false"},
+		{name: "gh release edit --draft=0", cmd: `gh release edit v1 --draft=0`, want: "--draft=false"},
+		{name: "gh release edit --draft=invalid", cmd: `gh release edit v1 --draft=invalid`, want: "--draft=false"},
+		{name: "gh release edit --draft f", cmd: `gh release edit v1 --draft f`, want: "--draft=false"},
+		{name: "gh release edit --draft F", cmd: `gh release edit v1 --draft F`, want: "--draft=false"},
+		{name: "fakeroot gh release edit --draft=f", cmd: `fakeroot gh release edit v1 --draft=f`, want: "fakeroot"},
+
+		// gh pr new, gh release new, gh repo sync, gh repo create --push
+		{name: "gh pr new -R", cmd: `gh pr new -R other/repo --title "PR"`, want: "Ziel-Repository"},
+		{name: "gh release new without target", cmd: `gh release new v1`, want: "--target"},
+		{name: "gh release new -R", cmd: `gh release new v1 --target HEAD -R other/repo`, want: "Ziel-Repository"},
+		{name: "gh repo sync", cmd: `gh repo sync`, want: "gh repo sync"},
+		{name: "gh repo create --push", cmd: `gh repo create myrepo --source=. --push`, want: "gh repo create --push"},
+		{name: "gh repo create --push=true", cmd: `gh repo create myrepo --source=. --push=true`, want: "--push=true"},
+		{name: "gh repo create --push=t", cmd: `gh repo create myrepo --source=. --push=t`, want: "--push=t"},
+		{name: "gh repo new --push", cmd: `gh repo new myrepo --source=. --push`, want: "--push"},
+		{name: "fakeroot gh pr new", cmd: `fakeroot gh pr new --head feature`, want: "gh pr new"},
+		{name: "fakeroot gh release new", cmd: `fakeroot gh release new v1 --target main`, want: "gh release new"},
+		{name: "fakeroot gh repo sync", cmd: `fakeroot gh repo sync`, want: "gh repo sync"},
+		{name: "fakeroot gh repo create --push", cmd: `fakeroot gh repo create myrepo --source=. --push`, want: "--push"},
+		{name: "inline python gh pr new", cmd: `python3 -c "print('gh pr new')"`, want: "gh pr new"},
+		{name: "inline python gh release new", cmd: `python3 -c "print('gh release new')"`, want: "gh release new"},
+		{name: "inline python gh repo sync", cmd: `python3 -c "print('gh repo sync')"`, want: "gh repo sync"},
+
+		// Generischer Fallback für unbekannte Kommando-Ausführer
+		{name: "fakeroot git push", cmd: `fakeroot git push origin HEAD:main`, want: "fakeroot"},
+		{name: "busybox sh -c git push", cmd: `busybox sh -c 'git push'`, want: "busybox"},
+		{name: "systemd-run git push", cmd: `systemd-run --user --wait git push`, want: "systemd-run"},
+		{name: "torsocks git push", cmd: `torsocks git push`, want: "torsocks"},
+		{name: "proxychains git push", cmd: `proxychains git push`, want: "proxychains"},
+		{name: "firejail git push", cmd: `firejail git push`, want: "firejail"},
+		{name: "valgrind git push", cmd: `valgrind git push`, want: "valgrind"},
+		{name: "rlwrap git push", cmd: `rlwrap git push origin HEAD:main`, want: "rlwrap"},
+		{name: "uv run git push", cmd: `uv run git push`, want: "uv"},
+		{name: "poetry run git push", cmd: `poetry run git push`, want: "poetry"},
+		{name: "npx -c git push", cmd: `npx -c 'git push'`, want: "npx"},
+		{name: "xvfb-run git push", cmd: `xvfb-run git push`, want: "xvfb-run"},
+		{name: "Rscript system git push", cmd: `Rscript -e 'system("git push")'`, want: "Rscript"},
+		{name: "julia run git push", cmd: "julia -e 'run(`git push`)'", want: "julia"},
+
+		// Inline-Code mit dynamisch zusammengesetzten Strings / Prozess-APIs
+		{name: "python3 concat os.system", cmd: `python3 -c "import os; os.system('gi'+'t push')"`, want: "os.system"},
+		{name: "python3 concat subprocess", cmd: `python3 -c "import subprocess; subprocess.run(['gi'+'t', 'push'])"`, want: "subprocess"},
+		{name: "node concat child_process", cmd: `node -e "require('child_process').execSync('gi'+'t push')"`, want: "child_process"},
+		{name: "perl concat system", cmd: `perl -e 'system("gi"."t push")'`, want: "system"},
+		{name: "awk concat system", cmd: `awk 'BEGIN { system("gi" "t push") }'`, want: "system"},
+		{name: "Rscript concat system", cmd: `Rscript -e 'system(paste0("gi", "t push"))'`, want: "system"},
+		{name: "julia backtick exec", cmd: "julia -e 'run(`echo hi`)'", want: "julia"},
+	}
+
+	for _, tc := range blockedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := termCalls.Load()
+			res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": tc.cmd})
+			if res.OK == nil || *res.OK || termCalls.Load() != before {
+				t.Fatalf("%s (%q) hätte blockiert werden müssen: %+v", tc.name, tc.cmd, res)
+			}
+			if !strings.Contains(res.Text, tc.want) {
+				t.Fatalf("%s (%q) Fehlermeldung %q enthält nicht %q", tc.name, tc.cmd, res.Text, tc.want)
+			}
+		})
+	}
+
+	// Harmlose Befehle und geprüfte gh-Aliase bleiben erlaubt.
+	allowedCases := []string{
+		`git grep -n -e package`,
+		`git grep -e '-O' package`,
+		`git grep -- -O`,
+		`gh release edit v1 --draft=t`,
+		`gh release edit v1 --draft=1`,
+		`gh release edit --draft v1`,
+		`gh pr new --title "PR"`,
+		`gh release new v1 --target HEAD`,
+		`gh repo view`,
+		`gh repo create myrepo --private`,
+		`gh repo create myrepo --source=. --push=false`,
+		`gofmt -l .`,
+		`go test ./...`,
+		`ls .`,
+		`valgrind git status`,
+		`Rscript -e 'cat(1 + 2)'`,
+		`julia -e 'println(1 + 2)'`,
+	}
+	for _, cmd := range allowedCases {
+		before := termCalls.Load()
+		res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
+		if res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
+			t.Fatalf("erlaubter Befehl %q hätte bestehen müssen: %+v", cmd, res)
+		}
+	}
+
+	// Nach unreviewtem Commit werden gh pr new und gh release new am Verify-Gate blockiert.
+	writeTestFile(t, filepath.Join(h.repoDir, "unrev_gh_new.go"), []byte("package main\n"), 0o644)
+	runTestGit(t, h.repoDir, "add", "unrev_gh_new.go")
+	runTestGit(t, h.repoDir, "commit", "-m", "unreviewed gh new")
+
+	for _, cmd := range []string{
+		`gh pr new --title "Unreviewed PR"`,
+		`gh release new v2 --target HEAD`,
+	} {
+		before := termCalls.Load()
+		res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
+		if res.OK == nil || *res.OK || termCalls.Load() != before {
+			t.Fatalf("%q auf unreviewtem Commit hätte blockiert werden müssen: %+v", cmd, res)
 		}
 	}
 }
