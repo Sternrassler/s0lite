@@ -688,6 +688,14 @@ func (a *Adapter) ensureFreshToken(ctx context.Context, cfg *core.Config) (strin
 }
 
 func (a *Adapter) requestDeviceCode(ctx context.Context, cfg *core.Config, httpClient *http.Client) (deviceCodeGrant, error) {
+	return a.requestDeviceCodeWithBase(ctx, cfg, httpClient, a.authBaseURL())
+}
+
+func (a *Adapter) requestDeviceCodeWithBase(ctx context.Context, cfg *core.Config, httpClient *http.Client, baseURL string) (deviceCodeGrant, error) {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		baseURL = a.authBaseURL()
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -743,7 +751,7 @@ func (a *Adapter) requestDeviceCode(ctx context.Context, cfg *core.Config, httpC
 		verifyURL = strings.TrimSpace(parsed.VerificationURL)
 	}
 	if verifyURL == "" {
-		verifyURL = a.authBaseURL() + "/activate"
+		verifyURL = baseURL + "/activate"
 	}
 	if deviceCode == "" || userCode == "" {
 		return deviceCodeGrant{}, errors.New("Device-Code-Antwort unvollständig")
@@ -759,6 +767,14 @@ func (a *Adapter) requestDeviceCode(ctx context.Context, cfg *core.Config, httpC
 }
 
 func (a *Adapter) pollDeviceToken(ctx context.Context, cfg *core.Config, httpClient *http.Client, deviceCode string, interval time.Duration) (tokenResponse, error) {
+	return a.pollDeviceTokenWithBase(ctx, cfg, httpClient, a.authBaseURL(), deviceCode, interval)
+}
+
+func (a *Adapter) pollDeviceTokenWithBase(ctx context.Context, cfg *core.Config, httpClient *http.Client, baseURL string, deviceCode string, interval time.Duration) (tokenResponse, error) {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		baseURL = a.authBaseURL()
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1093,18 +1109,11 @@ func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *c
 	}
 
 	httpClient := a.authHTTPClient()
-	origAuthBaseURL := a.authBaseURL()
-	if strings.TrimSpace(targetAuthBaseURL) != "" && targetAuthBaseURL != origAuthBaseURL {
-		if err := cfg.SetEnv(EnvAuthBaseURL, targetAuthBaseURL); err != nil {
-			return err
-		}
-		defer func() {
-			if origAuthBaseURL != "" {
-				_ = cfg.SetEnv(EnvAuthBaseURL, origAuthBaseURL)
-			}
-		}()
+	baseURL := strings.TrimSpace(targetAuthBaseURL)
+	if baseURL == "" {
+		baseURL = a.authBaseURL()
 	}
-	grant, err := a.requestDeviceCode(ctx, cfg, httpClient)
+	grant, err := a.requestDeviceCodeWithBase(ctx, cfg, httpClient, baseURL)
 	if err != nil {
 		return fmt.Errorf("Kimi-Device-Code-Anfrage fehlgeschlagen: %s", core.SanitizeTerminalText(err.Error()))
 	}
@@ -1138,7 +1147,7 @@ func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *c
 	)
 	go func() {
 		defer close(pollDone)
-		tok, err := a.pollDeviceToken(pollCtx, cfg, httpClient, grant.deviceCode, grant.interval)
+		tok, err := a.pollDeviceTokenWithBase(pollCtx, cfg, httpClient, baseURL, grant.deviceCode, grant.interval)
 		if err != nil {
 			loginErr = err
 			dialogCancel()
@@ -1161,7 +1170,11 @@ func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *c
 		if err := saveTokens(cfg, loginTok.AccessToken, loginTok.RefreshToken, a.computeExpiresAt(loginTok.ExpiresIn)); err != nil {
 			return err
 		}
-		origAuthBaseURL = "" 
+		if strings.TrimSpace(targetAuthBaseURL) != "" {
+			if err := cfg.SetEnv(EnvAuthBaseURL, targetAuthBaseURL); err != nil {
+				return err
+			}
+		}
 		return setKimiAuthMode(cfg, authModeOAuth)
 	}
 	if dlgErr != nil && !errors.Is(dlgErr, context.Canceled) && !errors.Is(dlgErr, context.DeadlineExceeded) {
