@@ -74,9 +74,10 @@ func TestSanitizeAndScanRedactsAllKnownSecretPatterns(t *testing.T) {
 
 func TestSanitizeAndScanIdempotentForKVAndBracketedValues(t *testing.T) {
 	cases := []struct {
-		name  string
-		input string
-		want  string
+		name   string
+		input  string
+		want   string
+		forbid []string
 	}{
 		{
 			name:  "kv-with-openai-key",
@@ -84,9 +85,70 @@ func TestSanitizeAndScanIdempotentForKVAndBracketedValues(t *testing.T) {
 			want:  `api_key = "[REDACTED]"`,
 		},
 		{
-			name:  "kv-with-prefixed-key",
-			input: `api_key = "prefix-sk-proj-SynthOpenAIKey1234567890abcdef"`,
-			want:  `api_key = "prefix-[REDACTED]"`,
+			name:   "kv-with-prefixed-key",
+			input:  `api_key = "prefix-sk-proj-SynthOpenAIKey1234567890abcdef"`,
+			want:   `api_key = "[REDACTED]"`,
+			forbid: []string{"prefix", "SynthOpenAIKey"},
+		},
+		{
+			name:   "kv-aws-composite-quoted-slash",
+			input:  `aws_secret = "AKIAIOSFODNN7EXAMPLE/wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"`,
+			want:   `aws_secret = "[REDACTED]"`,
+			forbid: []string{"AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI", "EXAMPLEKEY"},
+		},
+		{
+			name:   "kv-aws-composite-unquoted-colon",
+			input:  `secret=AKIAIOSFODNN7EXAMPLE:wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY`,
+			want:   `secret=[REDACTED]`,
+			forbid: []string{"AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMIK7MDENGbPxRfiCYEXAMPLEKEY"},
+		},
+		{
+			name:   "kv-anthropic-with-trailing-rest",
+			input:  `token=sk-ant-xxxxxxxx.rest`,
+			want:   `token=[REDACTED]`,
+			forbid: []string{"sk-ant-xxxxxxxx", ".rest"},
+		},
+		{
+			name:   "kv-password-prefix-before-github-token",
+			input:  `password=Pass!ghp_1234567890abcdef1234567890abcdef1234`,
+			want:   `password=[REDACTED]`,
+			forbid: []string{"Pass!", "ghp_1234567890abcdef"},
+		},
+		{
+			name:   "kv-password-prefix-before-anthropic-key",
+			input:  `password = "hunter2-sk-ant-xxxxxxxx"`,
+			want:   `password = "[REDACTED]"`,
+			forbid: []string{"hunter2", "sk-ant-xxxxxxxx"},
+		},
+		{
+			name:   "kv-redacted-prefix-with-trailing-secret",
+			input:  `password=[REDACTED]abc123secret`,
+			want:   `password=[REDACTED]`,
+			forbid: []string{"abc123secret"},
+		},
+		{
+			name:   "kv-redacted-colon-secret",
+			input:  `secret=[REDACTED]:secret`,
+			want:   `secret=[REDACTED]`,
+			forbid: []string{":secret"},
+		},
+		{
+			name:   "kv-quoted-password-with-brackets-and-parens",
+			input:  `password = "abc]def)123"`,
+			want:   `password = "[REDACTED]"`,
+			forbid: []string{"abc", "def", "123"},
+		},
+		{
+			name:   "kv-unquoted-password-with-brackets-and-parens",
+			input:  `password=abc]def)123`,
+			want:   `password=[REDACTED]`,
+			forbid: []string{"abc", "def", "123"},
+		},
+		{
+			name:   "kv-unquoted-password-ending-with-bracket",
+			input:  `password=abc123]`,
+			want:   `password=[REDACTED]`,
+			forbid: []string{"abc123"},
 		},
 		{
 			name:  "bracketed-unquoted-token",
@@ -94,9 +156,20 @@ func TestSanitizeAndScanIdempotentForKVAndBracketedValues(t *testing.T) {
 			want:  `[token=[REDACTED]]`,
 		},
 		{
+			name:  "parenthesized-unquoted-password",
+			input: `(password=mysecretvalue123)`,
+			want:  `(password=[REDACTED])`,
+		},
+		{
 			name:  "json-kv-password",
 			input: `{"db_password": "MySuperSecretPass42!"}`,
 			want:  `{"db_password": "[REDACTED]"}`,
+		},
+		{
+			name:   "auth-header-composite-bearer",
+			input:  `Authorization: Bearer sk-ant-xxxxxxxx:extraSecret`,
+			want:   `Authorization: Bearer [REDACTED]`,
+			forbid: []string{"sk-ant-xxxxxxxx", "extraSecret"},
 		},
 	}
 
@@ -108,6 +181,11 @@ func TestSanitizeAndScanIdempotentForKVAndBracketedValues(t *testing.T) {
 			}
 			if res1.Text != tc.want {
 				t.Fatalf("SanitizeAndScan(%q) = %q, erwartet %q", tc.input, res1.Text, tc.want)
+			}
+			for _, bad := range tc.forbid {
+				if strings.Contains(res1.Text, bad) {
+					t.Fatalf("SanitizeAndScan(%q) leakt Secret-Rest %q in %q", tc.input, bad, res1.Text)
+				}
 			}
 			res2 := SanitizeAndScan(res1.Text)
 			if res2.Redacted || res2.Text != res1.Text {
