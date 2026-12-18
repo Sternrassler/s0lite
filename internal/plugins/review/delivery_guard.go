@@ -82,9 +82,10 @@ type shellStmt struct {
 	blockReasons []string
 	condExprs    [][]shellWord
 	// rohe Heredoc-Bodys und Here-Strings (<<<) dieser Anweisung
-	heredocBodies []string
-	hereStrings   []shellWord
-	hasInputRedir bool
+	heredocBodies     []string
+	hereStrings       []shellWord
+	hasInputRedir     bool
+	hasFileInputRedir bool
 	// "", ";", "\n", "&&", "||", "|", "|&", "&"
 	sepAfter     string
 	pipeFromPrev bool
@@ -815,6 +816,8 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 	analyzed := make([]analyzedStmt, 0, len(stmts))
 	deliveryCount := 0
 	deliveryIdx := -1
+	sawReadOrMapfile := false
+	sawCompoundFileInputRedir := false
 
 	for idx, st := range stmts {
 		// Führende Shell-Schlüsselwörter (for, select, coproc, if, ...) und
@@ -865,6 +868,12 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 		if len(unwrapped) == 0 {
 			if reason := checkBareEnvAssignments(assigns); reason != "" {
 				return nil, reason
+			}
+			if st.hasFileInputRedir {
+				if len(st.words) > 0 && !st.words[0].isDynamic() && filepath.Base(st.words[0].value) == "exec" {
+					return nil, "Eingabeumleitung über exec ist im Modus enforce blockiert"
+				}
+				sawCompoundFileInputRedir = true
 			}
 			isEmptyStmt := len(st.arithExprs) == 0 && len(st.condExprs) == 0 && len(st.blockReasons) == 0 && !st.hasCompound && !st.hasSubshell
 			analyzed = append(analyzed, analyzedStmt{stmt: st, isEmpty: isEmptyStmt})
@@ -922,6 +931,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 				return nil, reason
 			}
 		case "read":
+			sawReadOrMapfile = true
 			if reason := checkReadInvocation(unwrapped[1:], st); reason != "" {
 				return nil, reason
 			}
@@ -930,6 +940,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 				return nil, reason
 			}
 		case "mapfile", "readarray":
+			sawReadOrMapfile = true
 			if reason := checkMapfileInvocation(cmdBase, unwrapped[1:], st); reason != "" {
 				return nil, reason
 			}
@@ -984,6 +995,9 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 				return nil, gitRes.reason
 			}
 			if gitRes.isDelivery {
+				if reason := checkBareEnvAssignments(assigns); reason != "" {
+					return nil, reason
+				}
 				deliveryCount++
 				deliveryIdx = len(analyzed)
 				label := "git push"
@@ -1027,6 +1041,9 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 				return nil, reason
 			}
 			if isDeliv {
+				if reason := checkBareEnvAssignments(assigns); reason != "" {
+					return nil, reason
+				}
 				deliveryCount++
 				deliveryIdx = len(analyzed)
 				analyzed = append(analyzed, analyzedStmt{
@@ -1046,6 +1063,10 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 		}
 
 		analyzed = append(analyzed, analyzedStmt{stmt: st})
+	}
+
+	if sawReadOrMapfile && sawCompoundFileInputRedir {
+		return nil, "Datei- oder FD-Eingabeumleitung an Block/Schleife mit read/mapfile ist im Modus enforce blockiert"
 	}
 
 	if deliveryCount == 0 {
@@ -1811,7 +1832,7 @@ func checkSubShellInvocation(shellName string, assigns []envAssign, args []shell
 			return fmt.Sprintf("Delivery-Konstrukt über %s-Heredoc (%s) ist im Modus enforce blockiert", shellName, subIntent.CommandLabel)
 		}
 	}
-	if st.hasInputRedir && len(st.heredocBodies) == 0 {
+	if st.hasFileInputRedir || (st.hasInputRedir && len(st.heredocBodies) == 0) {
 		return fmt.Sprintf("Eingabeumleitung an %s ist im Modus enforce blockiert", shellName)
 	}
 	hasDashC := false
@@ -1981,13 +2002,21 @@ func isProtectedShellEnvVar(name string) bool {
 	if name == "" {
 		return false
 	}
-	if strings.HasPrefix(name, "GIT_") {
+	if strings.HasPrefix(name, "GIT_") ||
+		strings.HasPrefix(name, "LD_") ||
+		strings.HasPrefix(name, "DYLD_") ||
+		strings.HasPrefix(name, "S0LITE_") ||
+		strings.HasPrefix(name, "BASH_FUNC_") {
 		return true
 	}
 	switch name {
 	case "HOME", "XDG_CONFIG_HOME",
 		"PATH", "CDPATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "IFS",
-		"SHELLOPTS", "BASHOPTS", "LD_PRELOAD", "LD_LIBRARY_PATH",
+		"PS0", "PS1", "PS2", "PS3", "PS4",
+		"RANDOM", "SRANDOM", "SECONDS", "LINENO", "HISTCMD",
+		"BASHPID", "BASH_SUBSHELL", "EPOCHSECONDS",
+		"UID", "EUID", "PPID",
+		"SHELLOPTS", "BASHOPTS",
 		"GH_REPO", "GH_CONFIG_DIR", "GH_HOST":
 		return true
 	default:
@@ -2420,7 +2449,9 @@ func checkReadInvocation(args []shellWord, st shellStmt) string {
 					return reason
 				}
 				j = len(flags)
-			case 'd', 'i', 'n', 'N', 'p', 't', 'u':
+			case 'u':
+				return "read -u (Eingabe aus Dateideskriptor) ist im Modus enforce blockiert"
+			case 'd', 'i', 'n', 'N', 'p', 't':
 				if j+1 < len(flags) {
 					if ch == 'i' {
 						if reason := checkUnsafeValueString(flags[j+1:], "read -i"); reason != "" {
@@ -2459,6 +2490,9 @@ func checkReadInvocation(args []shellWord, st shellStmt) string {
 		if reason := checkShellVarSubscript(w.value, "read"); reason != "" {
 			return reason
 		}
+	}
+	if st.hasFileInputRedir {
+		return "Datei- oder FD-Eingabeumleitung bei read ist im Modus enforce blockiert"
 	}
 	for _, hs := range st.hereStrings {
 		if hs.hasANSI {
@@ -2689,7 +2723,9 @@ func checkMapfileInvocation(cmdName string, args []shellWord, st shellStmt) stri
 					return fmt.Sprintf("Delivery-Konstrukt über %s -C (%s) ist im Modus enforce blockiert", cmdName, subIntent.CommandLabel)
 				}
 				j = len(flags)
-			case 'd', 'n', 'O', 's', 'u', 'c':
+			case 'u':
+				return fmt.Sprintf("%s -u (Eingabe aus Dateideskriptor) ist im Modus enforce blockiert", cmdName)
+			case 'd', 'n', 'O', 's', 'c':
 				if j+1 < len(flags) {
 					j = len(flags)
 				} else {
@@ -2715,6 +2751,9 @@ func checkMapfileInvocation(cmdName string, args []shellWord, st shellStmt) stri
 		if reason := checkShellVarSubscript(w.value, cmdName); reason != "" {
 			return reason
 		}
+	}
+	if st.hasFileInputRedir {
+		return fmt.Sprintf("Datei- oder FD-Eingabeumleitung bei %s ist im Modus enforce blockiert", cmdName)
 	}
 	for _, hs := range st.hereStrings {
 		if hs.hasANSI {
@@ -4245,6 +4284,7 @@ func parseShellStatements(src string) ([]shellStmt, error) {
 			case ">>", "<>", ">&", "<&":
 				if two == "<>" || two == "<&" {
 					cur.hasInputRedir = true
+					cur.hasFileInputRedir = true
 				}
 				i += 2
 				if (two == ">&" || two == "<&") && i < n && (src[i] == '-' || (src[i] >= '0' && src[i] <= '9')) {
@@ -4314,6 +4354,7 @@ func parseShellStatements(src string) ([]shellStmt, error) {
 		case '>', '<':
 			if src[i] == '<' {
 				cur.hasInputRedir = true
+				cur.hasFileInputRedir = true
 			}
 			if src[i] == '>' && i+1 < n && src[i+1] == '|' {
 				i += 2
@@ -5631,6 +5672,10 @@ func analyzeBraceExpansionBody(body string, w *shellWord) {
 			return
 		}
 		w.arithExprs = append(w.arithExprs, shellArithExpr{expr: rest[1:], label: "${...:...}"})
+	case rest[0] == '@':
+		if rest != "@Q" {
+			w.blockReasons = append(w.blockReasons, fmt.Sprintf("Parameter-Transformation ${...%s} ist im Modus enforce blockiert", rest))
+		}
 	}
 }
 

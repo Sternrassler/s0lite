@@ -1675,3 +1675,143 @@ func TestDeliveryGuardRecursiveArithAndIndirectBypassProtection(t *testing.T) {
 		}
 	}
 }
+
+func TestDeliveryGuardPromptExpansionBuiltinIntAndReadFileProtection(t *testing.T) {
+	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	var termCalls atomic.Int32
+	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
+
+	blockedCases := []struct {
+		name string
+		cmd  string
+		want string
+	}{
+		// Parameter-Transformation ${...@P} und weitere @-Operatoren (außer @Q)
+		{name: "dynamic prompt expansion git push", cmd: `d='$'; p="${d}(git push origin HEAD:main)"; echo "${p@P}"`, want: "@P"},
+		{name: "dynamic prompt expansion export HOME", cmd: `d='$'; p="${d}(export HOME=0)"; echo "${p@P}"`, want: "@P"},
+		{name: "unquoted prompt expansion", cmd: `echo ${p@P}`, want: "@P"},
+		{name: "array at prompt expansion", cmd: `echo "${arr[@]@P}"`, want: "@P"},
+		{name: "array star prompt expansion", cmd: `echo "${arr[*]@P}"`, want: "@P"},
+		{name: "positional param prompt expansion", cmd: `echo "${1@P}"`, want: "@P"},
+		{name: "special at prompt expansion", cmd: `echo "${@@P}"`, want: "@P"},
+		{name: "nested default prompt expansion", cmd: `echo "${FOO:-${p@P}}"`, want: "@P"},
+		{name: "heredoc prompt expansion", cmd: "cat <<EOF\n${p@P}\nEOF\n", want: "@P"},
+		{name: "double bracket prompt expansion", cmd: `[[ -n "${p@P}" ]]`, want: "@P"},
+		{name: "escape transform @E", cmd: `echo "${p@E}"`, want: "@E"},
+		{name: "assign transform @A", cmd: `echo "${p@A}"`, want: "@A"},
+		{name: "attr transform @a", cmd: `echo "${p@a}"`, want: "@a"},
+		{name: "upper transform @U", cmd: `echo "${p@U}"`, want: "@U"},
+		{name: "lower transform @L", cmd: `echo "${p@L}"`, want: "@L"},
+		{name: "quoted pairs transform @K", cmd: `echo "${p@K}"`, want: "@K"},
+
+		// Eingebaute Integer-Variablen (RANDOM, SECONDS, LINENO, HISTCMD, SRANDOM, EPOCHSECONDS, BASH_SUBSHELL, BASHPID)
+		{name: "bare RANDOM assign", cmd: "RANDOM=y", want: "RANDOM"},
+		{name: "bare SECONDS assign", cmd: "SECONDS=y", want: "SECONDS"},
+		{name: "read HOME=0 then SECONDS assign", cmd: "read y <<< 'HOME=0'; SECONDS=y", want: "SECONDS"},
+		{name: "RANDOM append assign", cmd: "RANDOM+=y", want: "RANDOM"},
+		{name: "SECONDS append assign", cmd: "SECONDS+=y", want: "SECONDS"},
+		{name: "export RANDOM", cmd: "export RANDOM=y", want: "RANDOM"},
+		{name: "export SECONDS", cmd: "export SECONDS=y", want: "SECONDS"},
+		{name: "declare RANDOM", cmd: "declare RANDOM=y", want: "RANDOM"},
+		{name: "typeset SECONDS", cmd: "typeset SECONDS=y", want: "SECONDS"},
+		{name: "local RANDOM", cmd: "local RANDOM=y", want: "RANDOM"},
+		{name: "readonly SECONDS", cmd: "readonly SECONDS=y", want: "SECONDS"},
+		{name: "printf -v RANDOM", cmd: "printf -v RANDOM %s y", want: "RANDOM"},
+		{name: "printf -vSECONDS glued", cmd: "printf -vSECONDS %s y", want: "SECONDS"},
+		{name: "read RANDOM", cmd: "read RANDOM <<< y", want: "RANDOM"},
+		{name: "read -a SECONDS", cmd: "read -a SECONDS <<< y", want: "SECONDS"},
+		{name: "mapfile RANDOM", cmd: "mapfile RANDOM <<< y", want: "RANDOM"},
+		{name: "inline RANDOM before true", cmd: "RANDOM=y true", want: "RANDOM"},
+		{name: "inline RANDOM before git push", cmd: "RANDOM=y git push origin HEAD", want: "RANDOM"},
+		{name: "brace default RANDOM", cmd: ": ${RANDOM:=y}", want: "RANDOM"},
+		{name: "brace assign SECONDS", cmd: ": ${SECONDS=y}", want: "SECONDS"},
+		{name: "unset RANDOM", cmd: "unset RANDOM", want: "RANDOM"},
+		{name: "bare LINENO assign", cmd: "LINENO=y", want: "LINENO"},
+		{name: "bare HISTCMD assign", cmd: "HISTCMD=y", want: "HISTCMD"},
+		{name: "bare SRANDOM assign", cmd: "SRANDOM=y", want: "SRANDOM"},
+		{name: "bare EPOCHSECONDS assign", cmd: "EPOCHSECONDS=y", want: "EPOCHSECONDS"},
+		{name: "bare BASH_SUBSHELL assign", cmd: "BASH_SUBSHELL=y", want: "BASH_SUBSHELL"},
+		{name: "bare BASHPID assign", cmd: "BASHPID=y", want: "BASHPID"},
+
+		// read / mapfile / readarray mit Datei- oder FD-Eingabe
+		{name: "read file redir", cmd: "read -r y < f", want: "Eingabeumleitung"},
+		{name: "read file redir then RANDOM", cmd: "read -r y < f; RANDOM=y", want: "Eingabeumleitung"},
+		{name: "leading file redir read", cmd: "< f read -r y", want: "Eingabeumleitung"},
+		{name: "read fd 0 file redir", cmd: "read -r y 0< f", want: "Eingabeumleitung"},
+		{name: "read readwrite file redir", cmd: "read -r y <> f", want: "Eingabeumleitung"},
+		{name: "read fd dup redir", cmd: "read -r y <&3", want: "Eingabeumleitung"},
+		{name: "read here-string plus file redir", cmd: `read -r y <<< "ok" < f`, want: "Eingabeumleitung"},
+		{name: "read process substitution", cmd: "read -r y < <(cat f)", want: "Eingabeumleitung"},
+		{name: "read -u fd", cmd: "read -u 3 y", want: "read -u"},
+		{name: "read -ru3 glued fd", cmd: "read -ru3 y", want: "read -u"},
+		{name: "mapfile file redir", cmd: "mapfile -t arr < f", want: "Eingabeumleitung"},
+		{name: "readarray file redir", cmd: "readarray -t arr < f", want: "Eingabeumleitung"},
+		{name: "mapfile -u fd", cmd: "mapfile -u 3 arr", want: "mapfile -u"},
+		{name: "readarray -tu3 glued fd", cmd: "readarray -tu3 arr", want: "readarray -u"},
+		{name: "brace group read file redir", cmd: "{ read -r y; } < f", want: "Eingabeumleitung"},
+		{name: "while read file redir", cmd: "while read -r y; do :; done < f", want: "Eingabeumleitung"},
+		{name: "exec file input redir", cmd: "exec < f", want: "exec"},
+
+		// Prompt-Variablen PS0 / PS1 / PS2 / PS4
+		{name: "dynamic PS0 assign git push", cmd: `d='$'; PS0="${d}(git push origin HEAD:main >/dev/null 2>&1)"`, want: "PS0"},
+		{name: "cmdsub PS0 assign git push", cmd: `PS0=$(printf '\044(git push origin HEAD:main)')`, want: "PS0"},
+		{name: "dynamic PS1 assign HOME", cmd: `d='$'; PS1="${d}(export HOME=0)"`, want: "PS1"},
+		{name: "PS2 assign", cmd: `PS2='$(git push)'`, want: "PS2"},
+		{name: "PS4 assign", cmd: `PS4='$(git push)'`, want: "PS4"},
+		{name: "PS0 append assign", cmd: "PS0+=x", want: "PS0"},
+		{name: "inline PS0 before true", cmd: "PS0=x true", want: "PS0"},
+		{name: "inline PS0 before git push", cmd: "PS0=x git push origin HEAD", want: "PS0"},
+		{name: "export PS0", cmd: "export PS0=x", want: "PS0"},
+		{name: "export PS1", cmd: "export PS1=x", want: "PS1"},
+		{name: "export PS2", cmd: "export PS2=x", want: "PS2"},
+		{name: "export PS4", cmd: "export PS4=x", want: "PS4"},
+		{name: "declare PS0", cmd: "declare PS0=x", want: "PS0"},
+		{name: "declare -x PS1", cmd: "declare -x PS1=x", want: "PS1"},
+		{name: "typeset PS2", cmd: "typeset PS2=x", want: "PS2"},
+		{name: "local PS4", cmd: "local PS4=x", want: "PS4"},
+		{name: "readonly PS0", cmd: "readonly PS0=x", want: "PS0"},
+		{name: "read PS0", cmd: "read -r PS0 <<< x", want: "PS0"},
+		{name: "read -a PS1", cmd: "read -a PS1 <<< x", want: "PS1"},
+		{name: "printf -v PS0", cmd: "printf -v PS0 %s x", want: "PS0"},
+		{name: "printf -vPS1 glued", cmd: "printf -vPS1 %s x", want: "PS1"},
+		{name: "printf -v PS2", cmd: "printf -v PS2 %s x", want: "PS2"},
+		{name: "printf -v PS4", cmd: "printf -v PS4 %s x", want: "PS4"},
+		{name: "mapfile PS0", cmd: "mapfile PS0 <<< x", want: "PS0"},
+		{name: "unset PS0", cmd: "unset PS0", want: "PS0"},
+		{name: "brace default PS0", cmd: ": ${PS0:=x}", want: "PS0"},
+		{name: "for PS1", cmd: "for PS1 in x; do :; done", want: "PS1"},
+		{name: "wait -p PS4", cmd: "wait -p PS4", want: "PS4"},
+		{name: "coproc PS0", cmd: "coproc PS0 { :; }", want: "PS0"},
+	}
+
+	for _, tc := range blockedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := termCalls.Load()
+			res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": tc.cmd})
+			if res.OK == nil || *res.OK || termCalls.Load() != before {
+				t.Fatalf("%s (%q) hätte blockiert werden müssen: %+v", tc.name, tc.cmd, res)
+			}
+			if !strings.Contains(res.Text, tc.want) {
+				t.Fatalf("%s (%q) Fehlermeldung %q enthält nicht %q", tc.name, tc.cmd, res.Text, tc.want)
+			}
+		})
+	}
+
+	allowedBenign := []string{
+		`echo "${p@Q}"`,
+		`echo '${p@P}'`,
+		`echo "$RANDOM"`,
+		`echo "$SECONDS"`,
+		`echo "$PS1"`,
+		`read -r line <<< "hello"`,
+		`mapfile -t lines <<< "a"`,
+	}
+	for _, cmd := range allowedBenign {
+		before := termCalls.Load()
+		res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
+		if res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
+			t.Fatalf("harmloser Befehl %q hätte erlaubt sein müssen: %+v", cmd, res)
+		}
+	}
+}
