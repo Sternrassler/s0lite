@@ -816,10 +816,25 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 	analyzed := make([]analyzedStmt, 0, len(stmts))
 	deliveryCount := 0
 	deliveryIdx := -1
-	sawReadOrMapfile := false
-	sawCompoundFileInputRedir := false
+	var compoundScopes []compoundScope
+	pendingSubshellRead := false
 
 	for idx, st := range stmts {
+		if pendingSubshellRead {
+			if len(st.words) == 0 && st.hasFileInputRedir {
+				return nil, "Datei- oder FD-Eingabeumleitung an Block/Schleife mit read/mapfile ist im Modus enforce blockiert"
+			}
+			pendingSubshellRead = false
+		}
+		var scopeErr string
+		compoundScopes, scopeErr = applyCompoundScopePrefixes(compoundScopes, st)
+		if scopeErr != "" {
+			return nil, scopeErr
+		}
+		finalizeStmtScopes := func() {
+			compoundScopes, pendingSubshellRead = updateCompoundScopesAfterStmt(compoundScopes, st)
+		}
+
 		// Führende Shell-Schlüsselwörter (for, select, coproc, if, ...) und
 		// Kommando-Präfixe (time, env, command, ...) bis zum Fixpunkt entpacken,
 		// damit z. B. "time for HOME in ..." oder "time coproc HOME ..." geprüft wird.
@@ -827,6 +842,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 		var envDirs []string
 		words := st.words
 		queryOnly := false
+		sawExec := false
 		for len(words) > 0 {
 			prevLen := len(words)
 			var kwCompound bool
@@ -841,12 +857,15 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 			if len(words) == 0 {
 				break
 			}
-			stepAssigns, nextWords, stepDirs, stepQuery, unwrapErr := unwrapCommandPrefix(words)
+			stepAssigns, nextWords, stepDirs, stepQuery, stepSawExec, unwrapErr := unwrapCommandPrefix(words)
 			if unwrapErr != "" {
 				return nil, unwrapErr
 			}
 			assigns = append(assigns, stepAssigns...)
 			envDirs = append(envDirs, stepDirs...)
+			if stepSawExec {
+				sawExec = true
+			}
 			if stepQuery {
 				queryOnly = true
 				words = nil
@@ -861,7 +880,11 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 			if reason := checkBareEnvAssignments(assigns); reason != "" {
 				return nil, reason
 			}
+			if sawExec && st.hasInputRedir {
+				return nil, "Eingabeumleitung über exec ist im Modus enforce blockiert"
+			}
 			analyzed = append(analyzed, analyzedStmt{stmt: st, isQueryOnly: true})
+			finalizeStmtScopes()
 			continue
 		}
 		unwrapped := words
@@ -869,14 +892,12 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 			if reason := checkBareEnvAssignments(assigns); reason != "" {
 				return nil, reason
 			}
-			if st.hasFileInputRedir {
-				if len(st.words) > 0 && !st.words[0].isDynamic() && filepath.Base(st.words[0].value) == "exec" {
-					return nil, "Eingabeumleitung über exec ist im Modus enforce blockiert"
-				}
-				sawCompoundFileInputRedir = true
+			if sawExec && st.hasInputRedir {
+				return nil, "Eingabeumleitung über exec ist im Modus enforce blockiert"
 			}
 			isEmptyStmt := len(st.arithExprs) == 0 && len(st.condExprs) == 0 && len(st.blockReasons) == 0 && !st.hasCompound && !st.hasSubshell
 			analyzed = append(analyzed, analyzedStmt{stmt: st, isEmpty: isEmptyStmt})
+			finalizeStmtScopes()
 			continue
 		}
 
@@ -931,7 +952,9 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 				return nil, reason
 			}
 		case "read":
-			sawReadOrMapfile = true
+			if len(compoundScopes) > 0 {
+				compoundScopes[len(compoundScopes)-1].hasReadOrMapfile = true
+			}
 			if reason := checkReadInvocation(unwrapped[1:], st); reason != "" {
 				return nil, reason
 			}
@@ -940,7 +963,9 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 				return nil, reason
 			}
 		case "mapfile", "readarray":
-			sawReadOrMapfile = true
+			if len(compoundScopes) > 0 {
+				compoundScopes[len(compoundScopes)-1].hasReadOrMapfile = true
+			}
 			if reason := checkMapfileInvocation(cmdBase, unwrapped[1:], st); reason != "" {
 				return nil, reason
 			}
@@ -975,12 +1000,14 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 						isCD:  true,
 						cdDir: cdDir,
 					})
+					finalizeStmtScopes()
 					continue
 				}
 				analyzed = append(analyzed, analyzedStmt{
 					stmt:  st,
 					cdErr: cdErr,
 				})
+				finalizeStmtScopes()
 				continue
 			}
 		}
@@ -1014,6 +1041,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 					targetRef:           gitRes.targetRef,
 					dirChanges:          gitRes.dirChanges,
 				})
+				finalizeStmtScopes()
 				continue
 			}
 			if gitRes.pendingAlias {
@@ -1033,6 +1061,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 					deliveryLabel:   "git " + gitRes.gitSubcommand,
 					dirChanges:      gitRes.dirChanges,
 				})
+				finalizeStmtScopes()
 				continue
 			}
 		} else if cmdBase == "gh" {
@@ -1054,6 +1083,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 					targetRef:     ref,
 					dirChanges:    envDirs,
 				})
+				finalizeStmtScopes()
 				continue
 			}
 		}
@@ -1063,10 +1093,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 		}
 
 		analyzed = append(analyzed, analyzedStmt{stmt: st})
-	}
-
-	if sawReadOrMapfile && sawCompoundFileInputRedir {
-		return nil, "Datei- oder FD-Eingabeumleitung an Block/Schleife mit read/mapfile ist im Modus enforce blockiert"
+		finalizeStmtScopes()
 	}
 
 	if deliveryCount == 0 {
@@ -1148,6 +1175,121 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 	}, ""
 }
 
+type compoundScope struct {
+	kind             string
+	hasReadOrMapfile bool
+}
+
+func applyCompoundScopePrefixes(scopes []compoundScope, st shellStmt) ([]compoundScope, string) {
+	for i := 0; i < len(st.words); {
+		w := st.words[i]
+		if w.anyQuoted || w.isDynamic() {
+			break
+		}
+		switch w.value {
+		case "if":
+			scopes = append(scopes, compoundScope{kind: "if"})
+			i++
+		case "while", "until", "for", "select":
+			scopes = append(scopes, compoundScope{kind: "loop"})
+			i++
+		case "case":
+			scopes = append(scopes, compoundScope{kind: "case"})
+			i++
+		case "{":
+			scopes = append(scopes, compoundScope{kind: "{"})
+			i++
+		case "}":
+			var errMsg string
+			scopes, errMsg = closeCompoundScope(scopes, "{", st.hasFileInputRedir)
+			if errMsg != "" {
+				return nil, errMsg
+			}
+			i++
+		case "fi":
+			var errMsg string
+			scopes, errMsg = closeCompoundScope(scopes, "if", st.hasFileInputRedir)
+			if errMsg != "" {
+				return nil, errMsg
+			}
+			i++
+		case "done":
+			var errMsg string
+			scopes, errMsg = closeCompoundScope(scopes, "loop", st.hasFileInputRedir)
+			if errMsg != "" {
+				return nil, errMsg
+			}
+			i++
+		case "esac":
+			var errMsg string
+			scopes, errMsg = closeCompoundScope(scopes, "case", st.hasFileInputRedir)
+			if errMsg != "" {
+				return nil, errMsg
+			}
+			i++
+		case "then", "elif", "else", "do", "!":
+			i++
+		case "time":
+			i++
+			for i < len(st.words) && !st.words[i].anyQuoted && !st.words[i].isDynamic() && strings.HasPrefix(st.words[i].value, "-") {
+				i++
+			}
+		case "coproc":
+			i++
+			if i < len(st.words) && !st.words[i].anyQuoted && !st.words[i].isDynamic() && !isCoprocCompoundStart(st.words[i]) {
+				if (i+1 < len(st.words) && isCoprocCompoundStart(st.words[i+1])) ||
+					(i+1 == len(st.words) && (st.sepAfter == "(" || len(st.arithExprs) > 0)) {
+					i++
+				}
+			}
+		default:
+			i = len(st.words)
+		}
+	}
+	return scopes, ""
+}
+
+func closeCompoundScope(scopes []compoundScope, kind string, hasFileInputRedir bool) ([]compoundScope, string) {
+	for idx := len(scopes) - 1; idx >= 0; idx-- {
+		if scopes[idx].kind != kind {
+			continue
+		}
+		hasRead := false
+		for j := idx; j < len(scopes); j++ {
+			if scopes[j].hasReadOrMapfile {
+				hasRead = true
+				break
+			}
+		}
+		scopes = scopes[:idx]
+		if hasRead {
+			if hasFileInputRedir {
+				return nil, "Datei- oder FD-Eingabeumleitung an Block/Schleife mit read/mapfile ist im Modus enforce blockiert"
+			}
+			if len(scopes) > 0 {
+				scopes[len(scopes)-1].hasReadOrMapfile = true
+			}
+		}
+		return scopes, ""
+	}
+	return scopes, ""
+}
+
+func updateCompoundScopesAfterStmt(scopes []compoundScope, st shellStmt) ([]compoundScope, bool) {
+	if st.sepAfter == "(" {
+		return append(scopes, compoundScope{kind: "("}), false
+	}
+	if st.sepAfter == ")" && len(scopes) > 0 && scopes[len(scopes)-1].kind == "(" {
+		closed := scopes[len(scopes)-1]
+		scopes = scopes[:len(scopes)-1]
+		if closed.hasReadOrMapfile && len(scopes) > 0 {
+			scopes[len(scopes)-1].hasReadOrMapfile = true
+		}
+		return scopes, closed.hasReadOrMapfile
+	}
+	return scopes, false
+}
+
 func isCoprocCompoundStart(w shellWord) bool {
 	if w.anyQuoted || w.isDynamic() {
 		return false
@@ -1216,7 +1358,7 @@ func isShellExecutorName(name string) bool {
 	}
 }
 
-func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWord, dirChanges []string, queryOnly bool, blockErr string) {
+func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWord, dirChanges []string, queryOnly bool, sawExec bool, blockErr string) {
 	i := 0
 	for i < len(words) {
 		w := words[i]
@@ -1240,7 +1382,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 					continue
 				}
 				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, "dynamisches Argument bei env ist im Modus enforce blockiert"
+					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei env ist im Modus enforce blockiert"
 				}
 				val := cur.value
 				if val == "--" {
@@ -1258,12 +1400,12 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 					i++
 				case val == "-u" || val == "--unset" || val == "-C" || val == "--chdir" || val == "-S" || val == "--split-string":
 					if i+1 >= len(words) {
-						return assigns, nil, dirChanges, false, fmt.Sprintf("env-Option %q ohne Wert", val)
+						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("env-Option %q ohne Wert", val)
 					}
 					next := words[i+1]
 					if val == "-u" || val == "--unset" {
 						if next.isDynamic() {
-							return assigns, nil, dirChanges, false, "dynamisches env -u ist im Modus enforce blockiert"
+							return assigns, nil, dirChanges, false, sawExec, "dynamisches env -u ist im Modus enforce blockiert"
 						}
 						if name := strings.TrimSpace(next.value); name != "" {
 							assigns = append(assigns, envAssign{name: name})
@@ -1271,18 +1413,18 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 					}
 					if val == "-C" || val == "--chdir" {
 						if errMsg := validateLiteralDirWord(next, "env -C"); errMsg != "" {
-							return assigns, nil, dirChanges, false, errMsg
+							return assigns, nil, dirChanges, false, sawExec, errMsg
 						}
 						dirChanges = append(dirChanges, next.value)
 					}
 					if val == "-S" || val == "--split-string" {
 						if next.isDynamic() {
-							return assigns, nil, dirChanges, false, "dynamisches env -S ist im Modus enforce blockiert"
+							return assigns, nil, dirChanges, false, sawExec, "dynamisches env -S ist im Modus enforce blockiert"
 						}
 						if subIntent, reason := analyzeShellScript(next.value, true); reason != "" {
-							return assigns, nil, dirChanges, false, reason
+							return assigns, nil, dirChanges, false, sawExec, reason
 						} else if subIntent != nil {
-							return assigns, nil, dirChanges, false, fmt.Sprintf("Delivery-Konstrukt über env -S (%s) ist im Modus enforce blockiert", subIntent.CommandLabel)
+							return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("Delivery-Konstrukt über env -S (%s) ist im Modus enforce blockiert", subIntent.CommandLabel)
 						}
 					}
 					i += 2
@@ -1299,14 +1441,14 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 				case strings.HasPrefix(val, "--chdir="):
 					dir := strings.TrimPrefix(val, "--chdir=")
 					if errMsg := validateLiteralDirString(dir, "env --chdir"); errMsg != "" {
-						return assigns, nil, dirChanges, false, errMsg
+						return assigns, nil, dirChanges, false, sawExec, errMsg
 					}
 					dirChanges = append(dirChanges, dir)
 					i++
 				case strings.HasPrefix(val, "-C") && len(val) > 2:
 					dir := val[2:]
 					if errMsg := validateLiteralDirString(dir, "env -C"); errMsg != "" {
-						return assigns, nil, dirChanges, false, errMsg
+						return assigns, nil, dirChanges, false, sawExec, errMsg
 					}
 					dirChanges = append(dirChanges, dir)
 					i++
@@ -1316,9 +1458,9 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 						script = val[2:]
 					}
 					if subIntent, reason := analyzeShellScript(script, true); reason != "" {
-						return assigns, nil, dirChanges, false, reason
+						return assigns, nil, dirChanges, false, sawExec, reason
 					} else if subIntent != nil {
-						return assigns, nil, dirChanges, false, fmt.Sprintf("Delivery-Konstrukt über env -S (%s) ist im Modus enforce blockiert", subIntent.CommandLabel)
+						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("Delivery-Konstrukt über env -S (%s) ist im Modus enforce blockiert", subIntent.CommandLabel)
 					}
 					i++
 				default:
@@ -1332,7 +1474,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 			for i < len(words) {
 				cur := words[i]
 				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, "dynamisches Argument bei command ist im Modus enforce blockiert"
+					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei command ist im Modus enforce blockiert"
 				}
 				val := cur.value
 				if val == "--" {
@@ -1342,19 +1484,20 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 				if !strings.HasPrefix(val, "-") || val == "-" {
 					break
 				}
-				if val == "-v" || val == "-V" {
-					return assigns, nil, dirChanges, true, ""
+				if (val == "-v" || val == "-V") && !sawExec {
+					return assigns, nil, dirChanges, true, sawExec, ""
 				}
 				i++
 			}
 			continue
 
 		case "exec":
+			sawExec = true
 			i++
 			for i < len(words) {
 				cur := words[i]
 				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, "dynamisches Argument bei exec ist im Modus enforce blockiert"
+					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei exec ist im Modus enforce blockiert"
 				}
 				val := cur.value
 				if val == "--" {
@@ -1369,14 +1512,14 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 					i++
 				case "-a":
 					if i+1 >= len(words) {
-						return assigns, nil, dirChanges, false, "exec-Option \"-a\" ohne Wert"
+						return assigns, nil, dirChanges, false, sawExec, "exec-Option \"-a\" ohne Wert"
 					}
 					if words[i+1].isDynamic() {
-						return assigns, nil, dirChanges, false, "dynamisches Argument bei exec -a ist im Modus enforce blockiert"
+						return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei exec -a ist im Modus enforce blockiert"
 					}
 					i += 2
 				default:
-					return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte exec-Option %q ist im Modus enforce blockiert", val)
+					return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte exec-Option %q ist im Modus enforce blockiert", val)
 				}
 			}
 			continue
@@ -1393,7 +1536,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 			for i < len(words) {
 				cur := words[i]
 				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, "dynamisches Argument bei time ist im Modus enforce blockiert"
+					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei time ist im Modus enforce blockiert"
 				}
 				val := cur.value
 				if val == "--" {
@@ -1409,17 +1552,17 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 					i++
 				case val == "-f" || val == "--format" || val == "-o" || val == "--output":
 					if i+1 >= len(words) {
-						return assigns, nil, dirChanges, false, fmt.Sprintf("time-Option %q ohne Wert", val)
+						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("time-Option %q ohne Wert", val)
 					}
 					if words[i+1].isDynamic() {
-						return assigns, nil, dirChanges, false, "dynamisches Argument bei time ist im Modus enforce blockiert"
+						return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei time ist im Modus enforce blockiert"
 					}
 					i += 2
 				case strings.HasPrefix(val, "--format=") || strings.HasPrefix(val, "--output=") ||
 					(len(val) > 2 && (val[1] == 'f' || val[1] == 'o')):
 					i++
 				default:
-					return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte time-Option %q ist im Modus enforce blockiert", val)
+					return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte time-Option %q ist im Modus enforce blockiert", val)
 				}
 			}
 			continue
@@ -1429,7 +1572,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 			for i < len(words) {
 				cur := words[i]
 				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, "dynamisches Argument bei timeout ist im Modus enforce blockiert"
+					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei timeout ist im Modus enforce blockiert"
 				}
 				val := cur.value
 				if val == "--" {
@@ -1441,29 +1584,29 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 				}
 				switch {
 				case val == "--help" || val == "--version":
-					return assigns, nil, dirChanges, true, ""
+					return assigns, nil, dirChanges, true, sawExec, ""
 				case val == "-v" || val == "--verbose" || val == "--preserve-status" || val == "--foreground":
 					i++
 				case val == "-k" || val == "--kill-after" || val == "-s" || val == "--signal":
 					if i+1 >= len(words) {
-						return assigns, nil, dirChanges, false, fmt.Sprintf("timeout-Option %q ohne Wert", val)
+						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("timeout-Option %q ohne Wert", val)
 					}
 					if words[i+1].isDynamic() {
-						return assigns, nil, dirChanges, false, "dynamisches Argument bei timeout ist im Modus enforce blockiert"
+						return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei timeout ist im Modus enforce blockiert"
 					}
 					i += 2
 				case strings.HasPrefix(val, "--kill-after=") || strings.HasPrefix(val, "--signal=") ||
 					(len(val) > 2 && (val[1] == 'k' || val[1] == 's')):
 					i++
 				default:
-					return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte timeout-Option %q ist im Modus enforce blockiert", val)
+					return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte timeout-Option %q ist im Modus enforce blockiert", val)
 				}
 			}
 			if i >= len(words) {
 				break
 			}
 			if words[i].isDynamic() {
-				return assigns, nil, dirChanges, false, "dynamische Dauer bei timeout ist im Modus enforce blockiert"
+				return assigns, nil, dirChanges, false, sawExec, "dynamische Dauer bei timeout ist im Modus enforce blockiert"
 			}
 			i++
 			continue
@@ -1473,7 +1616,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 			for i < len(words) {
 				cur := words[i]
 				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, "dynamisches Argument bei nice ist im Modus enforce blockiert"
+					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei nice ist im Modus enforce blockiert"
 				}
 				val := cur.value
 				if val == "--" {
@@ -1485,19 +1628,19 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 				}
 				switch {
 				case val == "--help" || val == "--version":
-					return assigns, nil, dirChanges, true, ""
+					return assigns, nil, dirChanges, true, sawExec, ""
 				case val == "-n" || val == "--adjustment":
 					if i+1 >= len(words) {
-						return assigns, nil, dirChanges, false, fmt.Sprintf("nice-Option %q ohne Wert", val)
+						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("nice-Option %q ohne Wert", val)
 					}
 					if words[i+1].isDynamic() {
-						return assigns, nil, dirChanges, false, "dynamisches Argument bei nice ist im Modus enforce blockiert"
+						return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei nice ist im Modus enforce blockiert"
 					}
 					i += 2
 				case strings.HasPrefix(val, "--adjustment=") || (strings.HasPrefix(val, "-n") && len(val) > 2) || isLegacyNiceAdjustment(val):
 					i++
 				default:
-					return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte nice-Option %q ist im Modus enforce blockiert", val)
+					return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte nice-Option %q ist im Modus enforce blockiert", val)
 				}
 			}
 			continue
@@ -1507,7 +1650,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 			for i < len(words) {
 				cur := words[i]
 				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, "dynamisches Argument bei ionice ist im Modus enforce blockiert"
+					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei ionice ist im Modus enforce blockiert"
 				}
 				val := cur.value
 				if val == "--" {
@@ -1519,16 +1662,16 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 				}
 				switch {
 				case val == "-h" || val == "--help" || val == "-V" || val == "--version":
-					return assigns, nil, dirChanges, true, ""
+					return assigns, nil, dirChanges, true, sawExec, ""
 				case val == "-t" || val == "--ignore":
 					i++
 				case val == "-c" || val == "--class" || val == "-n" || val == "--classdata" ||
 					val == "-p" || val == "--pid" || val == "-P" || val == "--pgid" || val == "-u" || val == "--uid":
 					if i+1 >= len(words) {
-						return assigns, nil, dirChanges, false, fmt.Sprintf("ionice-Option %q ohne Wert", val)
+						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("ionice-Option %q ohne Wert", val)
 					}
 					if words[i+1].isDynamic() {
-						return assigns, nil, dirChanges, false, "dynamisches Argument bei ionice ist im Modus enforce blockiert"
+						return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei ionice ist im Modus enforce blockiert"
 					}
 					i += 2
 				case strings.HasPrefix(val, "--class=") || strings.HasPrefix(val, "--classdata=") ||
@@ -1536,7 +1679,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 					(len(val) > 2 && (val[1] == 'c' || val[1] == 'n' || val[1] == 'p' || val[1] == 'P' || val[1] == 'u')):
 					i++
 				default:
-					return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte ionice-Option %q ist im Modus enforce blockiert", val)
+					return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte ionice-Option %q ist im Modus enforce blockiert", val)
 				}
 			}
 			continue
@@ -1546,7 +1689,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 			for i < len(words) {
 				cur := words[i]
 				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, "dynamisches Argument bei stdbuf ist im Modus enforce blockiert"
+					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei stdbuf ist im Modus enforce blockiert"
 				}
 				val := cur.value
 				if val == "--" {
@@ -1558,20 +1701,20 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 				}
 				switch {
 				case val == "--help" || val == "--version":
-					return assigns, nil, dirChanges, true, ""
+					return assigns, nil, dirChanges, true, sawExec, ""
 				case val == "-i" || val == "--input" || val == "-o" || val == "--output" || val == "-e" || val == "--error":
 					if i+1 >= len(words) {
-						return assigns, nil, dirChanges, false, fmt.Sprintf("stdbuf-Option %q ohne Wert", val)
+						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("stdbuf-Option %q ohne Wert", val)
 					}
 					if words[i+1].isDynamic() {
-						return assigns, nil, dirChanges, false, "dynamisches Argument bei stdbuf ist im Modus enforce blockiert"
+						return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei stdbuf ist im Modus enforce blockiert"
 					}
 					i += 2
 				case strings.HasPrefix(val, "--input=") || strings.HasPrefix(val, "--output=") || strings.HasPrefix(val, "--error=") ||
 					(len(val) > 2 && (val[1] == 'i' || val[1] == 'o' || val[1] == 'e')):
 					i++
 				default:
-					return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte stdbuf-Option %q ist im Modus enforce blockiert", val)
+					return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte stdbuf-Option %q ist im Modus enforce blockiert", val)
 				}
 			}
 			continue
@@ -1586,7 +1729,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 					continue
 				}
 				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, "dynamisches Argument bei sudo ist im Modus enforce blockiert"
+					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei sudo ist im Modus enforce blockiert"
 				}
 				val := cur.value
 				if val == "--" {
@@ -1601,29 +1744,29 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 					val == "-v" || val == "--validate" || val == "-k" || val == "--reset-timestamp" || val == "-K" || val == "--remove-timestamp":
 					i++
 				case val == "-s" || val == "--shell" || val == "-i" || val == "--login":
-					return assigns, nil, dirChanges, false, fmt.Sprintf("sudo %s (Shell-Aufruf) ist im Modus enforce blockiert", val)
+					return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("sudo %s (Shell-Aufruf) ist im Modus enforce blockiert", val)
 				case val == "-R" || val == "--chroot" || strings.HasPrefix(val, "--chroot=") || (strings.HasPrefix(val, "-R") && len(val) > 2):
-					return assigns, nil, dirChanges, false, "sudo --chroot ist im Modus enforce blockiert"
+					return assigns, nil, dirChanges, false, sawExec, "sudo --chroot ist im Modus enforce blockiert"
 				case val == "-D" || val == "--chdir":
 					if i+1 >= len(words) {
-						return assigns, nil, dirChanges, false, fmt.Sprintf("sudo-Option %q ohne Wert", val)
+						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("sudo-Option %q ohne Wert", val)
 					}
 					if errMsg := validateLiteralDirWord(words[i+1], "sudo -D"); errMsg != "" {
-						return assigns, nil, dirChanges, false, errMsg
+						return assigns, nil, dirChanges, false, sawExec, errMsg
 					}
 					dirChanges = append(dirChanges, words[i+1].value)
 					i += 2
 				case strings.HasPrefix(val, "--chdir="):
 					dir := strings.TrimPrefix(val, "--chdir=")
 					if errMsg := validateLiteralDirString(dir, "sudo --chdir"); errMsg != "" {
-						return assigns, nil, dirChanges, false, errMsg
+						return assigns, nil, dirChanges, false, sawExec, errMsg
 					}
 					dirChanges = append(dirChanges, dir)
 					i++
 				case strings.HasPrefix(val, "-D") && len(val) > 2:
 					dir := val[2:]
 					if errMsg := validateLiteralDirString(dir, "sudo -D"); errMsg != "" {
-						return assigns, nil, dirChanges, false, errMsg
+						return assigns, nil, dirChanges, false, sawExec, errMsg
 					}
 					dirChanges = append(dirChanges, dir)
 					i++
@@ -1635,7 +1778,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 				case val == "-h":
 					if i+1 < len(words) && !strings.HasPrefix(words[i+1].value, "-") {
 						if words[i+1].isDynamic() {
-							return assigns, nil, dirChanges, false, "dynamisches Argument bei sudo -h ist im Modus enforce blockiert"
+							return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei sudo -h ist im Modus enforce blockiert"
 						}
 						i += 2
 					} else {
@@ -1647,10 +1790,10 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 					val == "-C" || val == "--close-from" || val == "-T" || val == "--command-timeout" ||
 					val == "-U" || val == "--other-user":
 					if i+1 >= len(words) {
-						return assigns, nil, dirChanges, false, fmt.Sprintf("sudo-Option %q ohne Wert", val)
+						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("sudo-Option %q ohne Wert", val)
 					}
 					if words[i+1].isDynamic() {
-						return assigns, nil, dirChanges, false, "dynamisches Argument bei sudo ist im Modus enforce blockiert"
+						return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei sudo ist im Modus enforce blockiert"
 					}
 					i += 2
 				case strings.HasPrefix(val, "--user=") || strings.HasPrefix(val, "--group=") ||
@@ -1661,7 +1804,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 					(len(val) > 2 && (val[1] == 'u' || val[1] == 'g' || val[1] == 'p' || val[1] == 'r' || val[1] == 't' || val[1] == 'C' || val[1] == 'T' || val[1] == 'U')):
 					i++
 				default:
-					return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte sudo-Option %q ist im Modus enforce blockiert", val)
+					return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte sudo-Option %q ist im Modus enforce blockiert", val)
 				}
 			}
 			continue
@@ -1671,7 +1814,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 			for i < len(words) {
 				cur := words[i]
 				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, "dynamisches Argument bei doas ist im Modus enforce blockiert"
+					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei doas ist im Modus enforce blockiert"
 				}
 				val := cur.value
 				if val == "--" {
@@ -1683,21 +1826,21 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 				}
 				switch {
 				case val == "-s":
-					return assigns, nil, dirChanges, false, "doas -s (Shell-Aufruf) ist im Modus enforce blockiert"
+					return assigns, nil, dirChanges, false, sawExec, "doas -s (Shell-Aufruf) ist im Modus enforce blockiert"
 				case val == "-L" || val == "-n":
 					i++
 				case val == "-C" || val == "-u" || val == "-a":
 					if i+1 >= len(words) {
-						return assigns, nil, dirChanges, false, fmt.Sprintf("doas-Option %q ohne Wert", val)
+						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("doas-Option %q ohne Wert", val)
 					}
 					if words[i+1].isDynamic() {
-						return assigns, nil, dirChanges, false, "dynamisches Argument bei doas ist im Modus enforce blockiert"
+						return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei doas ist im Modus enforce blockiert"
 					}
 					i += 2
 				case len(val) > 2 && (val[1] == 'C' || val[1] == 'u' || val[1] == 'a'):
 					i++
 				default:
-					return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte doas-Option %q ist im Modus enforce blockiert", val)
+					return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte doas-Option %q ist im Modus enforce blockiert", val)
 				}
 			}
 			continue
@@ -1707,7 +1850,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 			for i < len(words) {
 				cur := words[i]
 				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, "dynamisches Argument bei chronic ist im Modus enforce blockiert"
+					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei chronic ist im Modus enforce blockiert"
 				}
 				val := cur.value
 				if val == "--" {
@@ -1721,7 +1864,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 					i++
 					continue
 				}
-				return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte chronic-Option %q ist im Modus enforce blockiert", val)
+				return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte chronic-Option %q ist im Modus enforce blockiert", val)
 			}
 			continue
 
@@ -1730,7 +1873,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 			for i < len(words) {
 				cur := words[i]
 				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, "dynamisches Argument bei unbuffer ist im Modus enforce blockiert"
+					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei unbuffer ist im Modus enforce blockiert"
 				}
 				val := cur.value
 				if val == "--" {
@@ -1744,7 +1887,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 					i++
 					continue
 				}
-				return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte unbuffer-Option %q ist im Modus enforce blockiert", val)
+				return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte unbuffer-Option %q ist im Modus enforce blockiert", val)
 			}
 			continue
 
@@ -1753,7 +1896,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 			for i < len(words) {
 				cur := words[i]
 				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, "dynamisches Argument bei setsid ist im Modus enforce blockiert"
+					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei setsid ist im Modus enforce blockiert"
 				}
 				val := cur.value
 				if val == "--" {
@@ -1767,13 +1910,13 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 					i++
 					continue
 				}
-				return assigns, nil, dirChanges, false, fmt.Sprintf("unbekannte setsid-Option %q ist im Modus enforce blockiert", val)
+				return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte setsid-Option %q ist im Modus enforce blockiert", val)
 			}
 			continue
 		}
 		break
 	}
-	return assigns, words[i:], dirChanges, false, ""
+	return assigns, words[i:], dirChanges, false, sawExec, ""
 }
 
 func isLegacyNiceAdjustment(val string) bool {
@@ -1911,7 +2054,7 @@ func checkXargsInvocation(assigns []envAssign, args []shellWord) string {
 		}
 	}
 	if i < len(args) {
-		innerAssigns, unwrapped, envDirs, queryOnly, unwrapErr := unwrapCommandPrefix(args[i:])
+		innerAssigns, unwrapped, envDirs, queryOnly, _, unwrapErr := unwrapCommandPrefix(args[i:])
 		if unwrapErr != "" {
 			return unwrapErr
 		}
@@ -1998,6 +2141,47 @@ func extractShellVarName(raw string) string {
 	return s
 }
 
+// protectedShellEnvVars ist die zentrale Menge geschützter Shell- und Umgebungsvariablen
+// im Modus enforce: Config-/Pfad-Overrides, Laufzeit-/Suchpfade, sämtliche von der
+// interaktiven PTY-Shell ausgewerteten Prompt-/Mail-Variablen (PROMPT_COMMAND, PS0–PS4,
+// MAIL, MAILPATH, MAILCHECK) sowie eingebaute Integer-/Statusvariablen.
+var protectedShellEnvVars = map[string]bool{
+	"HOME":                true,
+	"XDG_CONFIG_HOME":     true,
+	"GH_REPO":             true,
+	"GH_CONFIG_DIR":       true,
+	"GH_HOST":             true,
+	"PATH":                true,
+	"CDPATH":              true,
+	"IFS":                 true,
+	"BASH_ENV":            true,
+	"ENV":                 true,
+	"SHELLOPTS":           true,
+	"BASHOPTS":            true,
+	"BASH_LOADABLES_PATH": true,
+	"PROMPT_COMMAND":      true,
+	"PS0":                 true,
+	"PS1":                 true,
+	"PS2":                 true,
+	"PS3":                 true,
+	"PS4":                 true,
+	"MAIL":                true,
+	"MAILPATH":            true,
+	"MAILCHECK":           true,
+	"RANDOM":              true,
+	"SRANDOM":             true,
+	"SECONDS":             true,
+	"LINENO":              true,
+	"HISTCMD":             true,
+	"BASHPID":             true,
+	"BASH_SUBSHELL":       true,
+	"EPOCHSECONDS":        true,
+	"EPOCHREALTIME":       true,
+	"UID":                 true,
+	"EUID":                true,
+	"PPID":                true,
+}
+
 func isProtectedShellEnvVar(name string) bool {
 	if name == "" {
 		return false
@@ -2009,19 +2193,7 @@ func isProtectedShellEnvVar(name string) bool {
 		strings.HasPrefix(name, "BASH_FUNC_") {
 		return true
 	}
-	switch name {
-	case "HOME", "XDG_CONFIG_HOME",
-		"PATH", "CDPATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "IFS",
-		"PS0", "PS1", "PS2", "PS3", "PS4",
-		"RANDOM", "SRANDOM", "SECONDS", "LINENO", "HISTCMD",
-		"BASHPID", "BASH_SUBSHELL", "EPOCHSECONDS",
-		"UID", "EUID", "PPID",
-		"SHELLOPTS", "BASHOPTS",
-		"GH_REPO", "GH_CONFIG_DIR", "GH_HOST":
-		return true
-	default:
-		return false
-	}
+	return protectedShellEnvVars[name]
 }
 
 func checkShellVarSubscript(raw, label string) string {
