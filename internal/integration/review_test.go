@@ -1721,6 +1721,14 @@ func TestReviewLimitSelfReview(t *testing.T) {
 		"deepseek":   {Status: llm.AuthStatusAvailable, AuthContextHash: "h-ds"},
 		"openrouter": {Status: llm.AuthStatusAvailable, AuthContextHash: "h-or"},
 	}
+	authAvailable := map[string]llm.AuthReadiness{
+		"openai":     {Status: llm.AuthStatusAvailable, AuthContextHash: "h-oai"},
+		"anthropic":  {Status: llm.AuthStatusAvailable, AuthContextHash: "h-anth"},
+		"google":     {Status: llm.AuthStatusAvailable, AuthContextHash: "h-gem"},
+		"kimi":       {Status: llm.AuthStatusAvailable, AuthContextHash: "h-kimi"},
+		"deepseek":   {Status: llm.AuthStatusAvailable, AuthContextHash: "h-ds"},
+		"openrouter": {Status: llm.AuthStatusAvailable, AuthContextHash: "h-or"},
+	}
 
 	baseCandidates := []review.CascadeCandidate{
 		{Name: "writer-openai", Provider: llm.Provider{Name: "openai", URL: srv429.URL, HasKey: true, API: "chat"}, Model: "gpt-5.4"},
@@ -1759,7 +1767,7 @@ func TestReviewLimitSelfReview(t *testing.T) {
 		baseCandidates[1], // anth-limit (429)
 		{Name: "google-neterr", Provider: llm.Provider{Name: "google", URL: closedURL, HasKey: true, API: "chat"}, Model: "gemini-2.5-pro"},
 	}
-	resNet, err := newSel(authAll).SelectAndRun(context.Background(), review.CascadeRequest{
+	resNet, err := newSel(authAvailable).SelectAndRun(context.Background(), review.CascadeRequest{
 		Stage:         review.Stage2,
 		WriterVendors: []string{review.VendorOpenAI},
 		Candidates:    netCands,
@@ -1767,13 +1775,16 @@ func TestReviewLimitSelfReview(t *testing.T) {
 	if err != nil || resNet.LimitSelfReview.Allowed {
 		t.Fatalf("limitSelfReview muss bei network_error blockiert bleiben: %+v err=%v", resNet.LimitSelfReview, err)
 	}
+	if len(resNet.CandidatesTried) != 2 || resNet.CandidatesTried[1].Outcome != review.CandidateNetworkError {
+		t.Fatalf("erwartete CandidateNetworkError für google-neterr, bekam %+v", resNet.CandidatesTried)
+	}
 
 	// 4. API-Fehler (HTTP 500 -> error) blockiert limitSelfReview.
 	errCands := []review.CascadeCandidate{
 		baseCandidates[1], // anth-limit (429)
 		{Name: "google-500", Provider: llm.Provider{Name: "google", URL: srv500.URL, HasKey: true, API: "chat"}, Model: "gemini-2.5-pro"},
 	}
-	resErr, err := newSel(authAll).SelectAndRun(context.Background(), review.CascadeRequest{
+	resErr, err := newSel(authAvailable).SelectAndRun(context.Background(), review.CascadeRequest{
 		Stage:         review.Stage2,
 		WriterVendors: []string{review.VendorOpenAI},
 		Candidates:    errCands,
@@ -1781,9 +1792,12 @@ func TestReviewLimitSelfReview(t *testing.T) {
 	if err != nil || resErr.LimitSelfReview.Allowed {
 		t.Fatalf("limitSelfReview muss bei error blockiert bleiben: %+v err=%v", resErr.LimitSelfReview, err)
 	}
+	if len(resErr.CandidatesTried) != 2 || resErr.CandidatesTried[1].Outcome != review.CandidateError {
+		t.Fatalf("erwartete CandidateError für google-500, bekam %+v", resErr.CandidatesTried)
+	}
 
 	// 5. Timeout blockiert limitSelfReview.
-	selTimeout := newSel(authAll)
+	selTimeout := newSel(authAvailable)
 	selTimeout.Invoke = func(_ context.Context, cand review.CascadeCandidate) (review.CascadeInvokeResult, error) {
 		if cand.Name == "anth-limit" {
 			return review.CascadeInvokeResult{}, &llm.HTTPError{StatusCode: http.StatusTooManyRequests, Body: "429"}
@@ -1801,19 +1815,25 @@ func TestReviewLimitSelfReview(t *testing.T) {
 	if err != nil || resTimeout.LimitSelfReview.Allowed {
 		t.Fatalf("limitSelfReview muss bei timeout blockiert bleiben: %+v err=%v", resTimeout.LimitSelfReview, err)
 	}
+	if len(resTimeout.CandidatesTried) != 2 || resTimeout.CandidatesTried[1].Outcome != review.CandidateTimeout {
+		t.Fatalf("erwartete CandidateTimeout für google-timeout, bekam %+v", resTimeout.CandidatesTried)
+	}
 
 	// 6. Offener/unbekannter Vendor (openrouter mit unbekanntem Modell) blockiert limitSelfReview.
 	openVendorCands := []review.CascadeCandidate{
 		baseCandidates[1],
 		{Name: "or-unknown", Provider: llm.Provider{Name: "openrouter", URL: srv429.URL, HasKey: true, API: "chat"}, Model: "acme/mystery-model"},
 	}
-	resOpenVendor, err := newSel(authAll).SelectAndRun(context.Background(), review.CascadeRequest{
+	resOpenVendor, err := newSel(authAvailable).SelectAndRun(context.Background(), review.CascadeRequest{
 		Stage:         review.Stage2,
 		WriterVendors: []string{review.VendorOpenAI},
 		Candidates:    openVendorCands,
 	})
 	if err != nil || resOpenVendor.LimitSelfReview.Allowed {
 		t.Fatalf("limitSelfReview muss bei offenem Vendor blockiert bleiben: %+v err=%v", resOpenVendor.LimitSelfReview, err)
+	}
+	if len(resOpenVendor.CandidatesTried) != 2 || !resOpenVendor.CandidatesTried[1].IndependenceOpen {
+		t.Fatalf("erwartete IndependenceOpen=true für or-unknown, bekam %+v", resOpenVendor.CandidatesTried)
 	}
 
 	// 7. Ungeprüfter aktiver Kandidat blockiert EvaluateLimitSelfReview.
