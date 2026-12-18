@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -38,15 +39,18 @@ type dirChange struct {
 }
 
 type pendingGitAliasRef struct {
-	StmtIdx      int
-	Subcommand   string
-	Args         []shellWord
-	Assigns      []envAssign
-	ForbiddenOpt string
-	DirChanges   []dirChange
-	DirErr       string
-	PreCmdErr    string
-	ChainErr     string
+	StmtIdx       int
+	Subcommand    string
+	Args          []shellWord
+	Assigns       []envAssign
+	ForbiddenOpt  string
+	InlineAliases map[string]string
+	AliasVisited  map[string]bool
+	AliasDepth    int
+	DirChanges    []dirChange
+	DirErr        string
+	PreCmdErr     string
+	ChainErr      string
 }
 
 type deliveryIntent struct {
@@ -66,6 +70,9 @@ type deliveryIntent struct {
 	GitSubArgs          []shellWord
 	GitAssigns          []envAssign
 	GitForbiddenOpt     string
+	GitInlineAliases    map[string]string
+	GitAliasVisited     map[string]bool
+	GitAliasDepth       int
 	PendingAliases      []pendingGitAliasRef
 }
 
@@ -291,13 +298,16 @@ func (e *Extension) verifyDeliveryIntent(
 				aliasCwd = nextDir
 			}
 			aliasIntent := &deliveryIntent{
-				CommandLabel:    "git " + pa.Subcommand,
-				DirChanges:      pa.DirChanges,
-				PendingGitAlias: true,
-				GitSubcommand:   pa.Subcommand,
-				GitSubArgs:      pa.Args,
-				GitAssigns:      pa.Assigns,
-				GitForbiddenOpt: pa.ForbiddenOpt,
+				CommandLabel:     "git " + pa.Subcommand,
+				DirChanges:       pa.DirChanges,
+				PendingGitAlias:  true,
+				GitSubcommand:    pa.Subcommand,
+				GitSubArgs:       pa.Args,
+				GitAssigns:       pa.Assigns,
+				GitForbiddenOpt:  pa.ForbiddenOpt,
+				GitInlineAliases: pa.InlineAliases,
+				GitAliasVisited:  pa.AliasVisited,
+				GitAliasDepth:    pa.AliasDepth,
 			}
 			resolved, isDeliv, extraDirs, aliasErr := resolveConfiguredGitAlias(ctx, aliasCwd, aliasIntent)
 			if aliasErr != "" {
@@ -605,6 +615,61 @@ func queryGitConfigValues(ctx context.Context, dir string, args ...string) ([]st
 	return strings.Split(raw, "\x00"), true, nil
 }
 
+type gitConfigScopedEntry struct {
+	Scope    string
+	Key      string
+	Value    string
+	HasValue bool
+}
+
+func queryGitConfigScopedEntries(ctx context.Context, dir string) ([]gitConfigScopedEntry, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	fullArgs := []string{"config", "--includes", "--null", "--show-scope", "--list"}
+	cmd := exec.CommandContext(ctx, "git", fullArgs...)
+	cmd.Dir = dir
+	cmd.Env = gitConfigQueryEnv()
+	var stdout bytes.Buffer
+	var stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 && strings.TrimSpace(stderr.String()) == "" {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("git %s fehlgeschlagen: %w (%s)", strings.Join(fullArgs, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	raw := stdout.String()
+	if raw == "" {
+		return nil, nil
+	}
+	if !strings.HasSuffix(raw, "\x00") {
+		return nil, fmt.Errorf("unerwartete Ausgabe von git %s ohne NUL-Abschluss", strings.Join(fullArgs, " "))
+	}
+	parts := strings.Split(strings.TrimSuffix(raw, "\x00"), "\x00")
+	if len(parts)%2 != 0 {
+		return nil, fmt.Errorf("unerwartete Feldanzahl (%d) in git %s", len(parts), strings.Join(fullArgs, " "))
+	}
+	entries := make([]gitConfigScopedEntry, 0, len(parts)/2)
+	for i := 0; i < len(parts); i += 2 {
+		scope := strings.ToLower(strings.TrimSpace(parts[i]))
+		key, val, hasVal := strings.Cut(parts[i+1], "\n")
+		keyLower := strings.ToLower(strings.TrimSpace(key))
+		if keyLower == "" {
+			continue
+		}
+		entries = append(entries, gitConfigScopedEntry{
+			Scope:    scope,
+			Key:      keyLower,
+			Value:    val,
+			HasValue: hasVal,
+		})
+	}
+	return entries, nil
+}
+
 func queryGitConfigValue(ctx context.Context, dir string, args ...string) (string, bool, error) {
 	vals, found, err := queryGitConfigValues(ctx, dir, args...)
 	if err != nil || !found || len(vals) == 0 {
@@ -648,16 +713,40 @@ func findGitSubcommandBinary(ctx context.Context, dir, sub string) (string, bool
 	return "", false
 }
 
+const maxGitAliasDepth = 8
+
+func parseGitAliasWords(aliasName, aliasVal string) ([]shellWord, string) {
+	trimmedAlias := strings.TrimSpace(aliasVal)
+	if trimmedAlias == "" {
+		return nil, fmt.Sprintf("leerer Git-Alias alias.%s ist im Modus enforce blockiert", aliasName)
+	}
+	if strings.HasPrefix(trimmedAlias, "!") {
+		return nil, fmt.Sprintf("Git-Shell-Alias alias.%s ist im Modus enforce blockiert", aliasName)
+	}
+	aliasStmts, parseErr := parseShellStatements(trimmedAlias)
+	if parseErr != nil || len(aliasStmts) != 1 || len(aliasStmts[0].words) == 0 ||
+		aliasStmts[0].sepAfter != "" || aliasStmts[0].hasInputRedir || aliasStmts[0].hasFileInputRedir ||
+		aliasStmts[0].hasSubshell || aliasStmts[0].hasCompound ||
+		stmtHasSubstitutions(aliasStmts[0]) || len(aliasStmts[0].arithExprs) > 0 ||
+		len(aliasStmts[0].blockReasons) > 0 || len(aliasStmts[0].condExprs) > 0 {
+		return nil, fmt.Sprintf("Git-Alias alias.%s konnte im Modus enforce nicht sicher aufgelöst werden", aliasName)
+	}
+	return aliasStmts[0].words, ""
+}
+
 func resolveConfiguredGitAlias(ctx context.Context, effectiveCwd string, intent *deliveryIntent) (*deliveryIntent, bool, []dirChange, string) {
-	const maxAliasDepth = 8
-	visited := make(map[string]bool)
+	visited := maps.Clone(intent.GitAliasVisited)
+	if visited == nil {
+		visited = make(map[string]bool)
+	}
+	inlineAliases := maps.Clone(intent.GitInlineAliases)
 	curSub := intent.GitSubcommand
 	curArgs := intent.GitSubArgs
 	curCwd := effectiveCwd
 	var extraDirs []dirChange
 	forbiddenOpt := intent.GitForbiddenOpt
 
-	for depth := 0; depth < maxAliasDepth; depth++ {
+	for depth := intent.GitAliasDepth; depth < maxGitAliasDepth; depth++ {
 		sub := strings.TrimSpace(curSub)
 		if sub == "" {
 			return nil, false, nil, "leeres git-Subkommando ist im Modus enforce blockiert"
@@ -665,43 +754,37 @@ func resolveConfiguredGitAlias(ctx context.Context, effectiveCwd string, intent 
 		if isBlockedGitDeliverySubcommand(sub) {
 			return nil, false, nil, fmt.Sprintf("git %s ist im Modus enforce blockiert", sub)
 		}
-		if visited[sub] {
+		subKey := strings.ToLower(sub)
+		if visited[subKey] {
 			return nil, false, nil, fmt.Sprintf("zyklischer Git-Alias alias.%s ist im Modus enforce blockiert", sub)
 		}
-		visited[sub] = true
+		visited[subKey] = true
 
-		aliasVal, found, err := queryGitConfigValue(ctx, curCwd, "--get", "alias."+sub)
-		if err != nil {
-			return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s konnte nicht geprüft werden: %v", sub, err)
-		}
+		aliasVal, found := inlineAliases[subKey]
 		if !found {
-			if binPath, ok := findGitSubcommandBinary(ctx, curCwd, sub); ok {
-				return nil, false, nil, fmt.Sprintf("externes Git-Subkommando %q (%s) ist im Modus enforce blockiert", "git "+sub, binPath)
+			var err error
+			aliasVal, found, err = queryGitConfigValue(ctx, curCwd, "--get", "alias."+sub)
+			if err != nil {
+				return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s konnte nicht geprüft werden: %v", sub, err)
 			}
-			return nil, false, nil, fmt.Sprintf("unbekanntes Git-Subkommando %q ohne aufgelösten Alias ist im Modus enforce blockiert", sub)
+			if !found {
+				if binPath, ok := findGitSubcommandBinary(ctx, curCwd, sub); ok {
+					return nil, false, nil, fmt.Sprintf("externes Git-Subkommando %q (%s) ist im Modus enforce blockiert", "git "+sub, binPath)
+				}
+				return nil, false, nil, fmt.Sprintf("unbekanntes Git-Subkommando %q ohne aufgelösten Alias ist im Modus enforce blockiert", sub)
+			}
 		}
 
-		trimmedAlias := strings.TrimSpace(aliasVal)
-		if trimmedAlias == "" {
-			return nil, false, nil, fmt.Sprintf("leerer Git-Alias alias.%s ist im Modus enforce blockiert", sub)
-		}
-		if strings.HasPrefix(trimmedAlias, "!") {
-			return nil, false, nil, fmt.Sprintf("Git-Shell-Alias alias.%s ist im Modus enforce blockiert", sub)
+		aliasWords, parseReason := parseGitAliasWords(sub, aliasVal)
+		if parseReason != "" {
+			return nil, false, nil, parseReason
 		}
 
-		aliasStmts, parseErr := parseShellStatements(trimmedAlias)
-		if parseErr != nil || len(aliasStmts) != 1 || len(aliasStmts[0].words) == 0 ||
-			aliasStmts[0].hasSubshell || aliasStmts[0].hasCompound ||
-			stmtHasSubstitutions(aliasStmts[0]) || len(aliasStmts[0].arithExprs) > 0 ||
-			len(aliasStmts[0].blockReasons) > 0 || len(aliasStmts[0].condExprs) > 0 {
-			return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s konnte im Modus enforce nicht sicher aufgelöst werden", sub)
-		}
-
-		expandedArgs := make([]shellWord, 0, len(aliasStmts[0].words)+len(curArgs))
-		expandedArgs = append(expandedArgs, aliasStmts[0].words...)
+		expandedArgs := make([]shellWord, 0, len(aliasWords)+len(curArgs))
+		expandedArgs = append(expandedArgs, aliasWords...)
 		expandedArgs = append(expandedArgs, curArgs...)
 
-		res := analyzeGitCommand(intent.GitAssigns, nil, expandedArgs, false)
+		res := analyzeGitCommandWithAliases(intent.GitAssigns, nil, expandedArgs, false, inlineAliases, visited, depth+1)
 		if res.reason != "" {
 			return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s blockiert: %s", sub, res.reason)
 		}
@@ -720,6 +803,15 @@ func resolveConfiguredGitAlias(ctx context.Context, effectiveCwd string, intent 
 		if res.pendingAlias {
 			curSub = res.gitSubcommand
 			curArgs = res.gitSubArgs
+			if len(res.inlineAliases) > 0 {
+				inlineAliases = maps.Clone(res.inlineAliases)
+			}
+			if len(res.aliasVisited) > 0 {
+				visited = maps.Clone(res.aliasVisited)
+			}
+			if res.aliasDepth > depth+1 {
+				depth = res.aliasDepth - 1
+			}
 			continue
 		}
 		if !res.isDelivery {
@@ -796,6 +888,11 @@ func checkGitPushRepoConfig(ctx context.Context, repoRoot string, intent *delive
 				return "", fmt.Sprintf("git push mit push.recurseSubmodules=%q ist im Modus enforce wegen unverifizierter Submodul-Pushes blockiert", subVal)
 			}
 		}
+		if subRecVal, found, err := queryGitConfigValue(ctx, repoRoot, "--bool", "--get", "submodule.recurse"); err != nil {
+			return "", fmt.Sprintf("submodule.recurse konnte nicht geprüft werden: %v", err)
+		} else if found && strings.EqualFold(strings.TrimSpace(subRecVal), "true") {
+			return "", "git push mit submodule.recurse=true ist im Modus enforce wegen unverifizierter Submodul-Pushes blockiert"
+		}
 	}
 
 	if !intent.PushNoFollowTags {
@@ -806,19 +903,17 @@ func checkGitPushRepoConfig(ctx context.Context, repoRoot string, intent *delive
 		}
 	}
 
-	localEntries, foundLocal, localErr := queryGitConfigValues(ctx, repoRoot, "--local", "--list")
-	if localErr != nil {
-		return "", fmt.Sprintf("repo-lokale Git-Konfiguration konnte nicht geprüft werden: %v", localErr)
+	scopedEntries, scopedErr := queryGitConfigScopedEntries(ctx, repoRoot)
+	if scopedErr != nil {
+		return "", fmt.Sprintf("repo-lokale/Worktree-Git-Konfiguration konnte nicht geprüft werden: %v", scopedErr)
 	}
-	if foundLocal {
-		for _, entry := range localEntries {
-			if entry == "" {
-				continue
-			}
-			key, _, _ := strings.Cut(entry, "\n")
-			keyLower := strings.ToLower(strings.TrimSpace(key))
-			if isCommandExecutingGitConfigKey(keyLower) {
-				return "", fmt.Sprintf("repo-lokale kommando-ausführende Git-Konfiguration %q ist bei git push im Modus enforce blockiert", keyLower)
+	for _, entry := range scopedEntries {
+		switch entry.Scope {
+		case "system", "global":
+			continue
+		default:
+			if isCommandExecutingGitConfigKey(entry.Key) {
+				return "", fmt.Sprintf("repo-lokale kommando-ausführende Git-Konfiguration %q (Scope %s) ist bei git push im Modus enforce blockiert", entry.Key, entry.Scope)
 			}
 		}
 	}
@@ -1031,6 +1126,9 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 		gitSubArgs          []shellWord
 		gitAssigns          []envAssign
 		gitForbiddenOpt     string
+		gitInlineAliases    map[string]string
+		gitAliasVisited     map[string]bool
+		gitAliasDepth       int
 		deliveryLabel       string
 		targetRef           string
 		dirChanges          []dirChange
@@ -1042,6 +1140,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 	var pendingAliasIdxs []int
 	var compoundScopes []compoundScope
 	pendingSubshellRead := false
+	sawCoproc := false
 
 	for idx, st := range stmts {
 		if pendingSubshellRead {
@@ -1070,13 +1169,17 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 		for len(words) > 0 {
 			prevLen := len(words)
 			var kwCompound bool
+			var kwCoproc bool
 			var kwErr string
-			words, kwCompound, kwErr = stripLeadingShellKeywords(words, st.sepAfter, len(st.arithExprs) > 0)
+			words, kwCompound, kwCoproc, kwErr = stripLeadingShellKeywords(words, st.sepAfter, len(st.arithExprs) > 0)
 			if kwErr != "" {
 				return nil, kwErr
 			}
 			if kwCompound {
 				st.hasCompound = true
+			}
+			if kwCoproc {
+				sawCoproc = true
 			}
 			if len(words) == 0 {
 				break
@@ -1306,14 +1409,17 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 				}
 				pendingAliasIdxs = append(pendingAliasIdxs, len(analyzed))
 				analyzed = append(analyzed, analyzedStmt{
-					stmt:            st,
-					pendingGitAlias: true,
-					gitSubcommand:   gitRes.gitSubcommand,
-					gitSubArgs:      gitRes.gitSubArgs,
-					gitAssigns:      assigns,
-					gitForbiddenOpt: gitRes.forbiddenOptReason,
-					deliveryLabel:   "git " + gitRes.gitSubcommand,
-					dirChanges:      gitRes.dirChanges,
+					stmt:             st,
+					pendingGitAlias:  true,
+					gitSubcommand:    gitRes.gitSubcommand,
+					gitSubArgs:       gitRes.gitSubArgs,
+					gitAssigns:       assigns,
+					gitForbiddenOpt:  gitRes.forbiddenOptReason,
+					gitInlineAliases: gitRes.inlineAliases,
+					gitAliasVisited:  gitRes.aliasVisited,
+					gitAliasDepth:    gitRes.aliasDepth,
+					deliveryLabel:    "git " + gitRes.gitSubcommand,
+					dirChanges:       gitRes.dirChanges,
 				})
 				finalizeStmtScopes()
 				continue
@@ -1391,6 +1497,8 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 		return dirs, ""
 	}
 
+	const coprocBlockReason = "asynchrone Shell-Coprozesse (coproc) sind im Modus enforce wegen möglicher TOCTOU-Manipulation blockiert (bitte background=true verwenden)"
+
 	if insideNested {
 		if deliveryCount > 0 {
 			deliv := analyzed[deliveryIdx]
@@ -1411,21 +1519,24 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 		if len(pendingAliasIdxs) > 0 {
 			deliv := analyzed[pendingAliasIdxs[0]]
 			return &deliveryIntent{
-				CommandLabel:    deliv.deliveryLabel,
-				DirChanges:      deliv.dirChanges,
-				PendingGitAlias: true,
-				GitSubcommand:   deliv.gitSubcommand,
-				GitSubArgs:      deliv.gitSubArgs,
-				GitAssigns:      deliv.gitAssigns,
-				GitForbiddenOpt: deliv.gitForbiddenOpt,
+				CommandLabel:     deliv.deliveryLabel,
+				DirChanges:       deliv.dirChanges,
+				PendingGitAlias:  true,
+				GitSubcommand:    deliv.gitSubcommand,
+				GitSubArgs:       deliv.gitSubArgs,
+				GitAssigns:       deliv.gitAssigns,
+				GitForbiddenOpt:  deliv.gitForbiddenOpt,
+				GitInlineAliases: deliv.gitInlineAliases,
+				GitAliasVisited:  deliv.gitAliasVisited,
+				GitAliasDepth:    deliv.gitAliasDepth,
 			}, ""
+		}
+		if sawCoproc {
+			return nil, coprocBlockReason
 		}
 		return nil, ""
 	}
 
-	if deliveryCount == 0 && len(pendingAliasIdxs) == 0 {
-		return nil, ""
-	}
 	if deliveryCount > 1 {
 		return nil, "mehrere verkettete Delivery-Kommandos sind im Modus enforce blockiert"
 	}
@@ -1434,6 +1545,9 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 		dirChanges, chainErr := validateDeliveryChain(deliveryIdx)
 		if chainErr != "" {
 			return nil, chainErr
+		}
+		if sawCoproc {
+			return nil, coprocBlockReason
 		}
 		return &deliveryIntent{
 			CommandLabel:        deliv.deliveryLabel,
@@ -1448,6 +1562,12 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 			PushNoFollowTags:    deliv.pushNoFollowTags,
 			PushNoVerify:        deliv.pushNoVerify,
 		}, ""
+	}
+	if sawCoproc {
+		return nil, coprocBlockReason
+	}
+	if deliveryCount == 0 && len(pendingAliasIdxs) == 0 {
+		return nil, ""
 	}
 
 	// Keine direkten Delivery-Kommandos, aber ein oder mehrere unbekannte Git-Subkommandos
@@ -1493,15 +1613,18 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 		}
 		aliasDirs = append(aliasDirs, stItem.dirChanges...)
 		pendingRefs = append(pendingRefs, pendingGitAliasRef{
-			StmtIdx:      pIdx,
-			Subcommand:   stItem.gitSubcommand,
-			Args:         stItem.gitSubArgs,
-			Assigns:      stItem.gitAssigns,
-			ForbiddenOpt: stItem.gitForbiddenOpt,
-			DirChanges:   aliasDirs,
-			DirErr:       dirErr,
-			PreCmdErr:    preCmdErr,
-			ChainErr:     chainErr,
+			StmtIdx:       pIdx,
+			Subcommand:    stItem.gitSubcommand,
+			Args:          stItem.gitSubArgs,
+			Assigns:       stItem.gitAssigns,
+			ForbiddenOpt:  stItem.gitForbiddenOpt,
+			InlineAliases: stItem.gitInlineAliases,
+			AliasVisited:  stItem.gitAliasVisited,
+			AliasDepth:    stItem.gitAliasDepth,
+			DirChanges:    aliasDirs,
+			DirErr:        dirErr,
+			PreCmdErr:     preCmdErr,
+			ChainErr:      chainErr,
 		})
 	}
 	return &deliveryIntent{
@@ -1637,8 +1760,9 @@ func isCoprocCompoundStart(w shellWord) bool {
 	}
 }
 
-func stripLeadingShellKeywords(words []shellWord, sepAfter string, hasArith bool) ([]shellWord, bool, string) {
+func stripLeadingShellKeywords(words []shellWord, sepAfter string, hasArith bool) ([]shellWord, bool, bool, string) {
 	sawCompound := false
+	sawCoproc := false
 	for len(words) > 0 && !words[0].anyQuoted && !words[0].isDynamic() {
 		switch words[0].value {
 		case "for", "select":
@@ -1646,26 +1770,27 @@ func stripLeadingShellKeywords(words []shellWord, sepAfter string, hasArith bool
 			if len(words) > 1 {
 				loopVar := words[1]
 				if loopVar.isDynamic() {
-					return nil, sawCompound, fmt.Sprintf("dynamische Schleifenvariable bei %s ist im Modus enforce blockiert", kw)
+					return nil, sawCompound, sawCoproc, fmt.Sprintf("dynamische Schleifenvariable bei %s ist im Modus enforce blockiert", kw)
 				}
 				if name := extractShellVarName(loopVar.value); isProtectedShellEnvVar(name) {
-					return nil, sawCompound, fmt.Sprintf("Änderung der geschützten Variable %s über %s-Schleife ist im Modus enforce blockiert", name, kw)
+					return nil, sawCompound, sawCoproc, fmt.Sprintf("Änderung der geschützten Variable %s über %s-Schleife ist im Modus enforce blockiert", name, kw)
 				}
 			}
 			words = words[1:]
 		case "coproc":
 			sawCompound = true
+			sawCoproc = true
 			if len(words) > 1 {
 				next := words[1]
 				if next.isDynamic() {
-					return nil, sawCompound, "dynamischer coproc-Aufruf ist im Modus enforce blockiert"
+					return nil, sawCompound, sawCoproc, "dynamischer coproc-Aufruf ist im Modus enforce blockiert"
 				}
 				if !isCoprocCompoundStart(next) {
 					if next.isEnvAssign && isProtectedShellEnvVar(next.envName) {
-						return nil, sawCompound, fmt.Sprintf("Änderung der geschützten Variable %s über coproc ist im Modus enforce blockiert", next.envName)
+						return nil, sawCompound, sawCoproc, fmt.Sprintf("Änderung der geschützten Variable %s über coproc ist im Modus enforce blockiert", next.envName)
 					}
 					if name := extractShellVarName(next.value); isProtectedShellEnvVar(name) {
-						return nil, sawCompound, fmt.Sprintf("Änderung der geschützten Variable %s über coproc ist im Modus enforce blockiert", name)
+						return nil, sawCompound, sawCoproc, fmt.Sprintf("Änderung der geschützten Variable %s über coproc ist im Modus enforce blockiert", name)
 					}
 					if (len(words) > 2 && isCoprocCompoundStart(words[2])) ||
 						(len(words) == 2 && (sepAfter == "(" || hasArith)) {
@@ -1678,10 +1803,10 @@ func stripLeadingShellKeywords(words []shellWord, sepAfter string, hasArith bool
 		case "if", "then", "elif", "else", "fi", "do", "done", "while", "until", "case", "esac", "!", "{", "}":
 			words = words[1:]
 		default:
-			return words, sawCompound, ""
+			return words, sawCompound, sawCoproc, ""
 		}
 	}
-	return words, sawCompound, ""
+	return words, sawCompound, sawCoproc, ""
 }
 
 func isShellExecutorName(name string) bool {
@@ -5210,6 +5335,9 @@ type gitCommandAnalysis struct {
 	pushNoVerify        bool
 	gitSubcommand       string
 	gitSubArgs          []shellWord
+	inlineAliases       map[string]string
+	aliasVisited        map[string]bool
+	aliasDepth          int
 	forbiddenOptReason  string
 	reason              string
 }
@@ -5267,35 +5395,61 @@ func isForbiddenGitConfigKey(keyLower string) bool {
 		return true
 	}
 	switch keyLower {
-	case "core.worktree", "include.path":
+	case "core.worktree", "include.path", "submodule.recurse":
 		return true
 	default:
 		return false
 	}
 }
 
-func inspectGitInlineConfigOpt(rawKV string) (immediateErr string, deliveryErr string) {
-	key, _, _ := strings.Cut(strings.TrimSpace(rawKV), "=")
+func inspectGitInlineConfigOpt(rawKV string) (aliasName string, aliasVal string, isAlias bool, immediateErr string, deliveryErr string) {
+	key, val, hasEq := strings.Cut(rawKV, "=")
 	keyLower := strings.ToLower(strings.TrimSpace(key))
 	if strings.HasPrefix(keyLower, "alias.") {
-		return fmt.Sprintf("git -c %s (Alias-Definition) ist im Modus enforce blockiert", rawKV), ""
+		name := strings.TrimPrefix(keyLower, "alias.")
+		if name == "" || strings.ContainsAny(name, " \t\n") || !hasEq {
+			return "", "", false, fmt.Sprintf("ungültige git -c Alias-Definition %q ist im Modus enforce blockiert", rawKV), ""
+		}
+		trimmedVal := strings.TrimSpace(val)
+		if trimmedVal == "" {
+			return "", "", false, fmt.Sprintf("leerer Git-Alias alias.%s ist im Modus enforce blockiert", name), ""
+		}
+		if strings.HasPrefix(trimmedVal, "!") {
+			return "", "", false, fmt.Sprintf("Git-Shell-Alias alias.%s ist im Modus enforce blockiert", name), ""
+		}
+		return name, trimmedVal, true, "", ""
 	}
 	if keyLower == "include.path" || strings.HasPrefix(keyLower, "includeif.") || isCommandExecutingGitConfigKey(keyLower) {
-		return fmt.Sprintf("git -c %s ist im Modus enforce blockiert", keyLower), ""
+		return "", "", false, fmt.Sprintf("git -c %s ist im Modus enforce blockiert", keyLower), ""
 	}
 	if keyLower == "core.worktree" {
-		return "", "-c core.worktree ist im Modus enforce bei Delivery-Kommandos blockiert"
+		return "", "", false, "", "-c core.worktree ist im Modus enforce bei Delivery-Kommandos blockiert"
 	}
 	if strings.HasPrefix(keyLower, "push.") || strings.HasPrefix(keyLower, "remote.") ||
+		keyLower == "submodule.recurse" ||
 		(strings.HasPrefix(keyLower, "url.") && (strings.HasSuffix(keyLower, ".insteadof") || strings.HasSuffix(keyLower, ".pushinsteadof"))) {
-		return "", fmt.Sprintf("-c %s ist im Modus enforce bei Delivery-Kommandos blockiert", keyLower)
+		return "", "", false, "", fmt.Sprintf("-c %s ist im Modus enforce bei Delivery-Kommandos blockiert", keyLower)
 	}
-	return "", ""
+	return "", "", false, "", ""
 }
 
 func analyzeGitCommand(assigns []envAssign, envDirs []dirChange, args []shellWord, dashed bool) gitCommandAnalysis {
+	return analyzeGitCommandWithAliases(assigns, envDirs, args, dashed, nil, nil, 0)
+}
+
+func analyzeGitCommandWithAliases(
+	assigns []envAssign,
+	envDirs []dirChange,
+	args []shellWord,
+	dashed bool,
+	inheritedAliases map[string]string,
+	inheritedVisited map[string]bool,
+	aliasDepth int,
+) gitCommandAnalysis {
 	var out gitCommandAnalysis
 	out.dirChanges = append(out.dirChanges, envDirs...)
+	inlineAliases := maps.Clone(inheritedAliases)
+	visited := maps.Clone(inheritedVisited)
 
 	if reason := checkGitConfigOverrideAssigns(assigns, "git"); reason != "" {
 		out.reason = reason
@@ -5363,12 +5517,18 @@ func analyzeGitCommand(assigns []envAssign, envDirs []dirChange, args []shellWor
 				out.reason = "dynamische git -c Option ist im Modus enforce blockiert"
 				return out
 			}
-			immErr, delivErr := inspectGitInlineConfigOpt(args[i+1].value)
+			aliasName, aliasVal, isAlias, immErr, delivErr := inspectGitInlineConfigOpt(args[i+1].value)
 			if immErr != "" {
 				out.reason = immErr
 				return out
 			}
-			if delivErr != "" {
+			if isAlias {
+				if inlineAliases == nil {
+					inlineAliases = make(map[string]string)
+				}
+				inlineAliases[aliasName] = aliasVal
+			}
+			if delivErr != "" && out.forbiddenOptReason == "" {
 				out.forbiddenOptReason = delivErr
 			}
 			i += 2
@@ -5377,12 +5537,18 @@ func analyzeGitCommand(assigns []envAssign, envDirs []dirChange, args []shellWor
 				out.reason = "dynamische git -c Option ist im Modus enforce blockiert"
 				return out
 			}
-			immErr, delivErr := inspectGitInlineConfigOpt(val[2:])
+			aliasName, aliasVal, isAlias, immErr, delivErr := inspectGitInlineConfigOpt(val[2:])
 			if immErr != "" {
 				out.reason = immErr
 				return out
 			}
-			if delivErr != "" {
+			if isAlias {
+				if inlineAliases == nil {
+					inlineAliases = make(map[string]string)
+				}
+				inlineAliases[aliasName] = aliasVal
+			}
+			if delivErr != "" && out.forbiddenOptReason == "" {
 				out.forbiddenOptReason = delivErr
 			}
 			i++
@@ -5481,9 +5647,48 @@ func analyzeGitCommand(assigns []envAssign, envDirs []dirChange, args []shellWor
 			out.reason = fmt.Sprintf("unbekanntes Git-Subkommando %q (git-%s) ist im Modus enforce blockiert", sub.value, sub.value)
 			return out
 		}
+		subKey := strings.ToLower(strings.TrimSpace(sub.value))
+		if aliasVal, hasInline := inlineAliases[subKey]; hasInline {
+			if visited[subKey] {
+				out.reason = fmt.Sprintf("zyklischer Git-Alias alias.%s ist im Modus enforce blockiert", sub.value)
+				return out
+			}
+			if aliasDepth >= maxGitAliasDepth {
+				out.reason = fmt.Sprintf("Git-Alias alias.%s überschreitet die maximale Rekursionstiefe im Modus enforce", sub.value)
+				return out
+			}
+			aliasWords, parseReason := parseGitAliasWords(sub.value, aliasVal)
+			if parseReason != "" {
+				out.reason = parseReason
+				return out
+			}
+			nextVisited := maps.Clone(visited)
+			if nextVisited == nil {
+				nextVisited = make(map[string]bool)
+			}
+			nextVisited[subKey] = true
+			expandedArgs := make([]shellWord, 0, len(aliasWords)+len(args[i+1:]))
+			expandedArgs = append(expandedArgs, aliasWords...)
+			expandedArgs = append(expandedArgs, args[i+1:]...)
+
+			inner := analyzeGitCommandWithAliases(assigns, nil, expandedArgs, false, inlineAliases, nextVisited, aliasDepth+1)
+			inner.dirChanges = append(out.dirChanges, inner.dirChanges...)
+			if out.forbiddenOptReason != "" {
+				if inner.forbiddenOptReason == "" {
+					inner.forbiddenOptReason = out.forbiddenOptReason
+				}
+				if inner.isDelivery && inner.reason == "" {
+					inner.reason = out.forbiddenOptReason
+				}
+			}
+			return inner
+		}
 		out.pendingAlias = true
 		out.gitSubcommand = sub.value
 		out.gitSubArgs = args[i+1:]
+		out.inlineAliases = inlineAliases
+		out.aliasVisited = visited
+		out.aliasDepth = aliasDepth
 		return out
 	}
 }
