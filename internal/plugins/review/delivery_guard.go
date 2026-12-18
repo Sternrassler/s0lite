@@ -695,7 +695,7 @@ func queryGitExecPath(ctx context.Context, dir string) string {
 }
 
 func findGitSubcommandBinary(ctx context.Context, dir, sub string) (string, bool) {
-	if strings.TrimSpace(sub) == "" {
+	if strings.TrimSpace(sub) == "" || strings.ContainsAny(sub, "/\\") {
 		return "", false
 	}
 	binName := "git-" + sub
@@ -710,10 +710,62 @@ func findGitSubcommandBinary(ctx context.Context, dir, sub string) (string, bool
 			}
 		}
 	}
-	if p, lookErr := exec.LookPath(binName); lookErr == nil {
+	if p, lookErr := exec.LookPath(binName); lookErr == nil || errors.Is(lookErr, exec.ErrDot) {
 		return p, true
 	}
 	return "", false
+}
+
+func isGitBuiltinSubcommand(ctx context.Context, dir, sub string) bool {
+	if sub == "" || strings.ContainsAny(sub, " \t\n\r\v\f/\\") {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cmd := exec.CommandContext(ctx, "git", "--list-cmds=builtins")
+	if strings.TrimSpace(dir) != "" {
+		cmd.Dir = dir
+	}
+	cmd.Env = gitConfigQueryEnv()
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.TrimSpace(line) == sub {
+			return true
+		}
+	}
+	return false
+}
+
+// isValidGitAliasConfigKey prüft, ob "alias."+sub ein syntaktisch gültiger
+// Git-Konfigurationsschlüssel gemäß Gits git_config_parse_key ist: kein NUL oder
+// Zeilenumbruch, und der Variablenname (nach dem letzten '.') beginnt mit einem
+// ASCII-Buchstaben und besteht nur aus ASCII-Alphanumerika oder '-'.
+func isValidGitAliasConfigKey(sub string) bool {
+	if sub == "" || strings.ContainsAny(sub, "\x00\n") {
+		return false
+	}
+	varName := sub
+	if lastDot := strings.LastIndexByte(sub, '.'); lastDot >= 0 {
+		varName = sub[lastDot+1:]
+	}
+	if varName == "" {
+		return false
+	}
+	first := varName[0]
+	if !((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')) {
+		return false
+	}
+	for i := 1; i < len(varName); i++ {
+		c := varName[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 const maxGitAliasDepth = 8
@@ -826,8 +878,14 @@ func resolveConfiguredGitAlias(ctx context.Context, effectiveCwd string, intent 
 		if binPath, ok := findGitSubcommandBinary(ctx, curCwd, sub); ok {
 			return nil, false, nil, fmt.Sprintf("externes Git-Subkommando %q (%s) ist im Modus enforce blockiert", "git "+sub, binPath)
 		}
+		if isGitBuiltinSubcommand(ctx, curCwd, sub) {
+			return nil, false, nil, fmt.Sprintf("unbekanntes Git-Subkommando %q (nicht freigegebenes Builtin) ist im Modus enforce blockiert", sub)
+		}
 		aliasVal, found := inlineAliases[subKey]
 		if !found {
+			if !isValidGitAliasConfigKey(sub) {
+				return nil, false, nil, fmt.Sprintf("unbekanntes Git-Subkommando %q ohne aufgelösten Alias ist im Modus enforce blockiert", sub)
+			}
 			var err error
 			aliasVal, found, err = queryGitConfigValue(ctx, curCwd, "--get", "alias."+sub)
 			if err != nil {
@@ -5470,7 +5528,7 @@ func inspectGitInlineConfigOpt(rawKV string) (aliasName string, aliasVal string,
 	keyLower := strings.ToLower(strings.TrimSpace(key))
 	if strings.HasPrefix(keyLower, "alias.") {
 		name := strings.TrimPrefix(keyLower, "alias.")
-		if name == "" || strings.ContainsAny(name, " \t\n") || !hasEq {
+		if name == "" || strings.ContainsAny(name, " \t\n") || !hasEq || !isValidGitAliasConfigKey(name) {
 			return "", "", false, fmt.Sprintf("ungültige git -c Alias-Definition %q ist im Modus enforce blockiert", rawKV), ""
 		}
 		trimmedLeft := strings.TrimLeft(val, " \t\n\r\v\f")
@@ -5719,7 +5777,11 @@ func analyzeGitCommandWithAliases(
 			out.reason = fmt.Sprintf("externes Git-Subkommando %q (%s) ist im Modus enforce blockiert", "git "+sub.value, binPath)
 			return out
 		}
-		subKey := strings.ToLower(strings.TrimSpace(sub.value))
+		if isGitBuiltinSubcommand(context.Background(), "", sub.value) {
+			out.reason = fmt.Sprintf("unbekanntes Git-Subkommando %q (nicht freigegebenes Builtin) ist im Modus enforce blockiert", sub.value)
+			return out
+		}
+		subKey := strings.ToLower(sub.value)
 		if aliasVal, hasInline := inlineAliases[subKey]; hasInline {
 			if visited[subKey] {
 				out.reason = fmt.Sprintf("zyklischer Git-Alias alias.%s ist im Modus enforce blockiert", sub.value)
@@ -5754,6 +5816,10 @@ func analyzeGitCommandWithAliases(
 				}
 			}
 			return inner
+		}
+		if !isValidGitAliasConfigKey(sub.value) {
+			out.reason = fmt.Sprintf("unbekanntes Git-Subkommando %q ohne aufgelösten Alias ist im Modus enforce blockiert", sub.value)
+			return out
 		}
 		out.pendingAlias = true
 		out.gitSubcommand = sub.value

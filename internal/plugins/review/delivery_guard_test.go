@@ -3398,6 +3398,11 @@ func TestDeliveryGuardRound7AliasExternalAndTokenization(t *testing.T) {
 				cmd:  "git -c alias.lfs=status lfs push origin --all",
 				want: "externes Git-Subkommando",
 			},
+			{
+				name: "inline alias shadowing unlisted builtin annotate",
+				cmd:  "git -c alias.annotate=status annotate",
+				want: "Git-Subkommando",
+			},
 		}
 		for _, tc := range blockedCases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -3514,6 +3519,26 @@ func TestDeliveryGuardRound7AliasExternalAndTokenization(t *testing.T) {
 				name: "inline alias with escaped trailing space as subcommand",
 				cmd:  `git -c 'alias.bad=status\ ' bad`,
 				want: "unbekanntes Git-Subkommando",
+			},
+			{
+				name: "inline alias with escaped trailing space does not match trimmed alias",
+				cmd:  `git -c 'alias.status=status' -c 'alias.bad=status\ ' bad`,
+				want: "unbekanntes Git-Subkommando",
+			},
+			{
+				name: "inline alias with escaped leading space as subcommand",
+				cmd:  `git -c 'alias.bad=\ status' bad`,
+				want: "unbekanntes Git-Subkommando",
+			},
+			{
+				name: "direct quoted subcommand with trailing space",
+				cmd:  `git 'status '`,
+				want: "unbekanntes Git-Subkommando",
+			},
+			{
+				name: "inline alias with invalid config key underscore",
+				cmd:  `git -c 'alias.foo_bar=status' foo_bar`,
+				want: "ungültige git -c Alias-Definition",
 			},
 		}
 		for _, tc := range blockedCases {
