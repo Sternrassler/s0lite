@@ -1141,3 +1141,107 @@ func TestDeliveryGuardHomeAndXdgConfigProtection(t *testing.T) {
 		t.Fatalf("git push origin HEAD ohne HOME-Manipulation hätte bestehen müssen: %+v", resOK)
 	}
 }
+
+func TestDeliveryGuardShellBuiltinsAndLoopVarProtection(t *testing.T) {
+	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	var termCalls atomic.Int32
+	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
+
+	evilDir := t.TempDir()
+	blockedCases := []struct {
+		name string
+		cmd  string
+		want string
+	}{
+		// read
+		{name: "read HOME", cmd: "read HOME <<< " + evilDir, want: "HOME"},
+		{name: "read -r XDG_CONFIG_HOME", cmd: "read -r XDG_CONFIG_HOME <<< " + evilDir, want: "XDG_CONFIG_HOME"},
+		{name: "read multiple vars with PATH", cmd: `read -r foo PATH <<< "a ` + evilDir + `"`, want: "PATH"},
+		{name: "read GIT_CONFIG_GLOBAL", cmd: "read -r GIT_CONFIG_GLOBAL <<< " + evilDir, want: "GIT_CONFIG_GLOBAL"},
+		{name: "read -a HOME", cmd: "read -a HOME <<< " + evilDir, want: "HOME"},
+		{name: "read -ra HOME", cmd: "read -ra HOME <<< " + evilDir, want: "HOME"},
+		{name: "read -aHOME glued", cmd: "read -aHOME <<< " + evilDir, want: "HOME"},
+		{name: "read -- HOME", cmd: "read -- HOME <<< " + evilDir, want: "HOME"},
+		{name: "read HOME array element", cmd: "read 'HOME[0]' <<< " + evilDir, want: "HOME"},
+		{name: "read dynamic var", cmd: `read "$VAR" <<< ` + evilDir, want: "dynamisch"},
+		{name: "read -a dynamic var", cmd: `read -a "$VAR" <<< ` + evilDir, want: "dynamische"},
+		{name: "builtin read HOME", cmd: "builtin read HOME <<< " + evilDir, want: "HOME"},
+
+		// printf -v
+		{name: "printf -v HOME", cmd: "printf -v HOME %s " + evilDir, want: "HOME"},
+		{name: "printf -vHOME glued", cmd: "printf -vHOME %s " + evilDir, want: "HOME"},
+		{name: "printf -v XDG_CONFIG_HOME", cmd: "printf -v XDG_CONFIG_HOME %s " + evilDir, want: "XDG_CONFIG_HOME"},
+		{name: "printf -v PATH", cmd: "printf -v PATH %s " + evilDir, want: "PATH"},
+		{name: "printf -v GIT_CONFIG_GLOBAL", cmd: "printf -v GIT_CONFIG_GLOBAL %s " + evilDir, want: "GIT_CONFIG_GLOBAL"},
+		{name: "printf -v HOME array element", cmd: "printf -v 'HOME[0]' %s " + evilDir, want: "HOME"},
+		{name: "printf -v dynamic var", cmd: `printf -v "$VAR" %s ` + evilDir, want: "dynamische"},
+		{name: "printf -v glued dynamic var", cmd: `printf -v"$VAR" %s ` + evilDir, want: "dynamische"},
+		{name: "printf -v brace dynamic var", cmd: `printf -v${VAR} %s ` + evilDir, want: "dynamische"},
+		{name: "printf dynamic flag HOME", cmd: `printf "$OPT" HOME %s ` + evilDir, want: "dynamischer"},
+
+		// mapfile / readarray
+		{name: "mapfile HOME", cmd: "mapfile HOME <<< " + evilDir, want: "HOME"},
+		{name: "mapfile -t HOME", cmd: "mapfile -t HOME <<< " + evilDir, want: "HOME"},
+		{name: "readarray -t XDG_CONFIG_HOME", cmd: "readarray -t XDG_CONFIG_HOME <<< " + evilDir, want: "XDG_CONFIG_HOME"},
+		{name: "readarray -t PATH", cmd: "readarray -t PATH <<< " + evilDir, want: "PATH"},
+		{name: "mapfile -t GIT_CONFIG_GLOBAL", cmd: "mapfile -t GIT_CONFIG_GLOBAL <<< " + evilDir, want: "GIT_CONFIG_GLOBAL"},
+		{name: "mapfile -t dynamic var", cmd: `mapfile -t "$VAR" <<< ` + evilDir, want: "dynamische"},
+		{name: "mapfile -t -- HOME", cmd: "mapfile -t -- HOME <<< " + evilDir, want: "HOME"},
+		{name: "mapfile -C delivery callback", cmd: `mapfile -C 'git push' -c 1 lines <<< x`, want: "mapfile -C"},
+
+		// getopts
+		{name: "getopts HOME", cmd: `getopts ":a:" HOME -a`, want: "HOME"},
+		{name: "getopts XDG_CONFIG_HOME", cmd: `getopts "x" XDG_CONFIG_HOME -x`, want: "XDG_CONFIG_HOME"},
+		{name: "getopts PATH", cmd: `getopts "x" PATH -x`, want: "PATH"},
+		{name: "getopts GIT_CONFIG_GLOBAL", cmd: `getopts "x" GIT_CONFIG_GLOBAL -x`, want: "GIT_CONFIG_GLOBAL"},
+		{name: "getopts -- HOME", cmd: `getopts -- "x" HOME -x`, want: "HOME"},
+		{name: "getopts dynamic var", cmd: `getopts "x" "$VAR" -x`, want: "dynamische"},
+
+		// for / select Schleifenvariablen & Array-Indizierung
+		{name: "for HOME in", cmd: "for HOME in " + evilDir + "; do :; done", want: "HOME"},
+		{name: "for XDG_CONFIG_HOME in", cmd: "for XDG_CONFIG_HOME in " + evilDir + "; do :; done", want: "XDG_CONFIG_HOME"},
+		{name: "for PATH in", cmd: "for PATH in " + evilDir + "; do :; done", want: "PATH"},
+		{name: "for GIT_CONFIG_GLOBAL in", cmd: "for GIT_CONFIG_GLOBAL in " + evilDir + "; do :; done", want: "GIT_CONFIG_GLOBAL"},
+		{name: "for HOME positional", cmd: "for HOME; do :; done", want: "HOME"},
+		{name: "for dynamic var", cmd: `for $VAR in ` + evilDir + `; do :; done`, want: "dynamische"},
+		{name: "nested if for HOME", cmd: "if true; then for HOME in " + evilDir + "; do :; done; fi", want: "HOME"},
+		{name: "select HOME in", cmd: "select HOME in " + evilDir + "; do break; done", want: "HOME"},
+		{name: "bare HOME array element assign", cmd: "HOME[0]=" + evilDir, want: "HOME"},
+		{name: "declare dynamic target", cmd: `declare "$VAR=` + evilDir + `"`, want: "dynamischer"},
+	}
+
+	for _, tc := range blockedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := termCalls.Load()
+			res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": tc.cmd})
+			if res.OK == nil || *res.OK || termCalls.Load() != before {
+				t.Fatalf("%s (%q) hätte blockiert werden müssen: %+v", tc.name, tc.cmd, res)
+			}
+			if !strings.Contains(res.Text, tc.want) {
+				t.Fatalf("%s (%q) Fehlermeldung %q enthält nicht %q", tc.name, tc.cmd, res.Text, tc.want)
+			}
+		})
+	}
+
+	// Harmlose Verwendungen dieser Builtins/Schleifen mit nicht-geschützten Variablen bleiben erlaubt.
+	allowedBenign := []string{
+		`for item in a b; do echo "$item"; done`,
+		`read -r line <<< "hello"`,
+		`read -r -p "Name: " user_input`,
+		`printf -v out '%s' "$HOME"`,
+		`printf -- -v HOME`,
+		`mapfile -t lines <<< "a"`,
+		`readarray -t lines <<< "a"`,
+		`getopts ":a:b" opt "$@"`,
+		`declare foo="$bar"`,
+		`declare -p "$VAR"`,
+	}
+	for _, cmd := range allowedBenign {
+		before := termCalls.Load()
+		res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
+		if res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
+			t.Fatalf("harmloser Befehl %q hätte erlaubt sein müssen: %+v", cmd, res)
+		}
+	}
+}

@@ -21,6 +21,14 @@ import (
 // und Blockade zustandsverändernder Shell-/Alias-/Config-Mutationen). Beliebige opake
 // Skriptdateien oder Binaries (z. B. ./deploy.sh), die intern Delivery-Befehle ausführen,
 // sind konstruktionsbedingt nicht vollständig statisch analysierbar.
+//
+// Umgebungs- und Konfigurationsgrenze: checkInheritedProcessEnv und gitConfigQueryEnv
+// lesen ausschließlich die Prozessumgebung von s0lite, nicht den Laufzeit-Zustand einer
+// bereits gestarteten PTY-Terminal-Shell. Mutationen an HOME, XDG_CONFIG_HOME, PATH oder
+// GIT_*, die vor dem Wechsel in den Modus enforce (etwa unter assist/off oder bei
+// deaktiviertem Plugin) oder über nicht statisch erfasste Shell-Pfade erfolgten, bleiben
+// daher außerhalb dieser Prüfung; beim Wechsel auf enforce empfiehlt sich ein Shell-Reset
+// (/terminals kill all bzw. reset=true).
 
 type deliveryIntent struct {
 	CommandLabel        string
@@ -302,6 +310,9 @@ func (e *Extension) verifyDeliveryIntent(
 	}
 }
 
+// checkInheritedProcessEnv prüft geerbte Umgebungsvariablen des s0lite-Prozesses
+// (nicht Laufzeit-Mutationen innerhalb einer bereits laufenden Terminal-Shell,
+// z. B. vor einem Moduswechsel auf enforce).
 func checkInheritedProcessEnv(isGh bool) string {
 	gitVars := []string{
 		"GIT_DIR",
@@ -329,6 +340,10 @@ func checkInheritedProcessEnv(isGh bool) string {
 	return ""
 }
 
+// gitConfigQueryEnv liefert die minimale Umgebung für Git-Konfigurationsabfragen
+// auf Basis der s0lite-Prozessumgebung (HOME, XDG_CONFIG_HOME, PATH). Etwaige
+// zuvor außerhalb von enforce in der PTY-Shell geänderte Werte werden nicht aus
+// der Shell ausgelesen; beim Wechsel auf enforce empfiehlt sich ein Shell-Reset.
 func gitConfigQueryEnv() []string {
 	env := make([]string, 0, 6)
 	for _, key := range []string{"PATH", "HOME", "XDG_CONFIG_HOME"} {
@@ -676,7 +691,10 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 	deliveryIdx := -1
 
 	for idx, st := range stmts {
-		words := stripLeadingShellKeywords(st.words)
+		words, kwErr := stripLeadingShellKeywords(st.words)
+		if kwErr != "" {
+			return nil, kwErr
+		}
 		if len(words) == 0 {
 			analyzed = append(analyzed, analyzedStmt{stmt: st, isEmpty: true})
 			continue
@@ -747,6 +765,22 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 			}
 		case "unset":
 			if reason := checkUnsetInvocation(unwrapped[1:]); reason != "" {
+				return nil, reason
+			}
+		case "read":
+			if reason := checkReadInvocation(unwrapped[1:]); reason != "" {
+				return nil, reason
+			}
+		case "printf":
+			if reason := checkPrintfInvocation(unwrapped[1:]); reason != "" {
+				return nil, reason
+			}
+		case "mapfile", "readarray":
+			if reason := checkMapfileInvocation(cmdBase, unwrapped[1:]); reason != "" {
+				return nil, reason
+			}
+		case "getopts":
+			if reason := checkGetoptsInvocation(unwrapped[1:]); reason != "" {
 				return nil, reason
 			}
 		case "set":
@@ -920,16 +954,28 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 	}, ""
 }
 
-func stripLeadingShellKeywords(words []shellWord) []shellWord {
+func stripLeadingShellKeywords(words []shellWord) ([]shellWord, string) {
 	for len(words) > 0 && !words[0].anyQuoted && !words[0].isDynamic() {
 		switch words[0].value {
-		case "if", "then", "elif", "else", "fi", "do", "done", "while", "until", "for", "case", "esac", "!", "{", "}":
+		case "for", "select":
+			kw := words[0].value
+			if len(words) > 1 {
+				loopVar := words[1]
+				if loopVar.isDynamic() {
+					return nil, fmt.Sprintf("dynamische Schleifenvariable bei %s ist im Modus enforce blockiert", kw)
+				}
+				if name := extractShellVarName(loopVar.value); isProtectedShellEnvVar(name) {
+					return nil, fmt.Sprintf("Änderung der geschützten Variable %s über %s-Schleife ist im Modus enforce blockiert", name, kw)
+				}
+			}
+			words = words[1:]
+		case "if", "then", "elif", "else", "fi", "do", "done", "while", "until", "case", "esac", "!", "{", "}":
 			words = words[1:]
 		default:
-			return words
+			return words, ""
 		}
 	}
-	return words
+	return words, ""
 }
 
 func isShellExecutorName(name string) bool {
@@ -1712,6 +1758,14 @@ func checkXargsInvocation(assigns []envAssign, args []shellWord) string {
 	return ""
 }
 
+func extractShellVarName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if idx := strings.IndexByte(s, '['); idx > 0 && strings.HasSuffix(s, "]") {
+		s = s[:idx]
+	}
+	return s
+}
+
 func isProtectedShellEnvVar(name string) bool {
 	if name == "" {
 		return false
@@ -1793,7 +1847,7 @@ func checkExportInvocation(args []shellWord) string {
 			return "dynamischer export-Aufruf ist im Modus enforce blockiert"
 		}
 		name, _, _ := strings.Cut(a.value, "=")
-		name = strings.TrimSuffix(strings.TrimSpace(name), "+")
+		name = extractShellVarName(strings.TrimSuffix(strings.TrimSpace(name), "+"))
 		if isProtectedShellEnvVar(name) {
 			return fmt.Sprintf("Exportieren der geschützten Variable %s ist im Modus enforce blockiert", name)
 		}
@@ -1806,6 +1860,7 @@ func checkDeclareInvocation(cmdName string, args []shellWord) string {
 	hasExport := false
 	hasGlobal := false
 	hasNameref := false
+	hasPrintOnly := false
 	for _, a := range args {
 		if !afterEnd && !a.isDynamic() && a.value == "--" {
 			afterEnd = true
@@ -1823,6 +1878,9 @@ func checkDeclareInvocation(cmdName string, args []shellWord) string {
 				if strings.ContainsRune(flags, 'n') {
 					hasNameref = true
 				}
+				if strings.ContainsRune(flags, 'p') || strings.ContainsRune(flags, 'f') || strings.ContainsRune(flags, 'F') {
+					hasPrintOnly = true
+				}
 			}
 			continue
 		}
@@ -1832,25 +1890,25 @@ func checkDeclareInvocation(cmdName string, args []shellWord) string {
 			}
 			if hasNameref {
 				_, rhs, _ := strings.Cut(a.value, "=")
-				if a.envValDynamic || isProtectedShellEnvVar(strings.TrimSpace(rhs)) {
+				if a.envValDynamic || isProtectedShellEnvVar(extractShellVarName(rhs)) {
 					return fmt.Sprintf("Nameref-Bindung über %s -n ist im Modus enforce blockiert", cmdName)
 				}
 			}
 			continue
 		}
 		if a.isDynamic() {
-			if hasExport || hasGlobal || hasNameref {
+			if hasExport || hasGlobal || hasNameref || !hasPrintOnly {
 				return fmt.Sprintf("dynamischer %s-Aufruf ist im Modus enforce blockiert", cmdName)
 			}
 			continue
 		}
 		name, rhs, hasEq := strings.Cut(a.value, "=")
-		name = strings.TrimSuffix(strings.TrimSpace(name), "+")
+		name = extractShellVarName(strings.TrimSuffix(strings.TrimSpace(name), "+"))
 		if isProtectedShellEnvVar(name) {
 			return fmt.Sprintf("Änderung der geschützten Variable %s über %s ist im Modus enforce blockiert", name, cmdName)
 		}
-		if hasNameref && hasEq && isProtectedShellEnvVar(strings.TrimSpace(rhs)) {
-			return fmt.Sprintf("Nameref-Bindung an geschützte Variable %s über %s -n ist im Modus enforce blockiert", strings.TrimSpace(rhs), cmdName)
+		if hasNameref && hasEq && isProtectedShellEnvVar(extractShellVarName(rhs)) {
+			return fmt.Sprintf("Nameref-Bindung an geschützte Variable %s über %s -n ist im Modus enforce blockiert", extractShellVarName(rhs), cmdName)
 		}
 	}
 	return ""
@@ -1876,9 +1934,223 @@ func checkUnsetInvocation(args []shellWord) string {
 		if a.isDynamic() {
 			return "dynamischer unset-Aufruf ist im Modus enforce blockiert"
 		}
-		if name := strings.TrimSpace(a.value); isProtectedShellEnvVar(name) {
+		if name := extractShellVarName(a.value); isProtectedShellEnvVar(name) {
 			return fmt.Sprintf("Aufheben der geschützten Variable %s über unset ist im Modus enforce blockiert", name)
 		}
+	}
+	return ""
+}
+
+func checkReadInvocation(args []shellWord) string {
+	i := 0
+	for i < len(args) {
+		w := args[i]
+		if w.isDynamic() {
+			return "dynamischer read-Aufruf ist im Modus enforce blockiert"
+		}
+		val := w.value
+		if val == "--" {
+			i++
+			break
+		}
+		if !strings.HasPrefix(val, "-") || val == "-" {
+			break
+		}
+		flags := val[1:]
+		j := 0
+		for j < len(flags) {
+			ch := flags[j]
+			switch ch {
+			case 'e', 'r', 's':
+				j++
+			case 'a':
+				var targetWord shellWord
+				if j+1 < len(flags) {
+					targetWord = shellWord{value: flags[j+1:]}
+				} else {
+					if i+1 >= len(args) {
+						return "read -a ohne Zielvariable ist im Modus enforce blockiert"
+					}
+					i++
+					targetWord = args[i]
+				}
+				if targetWord.isDynamic() {
+					return "dynamische Zielvariable bei read -a ist im Modus enforce blockiert"
+				}
+				if name := extractShellVarName(targetWord.value); isProtectedShellEnvVar(name) {
+					return fmt.Sprintf("Änderung der geschützten Variable %s über read -a ist im Modus enforce blockiert", name)
+				}
+				j = len(flags)
+			case 'd', 'i', 'n', 'N', 'p', 't', 'u':
+				if j+1 < len(flags) {
+					j = len(flags)
+				} else {
+					if i+1 >= len(args) {
+						return fmt.Sprintf("read-Option -%c ohne Wert ist im Modus enforce blockiert", ch)
+					}
+					i++
+					j = len(flags)
+				}
+			default:
+				return fmt.Sprintf("unbekannte read-Option %q ist im Modus enforce blockiert", val)
+			}
+		}
+		i++
+	}
+	for _, w := range args[i:] {
+		if w.isDynamic() {
+			return "dynamische Zielvariable bei read ist im Modus enforce blockiert"
+		}
+		if name := extractShellVarName(w.value); isProtectedShellEnvVar(name) {
+			return fmt.Sprintf("Änderung der geschützten Variable %s über read ist im Modus enforce blockiert", name)
+		}
+	}
+	return ""
+}
+
+func checkPrintfInvocation(args []shellWord) string {
+	i := 0
+	for i < len(args) {
+		w := args[i]
+		val := w.value
+		if !w.isDynamic() && val == "--" {
+			break
+		}
+		if val == "-v" {
+			if w.isDynamic() {
+				return "dynamische Zielvariable bei printf -v ist im Modus enforce blockiert"
+			}
+			if i+1 >= len(args) {
+				return "printf -v ohne Zielvariable ist im Modus enforce blockiert"
+			}
+			target := args[i+1]
+			if target.isDynamic() {
+				return "dynamische Zielvariable bei printf -v ist im Modus enforce blockiert"
+			}
+			if name := extractShellVarName(target.value); isProtectedShellEnvVar(name) {
+				return fmt.Sprintf("Änderung der geschützten Variable %s über printf -v ist im Modus enforce blockiert", name)
+			}
+			i += 2
+			continue
+		}
+		if strings.HasPrefix(val, "-v") && len(val) > 2 {
+			if w.isDynamic() {
+				return "dynamische Zielvariable bei printf -v ist im Modus enforce blockiert"
+			}
+			if name := extractShellVarName(val[2:]); isProtectedShellEnvVar(name) {
+				return fmt.Sprintf("Änderung der geschützten Variable %s über printf -v ist im Modus enforce blockiert", name)
+			}
+			i++
+			continue
+		}
+		if w.isDynamic() {
+			if strings.HasPrefix(val, "-") || (i+1 < len(args) && (args[i+1].isDynamic() || isProtectedShellEnvVar(extractShellVarName(args[i+1].value)))) {
+				return "dynamischer printf-Aufruf ist im Modus enforce blockiert"
+			}
+		}
+		break
+	}
+	return ""
+}
+
+func checkMapfileInvocation(cmdName string, args []shellWord) string {
+	i := 0
+	for i < len(args) {
+		w := args[i]
+		if w.isDynamic() {
+			return fmt.Sprintf("dynamischer %s-Aufruf ist im Modus enforce blockiert", cmdName)
+		}
+		val := w.value
+		if val == "--" {
+			i++
+			break
+		}
+		if !strings.HasPrefix(val, "-") || val == "-" {
+			break
+		}
+		flags := val[1:]
+		j := 0
+		for j < len(flags) {
+			ch := flags[j]
+			switch ch {
+			case 't':
+				j++
+			case 'C':
+				var cbWord shellWord
+				if j+1 < len(flags) {
+					cbWord = shellWord{value: flags[j+1:]}
+				} else {
+					if i+1 >= len(args) {
+						return fmt.Sprintf("%s-Option -C ohne Callback ist im Modus enforce blockiert", cmdName)
+					}
+					i++
+					cbWord = args[i]
+				}
+				if cbWord.isDynamic() {
+					return fmt.Sprintf("dynamischer Callback bei %s -C ist im Modus enforce blockiert", cmdName)
+				}
+				if subIntent, reason := analyzeShellScript(cbWord.value, true); reason != "" {
+					return reason
+				} else if subIntent != nil {
+					return fmt.Sprintf("Delivery-Konstrukt über %s -C (%s) ist im Modus enforce blockiert", cmdName, subIntent.CommandLabel)
+				}
+				j = len(flags)
+			case 'd', 'n', 'O', 's', 'u', 'c':
+				if j+1 < len(flags) {
+					j = len(flags)
+				} else {
+					if i+1 >= len(args) {
+						return fmt.Sprintf("%s-Option -%c ohne Wert ist im Modus enforce blockiert", cmdName, ch)
+					}
+					i++
+					j = len(flags)
+				}
+			default:
+				return fmt.Sprintf("unbekannte %s-Option %q ist im Modus enforce blockiert", cmdName, val)
+			}
+		}
+		i++
+	}
+	for _, w := range args[i:] {
+		if w.isDynamic() {
+			return fmt.Sprintf("dynamische Zielvariable bei %s ist im Modus enforce blockiert", cmdName)
+		}
+		if name := extractShellVarName(w.value); isProtectedShellEnvVar(name) {
+			return fmt.Sprintf("Änderung der geschützten Variable %s über %s ist im Modus enforce blockiert", name, cmdName)
+		}
+	}
+	return ""
+}
+
+func checkGetoptsInvocation(args []shellWord) string {
+	if len(args) == 0 {
+		return ""
+	}
+	i := 0
+	if !args[0].isDynamic() && args[0].value == "--" {
+		i = 1
+	} else if args[0].isDynamic() {
+		for k := 1; k < len(args) && k <= 2; k++ {
+			if k == 1 && args[k].isDynamic() {
+				return "dynamische Zielvariable bei getopts ist im Modus enforce blockiert"
+			}
+			if !args[k].isDynamic() {
+				if name := extractShellVarName(args[k].value); isProtectedShellEnvVar(name) {
+					return fmt.Sprintf("Änderung der geschützten Variable %s über getopts ist im Modus enforce blockiert", name)
+				}
+			}
+		}
+		return ""
+	}
+	if i+1 >= len(args) {
+		return ""
+	}
+	target := args[i+1]
+	if target.isDynamic() {
+		return "dynamische Zielvariable bei getopts ist im Modus enforce blockiert"
+	}
+	if name := extractShellVarName(target.value); isProtectedShellEnvVar(name) {
+		return fmt.Sprintf("Änderung der geschützten Variable %s über getopts ist im Modus enforce blockiert", name)
 	}
 	return ""
 }
@@ -1981,6 +2253,10 @@ func checkGitConfigOverrideAssigns(assigns []envAssign, cmdLabel string) string 
 	return ""
 }
 
+// gitDashSubcommand erkennt Dashed-Git-Aufrufe (git-<subcommand>). Im Modus enforce
+// gilt jeder Befehlsname mit Präfix "git-" fail-closed als Git-Subkommando; externe
+// Werkzeuge (z. B. git-lfs, git-crypt, git-filter-repo) sowie nicht in
+// isKnownNonDeliveryGitBuiltin gelistete Builtins werden daher strikt blockiert.
 func gitDashSubcommand(cmdBase string) (string, bool) {
 	if strings.HasPrefix(cmdBase, "git-") && len(cmdBase) > len("git-") {
 		return strings.TrimPrefix(cmdBase, "git-"), true
@@ -2316,6 +2592,11 @@ func checkGitConfigMutation(args []shellWord) string {
 	return ""
 }
 
+// isKnownNonDeliveryGitBuiltin enthält die explizite Allowlist bekannter, nicht
+// ausliefernder Git-Builtins für den Modus enforce. Nicht gelistete Builtins (z. B.
+// annotate, credential, fast-export, hook) sowie externe git-*-Werkzeuge (z. B.
+// git-lfs, git-crypt, git-filter-repo) werden fail-closed blockiert; diese Liste
+// muss bei neuen Git-Versionen entsprechend gepflegt werden.
 func isKnownNonDeliveryGitBuiltin(sub string) bool {
 	switch sub {
 	case "add", "am", "apply", "archive", "backfill", "bisect", "blame", "branch",
@@ -3154,9 +3435,10 @@ func parseShellWord(src string, start int) (shellWord, int, error) {
 			if ch == '=' && !eqChecked && !seenQuoted {
 				eqChecked = true
 				prefix := strings.TrimSuffix(val.String(), "+")
-				if isValidShellVarName(prefix) {
+				baseName := extractShellVarName(prefix)
+				if isValidShellVarName(baseName) {
 					w.isEnvAssign = true
-					w.envName = prefix
+					w.envName = baseName
 				}
 			}
 			if ch == '*' || ch == '?' || ch == '[' {
