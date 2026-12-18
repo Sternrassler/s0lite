@@ -3338,3 +3338,210 @@ func TestDeliveryGuardRound6ReviewFindings(t *testing.T) {
 		}
 	})
 }
+
+func TestDeliveryGuardRound7AliasExternalAndTokenization(t *testing.T) {
+	// 1. 87e4115f14b7: Externe git-<Subkommando>-Programme haben Vorrang vor Inline- und Config-Aliasen.
+	t.Run("external git helper precedes inline and config alias", func(t *testing.T) {
+		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+		var termCalls atomic.Int32
+		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
+
+		execPath := queryGitExecPath(context.Background(), h.repoDir)
+		if execPath == "" {
+			t.Fatal("git --exec-path lieferte kein Verzeichnis")
+		}
+		if _, err := os.Stat(filepath.Join(execPath, "git-remote-http")); err != nil {
+			t.Fatalf("erwarte installierten Helper git-remote-http in %q: %v", execPath, err)
+		}
+
+		// Zusätzlich simuliertes git-lfs im PATH prüfen.
+		binDir := t.TempDir()
+		writeTestFile(t, filepath.Join(binDir, "git-lfs"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		runTestGit(t, h.repoDir, "config", "alias.remote-http", "version")
+		runTestGit(t, h.repoDir, "config", "alias.wrapcfg", "remote-http")
+
+		blockedCases := []struct {
+			name string
+			cmd  string
+			want string
+		}{
+			{
+				name: "inline alias shadowing installed remote-http helper",
+				cmd:  "git -c alias.remote-http=version remote-http",
+				want: "externes Git-Subkommando",
+			},
+			{
+				name: "chained inline alias shadowing remote-http helper",
+				cmd:  "echo hi && git -c alias.remote-http=version remote-http",
+				want: "externes Git-Subkommando",
+			},
+			{
+				name: "inline wrapper alias pointing to remote-http helper",
+				cmd:  "git -c alias.wrap=remote-http wrap",
+				want: "externes Git-Subkommando",
+			},
+			{
+				name: "config alias shadowing installed remote-http helper",
+				cmd:  "git remote-http",
+				want: "externes Git-Subkommando",
+			},
+			{
+				name: "config wrapper alias pointing to remote-http helper",
+				cmd:  "git wrapcfg",
+				want: "externes Git-Subkommando",
+			},
+			{
+				name: "inline alias shadowing PATH git-lfs",
+				cmd:  "git -c alias.lfs=status lfs push origin --all",
+				want: "externes Git-Subkommando",
+			},
+		}
+		for _, tc := range blockedCases {
+			t.Run(tc.name, func(t *testing.T) {
+				before := termCalls.Load()
+				res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": tc.cmd})
+				if res.OK == nil || *res.OK || termCalls.Load() != before {
+					t.Fatalf("%s (%q) hätte blockiert werden müssen: %+v", tc.name, tc.cmd, res)
+				}
+				if !strings.Contains(res.Text, tc.want) {
+					t.Fatalf("%s (%q) Fehlermeldung %q enthält nicht %q", tc.name, tc.cmd, res.Text, tc.want)
+				}
+			})
+		}
+	})
+
+	// 2. dc301154aa83: Git-kompatible Alias-Tokenisierung statt Shell-Redirection/Kommentar-Verlust.
+	t.Run("git alias tokenization preserves redirection-like tokens and comments", func(t *testing.T) {
+		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+		var termCalls atomic.Int32
+		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
+
+		// Ungeprüften Branch ">unreviewed" anlegen, danach wieder auf den geprüften Branch wechseln.
+		curBranch := strings.TrimSpace(runTestGit(t, h.repoDir, "rev-parse", "--abbrev-ref", "HEAD"))
+		runTestGit(t, h.repoDir, "checkout", "-b", ">unreviewed")
+		writeTestFile(t, filepath.Join(h.repoDir, "unreviewed_alias_tok.go"), []byte("package main\n"), 0o644)
+		runTestGit(t, h.repoDir, "add", "unreviewed_alias_tok.go")
+		runTestGit(t, h.repoDir, "commit", "-m", "unreviewed branch >unreviewed")
+		runTestGit(t, h.repoDir, "checkout", curBranch)
+
+		runTestGit(t, h.repoDir, "config", "alias.redpush", "push origin HEAD >unreviewed")
+
+		blockedCases := []struct {
+			name string
+			cmd  string
+			want string
+		}{
+			{
+				name: "inline alias with >unreviewed extra refspec",
+				cmd:  `git -c 'alias.p=push origin HEAD >unreviewed' p`,
+				want: "mehrere Ziel-Refs",
+			},
+			{
+				name: "config alias with >unreviewed extra refspec",
+				cmd:  "git redpush",
+				want: "mehrere Ziel-Refs",
+			},
+			{
+				name: "inline alias targeting >unreviewed directly",
+				cmd:  `git -c 'alias.p=push origin >unreviewed' p`,
+				want: "abgelehnt",
+			},
+			{
+				name: "inline alias with >>unreviewed extra refspec",
+				cmd:  `git -c 'alias.p=push origin HEAD >>unreviewed' p`,
+				want: "mehrere Ziel-Refs",
+			},
+			{
+				name: "inline alias with 2>/dev/null extra refspec",
+				cmd:  `git -c 'alias.p=push origin HEAD 2>/dev/null' p`,
+				want: "mehrere Ziel-Refs",
+			},
+			{
+				name: "inline alias with <input extra refspec",
+				cmd:  `git -c 'alias.p=push origin HEAD <input' p`,
+				want: "mehrere Ziel-Refs",
+			},
+			{
+				name: "inline alias with #comment extra refspec",
+				cmd:  `git -c 'alias.p=push origin HEAD #unreviewed' p`,
+				want: "mehrere Ziel-Refs",
+			},
+			{
+				name: "inline alias with semicolon extra tokens",
+				cmd:  `git -c 'alias.p=push origin HEAD ; echo ok' p`,
+				want: "mehrere Ziel-Refs",
+			},
+			{
+				name: "inline alias with pipe extra tokens",
+				cmd:  `git -c 'alias.p=push origin HEAD | cat' p`,
+				want: "mehrere Ziel-Refs",
+			},
+			{
+				name: "inline alias with ampersand extra token",
+				cmd:  `git -c 'alias.p=push origin HEAD &' p`,
+				want: "mehrere Ziel-Refs",
+			},
+			{
+				name: "inline alias with glued semicolon in refspec",
+				cmd:  `git -c 'alias.p=push origin HEAD;unreviewed' p`,
+				want: "abgelehnt",
+			},
+			{
+				name: "inline alias with empty quoted refspec",
+				cmd:  `git -c 'alias.p=push origin ""' p`,
+				want: "leere Push-Refspec",
+			},
+			{
+				name: "inline alias with extra empty quoted refspec",
+				cmd:  `git -c 'alias.p=push origin HEAD ""' p`,
+				want: "mehrere Ziel-Refs",
+			},
+			{
+				name: "inline alias with unclosed quote",
+				cmd:  `git -c 'alias.p=push origin "HEAD' p`,
+				want: "nicht sicher aufgelöst",
+			},
+			{
+				name: "inline alias with trailing backslash",
+				cmd:  `git -c 'alias.p=push origin HEAD \' p`,
+				want: "nicht sicher aufgelöst",
+			},
+			{
+				name: "inline alias with escaped trailing space as subcommand",
+				cmd:  `git -c 'alias.bad=status\ ' bad`,
+				want: "unbekanntes Git-Subkommando",
+			},
+		}
+		for _, tc := range blockedCases {
+			t.Run(tc.name, func(t *testing.T) {
+				before := termCalls.Load()
+				res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": tc.cmd})
+				if res.OK == nil || *res.OK || termCalls.Load() != before {
+					t.Fatalf("%s (%q) hätte blockiert werden müssen: %+v", tc.name, tc.cmd, res)
+				}
+				if !strings.Contains(res.Text, tc.want) {
+					t.Fatalf("%s (%q) Fehlermeldung %q enthält nicht %q", tc.name, tc.cmd, res.Text, tc.want)
+				}
+			})
+		}
+
+		// Korrekt zitierte Git-Aliase und äußere Shell-Umleitung auf geprüftem HEAD bleiben erlaubt.
+		allowedCases := []string{
+			`git -c 'alias.p=push origin "HEAD"' p`,
+			`git -c "alias.p=push origin 'HEAD'" p`,
+			`git -c 'alias.lg=log --pretty=format:"%h %s" -n 1' lg`,
+			`git -c 'alias.p=push origin HEAD' p >/dev/null`,
+		}
+		for _, cmd := range allowedCases {
+			before := termCalls.Load()
+			res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
+			if res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
+				t.Fatalf("erlaubter Git-Alias %q hätte bestehen müssen: %+v", cmd, res)
+			}
+		}
+	})
+}

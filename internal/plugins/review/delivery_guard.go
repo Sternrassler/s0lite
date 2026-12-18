@@ -695,6 +695,9 @@ func queryGitExecPath(ctx context.Context, dir string) string {
 }
 
 func findGitSubcommandBinary(ctx context.Context, dir, sub string) (string, bool) {
+	if strings.TrimSpace(sub) == "" {
+		return "", false
+	}
 	binName := "git-" + sub
 	if execPath := queryGitExecPath(ctx, dir); execPath != "" {
 		for _, execDir := range filepath.SplitList(execPath) {
@@ -715,23 +718,83 @@ func findGitSubcommandBinary(ctx context.Context, dir, sub string) (string, bool
 
 const maxGitAliasDepth = 8
 
+func isGitAliasSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'
+}
+
+// parseGitAliasWords zerlegt einen nicht-Shell-Git-Alias gemäß Git-Argumentsemantik
+// (analog zu Gits split_cmdline: Whitespace-Trennung, '...' ohne Backslash-Escapes,
+// "..." mit Backslash-Escapes sowie Backslash-Escapes außerhalb von Quotes; keine
+// Shell-Umleitungen, Kommentare, Pipes oder Substitutionen).
 func parseGitAliasWords(aliasName, aliasVal string) ([]shellWord, string) {
-	trimmedAlias := strings.TrimSpace(aliasVal)
-	if trimmedAlias == "" {
+	trimmedLeft := strings.TrimLeft(aliasVal, " \t\n\r\v\f")
+	if trimmedLeft == "" {
 		return nil, fmt.Sprintf("leerer Git-Alias alias.%s ist im Modus enforce blockiert", aliasName)
 	}
-	if strings.HasPrefix(trimmedAlias, "!") {
+	if strings.HasPrefix(trimmedLeft, "!") {
 		return nil, fmt.Sprintf("Git-Shell-Alias alias.%s ist im Modus enforce blockiert", aliasName)
 	}
-	aliasStmts, parseErr := parseShellStatements(trimmedAlias)
-	if parseErr != nil || len(aliasStmts) != 1 || len(aliasStmts[0].words) == 0 ||
-		aliasStmts[0].sepAfter != "" || aliasStmts[0].hasInputRedir || aliasStmts[0].hasFileInputRedir ||
-		aliasStmts[0].hasSubshell || aliasStmts[0].hasCompound ||
-		stmtHasSubstitutions(aliasStmts[0]) || len(aliasStmts[0].arithExprs) > 0 ||
-		len(aliasStmts[0].blockReasons) > 0 || len(aliasStmts[0].condExprs) > 0 {
+
+	var words []shellWord
+	var cur strings.Builder
+	var quoted byte
+	inToken := false
+	anyQuoted := false
+	hasWildcard := false
+
+	flush := func() {
+		if !inToken {
+			return
+		}
+		words = append(words, shellWord{
+			value:       cur.String(),
+			anyQuoted:   anyQuoted,
+			hasWildcard: hasWildcard,
+		})
+		cur.Reset()
+		inToken = false
+		anyQuoted = false
+		hasWildcard = false
+	}
+
+	n := len(trimmedLeft)
+	for i := 0; i < n; i++ {
+		c := trimmedLeft[i]
+		if quoted == 0 && isGitAliasSpace(c) {
+			flush()
+			continue
+		}
+		if quoted == 0 && (c == '\'' || c == '"') {
+			quoted = c
+			inToken = true
+			anyQuoted = true
+			continue
+		}
+		if quoted != 0 && c == quoted {
+			quoted = 0
+			continue
+		}
+		inToken = true
+		if c == '\\' && quoted != '\'' {
+			i++
+			if i >= n {
+				return nil, fmt.Sprintf("Git-Alias alias.%s konnte im Modus enforce nicht sicher aufgelöst werden", aliasName)
+			}
+			c = trimmedLeft[i]
+		}
+		if c == '*' || c == '?' || c == '[' {
+			hasWildcard = true
+		}
+		cur.WriteByte(c)
+	}
+	if quoted != 0 {
 		return nil, fmt.Sprintf("Git-Alias alias.%s konnte im Modus enforce nicht sicher aufgelöst werden", aliasName)
 	}
-	return aliasStmts[0].words, ""
+	flush()
+	if len(words) == 0 {
+		return nil, fmt.Sprintf("leerer Git-Alias alias.%s ist im Modus enforce blockiert", aliasName)
+	}
+	return words, ""
 }
 
 func resolveConfiguredGitAlias(ctx context.Context, effectiveCwd string, intent *deliveryIntent) (*deliveryIntent, bool, []dirChange, string) {
@@ -747,10 +810,10 @@ func resolveConfiguredGitAlias(ctx context.Context, effectiveCwd string, intent 
 	forbiddenOpt := intent.GitForbiddenOpt
 
 	for depth := intent.GitAliasDepth; depth < maxGitAliasDepth; depth++ {
-		sub := strings.TrimSpace(curSub)
-		if sub == "" {
+		if strings.TrimSpace(curSub) == "" {
 			return nil, false, nil, "leeres git-Subkommando ist im Modus enforce blockiert"
 		}
+		sub := curSub
 		if isBlockedGitDeliverySubcommand(sub) {
 			return nil, false, nil, fmt.Sprintf("git %s ist im Modus enforce blockiert", sub)
 		}
@@ -760,6 +823,9 @@ func resolveConfiguredGitAlias(ctx context.Context, effectiveCwd string, intent 
 		}
 		visited[subKey] = true
 
+		if binPath, ok := findGitSubcommandBinary(ctx, curCwd, sub); ok {
+			return nil, false, nil, fmt.Sprintf("externes Git-Subkommando %q (%s) ist im Modus enforce blockiert", "git "+sub, binPath)
+		}
 		aliasVal, found := inlineAliases[subKey]
 		if !found {
 			var err error
@@ -768,9 +834,6 @@ func resolveConfiguredGitAlias(ctx context.Context, effectiveCwd string, intent 
 				return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s konnte nicht geprüft werden: %v", sub, err)
 			}
 			if !found {
-				if binPath, ok := findGitSubcommandBinary(ctx, curCwd, sub); ok {
-					return nil, false, nil, fmt.Sprintf("externes Git-Subkommando %q (%s) ist im Modus enforce blockiert", "git "+sub, binPath)
-				}
 				return nil, false, nil, fmt.Sprintf("unbekanntes Git-Subkommando %q ohne aufgelösten Alias ist im Modus enforce blockiert", sub)
 			}
 		}
@@ -5410,14 +5473,14 @@ func inspectGitInlineConfigOpt(rawKV string) (aliasName string, aliasVal string,
 		if name == "" || strings.ContainsAny(name, " \t\n") || !hasEq {
 			return "", "", false, fmt.Sprintf("ungültige git -c Alias-Definition %q ist im Modus enforce blockiert", rawKV), ""
 		}
-		trimmedVal := strings.TrimSpace(val)
-		if trimmedVal == "" {
+		trimmedLeft := strings.TrimLeft(val, " \t\n\r\v\f")
+		if trimmedLeft == "" {
 			return "", "", false, fmt.Sprintf("leerer Git-Alias alias.%s ist im Modus enforce blockiert", name), ""
 		}
-		if strings.HasPrefix(trimmedVal, "!") {
+		if strings.HasPrefix(trimmedLeft, "!") {
 			return "", "", false, fmt.Sprintf("Git-Shell-Alias alias.%s ist im Modus enforce blockiert", name), ""
 		}
-		return name, trimmedVal, true, "", ""
+		return name, trimmedLeft, true, "", ""
 	}
 	if keyLower == "include.path" || strings.HasPrefix(keyLower, "includeif.") || isCommandExecutingGitConfigKey(keyLower) {
 		return "", "", false, fmt.Sprintf("git -c %s ist im Modus enforce blockiert", keyLower), ""
@@ -5602,6 +5665,11 @@ func analyzeGitCommandWithAliases(
 		return out
 	}
 
+	if strings.TrimSpace(sub.value) == "" {
+		out.reason = "leeres git-Subkommando ist im Modus enforce blockiert"
+		return out
+	}
+
 	switch sub.value {
 	case "push":
 		out.isDelivery = true
@@ -5645,6 +5713,10 @@ func analyzeGitCommandWithAliases(
 		}
 		if dashed {
 			out.reason = fmt.Sprintf("unbekanntes Git-Subkommando %q (git-%s) ist im Modus enforce blockiert", sub.value, sub.value)
+			return out
+		}
+		if binPath, ok := findGitSubcommandBinary(context.Background(), "", sub.value); ok {
+			out.reason = fmt.Sprintf("externes Git-Subkommando %q (%s) ist im Modus enforce blockiert", "git "+sub.value, binPath)
 			return out
 		}
 		subKey := strings.ToLower(strings.TrimSpace(sub.value))
