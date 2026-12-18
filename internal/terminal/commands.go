@@ -206,9 +206,9 @@ func onTerminalCwd(mgr *Manager) core.AfterFunc {
 			}
 			session = parsed
 		}
-		cwd, err := mgr.SessionCwd(session)
-		if err != nil {
-			return err
+		cwd, ok := mgr.SessionCwd(session)
+		if !ok || strings.TrimSpace(cwd) == "" {
+			return fmt.Errorf("Arbeitsverzeichnis für Session %d nicht ermittelbar", session)
 		}
 		call.SetResult(cwd)
 		return nil

@@ -1011,7 +1011,6 @@ func TestDeliveryGuardGhTargetAndRepoEnforcement(t *testing.T) {
 		{name: "gh pr merge squash number", cmd: "gh pr merge --squash 42", want: "explizitem PR-Ziel"},
 		{name: "gh pr merge branch", cmd: "gh pr merge other-branch", want: "explizitem PR-Ziel"},
 		{name: "gh pr merge url", cmd: "gh pr merge https://github.com/org/repo/pull/42", want: "explizitem PR-Ziel"},
-		{name: "gh release create without target", cmd: "gh release create v1.0.0", want: "--target"},
 		{name: "gh pr create -R", cmd: `gh pr create -R other/repo --title "PR"`, want: "Ziel-Repository"},
 		{name: "gh global -R pr create", cmd: `gh -R other/repo pr create --title "PR"`, want: "Ziel-Repository"},
 		{name: "gh pr merge --repo=", cmd: "gh pr merge --repo=other/repo --squash", want: "Ziel-Repository"},
@@ -1033,9 +1032,10 @@ func TestDeliveryGuardGhTargetAndRepoEnforcement(t *testing.T) {
 		})
 	}
 
-	// Flag-Werte bei gh pr merge (z. B. --subject) und explizites --target bei gh release create bleiben erlaubt.
+	// Flag-Werte bei gh pr merge (z. B. --subject) sowie gh release create mit oder ohne --target (HEAD/lokaler Tag) bleiben erlaubt.
 	allowedGh := []string{
 		`gh pr merge --squash --subject "Merge feature"`,
+		`gh release create v1.0.0`,
 		`gh release create v1.0.0 --title "Release 1.0" --target HEAD`,
 	}
 	for _, cmd := range allowedGh {
@@ -2473,7 +2473,6 @@ func TestDeliveryGuardRound3Hardening(t *testing.T) {
 
 		// gh pr new, gh release new, gh repo sync, gh repo create --push
 		{name: "gh pr new -R", cmd: `gh pr new -R other/repo --title "PR"`, want: "Ziel-Repository"},
-		{name: "gh release new without target", cmd: `gh release new v1`, want: "--target"},
 		{name: "gh release new -R", cmd: `gh release new v1 --target HEAD -R other/repo`, want: "Ziel-Repository"},
 		{name: "gh repo sync", cmd: `gh repo sync`, want: "gh repo sync"},
 		{name: "gh repo create --push", cmd: `gh repo create myrepo --source=. --push`, want: "gh repo create --push"},
@@ -2536,6 +2535,7 @@ func TestDeliveryGuardRound3Hardening(t *testing.T) {
 		`gh release edit v1 --draft=1`,
 		`gh release edit --draft v1`,
 		`gh pr new --title "PR"`,
+		`gh release new v1`,
 		`gh release new v1 --target HEAD`,
 		`gh repo view`,
 		`gh repo create myrepo --private`,
@@ -2562,6 +2562,7 @@ func TestDeliveryGuardRound3Hardening(t *testing.T) {
 
 	for _, cmd := range []string{
 		`gh pr new --title "Unreviewed PR"`,
+		`gh release new v2`,
 		`gh release new v2 --target HEAD`,
 	} {
 		before := termCalls.Load()
@@ -2782,4 +2783,277 @@ func TestDeliveryGuardRound4Hardening(t *testing.T) {
 			t.Fatalf("erlaubter Befehl %q hätte bestehen müssen: %+v", cmd, res)
 		}
 	}
+}
+
+func TestDeliveryGuardRound5ReviewFindings(t *testing.T) {
+	// 1. AC2: Extension.TerminalCwdFunc direkt und Push nach Shell-Exit mit echtem terminal.Manager.
+	t.Run("TerminalCwdFunc and push after shell exit", func(t *testing.T) {
+		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+		var termCalls atomic.Int32
+		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+
+		// Ohne terminal.cwd-Hook liefert TerminalCwdFunc direkt das Repo-Verzeichnis.
+		h.reviewExt.TerminalCwdFunc = func(session int) (string, bool) {
+			if session == 0 {
+				return h.repoDir, true
+			}
+			return "", false
+		}
+		resOK := invokeTerminalTool(t, h.toolsReg, map[string]any{"session": 0, "command": "git push origin HEAD"})
+		if resOK.OK == nil || !*resOK.OK || termCalls.Load() != 1 {
+			t.Fatalf("TerminalCwdFunc (session=0) hätte git push erlauben müssen: %+v", resOK)
+		}
+		resFail := invokeTerminalTool(t, h.toolsReg, map[string]any{"session": 2, "command": "git push origin HEAD"})
+		if resFail.OK == nil || *resFail.OK || termCalls.Load() != 1 {
+			t.Fatalf("TerminalCwdFunc (session=2 -> false) hätte blockieren müssen: %+v", resFail)
+		}
+		if !strings.Contains(resFail.Text, "Shell-Arbeitsverzeichnis") {
+			t.Fatalf("unerwartete Fehlermeldung bei TerminalCwdFunc=false: %q", resFail.Text)
+		}
+
+		// Mit echtem terminal.Manager: nach cd in unreviewtes Repo und shell exit fällt SessionCwd auf m.Dir() zurück.
+		h.reviewExt.TerminalCwdFunc = nil
+		mgr := terminal.NewManager(h.hooks, h.ui)
+		mgr.SetDir(h.repoDir)
+		defer mgr.CloseAll()
+		terminal.RegisterHooks(h.hooks, mgr)
+
+		otherRepo := setupTempGitRepo(t)
+		cdRes := mgr.Execute(context.Background(), terminal.Request{Session: 0, Command: "cd " + otherRepo})
+		if cdRes.OK == nil || !*cdRes.OK {
+			t.Fatalf("cd in anderes Repo fehlgeschlagen: %#v", cdRes)
+		}
+		_ = mgr.Execute(context.Background(), terminal.Request{Session: 0, Command: "exit"})
+
+		resAfterExit := invokeTerminalTool(t, h.toolsReg, map[string]any{"session": 0, "command": "git push origin HEAD"})
+		if resAfterExit.OK == nil || !*resAfterExit.OK || termCalls.Load() != 2 {
+			t.Fatalf("git push nach Shell-Exit hätte über Manager.Dir()-Fallback bestehen müssen: %+v", resAfterExit)
+		}
+	})
+
+	// 2. AC8 & e575f5b341f4: gh release create/new ohne --target (lokaler Tag / HEAD) und Tag-vs-Target-Konflikt.
+	t.Run("gh release create local tag fallback and target conflict", func(t *testing.T) {
+		h, _, reviewedSHA := setupPassingCommitReview(t, ModeEnforce)
+		var termCalls atomic.Int32
+		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
+
+		runTestGit(t, h.repoDir, "tag", "v1.0.0")
+
+		// Auf reviewtem HEAD mit lokalem Tag v1.0.0 sowie ohne lokalen Tag (v1.0.1 -> HEAD) erlaubt.
+		for _, cmd := range []string{
+			"gh release create v1.0.0",
+			"gh release create v1.0.1",
+			"gh release create v1.0.0 --target " + reviewedSHA,
+		} {
+			before := termCalls.Load()
+			res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
+			if res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
+				t.Fatalf("%q auf reviewtem Stand hätte erlaubt sein müssen: %+v", cmd, res)
+			}
+		}
+
+		// Neuen unreviewten Commit anlegen und mit v2.0.0 taggen.
+		writeTestFile(t, filepath.Join(h.repoDir, "unrev_rel.go"), []byte("package main\n\nfunc UnrevRel() {}\n"), 0o644)
+		runTestGit(t, h.repoDir, "add", "unrev_rel.go")
+		runTestGit(t, h.repoDir, "commit", "-m", "unreviewed release commit")
+		runTestGit(t, h.repoDir, "tag", "v2.0.0")
+
+		// Lokaler Tag v1.0.0 zeigt weiterhin auf den reviewten Commit -> erlaubt trotz unreviewtem HEAD.
+		before := termCalls.Load()
+		resReviewedTag := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "gh release create v1.0.0"})
+		if resReviewedTag.OK == nil || !*resReviewedTag.OK || termCalls.Load() != before+1 {
+			t.Fatalf("gh release create v1.0.0 (lokaler reviewter Tag) hätte erlaubt sein müssen: %+v", resReviewedTag)
+		}
+
+		// Lokaler Tag v2.0.0 zeigt auf unreviewten Commit -> blockiert (auch mit --target auf reviewten SHA!).
+		for _, tc := range []struct {
+			name string
+			cmd  string
+			want string
+		}{
+			{name: "unreviewed new tag falls back to HEAD", cmd: "gh release create v3.0.0", want: "abgelehnt"},
+			{name: "unreviewed local tag", cmd: "gh release create v2.0.0", want: "abgelehnt"},
+			{name: "local tag conflicts with target", cmd: "gh release create v2.0.0 --target " + reviewedSHA, want: "weicht von --target"},
+		} {
+			before := termCalls.Load()
+			res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": tc.cmd})
+			if res.OK == nil || *res.OK || termCalls.Load() != before {
+				t.Fatalf("%s (%q) hätte blockiert werden müssen: %+v", tc.name, tc.cmd, res)
+			}
+			if !strings.Contains(res.Text, tc.want) {
+				t.Fatalf("%s (%q) Fehlermeldung %q enthält nicht %q", tc.name, tc.cmd, res.Text, tc.want)
+			}
+		}
+	})
+
+	// 3. enable, hash -p, cd-Verkettung (nur &&) und Shell-Hintergrundjobs (&).
+	t.Run("enable hash-p cd-semicolon and background jobs", func(t *testing.T) {
+		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+		var termCalls atomic.Int32
+		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
+
+		runTestGit(t, h.repoDir, "config", "alias.st", "status")
+		if err := os.MkdirAll(filepath.Join(h.repoDir, "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		blockedCases := []struct {
+			name string
+			cmd  string
+			want string
+		}{
+			// 7489d9c2773f: enable und ; / \n nach cd
+			{name: "enable -n cd", cmd: "enable -n cd", want: "enable"},
+			{name: "enable -f loadable", cmd: "enable -f /tmp/evil.so fake", want: "enable"},
+			{name: "enable cd", cmd: "enable cd", want: "enable"},
+			{name: "builtin enable -n cd", cmd: "builtin enable -n cd", want: "enable"},
+			{name: "eval enable -n cd", cmd: `eval "enable -n cd"`, want: "enable"},
+			{name: "cd semicolon git push", cmd: "cd " + h.repoDir + "; git push origin HEAD", want: "nur && erlaubt"},
+			{name: "cd newline git push", cmd: "cd " + h.repoDir + "\ngit push origin HEAD", want: "nur && erlaubt"},
+			{name: "cd semicolon git alias", cmd: "cd sub; git st", want: "Verzeichniswechsel"},
+
+			// ce9d63d9e360: hash -p
+			{name: "hash -p git as cat", cmd: "hash -p /usr/bin/git cat", want: "hash -p"},
+			{name: "hash -p glued", cmd: "hash -p/usr/bin/git cat", want: "hash -p"},
+			{name: "hash -rp clustered", cmd: "hash -rp /usr/bin/git cat", want: "hash -p"},
+			{name: "builtin hash -p", cmd: "builtin hash -p /usr/bin/git cat", want: "hash -p"},
+			{name: "hash dynamic opt", cmd: `hash "$OPT" /usr/bin/git cat`, want: "dynamischer hash"},
+
+			// 4051e9becaf5: Shell-Hintergrundjobs (&)
+			{name: "subshell background toctou", cmd: "(sleep 2; git update-ref refs/heads/main HEAD) &", want: "Shell-Hintergrundjobs"},
+			{name: "simple background job", cmd: "sleep 1 &", want: "Shell-Hintergrundjobs"},
+			{name: "brace group background job", cmd: "{ echo hi; } &", want: "Shell-Hintergrundjobs"},
+
+			// 63a57496f5c7 / efde489a9af9: --recurse-submodules & --follow-tags
+			{name: "push recurse-submodules on-demand", cmd: "git push --recurse-submodules=on-demand origin HEAD", want: "Submodul"},
+			{name: "push recurse-submodules only", cmd: "git push --recurse-submodules=only origin HEAD", want: "Submodul"},
+			{name: "push recurse-submodules bare", cmd: "git push --recurse-submodules origin HEAD", want: "--recurse-submodules"},
+			{name: "push follow-tags", cmd: "git push --follow-tags origin HEAD", want: "--follow-tags"},
+		}
+
+		for _, tc := range blockedCases {
+			t.Run(tc.name, func(t *testing.T) {
+				before := termCalls.Load()
+				res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": tc.cmd})
+				if res.OK == nil || *res.OK || termCalls.Load() != before {
+					t.Fatalf("%s (%q) hätte blockiert werden müssen: %+v", tc.name, tc.cmd, res)
+				}
+				if !strings.Contains(res.Text, tc.want) {
+					t.Fatalf("%s (%q) Fehlermeldung %q enthält nicht %q", tc.name, tc.cmd, res.Text, tc.want)
+				}
+			})
+		}
+
+		allowedCases := []string{
+			"enable",
+			"enable -p",
+			"hash",
+			"hash -r",
+			"hash -l",
+			"hash -t git",
+			`echo "a & b"`,
+			"echo ok && git status",
+			"cd " + h.repoDir + " && git push origin HEAD",
+			"git push --recurse-submodules=no origin HEAD",
+			"git push --recurse-submodules=check origin HEAD",
+			"git push --no-recurse-submodules origin HEAD",
+			"git push --no-follow-tags origin HEAD",
+		}
+		for _, cmd := range allowedCases {
+			before := termCalls.Load()
+			res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
+			if res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
+				t.Fatalf("erlaubter Befehl %q hätte bestehen müssen: %+v", cmd, res)
+			}
+		}
+	})
+
+	// 4. 63a57496f5c7 / efde489a9af9 / 71a5f91adc7a: Repo-Config (push.recurseSubmodules, push.followTags,
+	//    core.sshCommand, core.hooksPath, remote.*.receivepack) und .git/hooks/pre-push zum Push-Zeitpunkt.
+	t.Run("push repo config and pre-push hook checks", func(t *testing.T) {
+		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+		var termCalls atomic.Int32
+		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
+
+		cfgPath := filepath.Join(h.repoDir, ".git", "config")
+		origCfg, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatalf(".git/config lesen: %v", err)
+		}
+		restoreCfg := func() {
+			if writeErr := os.WriteFile(cfgPath, origCfg, 0o644); writeErr != nil {
+				t.Fatalf(".git/config wiederherstellen: %v", writeErr)
+			}
+		}
+
+		// push.recurseSubmodules = on-demand blockiert impliziten und expliziten Push; --recurse-submodules=no hebt auf.
+		if err := os.WriteFile(cfgPath, append(append([]byte(nil), origCfg...), []byte("\n[push]\n\trecurseSubmodules = on-demand\n")...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, cmd := range []string{"git push", "git push origin HEAD"} {
+			before := termCalls.Load()
+			res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
+			if res.OK == nil || *res.OK || termCalls.Load() != before || !strings.Contains(res.Text, "push.recurseSubmodules") {
+				t.Fatalf("%q mit push.recurseSubmodules=on-demand hätte blockiert werden müssen: %+v", cmd, res)
+			}
+		}
+		before := termCalls.Load()
+		if res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push --recurse-submodules=no origin HEAD"}); res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
+			t.Fatalf("git push --recurse-submodules=no hätte erlaubt sein müssen: %+v", res)
+		}
+		restoreCfg()
+
+		// push.followTags = true blockiert Push; --no-follow-tags hebt auf.
+		if err := os.WriteFile(cfgPath, append(append([]byte(nil), origCfg...), []byte("\n[push]\n\tfollowTags = true\n")...), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		before = termCalls.Load()
+		if res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push origin HEAD"}); res.OK == nil || *res.OK || termCalls.Load() != before || !strings.Contains(res.Text, "push.followTags") {
+			t.Fatalf("git push mit push.followTags=true hätte blockiert werden müssen: %+v", res)
+		}
+		if res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push --no-follow-tags origin HEAD"}); res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
+			t.Fatalf("git push --no-follow-tags hätte erlaubt sein müssen: %+v", res)
+		}
+		restoreCfg()
+
+		// Direkt in .git/config geschriebene kommando-ausführende Schlüssel blockieren git push.
+		for _, tc := range []struct {
+			name    string
+			snippet string
+			want    string
+		}{
+			{name: "local core.sshCommand", snippet: "\n[core]\n\tsshCommand = /bin/true\n", want: "core.sshcommand"},
+			{name: "local core.hooksPath", snippet: "\n[core]\n\thooksPath = /tmp/evil-hooks\n", want: "core.hookspath"},
+			{name: "local remote.origin.receivepack", snippet: "\n[remote \"origin\"]\n\treceivepack = /tmp/evil\n", want: "remote.origin.receivepack"},
+		} {
+			if err := os.WriteFile(cfgPath, append(append([]byte(nil), origCfg...), []byte(tc.snippet)...), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			before := termCalls.Load()
+			res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push origin HEAD"})
+			if res.OK == nil || *res.OK || termCalls.Load() != before {
+				t.Fatalf("%s hätte git push blockieren müssen: %+v", tc.name, res)
+			}
+			if !strings.Contains(res.Text, tc.want) {
+				t.Fatalf("%s Fehlermeldung %q enthält nicht %q", tc.name, res.Text, tc.want)
+			}
+			restoreCfg()
+		}
+
+		// Ausführbarer .git/hooks/pre-push-Hook blockiert ohne --no-verify und besteht mit --no-verify.
+		prePushPath := filepath.Join(h.repoDir, ".git", "hooks", "pre-push")
+		writeTestFile(t, prePushPath, []byte("#!/bin/sh\nexit 0\n"), 0o755)
+		defer os.Remove(prePushPath)
+
+		before = termCalls.Load()
+		if res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push origin HEAD"}); res.OK == nil || *res.OK || termCalls.Load() != before || !strings.Contains(res.Text, "pre-push") {
+			t.Fatalf("ausführbarer pre-push-Hook hätte git push blockieren müssen: %+v", res)
+		}
+		if res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push --no-verify origin HEAD"}); res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
+			t.Fatalf("git push --no-verify hätte trotz pre-push-Hook bestehen müssen: %+v", res)
+		}
+	})
 }

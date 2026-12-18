@@ -169,6 +169,10 @@ type Extension struct {
 	TaskID   string
 	Now      func() time.Time
 
+	// TerminalCwdFunc liefert optional direkt das Arbeitsverzeichnis einer Terminal-Session
+	// (fällt andernfalls auf den Hook "terminal.cwd" zurück).
+	TerminalCwdFunc func(session int) (string, bool)
+
 	instanceToken        string
 	registeredAsPlugin   atomic.Bool
 	initializingPlugin   atomic.Bool

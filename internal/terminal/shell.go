@@ -1085,10 +1085,10 @@ func (m *Manager) Dir() string {
 }
 
 // SessionCwd ermittelt das aktuelle Arbeitsverzeichnis der gewählten Session
-// über /proc/<pid>/cwd laufender Shells bzw. Manager.Dir() vor Erststart.
-func (m *Manager) SessionCwd(session int) (string, error) {
+// über /proc/<pid>/cwd laufender Shells bzw. Manager.Dir() / os.Getwd() vor Erststart oder nach Exit.
+func (m *Manager) SessionCwd(session int) (string, bool) {
 	if m == nil {
-		return "", errors.New("Terminal-Manager ist nicht initialisiert")
+		return "", false
 	}
 
 	m.mu.Lock()
@@ -1104,26 +1104,32 @@ func (m *Manager) SessionCwd(session int) (string, error) {
 		killed := sh.killed
 		sh.mu.Unlock()
 
-		if pty != nil && pty.PID > 0 {
-			if exited || retired || killed {
-				return "", fmt.Errorf("Shell für Session %d ist nicht mehr aktiv", session)
+		if pty != nil && !exited && !retired && !killed {
+			if pty.PID <= 0 {
+				return "", false
 			}
 			cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", pty.PID))
 			if err != nil {
-				return "", fmt.Errorf("Arbeitsverzeichnis für Session %d nicht ermittelbar: %w", session, err)
+				return "", false
 			}
 			cwd = strings.TrimSpace(cwd)
 			if cwd == "" || strings.HasSuffix(cwd, " (deleted)") {
-				return "", fmt.Errorf("Arbeitsverzeichnis für Session %d ungültig: %q", session, cwd)
+				return "", false
 			}
-			return filepath.Clean(cwd), nil
+			return filepath.Clean(cwd), true
 		}
 	}
 
 	if dir != "" {
-		return filepath.Clean(dir), nil
+		return filepath.Clean(dir), true
 	}
-	return "", fmt.Errorf("kein Arbeitsverzeichnis für Session %d konfiguriert", session)
+	if wd, err := os.Getwd(); err == nil {
+		wd = strings.TrimSpace(wd)
+		if wd != "" {
+			return filepath.Clean(wd), true
+		}
+	}
+	return "", false
 }
 
 // SetMaxOutput setzt das Ausgabelimit in Zeichen (Default 20000).

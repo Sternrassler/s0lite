@@ -575,12 +575,16 @@ func TestManagerSessionCwdAndTerminalCwdHook(t *testing.T) {
 	RegisterHooks(hooks, mgr)
 	defer mgr.CloseAll()
 
-	// 1. Ohne gesetztes Dir vor Erststart liefert SessionCwd einen Fehler.
-	if cwd, err := mgr.SessionCwd(0); err == nil || cwd != "" {
-		t.Fatalf("SessionCwd(0) ohne Dir = (%q, %v), erwartet Fehler", cwd, err)
+	// 1. Ohne gesetztes Dir vor Erststart liefert SessionCwd den os.Getwd()-Fallback.
+	wantWd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("os.Getwd: %v", err)
 	}
-	if _, err := hooks.InvokeContext(context.Background(), "terminal.cwd", nil, 0); err == nil {
-		t.Fatal("terminal.cwd ohne Dir hätte einen Fehler liefern müssen")
+	if cwd, ok := mgr.SessionCwd(0); !ok || cwd != filepath.Clean(wantWd) {
+		t.Fatalf("SessionCwd(0) ohne Dir = (%q, %v), erwartet (%q, true)", cwd, ok, filepath.Clean(wantWd))
+	}
+	if hookWd, err := hooks.InvokeContext(context.Background(), "terminal.cwd", nil, 0); err != nil || hookWd != filepath.Clean(wantWd) {
+		t.Fatalf("terminal.cwd ohne Dir = (%#v, %v), erwartet %q", hookWd, err, filepath.Clean(wantWd))
 	}
 
 	// 2. Vor Erststart liefert SessionCwd/terminal.cwd Manager.Dir().
@@ -596,9 +600,9 @@ func TestManagerSessionCwdAndTerminalCwdHook(t *testing.T) {
 	}
 
 	mgr.SetDir(dirA)
-	gotPre, err := mgr.SessionCwd(0)
-	if err != nil || gotPre != filepath.Clean(dirA) {
-		t.Fatalf("SessionCwd(0) vor Start = (%q, %v), erwartet %q", gotPre, err, filepath.Clean(dirA))
+	gotPre, okPre := mgr.SessionCwd(0)
+	if !okPre || gotPre != filepath.Clean(dirA) {
+		t.Fatalf("SessionCwd(0) vor Start = (%q, %v), erwartet (%q, true)", gotPre, okPre, filepath.Clean(dirA))
 	}
 	hookPre, err := hooks.InvokeContext(context.Background(), "terminal.cwd", nil)
 	if err != nil || hookPre != filepath.Clean(dirA) {
@@ -615,13 +619,13 @@ func TestManagerSessionCwdAndTerminalCwdHook(t *testing.T) {
 		t.Fatalf("cd in Session 1 fehlgeschlagen: %#v", res1)
 	}
 
-	got0, err := mgr.SessionCwd(0)
-	if err != nil || got0 != realDirB {
-		t.Fatalf("SessionCwd(0) nach cd = (%q, %v), erwartet %q", got0, err, realDirB)
+	got0, ok0 := mgr.SessionCwd(0)
+	if !ok0 || got0 != realDirB {
+		t.Fatalf("SessionCwd(0) nach cd = (%q, %v), erwartet (%q, true)", got0, ok0, realDirB)
 	}
-	got1, err := mgr.SessionCwd(1)
-	if err != nil || got1 != realDirA {
-		t.Fatalf("SessionCwd(1) nach cd = (%q, %v), erwartet %q", got1, err, realDirA)
+	got1, ok1 := mgr.SessionCwd(1)
+	if !ok1 || got1 != realDirA {
+		t.Fatalf("SessionCwd(1) nach cd = (%q, %v), erwartet (%q, true)", got1, ok1, realDirA)
 	}
 
 	hook0, err := hooks.InvokeContext(context.Background(), "terminal.cwd", nil, 0)
@@ -633,14 +637,40 @@ func TestManagerSessionCwdAndTerminalCwdHook(t *testing.T) {
 		t.Fatalf("terminal.cwd(1) nach cd = (%#v, %v), erwartet %q", hook1, err, realDirA)
 	}
 
-	// 4. Nach Kill fällt Session 0 wieder auf Manager.Dir() zurück.
-	mgr.Kill(0)
-	gotAfterKill, err := mgr.SessionCwd(0)
-	if err != nil || gotAfterKill != filepath.Clean(dirA) {
-		t.Fatalf("SessionCwd(0) nach Kill = (%q, %v), erwartet %q", gotAfterKill, err, filepath.Clean(dirA))
+	// 4. Nach regulärem Shell-Exit fällt Session 0 wieder auf Manager.Dir() zurück (Neustart-Verzeichnis).
+	_ = mgr.Execute(context.Background(), Request{Session: 0, Command: "exit"})
+	gotAfterExit, okAfterExit := mgr.SessionCwd(0)
+	if !okAfterExit || gotAfterExit != filepath.Clean(dirA) {
+		t.Fatalf("SessionCwd(0) nach Exit = (%q, %v), erwartet (%q, true)", gotAfterExit, okAfterExit, filepath.Clean(dirA))
+	}
+	hookAfterExit, err := hooks.InvokeContext(context.Background(), "terminal.cwd", nil, 0)
+	if err != nil || hookAfterExit != filepath.Clean(dirA) {
+		t.Fatalf("terminal.cwd(0) nach Exit = (%#v, %v), erwartet %q", hookAfterExit, err, filepath.Clean(dirA))
 	}
 
-	// 5. Plugin-Registrierung über core.PluginRegistrar und Deaktivierung per config.plugins.terminal=false.
+	// 5. Nach Kill fällt Session 1 ebenfalls auf Manager.Dir() zurück.
+	mgr.Kill(1)
+	gotAfterKill, okAfterKill := mgr.SessionCwd(1)
+	if !okAfterKill || gotAfterKill != filepath.Clean(dirA) {
+		t.Fatalf("SessionCwd(1) nach Kill = (%q, %v), erwartet (%q, true)", gotAfterKill, okAfterKill, filepath.Clean(dirA))
+	}
+
+	// 6. Bei fehlender/unlesbarer PID einer laufenden Shell liefert SessionCwd false und terminal.cwd einen Fehler.
+	badShell := mgr.getOrCreateShell(99)
+	badShell.mu.Lock()
+	badShell.pty = &PTY{PID: 0}
+	badShell.mu.Unlock()
+	if cwdBad, okBad := mgr.SessionCwd(99); okBad || cwdBad != "" {
+		t.Fatalf("SessionCwd(99) mit PID=0 = (%q, %v), erwartet (\"\", false)", cwdBad, okBad)
+	}
+	if _, err := hooks.InvokeContext(context.Background(), "terminal.cwd", nil, 99); err == nil {
+		t.Fatal("terminal.cwd(99) mit PID=0 hätte einen Fehler liefern müssen")
+	}
+	mgr.mu.Lock()
+	delete(mgr.shells, 99)
+	mgr.mu.Unlock()
+
+	// 7. Plugin-Registrierung über core.PluginRegistrar und Deaktivierung per config.plugins.terminal=false.
 	t.Setenv("S0LITE_HOME", t.TempDir())
 	pHooks := core.NewHookRegistry()
 	pCmds := core.NewCommandRegistry()
