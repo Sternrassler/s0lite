@@ -3676,6 +3676,9 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 		u.RefreshBottomBar(box)
 	}
 	drawCurrent := func() {
+		if u != nil {
+			u.RefreshBottomBar(box)
+		}
 		c, r := u.Size()
 		scr.Draw(i.renderAllLines(box, c, r), false)
 		if u != nil {
