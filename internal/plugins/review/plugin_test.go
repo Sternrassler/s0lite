@@ -196,6 +196,9 @@ func TestPluginEntrypointAndDisableReenable(t *testing.T) {
 	if _, ok := isoCmds.Find("review"); !ok {
 		t.Fatal("paketweites Plugin() hat /review nicht registriert")
 	}
+	if _, ok := tools.DefaultRegistry.Get(ToolReviewScope); !ok {
+		t.Fatal("paketweites Plugin() hat review_scope nicht registriert")
+	}
 
 	// Vollständige Prüfung über Extension.Plugin() inklusive /plugins off/on s0lite/review.
 	h := newReviewPluginHarness(t, nil, nil)
@@ -253,6 +256,121 @@ func TestPluginEntrypointAndDisableReenable(t *testing.T) {
 	}
 	if got := reviewToolNames(h.toolsReg.List(context.Background())); !slices.Equal(got, wantTools) {
 		t.Fatalf("Tools nach /plugins on = %v, erwartet %v", got, wantTools)
+	}
+}
+
+func TestTopLevelPluginDisableReenable(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	userHome := filepath.Join(base, "user")
+	repoDir := setupTempGitRepo(t)
+	if err := os.MkdirAll(userHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", userHome)
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv(EnvReviewMode, "")
+
+	t.Cleanup(func() {
+		tools.DefaultRegistry.Unregister(ToolReviewScope)
+		tools.DefaultRegistry.Unregister(ToolReviewRun)
+		tools.DefaultRegistry.Unregister(ToolReviewVerify)
+		core.SetDefaultConfig(nil)
+	})
+
+	var stdout, stderr bytes.Buffer
+	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
+	ui.IsStdinTTY = func() bool { return false }
+	ui.Hooks = core.Hooks
+
+	cfg, err := core.NewConfigWithHooks(repoDir, "", core.Hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	kernel := core.NewKernel(cfg, core.Hooks, core.Commands, core.Plugins, ui)
+	pluginsExt := extensions.NewPluginsExtension(cfg, core.Hooks, core.Commands, core.Plugins, kernel, nil, ui, nil)
+	core.Plugins.RegisterBundled(pluginsExt.Plugin())
+	core.Plugins.RegisterBundled(Plugin())
+
+	if err := kernel.Configure(nil); err != nil {
+		t.Fatalf("kernel.Configure: %v", err)
+	}
+
+	if _, ok := core.Commands.Find("review"); !ok {
+		t.Fatal("/review sollte nach Plugin()-Init registriert sein")
+	}
+	wantTools := []string{ToolReviewRun, ToolReviewScope, ToolReviewVerify}
+	if got := reviewToolNames(tools.DefaultRegistry.List(context.Background())); !slices.Equal(got, wantTools) {
+		t.Fatalf("Tools in tools.DefaultRegistry nach Init = %v, erwartet %v", got, wantTools)
+	}
+	for _, name := range wantTools {
+		if _, ok := tools.DefaultRegistry.Get(name); !ok {
+			t.Fatalf("Tool %s sollte in tools.DefaultRegistry registriert sein", name)
+		}
+	}
+
+	var secs []agent.Section
+	if _, err := core.Hooks.InvokeContext(context.Background(), "agent.sections", nil, &secs); err != nil {
+		t.Fatalf("agent.sections Invoke: %v", err)
+	}
+	if _, ok := findReviewSection(secs); !ok {
+		t.Fatal("agent.sections sollte bei aktivem Plugin() Section \"review\" enthalten")
+	}
+	var items []extensions.Item
+	if _, err := core.Hooks.InvokeContext(context.Background(), "statusline.items", nil, &items); err != nil {
+		t.Fatalf("statusline.items Invoke: %v", err)
+	}
+	if it, ok := findReviewStatusItem(items); !ok || it.Text != "rev:assist" {
+		t.Fatalf("statusline.items bei aktivem Plugin() unerwartet: ok=%t item=%+v", ok, it)
+	}
+
+	if code, err := core.Commands.Run(context.Background(), "/plugins off s0lite/review"); err != nil || code != 0 {
+		t.Fatalf("/plugins off s0lite/review = (%d, %v)", code, err)
+	}
+	if _, ok := core.Commands.Find("review"); ok {
+		t.Fatal("/review darf nach /plugins off s0lite/review nicht aktiv sein")
+	}
+	if got := reviewToolNames(tools.DefaultRegistry.List(context.Background())); len(got) != 0 {
+		t.Fatalf("Tools in tools.DefaultRegistry nach /plugins off müssen leer sein, bekam %v", got)
+	}
+	for _, name := range wantTools {
+		if _, ok := tools.DefaultRegistry.Get(name); ok {
+			t.Fatalf("Tool %s sollte nach /plugins off aus tools.DefaultRegistry entfernt worden sein", name)
+		}
+	}
+	if res := tools.DefaultRegistry.Run(context.Background(), llm.ToolCall{
+		ID:       "tc_global_off",
+		Type:     "function",
+		Function: llm.ToolCallFunction{Name: ToolReviewScope, Arguments: `{}`},
+	}); res.OK == nil || *res.OK {
+		t.Fatalf("review_scope über DefaultRegistry nach /plugins off muss OK=false liefern: %+v", res)
+	}
+	secs = nil
+	if _, err := core.Hooks.InvokeContext(context.Background(), "agent.sections", nil, &secs); err != nil {
+		t.Fatalf("agent.sections Invoke nach off: %v", err)
+	}
+	if _, ok := findReviewSection(secs); ok {
+		t.Fatal("agent.sections darf nach /plugins off keine Section anhängen")
+	}
+	items = nil
+	if _, err := core.Hooks.InvokeContext(context.Background(), "statusline.items", nil, &items); err != nil {
+		t.Fatalf("statusline.items Invoke nach off: %v", err)
+	}
+	if _, ok := findReviewStatusItem(items); ok {
+		t.Fatal("statusline.items darf nach /plugins off kein review-Item anhängen")
+	}
+
+	if code, err := core.Commands.Run(context.Background(), "/plugins on s0lite/review"); err != nil || code != 0 {
+		t.Fatalf("/plugins on s0lite/review = (%d, %v)", code, err)
+	}
+	if _, ok := core.Commands.Find("review"); !ok {
+		t.Fatal("/review muss nach /plugins on wieder aktiv sein")
+	}
+	if got := reviewToolNames(tools.DefaultRegistry.List(context.Background())); !slices.Equal(got, wantTools) {
+		t.Fatalf("Tools in tools.DefaultRegistry nach /plugins on = %v, erwartet %v", got, wantTools)
 	}
 }
 

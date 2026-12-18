@@ -66,6 +66,17 @@ func (e *Extension) unregisterTools() {
 	reg.Unregister(ToolReviewVerify)
 }
 
+func filterOutReviewTools(list []tools.Tool) []tools.Tool {
+	filtered := make([]tools.Tool, 0, len(list))
+	for _, t := range list {
+		if isReviewToolName(t.Name) {
+			continue
+		}
+		filtered = append(filtered, t)
+	}
+	return filtered
+}
+
 func (e *Extension) onToolsList(call *core.Call) error {
 	if call == nil {
 		return nil
@@ -75,14 +86,7 @@ func (e *Extension) onToolsList(call *core.Call) error {
 		return nil
 	}
 	if !e.isToolsEnabled() {
-		filtered := make([]tools.Tool, 0, len(list))
-		for _, t := range list {
-			if isReviewToolName(t.Name) {
-				continue
-			}
-			filtered = append(filtered, t)
-		}
-		call.SetResult(filtered)
+		call.SetResult(filterOutReviewTools(list))
 		return nil
 	}
 

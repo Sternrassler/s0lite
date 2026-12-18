@@ -167,8 +167,11 @@ type Extension struct {
 	Now      func() time.Time
 
 	registeredAsPlugin   atomic.Bool
+	initializingPlugin   atomic.Bool
 	hooksRegistered      atomic.Bool
 	cleanupHookInstalled atomic.Bool
+	discoveredPlugins    atomic.Pointer[core.PluginRegistry]
+	discoveredCfg        atomic.Pointer[core.Config]
 
 	mu                     sync.Mutex
 	hasRuntimeMode         bool
@@ -254,13 +257,16 @@ func (e *Extension) ui() *core.UI {
 }
 
 func (e *Extension) persistentConfig() *core.Config {
-	if e != nil && e.Config != nil {
+	if e == nil {
+		return nil
+	}
+	if e.Config != nil {
 		return e.Config
 	}
-	if e != nil && e.Kernel != nil && e.Kernel.Config != nil {
+	if e.Kernel != nil && e.Kernel.Config != nil {
 		return e.Kernel.Config
 	}
-	return nil
+	return e.discoveredCfg.Load()
 }
 
 func (e *Extension) config() *core.Config {
@@ -317,26 +323,90 @@ func (e *Extension) refresh() {
 	}
 }
 
+func isPluginEnabledInConfig(cfg *core.Config, name string) bool {
+	if cfg == nil {
+		return true
+	}
+	val, ok := cfg.Get("plugins", name)
+	if !ok {
+		return true
+	}
+	switch v := val.(type) {
+	case bool:
+		return v
+	case map[string]any:
+		if enabled, ok := v["enabled"].(bool); ok {
+			return enabled
+		}
+		if disabled, ok := v["disabled"].(bool); ok {
+			return !disabled
+		}
+	}
+	return true
+}
+
+func (e *Extension) pluginRegistry() *core.PluginRegistry {
+	if e == nil {
+		return nil
+	}
+	if e.Plugins != nil {
+		return e.Plugins
+	}
+	if e.Kernel != nil && e.Kernel.Plugins != nil {
+		return e.Kernel.Plugins
+	}
+	return e.discoveredPlugins.Load()
+}
+
+func (e *Extension) bindGlobalPluginsIfMatched(reg *core.PluginRegistrar) {
+	if e == nil || reg == nil || e.Plugins != nil || (e.Kernel != nil && e.Kernel.Plugins != nil) {
+		return
+	}
+	registeredInGlobal := false
+	for _, p := range core.Plugins.Found("") {
+		if p.Name == PluginName {
+			registeredInGlobal = true
+			break
+		}
+	}
+	if !registeredInGlobal {
+		return
+	}
+	probeName := fmt.Sprintf("review.plugin.probe.%p", e)
+	var onCoreHooks atomic.Bool
+	reg.After(probeName, 0, func(_ *core.Call) error {
+		onCoreHooks.Store(true)
+		return nil
+	})
+	_, _ = core.Hooks.Invoke(probeName, nil)
+	core.Hooks.Clear(probeName)
+	if onCoreHooks.Load() {
+		e.discoveredPlugins.Store(core.Plugins)
+	}
+}
+
 func (e *Extension) isPluginActive() bool {
 	if e == nil {
 		return false
 	}
-	if !e.registeredAsPlugin.Load() {
+	if !e.registeredAsPlugin.Load() || e.initializingPlugin.Load() {
 		return true
 	}
-	reg := e.Plugins
-	if reg == nil && e.Kernel != nil {
-		reg = e.Kernel.Plugins
-	}
-	if reg == nil {
-		return true
-	}
-	for _, p := range reg.Loaded() {
-		if p.Name == PluginName {
-			return true
+	if reg := e.pluginRegistry(); reg != nil {
+		for _, p := range reg.Loaded() {
+			if p.Name == PluginName {
+				return true
+			}
 		}
+		return false
 	}
-	return false
+	if cfg := e.persistentConfig(); cfg != nil {
+		return isPluginEnabledInConfig(cfg, PluginName)
+	}
+	if defCfg, err := core.DefaultConfig(); err == nil && defCfg != nil {
+		return isPluginEnabledInConfig(defCfg, PluginName)
+	}
+	return true
 }
 
 // Sync synchronisiert Konfiguration, WriterTracker und Tool-Sichtbarkeit.
@@ -1577,6 +1647,10 @@ func (e *Extension) onKernelConfigure(_ *core.Call) error {
 	}
 	if e.Kernel != nil && e.Kernel.Config != nil {
 		e.Config = e.Kernel.Config
+	} else if e.Kernel == nil {
+		if defCfg, err := core.DefaultConfig(); err == nil && defCfg != nil {
+			e.discoveredCfg.Store(defCfg)
+		}
 	}
 	if e.Tracker != nil {
 		e.Tracker.Config = e.config()
@@ -1603,9 +1677,23 @@ func (e *Extension) ensureCleanupHook() {
 	if !e.cleanupHookInstalled.CompareAndSwap(false, true) {
 		return
 	}
-	e.Hooks.After("kernel.configure", 100, func(_ *core.Call) error {
+	cleanup := func(_ *core.Call) error {
 		if !e.isPluginActive() {
 			e.unregisterTools()
+		}
+		return nil
+	}
+	e.Hooks.After("kernel.configure", 100, cleanup)
+	e.Hooks.After("plugins.changed", 100, cleanup)
+	e.Hooks.After("tools.list", 100, func(call *core.Call) error {
+		if e.isPluginActive() {
+			return nil
+		}
+		e.unregisterTools()
+		if call != nil {
+			if list, ok := call.Result.([]tools.Tool); ok {
+				call.SetResult(filterOutReviewTools(list))
+			}
 		}
 		return nil
 	})
@@ -1675,7 +1763,10 @@ func (e *Extension) Plugin() core.Plugin {
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
 			e.registeredAsPlugin.Store(true)
+			e.initializingPlugin.Store(true)
+			defer e.initializingPlugin.Store(false)
 			if reg != nil {
+				e.bindGlobalPluginsIfMatched(reg)
 				e.registerHooksOn(reg)
 				reg.RegisterCommand(e.reviewCommand())
 			}
