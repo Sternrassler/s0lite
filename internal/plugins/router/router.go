@@ -2014,57 +2014,59 @@ func (e *Extension) statusLineWithConfig(rc RouterConfig) string {
 	return singleLineSanitized(line)
 }
 
-func (e *Extension) onInputAbove(call *core.Call) error {
+func (e *Extension) compactStatuslineText(rc RouterConfig) string {
+	cfg := e.config()
+	baseProv, baseModel := extensions.ActiveProviderAndModel(cfg)
+	tierMap, _ := tiersForProvider(rc, baseProv)
+	if len(tierMap) == 0 {
+		return ""
+	}
+
+	e.mu.Lock()
+	activeName := e.activeTier
+	hintTier := e.hintTier
+	e.mu.Unlock()
+
+	mode := strings.ToLower(strings.TrimSpace(rc.Mode))
+	if mode == ModeAuto && activeName != "" {
+		if spec, ok := tierMap[activeName]; ok {
+			targetModel := strings.TrimSpace(spec.Model)
+			if targetModel == "" {
+				targetModel = baseModel
+			}
+			if baseModel != "" && targetModel != "" && baseModel != targetModel {
+				return singleLineSanitized("⇄ " + baseModel + " -> " + targetModel)
+			}
+			if targetModel != "" {
+				return singleLineSanitized("⇄ " + activeName + ":" + targetModel)
+			}
+		}
+	}
+	if mode == ModeHint && hintTier != "" {
+		if spec, ok := tierMap[hintTier]; ok && strings.TrimSpace(spec.Model) != "" && baseModel != "" {
+			return singleLineSanitized("⇄ " + baseModel + " ~> " + strings.TrimSpace(spec.Model))
+		}
+		return singleLineSanitized("⇄ hint:" + hintTier)
+	}
+	return singleLineSanitized("⇄ " + mode)
+}
+
+func (e *Extension) onStatuslineItems(call *core.Call) error {
 	if call == nil || !e.isPluginActive() {
 		return nil
 	}
-	var box *extensions.Box
-	var dst *[]string
-	for _, arg := range call.Args {
-		switch v := arg.(type) {
-		case *extensions.Box:
-			box = v
-		case *[]string:
-			dst = v
-		}
-	}
-	if box != nil && !box.Session {
-		return nil
-	}
-
 	rc := e.LoadConfig()
 	if !rc.Statusline {
 		return nil
 	}
-	line := e.statusLineWithConfig(rc)
-	if line == "" {
+	text := e.compactStatuslineText(rc)
+	if text == "" {
 		return nil
 	}
-
-	u := e.ui()
-	width := u.Columns()
-	clean := singleLineSanitized(line)
-	if width > 0 {
-		clean = extensions.Cut(clean, width)
-	}
-	styled := u.Paint(clean, "highlight", false)
-
-	if dst != nil {
-		*dst = append(*dst, styled)
-		return nil
-	}
-	switch res := call.Result.(type) {
-	case *[]string:
-		if res != nil {
-			*res = append(*res, styled)
-		}
-	case []string:
-		call.SetResult(append(res, styled))
-	default:
-		if !call.HasResult() {
-			call.SetResult([]string{styled})
-		}
-	}
+	extensions.AppendItem(call, extensions.Item{
+		Title: "router",
+		Text:  text,
+	})
 	return nil
 }
 
@@ -2462,7 +2464,7 @@ func (e *Extension) registerHooksOn(target hookRegistrar) {
 	target.After("agent.sections", 0, e.onAgentSections)
 	target.After("tools.list", 0, e.onToolsList)
 	target.Before("tools.invoke", 0, e.onToolsInvoke)
-	target.After("ui.bottom_lines", 10, e.onInputAbove)
+	target.After("statusline.items", 0, e.onStatuslineItems)
 	target.After("input.notes", 0, e.onInputNotes)
 }
 

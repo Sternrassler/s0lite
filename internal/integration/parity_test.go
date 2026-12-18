@@ -1304,11 +1304,11 @@ func TestParityRouterTierSwitchGuardsAndStatusline(t *testing.T) {
 	} else if out, ok := res.([]string); ok && len(out) > len(above) {
 		above = out
 	}
-	if len(above) < 2 {
-		t.Fatalf("erwartete mindestens 2 ui.bottom_lines-Zeilen (Statusline + Router), bekam %#v", above)
+	if len(above) < 1 {
+		t.Fatalf("erwartete mindestens 1 ui.bottom_lines-Zeile (Statusline inkl. Router), bekam %#v", above)
 	}
-	if !strings.HasPrefix(above[len(above)-1], "router: auto") {
-		t.Fatalf("letzte ui.bottom_lines-Zeile unerwartet: %#v", above)
+	if !strings.Contains(strings.Join(above, "\n"), "⇄") {
+		t.Fatalf("Router-Item ⇄ in ui.bottom_lines erwartet: %#v", above)
 	}
 
 	// config.json auf Platte darf durch Routing und switch_model_tier nicht mutiert worden sein.

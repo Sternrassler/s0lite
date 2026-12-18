@@ -823,41 +823,15 @@ func TestRouterStatuslineInputAboveAndSlashCommands(t *testing.T) {
 	// Turn-Klassifikation setzt Reason mit Steuerzeichen — Statusline muss bereinigen & einzeilig sein.
 	_, _ = h.hooks.Invoke("agent.turn", func(_ *core.Call) (any, error) {
 		above := bottomLines(nil)
-		if len(above) < 2 {
-			t.Fatalf("erwartete Statusline + separate Router-Zeile, bekam %#v", above)
+		if len(above) < 1 {
+			t.Fatalf("erwartete Statusline inkl. Router-Item, bekam %#v", above)
 		}
-		routerLine := above[len(above)-1]
-		if strings.Contains(routerLine, "\x1b") || strings.Contains(routerLine, "\n") {
-			t.Fatalf("Steuerzeichen nicht bereinigt: %q", routerLine)
+		joined := strings.Join(above, "\n")
+		if strings.Contains(joined, "\x1b") {
+			t.Fatalf("Steuerzeichen nicht bereinigt: %q", joined)
 		}
-		if !strings.Contains(routerLine, "router: auto") || !strings.Contains(routerLine, "tier: worker -> mock/mock-worker [medium]") {
-			t.Fatalf("Router-Statuszeile unerwartet: %q", routerLine)
-		}
-
-		// Nicht-Session-Dialogbox darf keine Router-Statuszeile anhängen.
-		dlgBox := extensions.NewBox()
-		dlgBox.Session = false
-		dlgAbove := bottomLines(dlgBox)
-		for _, l := range dlgAbove {
-			if strings.HasPrefix(l, "router:") {
-				t.Fatalf("Nicht-Session-Box darf keine Router-Statuszeile erhalten: %#v", dlgAbove)
-			}
-		}
-
-		// Session-Box erhält separate Statuszeile und kürzt auf ui.Columns().
-		t.Setenv("COLUMNS", "32")
-		sessBox := extensions.NewBox()
-		sessBox.Session = true
-		sessAbove := bottomLines(sessBox)
-		if len(sessAbove) < 2 {
-			t.Fatalf("erwartete Statusline + separate Router-Zeile für Session-Box, bekam %#v", sessAbove)
-		}
-		last := sessAbove[len(sessAbove)-1]
-		if !strings.HasPrefix(last, "router:") {
-			t.Fatalf("letzte above-Zeile ist keine Router-Statuszeile: %q", last)
-		}
-		if extensions.Cells(last) > 32 {
-			t.Fatalf("Router-Statuszeile überschreitet Terminalbreite 32: cells=%d line=%q", extensions.Cells(last), last)
+		if !strings.Contains(joined, "⇄ mock-base -> mock-worker") {
+			t.Fatalf("kompaktes Router-Statusline-Item fehlt: %q", joined)
 		}
 		return nil, nil
 	}, "arbeite bitte")
@@ -867,7 +841,7 @@ func TestRouterStatuslineInputAboveAndSlashCommands(t *testing.T) {
 		t.Fatalf("/router statusline off Fehler (%d, %v)", code, err)
 	}
 	for _, l := range bottomLines(nil) {
-		if strings.HasPrefix(l, "router:") {
+		if strings.Contains(l, "⇄") {
 			t.Fatalf("Router-Statuszeile hätte bei statusline=off ausgeblendet sein müssen: %q", l)
 		}
 	}
@@ -876,7 +850,7 @@ func TestRouterStatuslineInputAboveAndSlashCommands(t *testing.T) {
 	}
 	foundAfterOn := false
 	for _, l := range bottomLines(nil) {
-		if strings.HasPrefix(l, "router:") {
+		if strings.Contains(l, "⇄") {
 			foundAfterOn = true
 		}
 	}
@@ -1168,10 +1142,10 @@ func TestRouterHintPersistenceContinueModeSwitchingSanitizationAndNoDoubleRegist
 	// 1. Doppelte Hook-Registrierung über RegisterHooks nach Plugin().InitWith darf nicht doppeln.
 	h.routerExt.RegisterHooks(h.hooks)
 	aboveCount := 0
-	for _, line := range func(b *extensions.Box) []string { res, _ := h.hooks.Invoke("ui.bottom_lines", func(c *core.Call) (any, error) { return []string(nil), nil }, b, []string(nil)); out, _ := res.([]string); return out }(nil) {
-		if strings.HasPrefix(line, "router:") {
-			aboveCount++
-		}
+	var bottomLines []string
+	_, _ = h.hooks.Invoke("ui.bottom_lines", func(c *core.Call) (any, error) { return bottomLines, nil }, nil, &bottomLines)
+	for _, line := range bottomLines {
+		aboveCount += strings.Count(line, "⇄")
 	}
 	if aboveCount != 1 {
 		t.Fatalf("erwartete genau 1 Router-Statuszeile trotz zusätzlichem RegisterHooks, bekam %d", aboveCount)
