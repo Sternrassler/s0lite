@@ -3950,7 +3950,7 @@ func consumeDollarInWord(src string, idx int, w *shellWord, val *strings.Builder
 			if exprEnd < idx+3 {
 				exprEnd = idx + 3
 			}
-			w.arithExprs = append(w.arithExprs, src[idx+3 : exprEnd])
+			w.arithExprs = append(w.arithExprs, src[idx+3:exprEnd])
 			w.hasVar = true
 			if w.isEnvAssign {
 				w.envValDynamic = true
@@ -4177,7 +4177,7 @@ func scanBraceExpansion(src string, start int, w *shellWord) (int, error) {
 						if exprEnd < i+3 {
 							exprEnd = i + 3
 						}
-						w.arithExprs = append(w.arithExprs, src[i+3 : exprEnd])
+						w.arithExprs = append(w.arithExprs, src[i+3:exprEnd])
 						i = endPos
 						continue
 					}
@@ -4216,7 +4216,7 @@ func scanBraceExpansion(src string, start int, w *shellWord) (int, error) {
 					if exprEnd < i+3 {
 						exprEnd = i + 3
 					}
-					w.arithExprs = append(w.arithExprs, src[i+3 : exprEnd])
+					w.arithExprs = append(w.arithExprs, src[i+3:exprEnd])
 					i = endPos
 					continue
 				}
