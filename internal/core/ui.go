@@ -1436,6 +1436,42 @@ func (u *UI) RefreshBottomBar(extraArgs ...any) {
 	u.bottomBarLines = cutLines
 }
 
+// RedrawBottomBar zeichnet die zuletzt berechneten Bottom-Bar-Zeilen ohne erneute
+// Hook-Abfrage oder Regionsänderung neu (z. B. nach Screen.Draw/Clear).
+func (u *UI) RedrawBottomBar() {
+	if u == nil || !u.TTY() {
+		return
+	}
+	u.writeMu.Lock()
+	defer u.writeMu.Unlock()
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	w := u.Stdout
+	if f, ok := stdoutFileLocked(w); ok {
+		w = f
+	}
+	if w == nil || u.bottomBarRows <= 0 || len(u.bottomBarLines) == 0 {
+		return
+	}
+	_, rows := u.Size()
+	if rows < 6 {
+		return
+	}
+	n := u.bottomBarRows
+	if n > len(u.bottomBarLines) {
+		n = len(u.bottomBarLines)
+	}
+	scrollEnd := rows - n
+	var sb strings.Builder
+	sb.WriteString("\x1b7")
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&sb, "\x1b[%d;1H\x1b[2K", scrollEnd+1+i)
+		sb.WriteString(u.bottomBarLines[i])
+	}
+	sb.WriteString("\x1b8")
+	_, _ = io.WriteString(w, sb.String())
+}
+
 // InvalidateBottomBar erzwingt ein Neuzeichnen der Bottom-Bar beim nächsten RefreshBottomBar.
 func (u *UI) InvalidateBottomBar() {
 	if u == nil {
