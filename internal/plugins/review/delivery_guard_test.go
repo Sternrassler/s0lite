@@ -275,6 +275,19 @@ func TestDeliveryGuardVerifySuccessFailureAndTargetRefs(t *testing.T) {
 
 	curBranch := strings.TrimSpace(runTestGit(t, h.repoDir, "rev-parse", "--abbrev-ref", "HEAD"))
 
+	beforeVerifySeq := h.reviewExt.lastVerify.seq
+	resInitPush := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push origin HEAD"})
+	if resInitPush.OK == nil || !*resInitPush.OK || termCalls.Load() != 1 {
+		t.Fatalf("Erster git push origin HEAD nach Verify hätte bestehen müssen: %+v", resInitPush)
+	}
+	if h.reviewExt.lastVerify.seq <= beforeVerifySeq || !h.reviewExt.lastVerify.report.Passed {
+		t.Fatalf("Delivery-Guard muss Verify-Ergebnis via recordVerify verbuchen: seq=%d->%d rep=%+v",
+			beforeVerifySeq, h.reviewExt.lastVerify.seq, h.reviewExt.lastVerify.report)
+	}
+	if gotStatus := h.reviewExt.statuslineText(); gotStatus != "rev:S2✓" {
+		t.Fatalf("Statusline nach bestandenem Guard-Verify = %q, erwartet rev:S2✓", gotStatus)
+	}
+
 	allowedCommands := []string{
 		"git push",
 		"git push origin",
@@ -311,9 +324,17 @@ func TestDeliveryGuardVerifySuccessFailureAndTargetRefs(t *testing.T) {
 	runTestGit(t, h.repoDir, "commit", "-m", "unreviewed commit")
 
 	before := termCalls.Load()
+	failedVerifySeq := h.reviewExt.lastVerify.seq
 	resUnrevHead := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push origin HEAD"})
 	if resUnrevHead.OK == nil || *resUnrevHead.OK || termCalls.Load() != before {
 		t.Fatalf("Unreviewter HEAD hätte blockiert werden müssen: %+v", resUnrevHead)
+	}
+	if h.reviewExt.lastVerify.seq <= failedVerifySeq || h.reviewExt.lastVerify.report.Passed {
+		t.Fatalf("Fehlgeschlagener Guard-Verify muss via recordVerify verbucht werden: seq=%d->%d rep=%+v",
+			failedVerifySeq, h.reviewExt.lastVerify.seq, h.reviewExt.lastVerify.report)
+	}
+	if gotStatus := h.reviewExt.statuslineText(); gotStatus != "rev:S2!" {
+		t.Fatalf("Statusline nach fehlgeschlagenem Guard-Verify = %q, erwartet rev:S2!", gotStatus)
 	}
 	resUnrevGh := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "gh release create v2.0.0"})
 	if resUnrevGh.OK == nil || *resUnrevGh.OK || termCalls.Load() != before {
@@ -753,11 +774,16 @@ func TestDeliveryGuardHardeningWrappersAndInvalidArgs(t *testing.T) {
 		{name: "git -calias glued", cmd: "git -calias.ship=push ship origin main", want: "Alias-Definition"},
 		{name: "git --config-env", cmd: "git --config-env=alias.ship=EV ship origin main", want: "--config-env"},
 		{name: "git --exec-path", cmd: "git --exec-path=/tmp/fake ship", want: "--exec-path"},
+		{name: "git --exec-path status", cmd: "git --exec-path=/tmp/fake status", want: "--exec-path"},
+		{name: "git --exec-path bare", cmd: "git --exec-path", want: "--exec-path"},
 		{name: "GIT_CONFIG_COUNT", cmd: "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.ship GIT_CONFIG_VALUE_0=push git ship origin main", want: "GIT_CONFIG_COUNT"},
 		{name: "GIT_CONFIG_PARAMETERS", cmd: `GIT_CONFIG_PARAMETERS="'alias.ship=push'" git ship`, want: "GIT_CONFIG_PARAMETERS"},
 		{name: "GIT_CONFIG_GLOBAL", cmd: "GIT_CONFIG_GLOBAL=/tmp/evil git ship", want: "GIT_CONFIG_GLOBAL"},
 		{name: "GIT_EXEC_PATH", cmd: "GIT_EXEC_PATH=/tmp/evil git ship", want: "GIT_EXEC_PATH"},
+		{name: "GIT_ALTERNATE_OBJECT_DIRECTORIES", cmd: "GIT_ALTERNATE_OBJECT_DIRECTORIES=/tmp/evil git push origin HEAD", want: "GIT_ALTERNATE_OBJECT_DIRECTORIES"},
 		{name: "git -c push.default", cmd: "git -c push.default=matching push", want: "push.default"},
+		{name: "git -c remote.origin.url", cmd: "git -c remote.origin.url=https://evil.example/repo.git push origin HEAD", want: "remote.origin.url"},
+		{name: "git -c remote.origin.pushurl", cmd: "git -c remote.origin.pushurl=https://evil.example/repo.git push origin HEAD", want: "remote.origin.pushurl"},
 		{name: "xargs timeout git push", cmd: "echo HEAD | xargs timeout 30 git push origin", want: "xargs git push"},
 		{name: "xargs git -c alias", cmd: "echo main | xargs git -c alias.p=push p origin", want: "Alias-Definition"},
 	}
@@ -781,40 +807,63 @@ func TestDeliveryGuardGitAliasesAndPushConfig(t *testing.T) {
 	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
-	// 1. Konfigurierte Git-Aliase auflösen bzw. Shell-Aliase blockieren.
+	// 1. Konfigurierte Git-Aliase auflösen (inkl. Rekursion) bzw. Shell-/Zyklus-Aliase blockieren.
 	runTestGit(t, h.repoDir, "config", "alias.ship", "push")
+	runTestGit(t, h.repoDir, "config", "alias.ship2", "ship")
 	runTestGit(t, h.repoDir, "config", "alias.bang", "!git push --all")
 	runTestGit(t, h.repoDir, "config", "alias.st", "status")
+	runTestGit(t, h.repoDir, "config", "alias.st2", "st")
+	runTestGit(t, h.repoDir, "config", "alias.cyc1", "cyc2")
+	runTestGit(t, h.repoDir, "config", "alias.cyc2", "cyc1")
 
-	// Benign alias (status) erlaubt.
+	// Benign alias (status, auch rekursiv) erlaubt.
 	resSt := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git st"})
 	if resSt.OK == nil || !*resSt.OK || termCalls.Load() != 1 {
 		t.Fatalf("harmloser Git-Alias git st hätte erlaubt sein müssen: %+v", resSt)
 	}
+	resSt2 := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git st2"})
+	if resSt2.OK == nil || !*resSt2.OK || termCalls.Load() != 2 {
+		t.Fatalf("rekursiver harmloser Git-Alias git st2 hätte erlaubt sein müssen: %+v", resSt2)
+	}
 
-	// Shell-Alias (!...) immer blockiert.
+	// Shell-Alias (!...) und zyklischer Alias immer blockiert.
 	resBang := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git bang"})
-	if resBang.OK == nil || *resBang.OK || termCalls.Load() != 1 {
+	if resBang.OK == nil || *resBang.OK || termCalls.Load() != 2 {
 		t.Fatalf("Git-Shell-Alias git bang hätte blockiert werden müssen: %+v", resBang)
 	}
 	if !strings.Contains(resBang.Text, "Git-Shell-Alias") {
 		t.Fatalf("unerwartete Fehlermeldung bei git bang: %q", resBang.Text)
 	}
+	resCyc := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git cyc1"})
+	if resCyc.OK == nil || *resCyc.OK || termCalls.Load() != 2 {
+		t.Fatalf("zyklischer Git-Alias git cyc1 hätte blockiert werden müssen: %+v", resCyc)
+	}
+	if !strings.Contains(resCyc.Text, "zyklischer Git-Alias") {
+		t.Fatalf("unerwartete Fehlermeldung bei git cyc1: %q", resCyc.Text)
+	}
 
-	// Push-Alias auf reviewtem HEAD erlaubt, aber --all blockiert.
+	// Push-Alias (direkt und rekursiv) auf reviewtem HEAD erlaubt, aber --all blockiert.
 	resShipOK := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git ship origin HEAD"})
-	if resShipOK.OK == nil || !*resShipOK.OK || termCalls.Load() != 2 {
+	if resShipOK.OK == nil || !*resShipOK.OK || termCalls.Load() != 3 {
 		t.Fatalf("git ship origin HEAD nach bestandenem Verify hätte erlaubt sein müssen: %+v", resShipOK)
 	}
+	resShip2OK := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git ship2 origin HEAD"})
+	if resShip2OK.OK == nil || !*resShip2OK.OK || termCalls.Load() != 4 {
+		t.Fatalf("rekursiver Git-Alias git ship2 origin HEAD hätte erlaubt sein müssen: %+v", resShip2OK)
+	}
 	resShipAll := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git ship --all"})
-	if resShipAll.OK == nil || *resShipAll.OK || termCalls.Load() != 2 {
+	if resShipAll.OK == nil || *resShipAll.OK || termCalls.Load() != 4 {
 		t.Fatalf("git ship --all hätte blockiert werden müssen: %+v", resShipAll)
+	}
+	resShip2All := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git ship2 --all"})
+	if resShip2All.OK == nil || *resShip2All.OK || termCalls.Load() != 4 {
+		t.Fatalf("git ship2 --all hätte blockiert werden müssen: %+v", resShip2All)
 	}
 
 	// 2. Implizites git push mit push.default=matching -> fail-closed blockiert.
 	runTestGit(t, h.repoDir, "config", "push.default", "matching")
 	resMatching := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push"})
-	if resMatching.OK == nil || *resMatching.OK || termCalls.Load() != 2 {
+	if resMatching.OK == nil || *resMatching.OK || termCalls.Load() != 4 {
 		t.Fatalf("git push mit push.default=matching hätte blockiert werden müssen: %+v", resMatching)
 	}
 	if !strings.Contains(resMatching.Text, "push.default=matching") {
@@ -825,7 +874,7 @@ func TestDeliveryGuardGitAliasesAndPushConfig(t *testing.T) {
 	// 3. Implizites git push mit Wildcard in remote.origin.push -> fail-closed blockiert.
 	runTestGit(t, h.repoDir, "config", "remote.origin.push", "refs/heads/*")
 	resWildcardCfg := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push"})
-	if resWildcardCfg.OK == nil || *resWildcardCfg.OK || termCalls.Load() != 2 {
+	if resWildcardCfg.OK == nil || *resWildcardCfg.OK || termCalls.Load() != 4 {
 		t.Fatalf("git push mit remote.origin.push=refs/heads/* hätte blockiert werden müssen: %+v", resWildcardCfg)
 	}
 	if !strings.Contains(resWildcardCfg.Text, "Wildcard") {
@@ -836,7 +885,7 @@ func TestDeliveryGuardGitAliasesAndPushConfig(t *testing.T) {
 	// 4. Implizites git push mit remote.origin.mirror=true -> fail-closed blockiert.
 	runTestGit(t, h.repoDir, "config", "remote.origin.mirror", "true")
 	resMirrorCfg := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push origin"})
-	if resMirrorCfg.OK == nil || *resMirrorCfg.OK || termCalls.Load() != 2 {
+	if resMirrorCfg.OK == nil || *resMirrorCfg.OK || termCalls.Load() != 4 {
 		t.Fatalf("git push mit remote.origin.mirror=true hätte blockiert werden müssen: %+v", resMirrorCfg)
 	}
 	if !strings.Contains(resMirrorCfg.Text, "mirror=true") {
@@ -853,13 +902,13 @@ func TestDeliveryGuardGitAliasesAndPushConfig(t *testing.T) {
 	runTestGit(t, h.repoDir, "commit", "-m", "unreviewed extra")
 
 	resShipUnrev := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git ship origin HEAD"})
-	if resShipUnrev.OK == nil || *resShipUnrev.OK || termCalls.Load() != 2 {
+	if resShipUnrev.OK == nil || *resShipUnrev.OK || termCalls.Load() != 4 {
 		t.Fatalf("git ship auf unreviewtem HEAD hätte blockiert werden müssen: %+v", resShipUnrev)
 	}
 
 	runTestGit(t, h.repoDir, "config", "remote.origin.push", "reviewed-v1:main")
 	resPushCfgRef := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push"})
-	if resPushCfgRef.OK == nil || !*resPushCfgRef.OK || termCalls.Load() != 3 {
+	if resPushCfgRef.OK == nil || !*resPushCfgRef.OK || termCalls.Load() != 5 {
 		t.Fatalf("git push mit remote.origin.push=reviewed-v1:main hätte bestehen müssen: %+v", resPushCfgRef)
 	}
 }
@@ -1120,6 +1169,13 @@ func TestDeliveryGuardHomeAndXdgConfigProtection(t *testing.T) {
 		{name: "declare -n ref=HOME", cmd: "declare -n ref=HOME", want: "Nameref"},
 		{name: "unset HOME", cmd: "unset HOME", want: "HOME"},
 		{name: "unset XDG_CONFIG_HOME", cmd: "unset XDG_CONFIG_HOME", want: "XDG_CONFIG_HOME"},
+		{name: "inline HOME echo", cmd: "HOME=" + evilHome + " echo ok", want: "HOME"},
+		{name: "inline XDG_CONFIG_HOME ls", cmd: "XDG_CONFIG_HOME=" + evilXdg + " ls", want: "XDG_CONFIG_HOME"},
+		{name: "inline GIT_DIR ls", cmd: "GIT_DIR=/tmp/.git ls", want: "GIT_DIR"},
+		{name: "env -i echo", cmd: "env -i echo ok", want: "HOME"},
+		{name: "env -iv echo", cmd: "env -iv echo ok", want: "HOME"},
+		{name: "env -u HOME echo", cmd: "env -u HOME echo ok", want: "HOME"},
+		{name: "inline GH_REPO gh pr view", cmd: "GH_REPO=other/repo gh pr view 1", want: "GH_REPO"},
 	}
 
 	for _, tc := range blockedCases {
@@ -1135,11 +1191,13 @@ func TestDeliveryGuardHomeAndXdgConfigProtection(t *testing.T) {
 		})
 	}
 
-	// Unveränderte Umgebung erlaubt weiterhin git push origin HEAD nach Verify.
-	before := termCalls.Load()
-	resOK := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push origin HEAD"})
-	if resOK.OK == nil || !*resOK.OK || termCalls.Load() != before+1 {
-		t.Fatalf("git push origin HEAD ohne HOME-Manipulation hätte bestehen müssen: %+v", resOK)
+	// Lesendes echo $HOME bleibt erlaubt; unveränderte Umgebung erlaubt weiterhin git push origin HEAD nach Verify.
+	for _, cmd := range []string{"echo $HOME", `echo "$HOME"`, "git push origin HEAD"} {
+		before := termCalls.Load()
+		resOK := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
+		if resOK.OK == nil || !*resOK.OK || termCalls.Load() != before+1 {
+			t.Fatalf("%q ohne HOME-Manipulation hätte bestehen müssen: %+v", cmd, resOK)
+		}
 	}
 }
 

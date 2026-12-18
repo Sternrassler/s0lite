@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -309,13 +310,34 @@ func (e *Extension) verifyDeliveryIntent(
 		RunID:    runID,
 		HeadRef:  cleanRef,
 	})
-	if vErr != nil || !vRes.Passed {
-		detail := ""
-		if len(vRes.Violations) > 0 {
-			detail = strings.Join(vRes.Violations, "; ")
-		} else if vErr != nil {
-			detail = vErr.Error()
-		} else {
+	stage := vRes.StageDecision.Stage
+	verdict := ""
+	if vRes.Record != nil {
+		stage = vRes.Record.Stage
+		verdict = vRes.Record.Verdict
+	}
+	violations := slices.Clone(vRes.Violations)
+	if vErr != nil && len(violations) == 0 {
+		violations = []string{vErr.Error()}
+	}
+	passed := vErr == nil && vRes.Passed
+	e.recordVerify(VerifyReport{
+		TaskID:           taskID,
+		RunID:            runID,
+		Passed:           passed,
+		RunDir:           vRes.RunDir,
+		CurrentHeadSHA:   vRes.CurrentHeadSHA,
+		ArtifactFollowUp: vRes.ArtifactFollowUp,
+		Stage:            stage,
+		StageName:        stage.String(),
+		Verdict:          verdict,
+		Violations:       violations,
+		Result:           vRes,
+	})
+	e.refresh()
+	if !passed {
+		detail := strings.Join(violations, "; ")
+		if detail == "" {
 			detail = "Verify-Gate nicht bestanden"
 		}
 		e.blockTerminalCall(call, fmt.Sprintf("%s im Repository %q (Ref %q, Run %q) abgelehnt: %s",
@@ -332,10 +354,14 @@ func checkInheritedProcessEnv(isGh bool) string {
 		"GIT_DIR",
 		"GIT_WORK_TREE",
 		"GIT_COMMON_DIR",
+		"GIT_INDEX_FILE",
+		"GIT_NAMESPACE",
+		"GIT_ALTERNATE_OBJECT_DIRECTORIES",
 		"GIT_EXEC_PATH",
 		"GIT_CONFIG",
 		"GIT_CONFIG_GLOBAL",
 		"GIT_CONFIG_SYSTEM",
+		"GIT_CONFIG_NOSYSTEM",
 		"GIT_CONFIG_PARAMETERS",
 		"GIT_CONFIG_COUNT",
 	}
@@ -443,70 +469,103 @@ func findGitSubcommandBinary(ctx context.Context, dir, sub string) (string, bool
 }
 
 func resolveConfiguredGitAlias(ctx context.Context, effectiveCwd string, intent *deliveryIntent) (*deliveryIntent, bool, []string, string) {
-	sub := strings.TrimSpace(intent.GitSubcommand)
-	if sub == "" {
-		return nil, false, nil, "leeres git-Subkommando ist im Modus enforce blockiert"
-	}
-	if isBlockedGitDeliverySubcommand(sub) {
-		return nil, false, nil, fmt.Sprintf("git %s ist im Modus enforce blockiert", sub)
-	}
+	const maxAliasDepth = 8
+	visited := make(map[string]bool)
+	curSub := intent.GitSubcommand
+	curArgs := intent.GitSubArgs
+	curCwd := effectiveCwd
+	var extraDirs []string
+	forbiddenOpt := intent.GitForbiddenOpt
 
-	aliasVal, found, err := queryGitConfigValue(ctx, effectiveCwd, "--get", "alias."+sub)
-	if err != nil {
-		return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s konnte nicht geprüft werden: %v", sub, err)
-	}
-	if !found {
-		if binPath, ok := findGitSubcommandBinary(ctx, effectiveCwd, sub); ok {
-			return nil, false, nil, fmt.Sprintf("externes Git-Subkommando %q (%s) ist im Modus enforce blockiert", "git "+sub, binPath)
+	for depth := 0; depth < maxAliasDepth; depth++ {
+		sub := strings.TrimSpace(curSub)
+		if sub == "" {
+			return nil, false, nil, "leeres git-Subkommando ist im Modus enforce blockiert"
 		}
-		return nil, false, nil, fmt.Sprintf("unbekanntes Git-Subkommando %q ohne aufgelösten Alias ist im Modus enforce blockiert", sub)
-	}
+		if isBlockedGitDeliverySubcommand(sub) {
+			return nil, false, nil, fmt.Sprintf("git %s ist im Modus enforce blockiert", sub)
+		}
+		if visited[sub] {
+			return nil, false, nil, fmt.Sprintf("zyklischer Git-Alias alias.%s ist im Modus enforce blockiert", sub)
+		}
+		visited[sub] = true
 
-	trimmedAlias := strings.TrimSpace(aliasVal)
-	if trimmedAlias == "" {
-		return nil, false, nil, fmt.Sprintf("leerer Git-Alias alias.%s ist im Modus enforce blockiert", sub)
-	}
-	if strings.HasPrefix(trimmedAlias, "!") {
-		return nil, false, nil, fmt.Sprintf("Git-Shell-Alias alias.%s ist im Modus enforce blockiert", sub)
-	}
+		aliasVal, found, err := queryGitConfigValue(ctx, curCwd, "--get", "alias."+sub)
+		if err != nil {
+			return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s konnte nicht geprüft werden: %v", sub, err)
+		}
+		if !found {
+			if binPath, ok := findGitSubcommandBinary(ctx, curCwd, sub); ok {
+				return nil, false, nil, fmt.Sprintf("externes Git-Subkommando %q (%s) ist im Modus enforce blockiert", "git "+sub, binPath)
+			}
+			return nil, false, nil, fmt.Sprintf("unbekanntes Git-Subkommando %q ohne aufgelösten Alias ist im Modus enforce blockiert", sub)
+		}
 
-	aliasStmts, parseErr := parseShellStatements(trimmedAlias)
-	if parseErr != nil || len(aliasStmts) != 1 || len(aliasStmts[0].words) == 0 ||
-		aliasStmts[0].hasSubshell || aliasStmts[0].hasCompound ||
-		len(aliasStmts[0].cmdSubs) > 0 || len(aliasStmts[0].arithExprs) > 0 {
-		return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s konnte im Modus enforce nicht sicher aufgelöst werden", sub)
-	}
+		trimmedAlias := strings.TrimSpace(aliasVal)
+		if trimmedAlias == "" {
+			return nil, false, nil, fmt.Sprintf("leerer Git-Alias alias.%s ist im Modus enforce blockiert", sub)
+		}
+		if strings.HasPrefix(trimmedAlias, "!") {
+			return nil, false, nil, fmt.Sprintf("Git-Shell-Alias alias.%s ist im Modus enforce blockiert", sub)
+		}
 
-	expandedArgs := make([]shellWord, 0, len(aliasStmts[0].words)+len(intent.GitSubArgs))
-	expandedArgs = append(expandedArgs, aliasStmts[0].words...)
-	expandedArgs = append(expandedArgs, intent.GitSubArgs...)
+		aliasStmts, parseErr := parseShellStatements(trimmedAlias)
+		if parseErr != nil || len(aliasStmts) != 1 || len(aliasStmts[0].words) == 0 ||
+			aliasStmts[0].hasSubshell || aliasStmts[0].hasCompound ||
+			len(aliasStmts[0].cmdSubs) > 0 || len(aliasStmts[0].arithExprs) > 0 {
+			return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s konnte im Modus enforce nicht sicher aufgelöst werden", sub)
+		}
 
-	res := analyzeGitCommand(intent.GitAssigns, nil, expandedArgs, false)
-	if res.reason != "" {
-		return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s blockiert: %s", sub, res.reason)
-	}
-	if res.pendingAlias {
-		return nil, false, nil, fmt.Sprintf("verschachtelter oder unbekannter Git-Alias alias.%s -> %q ist im Modus enforce blockiert", sub, res.gitSubcommand)
-	}
-	if !res.isDelivery {
-		return nil, false, nil, ""
-	}
-	if intent.GitForbiddenOpt != "" {
-		return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s blockiert: %s", sub, intent.GitForbiddenOpt)
-	}
-	if envErr := hasForbiddenGitEnv(intent.GitAssigns); envErr != "" {
-		return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s blockiert: %s", sub, envErr)
-	}
+		expandedArgs := make([]shellWord, 0, len(aliasStmts[0].words)+len(curArgs))
+		expandedArgs = append(expandedArgs, aliasStmts[0].words...)
+		expandedArgs = append(expandedArgs, curArgs...)
 
-	resolved := &deliveryIntent{
-		CommandLabel:        fmt.Sprintf("git %s (Alias -> git push)", sub),
-		DirChanges:          intent.DirChanges,
-		TargetRef:           res.targetRef,
-		IsGitPush:           true,
-		ImplicitPushRefspec: res.implicitPushRefspec,
-		PushRemote:          res.pushRemote,
+		res := analyzeGitCommand(intent.GitAssigns, nil, expandedArgs, false)
+		if res.reason != "" {
+			return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s blockiert: %s", sub, res.reason)
+		}
+		if res.forbiddenOptReason != "" && forbiddenOpt == "" {
+			forbiddenOpt = res.forbiddenOptReason
+		}
+		for _, dirChange := range res.dirChanges {
+			nextDir := dirChange
+			if !filepath.IsAbs(nextDir) {
+				nextDir = filepath.Join(curCwd, nextDir)
+			}
+			curCwd = filepath.Clean(nextDir)
+			info, statErr := os.Stat(curCwd)
+			if statErr != nil || !info.IsDir() {
+				return nil, false, nil, fmt.Sprintf("git %s: Zielverzeichnis %q existiert nicht oder ist kein Verzeichnis", intent.GitSubcommand, curCwd)
+			}
+			extraDirs = append(extraDirs, dirChange)
+		}
+
+		if res.pendingAlias {
+			curSub = res.gitSubcommand
+			curArgs = res.gitSubArgs
+			continue
+		}
+		if !res.isDelivery {
+			return nil, false, nil, ""
+		}
+		if forbiddenOpt != "" {
+			return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s blockiert: %s", intent.GitSubcommand, forbiddenOpt)
+		}
+		if envErr := hasForbiddenGitEnv(intent.GitAssigns); envErr != "" {
+			return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s blockiert: %s", intent.GitSubcommand, envErr)
+		}
+
+		resolved := &deliveryIntent{
+			CommandLabel:        fmt.Sprintf("git %s (Alias -> git push)", intent.GitSubcommand),
+			DirChanges:          intent.DirChanges,
+			TargetRef:           res.targetRef,
+			IsGitPush:           true,
+			ImplicitPushRefspec: res.implicitPushRefspec,
+			PushRemote:          res.pushRemote,
+		}
+		return resolved, true, extraDirs, ""
 	}
-	return resolved, true, res.dirChanges, ""
+	return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s überschreitet die maximale Rekursionstiefe im Modus enforce", intent.GitSubcommand)
 }
 
 func resolveImplicitGitPushTargetRef(ctx context.Context, repoRoot, explicitRemote string) (string, string) {
@@ -896,6 +955,9 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 				continue
 			}
 			if gitRes.pendingAlias {
+				if reason := checkBareEnvAssignments(assigns); reason != "" {
+					return nil, reason
+				}
 				deliveryCount++
 				deliveryIdx = len(analyzed)
 				analyzed = append(analyzed, analyzedStmt{
@@ -929,6 +991,10 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 				})
 				continue
 			}
+		}
+
+		if reason := checkBareEnvAssignments(assigns); reason != "" {
+			return nil, reason
 		}
 
 		analyzed = append(analyzed, analyzedStmt{stmt: st})
@@ -1116,7 +1182,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 					break
 				}
 				switch {
-				case val == "-i" || val == "--ignore-environment":
+				case val == "-i" || val == "--ignore-environment" || (!strings.HasPrefix(val, "--") && strings.ContainsRune(val[1:], 'i')):
 					assigns = append(assigns, envAssign{name: "HOME"}, envAssign{name: "XDG_CONFIG_HOME"})
 					i++
 				case val == "-0" || val == "--null" || val == "-v" || val == "--debug":
@@ -1817,6 +1883,9 @@ func checkXargsInvocation(assigns []envAssign, args []shellWord) string {
 				if isDeliv {
 					return fmt.Sprintf("Delivery-Konstrukt über xargs %s ist im Modus enforce blockiert", label)
 				}
+			}
+			if reason := checkBareEnvAssignments(allAssigns); reason != "" {
+				return reason
 			}
 		}
 	}
@@ -2560,7 +2629,8 @@ func isBlockedGitDeliverySubcommand(sub string) bool {
 func hasForbiddenGitEnv(assigns []envAssign) string {
 	for _, a := range assigns {
 		if a.name == "GIT_DIR" || a.name == "GIT_WORK_TREE" || a.name == "GIT_COMMON_DIR" ||
-			a.name == "GIT_INDEX_FILE" || a.name == "GIT_NAMESPACE" || isGitConfigOverrideEnv(a.name) {
+			a.name == "GIT_INDEX_FILE" || a.name == "GIT_NAMESPACE" ||
+			a.name == "GIT_ALTERNATE_OBJECT_DIRECTORIES" || isGitConfigOverrideEnv(a.name) {
 			return fmt.Sprintf("Umgebungsvariable %s ist im Modus enforce für Delivery-Kommandos blockiert", a.name)
 		}
 		if a.dynamic && (a.name == "PATH" || strings.HasPrefix(a.name, "GIT_") || strings.HasPrefix(a.name, "GH_")) {
@@ -2623,8 +2693,7 @@ func inspectGitInlineConfigOpt(rawKV string) (immediateErr string, deliveryErr s
 	if keyLower == "core.worktree" {
 		return "", "-c core.worktree ist im Modus enforce bei Delivery-Kommandos blockiert"
 	}
-	if strings.HasPrefix(keyLower, "push.") ||
-		(strings.HasPrefix(keyLower, "remote.") && (strings.HasSuffix(keyLower, ".push") || strings.HasSuffix(keyLower, ".mirror"))) {
+	if strings.HasPrefix(keyLower, "push.") || strings.HasPrefix(keyLower, "remote.") {
 		return "", fmt.Sprintf("-c %s ist im Modus enforce bei Delivery-Kommandos blockiert", keyLower)
 	}
 	return "", ""

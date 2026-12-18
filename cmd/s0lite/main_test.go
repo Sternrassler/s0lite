@@ -2138,10 +2138,12 @@ func TestExecuteReviewPluginRegistrationHelpStatuslineAndDeliveryGuard(t *testin
 	}()
 
 	// 3. Isolierter End-to-End-Lauf mit S0LITE_REVIEW_MODE=enforce:
-	//    Delivery-Guard blockiert git push über Before("tools.invoke") + terminal.cwd.
+	//    Delivery-Guard blockiert git push über Before("tools.invoke") + terminal.cwd,
+	//    und reviewExt registriert die Review-Tools in der lokalen toolsReg.
 	t.Setenv("S0LITE_REVIEW_MODE", "enforce")
 	var reqCount atomic.Int32
 	var sawGuardBlock atomic.Bool
+	var sawReviewTools atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/chat/completions" {
 			http.Error(w, "not found", http.StatusNotFound)
@@ -2150,11 +2152,19 @@ func TestExecuteReviewPluginRegistrationHelpStatuslineAndDeliveryGuard(t *testin
 		raw, _ := io.ReadAll(r.Body)
 		var payload struct {
 			Messages []llm.Message `json:"messages"`
+			Tools    []llm.ToolDef `json:"tools"`
 		}
 		_ = json.Unmarshal(raw, &payload)
 
 		w.Header().Set("Content-Type", "text/event-stream")
 		if reqCount.Add(1) == 1 {
+			foundTools := make(map[string]bool, len(payload.Tools))
+			for _, td := range payload.Tools {
+				foundTools[td.Function.Name] = true
+			}
+			if foundTools["review_scope"] && foundTools["review_run"] && foundTools["review_verify"] {
+				sawReviewTools.Store(true)
+			}
 			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_push_1\",\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"arguments\":\"{\\\"command\\\":\\\"git push\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
 			return
 		}
@@ -2206,6 +2216,9 @@ func TestExecuteReviewPluginRegistrationHelpStatuslineAndDeliveryGuard(t *testin
 	)
 	if code != 0 {
 		t.Fatalf("Enforce-Turn Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	if !sawReviewTools.Load() {
+		t.Fatal("review_scope/review_run/review_verify fehlen in der lokalen Tool-Registry von main.go")
 	}
 	if !sawGuardBlock.Load() {
 		t.Fatal("Review-Delivery-Guard hat git push im Modus enforce nicht blockiert")
