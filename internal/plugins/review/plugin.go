@@ -1593,12 +1593,10 @@ func (e *Extension) setActiveReviewer(reviewer, model string, stage Stage) {
 	model = strings.TrimSpace(model)
 	var label string
 	switch {
-	case reviewer != "" && model != "":
-		label = reviewer + "/" + model
-	case reviewer != "":
-		label = reviewer
 	case model != "":
 		label = model
+	case reviewer != "":
+		label = reviewer
 	}
 	if label != "" && stage > 0 {
 		label = fmt.Sprintf("%s (S%d)", label, int(stage))

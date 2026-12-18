@@ -1135,8 +1135,8 @@ func TestStatuslineActiveReviewerItem(t *testing.T) {
 	if _, err := h.hooks.InvokeContext(context.Background(), "statusline.items", nil, &items); err != nil {
 		t.Fatalf("statusline.items Invoke mit aktivem Reviewer: %v", err)
 	}
-	if len(items) != 2 || items[1].Title != "reviewer" || items[1].Text != "codex/gpt-5.4 (S2)" {
-		t.Fatalf("mit aktivem Reviewer zweites Item reviewer=codex/gpt-5.4 erwartet, bekam %+v", items)
+	if len(items) != 2 || items[1].Title != "reviewer" || items[1].Text != "gpt-5.4 (S2)" {
+		t.Fatalf("mit aktivem Reviewer zweites Item reviewer=gpt-5.4 (S2) erwartet, bekam %+v", items)
 	}
 
 	ext.setActiveReviewer("", "", 0)
