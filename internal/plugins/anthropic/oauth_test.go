@@ -167,7 +167,7 @@ func TestAnthropicOAuthPKCELoopbackStateAndEnvPersistence(t *testing.T) {
 		q.Get("code_challenge") == "" ||
 		q.Get("state") == "" ||
 		q.Get("scope") == "" ||
-		!strings.HasPrefix(q.Get("redirect_uri"), "http://127.0.0.1:") {
+		!strings.HasPrefix(q.Get("redirect_uri"), "http://localhost:") {
 		t.Fatalf("PKCE Auth-URL Parameter unvollständig: %v", q)
 	}
 

@@ -20,8 +20,12 @@ import (
 )
 
 const (
-	// DefaultAuthBaseURL ist die Basis-URL für den Kimi-OAuth-Device-Flow.
+	// DefaultAuthBaseURL ist die Basis-URL für den Kimi-OAuth-Device-Flow (kimi.com).
 	DefaultAuthBaseURL = "https://auth.kimi.com"
+	// DefaultAuthBaseURLAI ist die Basis-URL für den Kimi-OAuth-Device-Flow (kimi.ai).
+	DefaultAuthBaseURLAI = "https://auth.kimi.ai"
+	// EnvAuthBaseURL ist der optionale .env-Schlüssel für die Kimi-OAuth-Basis-URL.
+	EnvAuthBaseURL = "KIMI_OAUTH_AUTH_URL"
 	// DefaultDeviceAuthPath ist der Standard-Pfad für Device-Code-Anforderungen.
 	DefaultDeviceAuthPath = "/api/oauth/device_authorization"
 	// DefaultTokenPath ist der Standard-Pfad für Token-Polling und Refresh.
@@ -46,6 +50,7 @@ const (
 	defaultPollInterval = 5 * time.Second
 	authModeAPIKey      = "api-key"
 	authModeOAuth       = "oauth"
+	authModeOAuthAI     = "oauth-ai"
 	maxOAuthErrorLen    = 300
 )
 
@@ -159,6 +164,11 @@ func (a *Adapter) authHTTPClient() *http.Client {
 func (a *Adapter) authBaseURL() string {
 	if a != nil && strings.TrimSpace(a.AuthBaseURL) != "" {
 		return strings.TrimRight(strings.TrimSpace(a.AuthBaseURL), "/")
+	}
+	if cfg := a.config(); cfg != nil {
+		if v := strings.TrimSpace(cfg.Env()[EnvAuthBaseURL]); v != "" {
+			return strings.TrimRight(v, "/")
+		}
 	}
 	return DefaultAuthBaseURL
 }
@@ -308,7 +318,8 @@ func isKimiDomainURL(u *url.URL) bool {
 	if host == "" || strings.HasPrefix(host, ".") {
 		return false
 	}
-	return host == "kimi.com" || strings.HasSuffix(host, ".kimi.com")
+	return host == "kimi.com" || strings.HasSuffix(host, ".kimi.com") ||
+		host == "kimi.ai" || strings.HasSuffix(host, ".kimi.ai")
 }
 
 func isKimiAPIURL(u *url.URL) bool {
@@ -724,12 +735,12 @@ func (a *Adapter) requestDeviceCode(ctx context.Context, cfg *core.Config, httpC
 
 	deviceCode := strings.TrimSpace(parsed.DeviceCode)
 	userCode := strings.TrimSpace(parsed.UserCode)
-	verifyURL := strings.TrimSpace(parsed.VerificationURI)
+	verifyURL := strings.TrimSpace(parsed.VerificationURIComplete)
 	if verifyURL == "" {
-		verifyURL = strings.TrimSpace(parsed.VerificationURL)
+		verifyURL = strings.TrimSpace(parsed.VerificationURI)
 	}
 	if verifyURL == "" {
-		verifyURL = strings.TrimSpace(parsed.VerificationURIComplete)
+		verifyURL = strings.TrimSpace(parsed.VerificationURL)
 	}
 	if verifyURL == "" {
 		verifyURL = a.authBaseURL() + "/activate"
@@ -939,9 +950,15 @@ func (a *Adapter) handleChooseProvider(ctx context.Context, call *core.Call, cfg
 		},
 		{
 			Value:       authModeOAuth,
-			Label:       "Kimi-Subscription-OAuth",
-			Description: "Kimi Subscription (OAuth Device-Code Login)",
-			Current:     curMode == authModeOAuth,
+			Label:       "Kimi-Subscription-OAuth (kimi.com)",
+			Description: "Kimi Subscription (OAuth Device-Code Login via auth.kimi.com)",
+			Current:     curMode == authModeOAuth && a.authBaseURL() != DefaultAuthBaseURLAI,
+		},
+		{
+			Value:       authModeOAuthAI,
+			Label:       "Kimi-Subscription-OAuth (kimi.ai)",
+			Description: "Kimi Code (OAuth Device-Code Login via auth.kimi.ai)",
+			Current:     curMode == authModeOAuth && a.authBaseURL() == DefaultAuthBaseURLAI,
 		},
 	}
 
@@ -958,6 +975,14 @@ func (a *Adapter) handleChooseProvider(ctx context.Context, call *core.Call, cfg
 	case authModeAPIKey, "api_key", "apikey":
 		return a.handleAPIKeyAuth(ctx, call, cfg, hooks, ui, prov)
 	case authModeOAuth, "kimi-subscription-oauth", "subscription":
+		if err := cfg.SetEnv(EnvAuthBaseURL, DefaultAuthBaseURL); err != nil {
+			return err
+		}
+		return a.handleDeviceLogin(ctx, call, cfg, hooks, ui)
+	case authModeOAuthAI:
+		if err := cfg.SetEnv(EnvAuthBaseURL, DefaultAuthBaseURLAI); err != nil {
+			return err
+		}
 		return a.handleDeviceLogin(ctx, call, cfg, hooks, ui)
 	default:
 		call.SetResult("")

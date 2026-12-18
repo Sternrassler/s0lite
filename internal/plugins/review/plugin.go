@@ -204,6 +204,7 @@ type Extension struct {
 	lastRunByTask          map[string]RunReport
 	hasVerify              bool
 	lastVerify             lastVerifyState
+	activeReviewer         string
 }
 
 // NewExtension erzeugt eine konfigurierte Review-Extension.
@@ -1272,6 +1273,8 @@ func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, 
 			AllowSameVendorDifferentModel: input.AllowSameVendorDifferentModel,
 			Candidates:                    candidates,
 			Invoke: func(candCtx context.Context, cand CascadeCandidate) (CascadeInvokeResult, error) {
+				e.setActiveReviewer(cand.Name, cand.Model, stageDec.Stage)
+				defer e.setActiveReviewer("", "", 0)
 				revRes, runErr := transport.RunReview(candCtx, ReviewerRequest{
 					Config:              rc,
 					ReviewerID:          cand.Name,
@@ -1575,6 +1578,32 @@ func (e *Extension) executeVerify(ctx context.Context, explicitTaskID, explicitR
 	return rep, vErr
 }
 
+func (e *Extension) setActiveReviewer(reviewer, model string, stage Stage) {
+	reviewer = strings.TrimSpace(reviewer)
+	model = strings.TrimSpace(model)
+	var label string
+	switch {
+	case reviewer != "" && model != "":
+		label = reviewer + "/" + model
+	case reviewer != "":
+		label = reviewer
+	case model != "":
+		label = model
+	}
+	if label != "" && stage > 0 {
+		label = fmt.Sprintf("%s (S%d)", label, int(stage))
+	}
+	e.mu.Lock()
+	e.activeReviewer = label
+	e.mu.Unlock()
+}
+
+func (e *Extension) activeReviewerText() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.activeReviewer
+}
+
 func (e *Extension) statuslineText() string {
 	rc, _, err := e.effectiveConfig()
 	if err != nil {
@@ -1639,6 +1668,12 @@ func (e *Extension) onStatuslineItems(call *core.Call) error {
 		Title: "review",
 		Text:  text,
 	})
+	if active := core.SanitizeTerminalText(e.activeReviewerText()); active != "" {
+		extensions.AppendItem(call, extensions.Item{
+			Title: "reviewer",
+			Text:  active,
+		})
+	}
 	return nil
 }
 
@@ -1853,6 +1888,9 @@ func (e *Extension) registerHooksOn(target hookRegistrar) {
 func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
 	if hooks == nil {
 		return
+	}
+	if tr := e.tracker(); tr != nil {
+		tr.RegisterHooks(hooks)
 	}
 	e.registerHooksOn(hooks)
 }

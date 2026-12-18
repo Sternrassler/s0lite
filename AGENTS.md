@@ -17,3 +17,6 @@ Diese Leitplanken gelten verbindlich für neue und geänderte Arbeit im Projekts
 - **Wartbarkeit & Tests:** Reale, reproduzierbare Tests (`go test ./...`) und Verifikationsnachweise sind Pflicht.
 - **Datenschutz & Datensparsamkeit:** Nur zweckgebundene Daten verarbeiten. Synthetische Testdaten bevorzugen; Logs und Telemetrie minimieren.
 <!-- nfr-template:v1 end -->
+
+## Bekannte Test-Hinweise
+- Läuft `go test ./cmd/s0lite/...` aus einer aktiven `s0lite`-Session, schlagen CLI-Tests wegen der geerbten Umgebungsvariable `S0LITE_SESSION` fehl; für saubere lokale Testläufe `env -u S0LITE_SESSION go test ./...` verwenden.

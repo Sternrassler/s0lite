@@ -648,7 +648,7 @@ func (a *Adapter) startPKCELogin(cfg *core.Config) (*pkceLoginSession, error) {
 		_ = ln.Close()
 		return nil, errors.New("unerwarteter Loopback-Adresstyp")
 	}
-	expectedHost := fmt.Sprintf("127.0.0.1:%d", tcpAddr.Port)
+	expectedHost := fmt.Sprintf("localhost:%d", tcpAddr.Port)
 	redirectURI := "http://" + expectedHost + "/callback"
 
 	authURL, err := buildAuthURL(
@@ -698,7 +698,7 @@ func (s *pkceLoginSession) isValidCallbackHost(hostHeader string) bool {
 	if s.expectedHost != "" && strings.EqualFold(h, s.expectedHost) {
 		return true
 	}
-	return h == "127.0.0.1"
+	return strings.EqualFold(h, "localhost") || h == "127.0.0.1"
 }
 
 func (s *pkceLoginSession) handleCallback(w http.ResponseWriter, r *http.Request) {

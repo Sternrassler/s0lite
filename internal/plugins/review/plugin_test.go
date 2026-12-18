@@ -1116,3 +1116,34 @@ func TestReviewCommandsWithoutPersistentConfig(t *testing.T) {
 		t.Fatalf("/review cascade ohne persistente Config hätte Exit-Code 1 liefern müssen: (%d, %v)", code, err)
 	}
 }
+
+func TestStatuslineActiveReviewerItem(t *testing.T) {
+	h := newReviewPluginHarness(t, nil, nil)
+	ext := h.reviewExt
+
+	var items []extensions.Item
+	if _, err := h.hooks.InvokeContext(context.Background(), "statusline.items", nil, &items); err != nil {
+		t.Fatalf("statusline.items Invoke: %v", err)
+	}
+	if len(items) != 1 || items[0].Title != "review" {
+		t.Fatalf("ohne aktiven Reviewer genau ein review-Item erwartet, bekam %+v", items)
+	}
+
+	ext.setActiveReviewer("codex", "gpt-5.4", Stage2)
+	items = nil
+	if _, err := h.hooks.InvokeContext(context.Background(), "statusline.items", nil, &items); err != nil {
+		t.Fatalf("statusline.items Invoke mit aktivem Reviewer: %v", err)
+	}
+	if len(items) != 2 || items[1].Title != "reviewer" || items[1].Text != "codex/gpt-5.4 (S2)" {
+		t.Fatalf("mit aktivem Reviewer zweites Item reviewer=codex/gpt-5.4 erwartet, bekam %+v", items)
+	}
+
+	ext.setActiveReviewer("", "", 0)
+	items = nil
+	if _, err := h.hooks.InvokeContext(context.Background(), "statusline.items", nil, &items); err != nil {
+		t.Fatalf("statusline.items Invoke nach Clear: %v", err)
+	}
+	if len(items) != 1 || items[0].Title != "review" {
+		t.Fatalf("nach Clear wieder genau ein review-Item erwartet, bekam %+v", items)
+	}
+}
