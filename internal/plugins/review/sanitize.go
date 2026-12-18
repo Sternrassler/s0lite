@@ -54,7 +54,7 @@ var (
 	reAuthHeader         = regexp.MustCompile(`(?i)\b(Authorization\s*[:=]\s*(?:Bearer|Basic)\s+)([^\s"',;\r\n]+)`)
 	reStandaloneBearer   = regexp.MustCompile(`(?i)\b(Bearer\s+)([A-Za-z0-9._~+/-]{12,}=*)`)
 	reStandaloneBasic    = regexp.MustCompile(`(?i)\b(Basic\s+)([A-Za-z0-9+/]{12,}={0,2})`)
-	reGenericSecretKV    = regexp.MustCompile(`(?i)(["']?[A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|auth[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|session[_-]?token|bearer[_-]?token|client[_-]?secret|webhook[_-]?secret|password|passwd|pwd|token|secret)["']?\s*[:=]\s*["']?)([^\s"'` + "`" + `,;}\])\r\n]{6,})(["']?)`)
+	reGenericSecretKV    = regexp.MustCompile(`(?i)(["']?[A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|auth[_-]?key|signing[_-]?key|encryption[_-]?key|master[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|session[_-]?token|bearer[_-]?token|client[_-]?secret|webhook[_-]?secret|password|passwd|pwd|token|secret)["']?\s*[:=]\s*["']?)(\[REDACTED\]|[^\s"'` + "`" + `,;}\])\r\n]*\[REDACTED\][^\s"'` + "`" + `,;}\])\r\n]*|[^\s"'` + "`" + `,;}\])\r\n]{6,})(["']?)`)
 )
 
 func isAlreadyRedactedValue(val string) bool {

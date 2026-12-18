@@ -72,6 +72,51 @@ func TestSanitizeAndScanRedactsAllKnownSecretPatterns(t *testing.T) {
 	}
 }
 
+func TestSanitizeAndScanIdempotentForKVAndBracketedValues(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "kv-with-openai-key",
+			input: `api_key = "sk-proj-SynthOpenAIKey1234567890abcdef"`,
+			want:  `api_key = "[REDACTED]"`,
+		},
+		{
+			name:  "kv-with-prefixed-key",
+			input: `api_key = "prefix-sk-proj-SynthOpenAIKey1234567890abcdef"`,
+			want:  `api_key = "prefix-[REDACTED]"`,
+		},
+		{
+			name:  "bracketed-unquoted-token",
+			input: `[token=mysecretvalue123]`,
+			want:  `[token=[REDACTED]]`,
+		},
+		{
+			name:  "json-kv-password",
+			input: `{"db_password": "MySuperSecretPass42!"}`,
+			want:  `{"db_password": "[REDACTED]"}`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res1 := SanitizeAndScan(tc.input)
+			if !res1.Redacted {
+				t.Fatalf("erwartete Redaktion für %q", tc.input)
+			}
+			if res1.Text != tc.want {
+				t.Fatalf("SanitizeAndScan(%q) = %q, erwartet %q", tc.input, res1.Text, tc.want)
+			}
+			res2 := SanitizeAndScan(res1.Text)
+			if res2.Redacted || res2.Text != res1.Text {
+				t.Fatalf("SanitizeAndScan ist nicht idempotent für %q: redacted=%v text=%q", tc.name, res2.Redacted, res2.Text)
+			}
+		})
+	}
+}
+
 func TestSanitizeAndScanCoversStructuredInputsAndPreviousRecordPrompt(t *testing.T) {
 	secretObj := "sk-proj-ObjectiveSecret1234567890abcd"
 	secretCrit := "ghp_CriteriaSecret1234567890abcdef1234"
