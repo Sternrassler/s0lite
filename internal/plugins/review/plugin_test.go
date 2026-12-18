@@ -273,7 +273,7 @@ func TestReviewCommandsProviderToggleCascadeModeAndStatus(t *testing.T) {
 		"review": map[string]any{
 			"mode":          "assist",
 			"recordDir":     "home",
-			"criticalGlobs": []string{"internal/**\x1b[31m"},
+			"criticalGlobs": []string{"internal/**\x1b(B"},
 		},
 	}, nil)
 
@@ -366,6 +366,7 @@ func TestReviewCommandsProviderToggleCascadeModeAndStatus(t *testing.T) {
 		"Record dir: home",
 		"Thresholds:",
 		"Globs:",
+		"critical=internal/**",
 		"Cascade (anth-prov, openai-prov):",
 		"Last scope:",
 		"Last run:",
@@ -395,10 +396,7 @@ func TestReviewCommandsProviderToggleCascadeModeAndStatus(t *testing.T) {
 
 	// InputExtension.Refresh() Verdrahtung über pipe-gestützte Session-Box prüfen.
 	pr, pw := io.Pipe()
-	defer pr.Close()
-	defer pw.Close()
-	var ttyOut bytes.Buffer
-	ttyUI := core.NewUI(pr, &ttyOut, io.Discard, func() bool { return true })
+	ttyUI := core.NewUI(pr, io.Discard, io.Discard, func() bool { return true })
 	ttyUI.IsStdinTTY = func() bool { return true }
 	ttyInput := extensions.NewInputExtension(h.cfg, h.hooks, h.cmds, h.kernel, h.store, ttyUI)
 	ttyInput.AskingFunc = func() bool { return true }
@@ -410,12 +408,26 @@ func TestReviewCommandsProviderToggleCascadeModeAndStatus(t *testing.T) {
 		return nil
 	})
 
+	runCtx, cancelRun := context.WithCancel(context.Background())
 	box := extensions.NewBox()
 	box.Session = true
 	runDone := make(chan error, 1)
 	go func() {
-		_, runErr := ttyInput.Run(context.Background(), box)
+		_, runErr := ttyInput.Run(runCtx, box)
 		runDone <- runErr
+	}()
+	stopTTY := func() {
+		cancelRun()
+		_ = pw.Close()
+		_ = pr.Close()
+		<-runDone
+		h.reviewExt.Input = h.inputExt
+	}
+	stoppedTTY := false
+	defer func() {
+		if !stoppedTTY {
+			stopTTY()
+		}
 	}()
 
 	// Warte kurz bis die erste Zeichnung erfolgt ist.
@@ -436,9 +448,8 @@ func TestReviewCommandsProviderToggleCascadeModeAndStatus(t *testing.T) {
 	if aboveCalls.Load() <= beforeRefresh {
 		t.Fatalf("InputExtension.Refresh() wurde bei /review mode nicht ausgelöst (before=%d, after=%d)", beforeRefresh, aboveCalls.Load())
 	}
-	_, _ = io.WriteString(pw, "\x1b")
-	<-runDone
-	h.reviewExt.Input = h.inputExt
+	stopTTY()
+	stoppedTTY = true
 
 	h.stdout.Reset()
 	if code, err := h.cmds.Run(context.Background(), "/review status"); err != nil || code != 0 {
