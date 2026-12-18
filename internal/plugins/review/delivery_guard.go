@@ -2036,33 +2036,33 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 					break
 				}
 				switch {
-				case val == "-i" || val == "--ignore-environment" || (!strings.HasPrefix(val, "--") && strings.ContainsRune(val[1:], 'i')):
+				case val == "--ignore-environment":
 					assigns = append(assigns, envAssign{name: "HOME"}, envAssign{name: "XDG_CONFIG_HOME"})
 					i++
-				case val == "-0" || val == "--null" || val == "-v" || val == "--debug":
+				case val == "--null" || val == "--debug":
 					i++
-				case val == "-u" || val == "--unset" || val == "-C" || val == "--chdir" || val == "-S" || val == "--split-string":
+				case val == "--unset" || val == "--chdir" || val == "--split-string":
 					if i+1 >= len(words) {
 						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("env-Option %q ohne Wert", val)
 					}
 					next := words[i+1]
-					if val == "-u" || val == "--unset" {
+					if val == "--unset" {
 						if next.isDynamic() {
-							return assigns, nil, dirChanges, false, sawExec, "dynamisches env -u ist im Modus enforce blockiert"
+							return assigns, nil, dirChanges, false, sawExec, "dynamisches env --unset ist im Modus enforce blockiert"
 						}
 						if name := strings.TrimSpace(next.value); name != "" {
 							assigns = append(assigns, envAssign{name: name})
 						}
 					}
-					if val == "-C" || val == "--chdir" {
-						if errMsg := validateLiteralDirWord(next, "env -C"); errMsg != "" {
+					if val == "--chdir" {
+						if errMsg := validateLiteralDirWord(next, "env --chdir"); errMsg != "" {
 							return assigns, nil, dirChanges, false, sawExec, errMsg
 						}
 						dirChanges = append(dirChanges, dirChange{Path: next.value, Physical: true})
 					}
-					if val == "-S" || val == "--split-string" {
+					if val == "--split-string" {
 						if next.isDynamic() {
-							return assigns, nil, dirChanges, false, sawExec, "dynamisches env -S ist im Modus enforce blockiert"
+							return assigns, nil, dirChanges, false, sawExec, "dynamisches env --split-string ist im Modus enforce blockiert"
 						}
 						if subIntent, reason := analyzeShellScript(next.value, true); reason != "" {
 							return assigns, nil, dirChanges, false, sawExec, reason
@@ -2076,11 +2076,6 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 						assigns = append(assigns, envAssign{name: name})
 					}
 					i++
-				case strings.HasPrefix(val, "-u") && len(val) > 2:
-					if name := strings.TrimSpace(val[2:]); name != "" {
-						assigns = append(assigns, envAssign{name: name})
-					}
-					i++
 				case strings.HasPrefix(val, "--chdir="):
 					dir := strings.TrimPrefix(val, "--chdir=")
 					if errMsg := validateLiteralDirString(dir, "env --chdir"); errMsg != "" {
@@ -2088,22 +2083,80 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 					}
 					dirChanges = append(dirChanges, dirChange{Path: dir, Physical: true})
 					i++
-				case strings.HasPrefix(val, "-C") && len(val) > 2:
-					dir := val[2:]
-					if errMsg := validateLiteralDirString(dir, "env -C"); errMsg != "" {
-						return assigns, nil, dirChanges, false, sawExec, errMsg
-					}
-					dirChanges = append(dirChanges, dirChange{Path: dir, Physical: true})
-					i++
-				case strings.HasPrefix(val, "--split-string=") || (strings.HasPrefix(val, "-S") && len(val) > 2):
+				case strings.HasPrefix(val, "--split-string="):
 					script := strings.TrimPrefix(val, "--split-string=")
-					if strings.HasPrefix(val, "-S") {
-						script = val[2:]
-					}
 					if subIntent, reason := analyzeShellScript(script, true); reason != "" {
 						return assigns, nil, dirChanges, false, sawExec, reason
 					} else if subIntent != nil {
 						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("Delivery-Konstrukt über env -S (%s) ist im Modus enforce blockiert", subIntent.CommandLabel)
+					}
+					i++
+				case !strings.HasPrefix(val, "--") && len(val) > 1:
+					flags := val[1:]
+					for j := 0; j < len(flags); j++ {
+						switch flags[j] {
+						case 'i':
+							assigns = append(assigns, envAssign{name: "HOME"}, envAssign{name: "XDG_CONFIG_HOME"})
+						case 'u':
+							if j+1 < len(flags) {
+								if name := strings.TrimSpace(flags[j+1:]); name != "" {
+									assigns = append(assigns, envAssign{name: name})
+								}
+							} else {
+								if i+1 >= len(words) {
+									return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("env-Option %q ohne Wert", val)
+								}
+								next := words[i+1]
+								if next.isDynamic() {
+									return assigns, nil, dirChanges, false, sawExec, "dynamisches env -u ist im Modus enforce blockiert"
+								}
+								if name := strings.TrimSpace(next.value); name != "" {
+									assigns = append(assigns, envAssign{name: name})
+								}
+								i++
+							}
+							j = len(flags)
+						case 'C':
+							if j+1 < len(flags) {
+								dir := flags[j+1:]
+								if errMsg := validateLiteralDirString(dir, "env -C"); errMsg != "" {
+									return assigns, nil, dirChanges, false, sawExec, errMsg
+								}
+								dirChanges = append(dirChanges, dirChange{Path: dir, Physical: true})
+							} else {
+								if i+1 >= len(words) {
+									return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("env-Option %q ohne Wert", val)
+								}
+								next := words[i+1]
+								if errMsg := validateLiteralDirWord(next, "env -C"); errMsg != "" {
+									return assigns, nil, dirChanges, false, sawExec, errMsg
+								}
+								dirChanges = append(dirChanges, dirChange{Path: next.value, Physical: true})
+								i++
+							}
+							j = len(flags)
+						case 'S':
+							var script string
+							if j+1 < len(flags) {
+								script = flags[j+1:]
+							} else {
+								if i+1 >= len(words) {
+									return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("env-Option %q ohne Wert", val)
+								}
+								next := words[i+1]
+								if next.isDynamic() {
+									return assigns, nil, dirChanges, false, sawExec, "dynamisches env -S ist im Modus enforce blockiert"
+								}
+								script = next.value
+								i++
+							}
+							if subIntent, reason := analyzeShellScript(script, true); reason != "" {
+								return assigns, nil, dirChanges, false, sawExec, reason
+							} else if subIntent != nil {
+								return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("Delivery-Konstrukt über env -S (%s) ist im Modus enforce blockiert", subIntent.CommandLabel)
+							}
+							j = len(flags)
+						}
 					}
 					i++
 				default:
@@ -2151,7 +2204,10 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 					break
 				}
 				switch val {
-				case "-c", "-l":
+				case "-c":
+					assigns = append(assigns, envAssign{name: "HOME"}, envAssign{name: "XDG_CONFIG_HOME"})
+					i++
+				case "-l":
 					i++
 				case "-a":
 					if i+1 >= len(words) {
@@ -2729,6 +2785,9 @@ func checkXargsInvocation(assigns []envAssign, args []shellWord) string {
 				}
 				if gitRes.pendingAlias {
 					return fmt.Sprintf("Delivery- oder Alias-Konstrukt über xargs git %s ist im Modus enforce blockiert", gitRes.gitSubcommand)
+				}
+				if !gitRes.hasSubcommand {
+					return "xargs git ohne eindeutiges Subkommando ist im Modus enforce blockiert"
 				}
 			} else if base == "gh" {
 				isDeliv, label, _, _, reason := analyzeGhCommand(allAssigns, envDirs, unwrapped[1:])
@@ -4475,8 +4534,10 @@ func checkUnsetInvocation(args []shellWord) string {
 			continue
 		}
 		if !afterEnd && !a.isDynamic() && strings.HasPrefix(a.value, "-") && a.value != "-" {
-			if strings.ContainsRune(a.value[1:], 'f') {
+			if strings.ContainsRune(a.value[1:], 'f') && !strings.ContainsRune(a.value[1:], 'v') {
 				funcOnly = true
+			} else if strings.ContainsRune(a.value[1:], 'v') {
+				funcOnly = false
 			}
 			continue
 		}
@@ -5509,6 +5570,7 @@ func hasForbiddenGhEnv(assigns []envAssign) string {
 type gitCommandAnalysis struct {
 	isDelivery          bool
 	pendingAlias        bool
+	hasSubcommand       bool
 	dirChanges          []dirChange
 	targetRef           string
 	implicitPushRefspec bool
@@ -5688,9 +5750,15 @@ func analyzeGitCommandWithAliases(
 		case val == "--config-env" || strings.HasPrefix(val, "--config-env="):
 			out.reason = "git --config-env ist im Modus enforce blockiert"
 			return out
-		case val == "--exec-path" || strings.HasPrefix(val, "--exec-path="):
+		case strings.HasPrefix(val, "--exec-path="):
 			out.reason = "git --exec-path ist im Modus enforce blockiert"
 			return out
+		case val == "--exec-path":
+			if i+1 < len(args) {
+				out.reason = "git --exec-path mit Folgeargumenten ist im Modus enforce blockiert"
+				return out
+			}
+			i++
 		case val == "-c":
 			if i+1 >= len(args) {
 				out.reason = "git-Option \"-c\" ohne Wert"
@@ -5789,6 +5857,7 @@ func analyzeGitCommandWithAliases(
 		out.reason = "leeres git-Subkommando ist im Modus enforce blockiert"
 		return out
 	}
+	out.hasSubcommand = true
 
 	switch sub.value {
 	case "push":

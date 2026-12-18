@@ -776,7 +776,12 @@ func TestDeliveryGuardHardeningWrappersAndInvalidArgs(t *testing.T) {
 		{name: "git --config-env", cmd: "git --config-env=alias.ship=EV ship origin main", want: "--config-env"},
 		{name: "git --exec-path", cmd: "git --exec-path=/tmp/fake ship", want: "--exec-path"},
 		{name: "git --exec-path status", cmd: "git --exec-path=/tmp/fake status", want: "--exec-path"},
-		{name: "git --exec-path bare", cmd: "git --exec-path", want: "--exec-path"},
+		{name: "git --exec-path empty", cmd: "git --exec-path=", want: "--exec-path"},
+		{name: "git --exec-path space arg", cmd: "git --exec-path /tmp/fake status", want: "--exec-path"},
+		{name: "git --exec-path following subcmd", cmd: "git --exec-path status", want: "--exec-path"},
+		{name: "git --exec-path double dash", cmd: "git --exec-path --", want: "--exec-path"},
+		{name: "xargs git --exec-path", cmd: "echo push | xargs git --exec-path", want: "xargs git"},
+		{name: "xargs git bare", cmd: "echo push | xargs git", want: "xargs git"},
 		{name: "GIT_CONFIG_COUNT", cmd: "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.ship GIT_CONFIG_VALUE_0=push git ship origin main", want: "GIT_CONFIG_COUNT"},
 		{name: "GIT_CONFIG_PARAMETERS", cmd: `GIT_CONFIG_PARAMETERS="'alias.ship=push'" git ship`, want: "GIT_CONFIG_PARAMETERS"},
 		{name: "GIT_CONFIG_GLOBAL", cmd: "GIT_CONFIG_GLOBAL=/tmp/evil git ship", want: "GIT_CONFIG_GLOBAL"},
@@ -799,6 +804,15 @@ func TestDeliveryGuardHardeningWrappersAndInvalidArgs(t *testing.T) {
 				t.Fatalf("%s (%q) Fehlermeldung %q enthält nicht %q", tc.name, tc.cmd, res.Text, tc.want)
 			}
 		})
+	}
+
+	// Alleinstehendes git --exec-path ohne = und ohne Folgeargumente bleibt erlaubt.
+	for _, cmd := range []string{"git --exec-path", "git --no-pager --exec-path"} {
+		before := termCalls.Load()
+		res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
+		if res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
+			t.Fatalf("alleinstehendes %q hätte erlaubt sein müssen: %+v", cmd, res)
+		}
 	}
 }
 
@@ -1084,10 +1098,15 @@ func TestDeliveryGuardUnknownGitSubcommandsAndDashedForms(t *testing.T) {
 		{name: "unknown git subcommand without alias", cmd: "git unbekannt", want: "unbekanntes Git-Subkommando"},
 		{name: "external git helper in PATH", cmd: "git customhelper", want: "externes Git-Subkommando"},
 		{name: "dashed git-send-pack", cmd: "git-send-pack https://example.com/repo.git HEAD:refs/heads/main", want: "send-pack"},
+		{name: "dashed git-http-push", cmd: "git-http-push https://example.com/repo.git HEAD", want: "http-push"},
 		{name: "exec-path git-send-pack", cmd: "/usr/lib/git-core/git-send-pack https://example.com/repo.git HEAD:refs/heads/main", want: "send-pack"},
 		{name: "dashed git-subtree", cmd: "git-subtree push --prefix=sub origin main", want: "subtree"},
+		{name: "dashed git-svn", cmd: "git-svn dcommit", want: "svn"},
+		{name: "dashed git-p4", cmd: "git-p4 submit", want: "p4"},
 		{name: "dashed git-unknown", cmd: "git-unbekannt", want: "unbekanntes Git-Subkommando"},
 		{name: "dashed git-push --all", cmd: "/usr/lib/git-core/git-push --all", want: "--all"},
+		{name: "git --exec-path with =", cmd: "git --exec-path=/tmp/fake status", want: "--exec-path"},
+		{name: "git --exec-path with subcmd", cmd: "git --exec-path status", want: "--exec-path"},
 		{name: "xargs git send-pack", cmd: "echo HEAD | xargs git send-pack https://example.com/repo.git", want: "git send-pack"},
 		{name: "xargs dashed git-push", cmd: "echo HEAD | xargs /usr/lib/git-core/git-push origin", want: "xargs git-push"},
 	}
@@ -1105,10 +1124,13 @@ func TestDeliveryGuardUnknownGitSubcommandsAndDashedForms(t *testing.T) {
 		})
 	}
 
-	// Dashed git-push auf geprüftem HEAD sowie dashed git-status bleiben erlaubt.
+	// Dashed git-push auf geprüftem HEAD, dashed git-status sowie alleinstehendes git --exec-path bleiben erlaubt.
 	for _, cmd := range []string{
+		"git-push",
+		"git-push origin HEAD",
 		"/usr/lib/git-core/git-push origin HEAD",
 		"git-status",
+		"git --exec-path",
 	} {
 		before := termCalls.Load()
 		res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
@@ -1117,15 +1139,17 @@ func TestDeliveryGuardUnknownGitSubcommandsAndDashedForms(t *testing.T) {
 		}
 	}
 
-	// Dashed /usr/lib/git-core/git-push auf unreviewtem Commit wird fail-closed blockiert.
+	// Dashed git-push auf unreviewtem Commit wird fail-closed blockiert.
 	writeTestFile(t, filepath.Join(h.repoDir, "unreviewed_dashed.go"), []byte("package main\n"), 0o644)
 	runTestGit(t, h.repoDir, "add", "unreviewed_dashed.go")
 	runTestGit(t, h.repoDir, "commit", "-m", "unreviewed dashed")
 
-	before := termCalls.Load()
-	resUnrev := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "/usr/lib/git-core/git-push origin HEAD"})
-	if resUnrev.OK == nil || *resUnrev.OK || termCalls.Load() != before {
-		t.Fatalf("/usr/lib/git-core/git-push auf unreviewtem Commit hätte blockiert werden müssen: %+v", resUnrev)
+	for _, cmd := range []string{"git-push", "git-push origin HEAD", "/usr/lib/git-core/git-push origin HEAD"} {
+		before := termCalls.Load()
+		resUnrev := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
+		if resUnrev.OK == nil || *resUnrev.OK || termCalls.Load() != before {
+			t.Fatalf("%q auf unreviewtem Commit hätte blockiert werden müssen: %+v", cmd, resUnrev)
+		}
 	}
 }
 
@@ -1153,7 +1177,10 @@ func TestDeliveryGuardHomeAndXdgConfigProtection(t *testing.T) {
 		{name: "env HOME git push", cmd: "env HOME=" + evilHome + " git push origin HEAD", want: "HOME"},
 		{name: "env XDG_CONFIG_HOME git push", cmd: "env XDG_CONFIG_HOME=" + evilXdg + " git push origin HEAD", want: "XDG_CONFIG_HOME"},
 		{name: "env -u HOME git push", cmd: "env -u HOME git push origin HEAD", want: "HOME"},
+		{name: "env -vu HOME git push", cmd: "env -vu HOME git push origin HEAD", want: "HOME"},
+		{name: "env -0u XDG_CONFIG_HOME git push", cmd: "env -0u XDG_CONFIG_HOME git push origin HEAD", want: "XDG_CONFIG_HOME"},
 		{name: "env -i git push", cmd: "env -i git push origin HEAD", want: "HOME"},
+		{name: "exec -c git push", cmd: "exec -c git push origin HEAD", want: "HOME"},
 		{name: "inline HOME dashed git-push", cmd: "HOME=" + evilHome + " git-push origin HEAD", want: "HOME"},
 		{name: "inline HOME gh pr create", cmd: "HOME=" + evilHome + " gh pr create --title PR", want: "HOME"},
 		{name: "inline HOME bash -c", cmd: `HOME=` + evilHome + ` bash -c "echo ok"`, want: "HOME"},
@@ -1162,13 +1189,19 @@ func TestDeliveryGuardHomeAndXdgConfigProtection(t *testing.T) {
 		{name: "bare XDG_CONFIG_HOME assign", cmd: "XDG_CONFIG_HOME=" + evilXdg, want: "XDG_CONFIG_HOME"},
 		{name: "bare HOME append assign", cmd: "HOME+=/sub", want: "HOME"},
 		{name: "export HOME", cmd: "export HOME=" + evilHome, want: "HOME"},
+		{name: "export HOME bare", cmd: "export HOME", want: "HOME"},
 		{name: "export XDG_CONFIG_HOME", cmd: "export XDG_CONFIG_HOME=" + evilXdg, want: "XDG_CONFIG_HOME"},
+		{name: "export XDG_CONFIG_HOME bare", cmd: "export XDG_CONFIG_HOME", want: "XDG_CONFIG_HOME"},
 		{name: "export -n HOME", cmd: "export -n HOME", want: "HOME"},
 		{name: "declare -x HOME", cmd: "declare -x HOME=" + evilHome, want: "HOME"},
 		{name: "declare HOME", cmd: "declare HOME=" + evilHome, want: "HOME"},
 		{name: "declare -x XDG_CONFIG_HOME", cmd: "declare -x XDG_CONFIG_HOME=" + evilXdg, want: "XDG_CONFIG_HOME"},
+		{name: "typeset HOME", cmd: "typeset HOME=" + evilHome, want: "HOME"},
+		{name: "local XDG_CONFIG_HOME", cmd: "local XDG_CONFIG_HOME=" + evilXdg, want: "XDG_CONFIG_HOME"},
+		{name: "readonly HOME", cmd: "readonly HOME=" + evilHome, want: "HOME"},
 		{name: "declare -n ref=HOME", cmd: "declare -n ref=HOME", want: "Nameref"},
 		{name: "unset HOME", cmd: "unset HOME", want: "HOME"},
+		{name: "unset -fv HOME", cmd: "unset -fv HOME", want: "HOME"},
 		{name: "unset XDG_CONFIG_HOME", cmd: "unset XDG_CONFIG_HOME", want: "XDG_CONFIG_HOME"},
 		{name: "inline HOME echo", cmd: "HOME=" + evilHome + " echo ok", want: "HOME"},
 		{name: "inline XDG_CONFIG_HOME ls", cmd: "XDG_CONFIG_HOME=" + evilXdg + " ls", want: "XDG_CONFIG_HOME"},
