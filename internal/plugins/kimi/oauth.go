@@ -1093,10 +1093,16 @@ func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *c
 	}
 
 	httpClient := a.authHTTPClient()
-	if strings.TrimSpace(targetAuthBaseURL) != "" {
+	origAuthBaseURL := a.authBaseURL()
+	if strings.TrimSpace(targetAuthBaseURL) != "" && targetAuthBaseURL != origAuthBaseURL {
 		if err := cfg.SetEnv(EnvAuthBaseURL, targetAuthBaseURL); err != nil {
 			return err
 		}
+		defer func() {
+			if origAuthBaseURL != "" {
+				_ = cfg.SetEnv(EnvAuthBaseURL, origAuthBaseURL)
+			}
+		}()
 	}
 	grant, err := a.requestDeviceCode(ctx, cfg, httpClient)
 	if err != nil {
@@ -1155,6 +1161,7 @@ func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *c
 		if err := saveTokens(cfg, loginTok.AccessToken, loginTok.RefreshToken, a.computeExpiresAt(loginTok.ExpiresIn)); err != nil {
 			return err
 		}
+		origAuthBaseURL = "" 
 		return setKimiAuthMode(cfg, authModeOAuth)
 	}
 	if dlgErr != nil && !errors.Is(dlgErr, context.Canceled) && !errors.Is(dlgErr, context.DeadlineExceeded) {

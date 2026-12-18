@@ -1326,6 +1326,20 @@ func Read(ctx context.Context) (string, error) {
 	return DefaultUI.Read(ctx)
 }
 
+func stdoutFileLocked(w io.Writer) (*os.File, bool) {
+	for w != nil {
+		if f, ok := w.(*os.File); ok {
+			return f, true
+		}
+		uw, ok := w.(interface{ Unwrap() io.Writer })
+		if !ok {
+			break
+		}
+		w = uw.Unwrap()
+	}
+	return nil, false
+}
+
 // RefreshBottomBar sammelt Zeilen über den Hook "ui.bottom_lines", reserviert die
 // untersten Terminalzeilen via DECSTBM-Scroll-Region und zeichnet sie fixiert.
 func (u *UI) RefreshBottomBar(extraArgs ...any) {
@@ -1363,6 +1377,9 @@ func (u *UI) RefreshBottomBar(extraArgs ...any) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	w := u.Stdout
+	if f, ok := stdoutFileLocked(w); ok {
+		w = f
+	}
 	if w == nil {
 		return
 	}
@@ -1434,8 +1451,12 @@ func (u *UI) ResetBottomBar() {
 	defer u.writeMu.Unlock()
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.bottomBarRows > 0 && u.Stdout != nil {
-		_, _ = io.WriteString(u.Stdout, "\x1b7\x1b[r\x1b8")
+	rawOut := u.Stdout
+	if f, ok := stdoutFileLocked(rawOut); ok {
+		rawOut = f
+	}
+	if u.bottomBarRows > 0 && rawOut != nil {
+		_, _ = io.WriteString(rawOut, "\x1b7\x1b[r\x1b8")
 		u.bottomBarRows = 0
 		u.bottomBarCols = 0
 		u.bottomBarTermR = 0
