@@ -2338,6 +2338,9 @@ func checkDeclareInvocation(cmdName string, args []shellWord) string {
 			}
 		}
 	}
+	if hasNameref && !hasPrintOnly {
+		return fmt.Sprintf("Setzen des Nameref-Attributs (-n) über %s ist im Modus enforce blockiert", cmdName)
+	}
 	if hasInteger && !hasPrintOnly {
 		return fmt.Sprintf("Setzen des Integer-Attributs (-i) über %s ist im Modus enforce blockiert", cmdName)
 	}
@@ -3149,7 +3152,7 @@ func checkDoubleBracketCond(words []shellWord) string {
 }
 
 func isTestBinaryOp(w shellWord) bool {
-	if w.anyQuoted || w.isDynamic() {
+	if w.isDynamic() {
 		return false
 	}
 	switch w.value {
@@ -3163,7 +3166,7 @@ func isTestBinaryOp(w shellWord) bool {
 func checkTestInvocation(cmdName string, args []shellWord) string {
 	if cmdName == "[" && len(args) > 0 {
 		last := args[len(args)-1]
-		if !last.anyQuoted && !last.isDynamic() && last.value == "]" {
+		if !last.isDynamic() && last.value == "]" {
 			args = args[:len(args)-1]
 		}
 	}
@@ -3173,7 +3176,14 @@ func checkTestInvocation(cmdName string, args []shellWord) string {
 			i++
 			continue
 		}
-		if !w.anyQuoted && !w.isDynamic() && (w.value == "-v" || w.value == "-R") {
+		if w.isDynamic() {
+			if !(i+1 < len(args) && isTestBinaryOp(args[i+1])) && i+1 < len(args) &&
+				(args[i+1].isDynamic() || strings.ContainsRune(args[i+1].value, '[')) {
+				return fmt.Sprintf("dynamischer Operand bei %s ist im Modus enforce blockiert", cmdName)
+			}
+			continue
+		}
+		if w.value == "-v" || w.value == "-R" {
 			if i+2 < len(args) && isTestBinaryOp(args[i+1]) {
 				continue
 			}
@@ -4174,8 +4184,10 @@ func parseShellStatements(src string) ([]shellStmt, error) {
 				if hd.stmtIdx >= 0 && hd.stmtIdx < len(stmts) {
 					stmts[hd.stmtIdx].heredocBodies = append(stmts[hd.stmtIdx].heredocBodies, body)
 					if !hd.quoted {
-						quotedBody := `"` + strings.ReplaceAll(body, `"`, `\"`) + `"`
-						subWord, _, _ := parseShellWord(quotedBody, 0)
+						subWord, hdErr := scanUnquotedHeredoc(body)
+						if hdErr != nil {
+							return nil, hdErr
+						}
 						stmts[hd.stmtIdx].cmdSubs = append(stmts[hd.stmtIdx].cmdSubs, subWord.cmdSubs...)
 						stmts[hd.stmtIdx].arithExprs = append(stmts[hd.stmtIdx].arithExprs, subWord.arithExprs...)
 						stmts[hd.stmtIdx].blockReasons = append(stmts[hd.stmtIdx].blockReasons, subWord.blockReasons...)
@@ -4670,9 +4682,20 @@ func scanArrayLiteral(src string, start int, cur *shellStmt) (int, error) {
 					if reason := checkArithMutationStatic(rhs, "Array-Literal"); reason != "" {
 						cur.blockReasons = append(cur.blockReasons, reason)
 					}
+					if _, wAfter, wOK := scanBalancedBracketSubscript(w.value, 0); wOK {
+						wRest := strings.TrimPrefix(strings.TrimPrefix(w.value[wAfter:], "+"), "=")
+						if wRest != "" && wRest != rhs {
+							if reason := checkArithMutationStatic(wRest, "Array-Literal"); reason != "" {
+								cur.blockReasons = append(cur.blockReasons, reason)
+							}
+						}
+					}
+					i = nextPos
+					continue
 				}
 			}
-		} else if w.value != "" {
+		}
+		if w.value != "" {
 			if reason := checkArithMutationStatic(w.value, "Array-Literal"); reason != "" {
 				cur.blockReasons = append(cur.blockReasons, reason)
 			}
@@ -5596,6 +5619,10 @@ func analyzeBraceExpansionBody(body string, w *shellWord) {
 			return
 		}
 		rhs := strings.TrimPrefix(strings.TrimPrefix(rest, ":"), "=")
+		if strings.Contains(rhs, "$'") || strings.Contains(rhs, `$"`) {
+			w.blockReasons = append(w.blockReasons, "ANSI-C-Zeichenkette in ${...=...} ist im Modus enforce blockiert")
+			return
+		}
 		if reason := checkArithMutationStatic(rhs, "${...=...}"); reason != "" {
 			w.blockReasons = append(w.blockReasons, reason)
 		}
@@ -5605,6 +5632,55 @@ func analyzeBraceExpansionBody(body string, w *shellWord) {
 		}
 		w.arithExprs = append(w.arithExprs, shellArithExpr{expr: rest[1:], label: "${...:...}"})
 	}
+}
+
+func scanUnquotedHeredoc(body string) (shellWord, error) {
+	var w shellWord
+	var val strings.Builder
+	n := len(body)
+	i := 0
+	for i < n {
+		switch body[i] {
+		case '\\':
+			if i+1 < n {
+				next := body[i+1]
+				if next == '\n' {
+					i += 2
+					continue
+				}
+				if next == '\r' && i+2 < n && body[i+2] == '\n' {
+					i += 3
+					continue
+				}
+				if next == '$' || next == '`' || next == '\\' {
+					i += 2
+					continue
+				}
+			}
+			i++
+		case '$':
+			nextPos, consumed, err := consumeDollarInWord(body, i, &w, &val)
+			if err != nil {
+				return w, err
+			}
+			if consumed {
+				i = nextPos
+				continue
+			}
+			i++
+		case '`':
+			inner, nextPos, err := scanBacktick(body, i+1)
+			if err != nil {
+				return w, err
+			}
+			w.hasCmdSub = true
+			w.cmdSubs = append(w.cmdSubs, inner)
+			i = nextPos
+		default:
+			i++
+		}
+	}
+	return w, nil
 }
 
 func parseHeredocSpec(src string, start int) (nextPos int, delim string, stripTabs bool, quoted bool, err error) {

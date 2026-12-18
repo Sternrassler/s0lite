@@ -1361,7 +1361,8 @@ func TestDeliveryGuardTimeLoopsArithWaitAndCoproc(t *testing.T) {
 		{name: "time for arith HOME = 0", cmd: "time for (( HOME = 0 ; 0 ; )); do :; done", want: "HOME"},
 		{name: "dollar arith HOME = 0", cmd: "echo $(( HOME = 0 ))", want: "HOME"},
 		{name: "nested subshell git push", cmd: "((git push) && echo ok)", want: "Subshell"},
-		{name: "arith before git push", cmd: "(( i = 0 )) && git push", want: "vorgelagertes"},
+		{name: "arith before git push", cmd: "(( 1 == 1 )) && git push", want: "vorgelagertes"},
+		{name: "arith ident before git push", cmd: "(( i = 0 )) && git push", want: "Bezeichner"},
 		{name: "let ident count", cmd: "let count=1", want: "Bezeichner"},
 		{name: "let ident expr", cmd: `let "count = count + 1"`, want: "Bezeichner"},
 		{name: "let ident inc", cmd: "let count++", want: "Bezeichner"},
@@ -1633,6 +1634,15 @@ func TestDeliveryGuardRecursiveArithAndIndirectBypassProtection(t *testing.T) {
 		{name: "printf -v hex escape bracket", cmd: `printf -v x '\x5b0\x5d'`, want: "Subskript-Zeichen"},
 		{name: "printf -v octal escape cmdsub", cmd: `printf -v x '\044(git push)'`, want: "Kommando-Substitution"},
 		{name: "printf -v %b octal escape bracket", cmd: `printf -v x %b '\01330\0135'`, want: "Subskript-Zeichen"},
+
+		// Weitere Härtung: zweistufiges declare -n, zitiertes test -v, Array-Literal-Escapes, ${x:=$'...'}, Heredoc mit \"
+		{name: "declare -n two-step", cmd: "declare -n ref; ref=HOME; ref=/tmp/evil", want: "Nameref"},
+		{name: "test quoted -v subscript HOME=0", cmd: `test "-v" 'a[HOME=0]'`, want: "HOME"},
+		{name: "bracket quoted -v subscript ident", cmd: `[ '-v' 'a[y]' ]`, want: "Bezeichner"},
+		{name: "array literal keyed escaped cmdsub", cmd: `a=([0]="\$(git push)")`, want: "Kommando-Substitution"},
+		{name: "brace default assign ansi-c", cmd: `: ${x:=$'\x5b0\x5d'}`, want: "ANSI-C"},
+		{name: "unquoted heredoc after escaped quote cmdsub", cmd: "cat <<EOF\n\\\" $(git push)\nEOF\n", want: "Kommando-Substitution"},
+		{name: "unquoted heredoc after escaped quote arith ident", cmd: "cat <<EOF\n\\\" $((y))\nEOF\n", want: "Bezeichner"},
 	}
 
 	for _, tc := range blockedCases {
