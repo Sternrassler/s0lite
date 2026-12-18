@@ -474,3 +474,128 @@ func TestNativeTransportFailClosedOnInvalidVerdictsAndStructuredHTTPErrors(t *te
 		})
 	}
 }
+
+func TestNativeTransportFinalStepDisablesToolsAndPromptsVerdict(t *testing.T) {
+	repoDir, cov := setupCommitFixtureForTransport(t)
+
+	for _, tc := range []struct {
+		name              string
+		maxSteps          int
+		maxToolCalls      int
+		wantStepCount     int
+		wantFinalNoTools  bool
+		wantFinalHintText bool
+	}{
+		{
+			name:              "last-step-disables-tools",
+			maxSteps:          2,
+			maxToolCalls:      10,
+			wantStepCount:     2,
+			wantFinalNoTools:  true,
+			wantFinalHintText: true,
+		},
+		{
+			name:              "exhausted-tool-budget-disables-tools",
+			maxSteps:          5,
+			maxToolCalls:      1,
+			wantStepCount:     2,
+			wantFinalNoTools:  true,
+			wantFinalHintText: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				mu       sync.Mutex
+				requests []map[string]any
+				stepNum  atomic.Int32
+			)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				bodyRaw, err := io.ReadAll(r.Body)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				var payload map[string]any
+				if err := json.Unmarshal(bodyRaw, &payload); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				mu.Lock()
+				requests = append(requests, payload)
+				mu.Unlock()
+
+				if stepNum.Add(1) == 1 {
+					writeSSEToolCallsResponse(w, llm.ToolCall{
+						ID:   "call_list_1",
+						Type: "function",
+						Function: llm.ToolCallFunction{
+							Name:      ToolReviewListFiles,
+							Arguments: `{}`,
+						},
+					})
+					return
+				}
+				writeSSETextResponse(w, `{"verdict":"erfuellt","summary":"Alles geprüft.","findings":[],"gaps":[]}`)
+			}))
+			defer srv.Close()
+
+			cfg := DefaultConfig()
+			cfg.MaxStepsPerReview = tc.maxSteps
+			cfg.MaxToolCallsTotal = tc.maxToolCalls
+			transport := NewNativeTransport(llm.NewClient(nil, core.NewHookRegistry(), srv.Client()))
+			res, err := transport.RunReview(context.Background(), ReviewerRequest{
+				Config: cfg,
+				Candidate: CascadeCandidate{
+					Name:     "rev-final",
+					Provider: llm.Provider{Name: "openai", URL: srv.URL, HasKey: true},
+					Model:    "gpt-5.4",
+				},
+				Stage:          Stage2,
+				Round:          2,
+				SnapshotMode:   SnapshotModeCommit,
+				CommitCoverage: cov,
+				RepoRoot:       repoDir,
+			})
+			if err != nil {
+				t.Fatalf("unerwarteter Fehler: %v", err)
+			}
+			if res.Verdict != VerdictErfuellt || res.CoverageDeficit {
+				t.Fatalf("erwartete Verdict=erfuellt ohne CoverageDeficit, bekam: %+v", res)
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			if len(requests) != tc.wantStepCount {
+				t.Fatalf("erwartete %d Requests, bekam %d", tc.wantStepCount, len(requests))
+			}
+
+			// Schritt 1: Tools vorhanden + Budget/Schweregrad im Prompt.
+			if rawTools, ok := requests[0]["tools"].([]any); !ok || len(rawTools) != 3 {
+				t.Fatalf("Schritt 1 muss 3 Review-Tools anbieten, bekam: %#v", requests[0]["tools"])
+			}
+			rawMsgs0, _ := json.Marshal(requests[0]["messages"])
+			msgText0 := string(rawMsgs0)
+			for _, want := range []string{"SCHWEREGRAD", "Review-Budget", "Delta-Fokus"} {
+				if !strings.Contains(msgText0, want) {
+					t.Fatalf("Schritt-1-Prompt fehlt %q", want)
+				}
+			}
+
+			// Finaler Schritt: keine Tools + Abschluss-Hinweis.
+			finalReq := requests[len(requests)-1]
+			if tc.wantFinalNoTools {
+				if rawTools, exists := finalReq["tools"]; exists && rawTools != nil {
+					if arr, ok := rawTools.([]any); !ok || len(arr) != 0 {
+						t.Fatalf("Finaler Schritt darf keine Tools mehr anbieten, bekam: %#v", rawTools)
+					}
+				}
+			}
+			if tc.wantFinalHintText {
+				rawMsgsFinal, _ := json.Marshal(finalReq["messages"])
+				if !strings.Contains(string(rawMsgsFinal), "Es stehen keine weiteren Tool-Aufrufe mehr zur Verfügung") {
+					t.Fatalf("Finaler Schritt fehlt Abschluss-Hinweis: %s", string(rawMsgsFinal))
+				}
+			}
+		})
+	}
+}

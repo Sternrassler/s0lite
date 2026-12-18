@@ -1297,13 +1297,18 @@ func TestParityRouterTierSwitchGuardsAndStatusline(t *testing.T) {
 		t.Fatalf("erwartete Auto-Reset auf mock-fast, bekam %q", curAfter.Model)
 	}
 
-	// Separate Statuszeile über input.above nach StatuslineExtension.
-	above := st.input.Above(nil)
+	// Separate Statuszeile über ui.bottom_lines nach StatuslineExtension.
+	var above []string
+	if res, err := st.hooks.Invoke("ui.bottom_lines", func(c *core.Call) (any, error) { return above, nil }, &above); err != nil {
+		t.Fatalf("ui.bottom_lines Fehler: %v", err)
+	} else if out, ok := res.([]string); ok && len(out) > len(above) {
+		above = out
+	}
 	if len(above) < 2 {
-		t.Fatalf("erwartete mindestens 2 input.above-Zeilen (Statusline + Router), bekam %#v", above)
+		t.Fatalf("erwartete mindestens 2 ui.bottom_lines-Zeilen (Statusline + Router), bekam %#v", above)
 	}
 	if !strings.HasPrefix(above[len(above)-1], "router: auto") {
-		t.Fatalf("letzte input.above-Zeile unerwartet: %#v", above)
+		t.Fatalf("letzte ui.bottom_lines-Zeile unerwartet: %#v", above)
 	}
 
 	// config.json auf Platte darf durch Routing und switch_model_tier nicht mutiert worden sein.

@@ -927,3 +927,46 @@ func TestUIConcurrentWriteAndSwapWritersRaceFree(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+func TestRefreshAndResetBottomBar(t *testing.T) {
+	t.Setenv("COLUMNS", "80")
+	t.Setenv("LINES", "24")
+	hooks := NewHookRegistry()
+	var stdout bytes.Buffer
+	ui := NewUI(strings.NewReader(""), &stdout, io.Discard, func() bool { return true })
+	ui.Hooks = hooks
+
+	lines := []string{"status-a", "router-b"}
+	hooks.After("ui.bottom_lines", 0, func(c *Call) error {
+		for _, arg := range c.Args {
+			if dst, ok := arg.(*[]string); ok && dst != nil {
+				*dst = append(*dst, lines...)
+			}
+		}
+		return nil
+	})
+
+	ui.RefreshBottomBar()
+	first := stdout.String()
+	if !strings.Contains(first, "[1;22r") || !strings.Contains(first, "status-a") || !strings.Contains(first, "router-b") {
+		t.Fatalf("erwartete DECSTBM-Region 1..22 und beide Zeilen, bekam: %q", first)
+	}
+
+	// Unveränderter Inhalt darf keinen Redraw auslösen (kein Flackern).
+	stdout.Reset()
+	ui.RefreshBottomBar()
+	if stdout.Len() != 0 {
+		t.Fatalf("unveränderte Bottom-Bar darf nichts neu zeichnen, bekam: %q", stdout.String())
+	}
+
+	// ResetBottomBar setzt DECSTBM zurück und leert den Cache für erneutes Zeichnen.
+	ui.ResetBottomBar()
+	if got := stdout.String(); !strings.Contains(got, "[r") {
+		t.Fatalf("ResetBottomBar hätte \x1b[r schreiben müssen, bekam: %q", got)
+	}
+	stdout.Reset()
+	ui.RefreshBottomBar()
+	if !strings.Contains(stdout.String(), "[1;22r") {
+		t.Fatalf("RefreshBottomBar nach Reset hätte neu zeichnen müssen, bekam: %q", stdout.String())
+	}
+}

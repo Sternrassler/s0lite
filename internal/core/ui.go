@@ -386,6 +386,10 @@ type UI struct {
 	ReadFunc        func(ctx context.Context) (string, error)
 	InputActiveFunc func() bool
 	Hooks           *HookRegistry
+	bottomBarRows   int
+	bottomBarCols   int
+	bottomBarTermR  int
+	bottomBarLines  []string
 }
 
 // DefaultUI ist die globale Standard-Terminal-UI über os.Stdin/os.Stdout/os.Stderr.
@@ -1320,4 +1324,104 @@ func Clear() {
 // Read liest eine Zeile über DefaultUI.
 func Read(ctx context.Context) (string, error) {
 	return DefaultUI.Read(ctx)
+}
+
+// RefreshBottomBar sammelt Zeilen über den Hook "ui.bottom_lines", reserviert die
+// untersten Terminalzeilen via DECSTBM-Scroll-Region und zeichnet sie fixiert.
+func (u *UI) RefreshBottomBar() {
+	if u == nil || !u.TTY() {
+		return
+	}
+	var hookLines []string
+	res, err := u.hooks().Invoke("ui.bottom_lines", func(c *Call) (any, error) {
+		return hookLines, nil
+	}, &hookLines)
+	if err != nil {
+		return
+	}
+	lines, _ := res.([]string)
+	if len(hookLines) > len(lines) {
+		lines = hookLines
+	}
+	cols, rows := u.Size()
+	if rows < 6 || cols < 10 {
+		return
+	}
+	n := len(lines)
+	if n > 4 {
+		n = 4
+	}
+	if n > rows-4 {
+		n = rows - 4
+	}
+
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	w := u.Stdout
+	if w == nil {
+		return
+	}
+	if n <= 0 {
+		if u.bottomBarRows > 0 {
+			_, _ = io.WriteString(w, "\x1b7\x1b[r\x1b8")
+			u.bottomBarRows = 0
+			u.bottomBarCols = 0
+			u.bottomBarTermR = 0
+			u.bottomBarLines = nil
+		}
+		return
+	}
+
+	cutLines := make([]string, n)
+	for i := 0; i < n; i++ {
+		cutLines[i] = u.Cut(lines[i], cols)
+	}
+	regionChanged := u.bottomBarRows != n || u.bottomBarCols != cols || u.bottomBarTermR != rows
+	linesChanged := regionChanged || len(u.bottomBarLines) != n
+	if !linesChanged {
+		for i := 0; i < n; i++ {
+			if u.bottomBarLines[i] != cutLines[i] {
+				linesChanged = true
+				break
+			}
+		}
+	}
+	if !regionChanged && !linesChanged {
+		return
+	}
+
+	scrollEnd := rows - n
+	var sb strings.Builder
+	sb.WriteString("\x1b7")
+	if regionChanged {
+		fmt.Fprintf(&sb, "\x1b[1;%dr", scrollEnd)
+	}
+	for i := 0; i < n; i++ {
+		if regionChanged || i >= len(u.bottomBarLines) || u.bottomBarLines[i] != cutLines[i] {
+			fmt.Fprintf(&sb, "\x1b[%d;1H\x1b[2K", scrollEnd+1+i)
+			sb.WriteString(cutLines[i])
+		}
+	}
+	sb.WriteString("\x1b8")
+	_, _ = io.WriteString(w, sb.String())
+	u.bottomBarRows = n
+	u.bottomBarCols = cols
+	u.bottomBarTermR = rows
+	u.bottomBarLines = cutLines
+}
+
+// ResetBottomBar setzt eine gesetzte DECSTBM-Scroll-Region zurück.
+func (u *UI) ResetBottomBar() {
+	if u == nil || !u.TTY() {
+		return
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.bottomBarRows > 0 && u.Stdout != nil {
+		_, _ = io.WriteString(u.Stdout, "\x1b7\x1b[r\x1b8")
+		u.bottomBarRows = 0
+		u.bottomBarCols = 0
+		u.bottomBarTermR = 0
+		u.bottomBarLines = nil
+	}
 }

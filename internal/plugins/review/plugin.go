@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -205,6 +207,7 @@ type Extension struct {
 	hasVerify              bool
 	lastVerify             lastVerifyState
 	activeReviewer         string
+	rateLimitCooldown      map[string]time.Time
 }
 
 // NewExtension erzeugt eine konfigurierte Review-Extension.
@@ -1273,6 +1276,12 @@ func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, 
 			AllowSameVendorDifferentModel: input.AllowSameVendorDifferentModel,
 			Candidates:                    candidates,
 			Invoke: func(candCtx context.Context, cand CascadeCandidate) (CascadeInvokeResult, error) {
+				if until, ok := e.checkRateLimitCooldown(cand.Name, e.now()); ok {
+					return CascadeInvokeResult{}, &llm.HTTPError{
+						StatusCode: http.StatusTooManyRequests,
+						Body:       fmt.Sprintf("lokaler Rate-Limit-Cooldown bis %s", until.UTC().Format(time.RFC3339)),
+					}
+				}
 				e.setActiveReviewer(cand.Name, cand.Model, stageDec.Stage)
 				defer e.setActiveReviewer("", "", 0)
 				revRes, runErr := transport.RunReview(candCtx, ReviewerRequest{
@@ -1294,6 +1303,7 @@ func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, 
 					WorkingTreePatch:    wtPatch,
 				})
 				if runErr != nil {
+					e.recordRateLimitCooldown(cand.Name, runErr, e.now())
 					return CascadeInvokeResult{}, runErr
 				}
 				return CascadeInvokeResult{
@@ -1602,6 +1612,73 @@ func (e *Extension) activeReviewerText() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.activeReviewer
+}
+
+func (e *Extension) checkRateLimitCooldown(candidate string, now time.Time) (time.Time, bool) {
+	if e == nil {
+		return time.Time{}, false
+	}
+	key := strings.TrimSpace(candidate)
+	if key == "" {
+		return time.Time{}, false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	until, ok := e.rateLimitCooldown[key]
+	if !ok || !until.After(now) {
+		if ok {
+			delete(e.rateLimitCooldown, key)
+		}
+		return time.Time{}, false
+	}
+	return until, true
+}
+
+func (e *Extension) recordRateLimitCooldown(candidate string, err error, now time.Time) {
+	if e == nil || err == nil {
+		return
+	}
+	var httpErr *llm.HTTPError
+	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusTooManyRequests {
+		return
+	}
+	key := strings.TrimSpace(candidate)
+	if key == "" {
+		return
+	}
+	until := now.Add(60 * time.Second)
+	var body struct {
+		ResetsAt        int64 `json:"resets_at"`
+		ResetsInSeconds int64 `json:"resets_in_seconds"`
+		Error           struct {
+			ResetsAt        int64 `json:"resets_at"`
+			ResetsInSeconds int64 `json:"resets_in_seconds"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(httpErr.Body), &body) == nil {
+		ra := body.ResetsAt
+		if ra == 0 {
+			ra = body.Error.ResetsAt
+		}
+		ris := body.ResetsInSeconds
+		if ris == 0 {
+			ris = body.Error.ResetsInSeconds
+		}
+		if ra > now.Unix() {
+			until = time.Unix(ra, 0)
+		} else if ris > 0 {
+			until = now.Add(time.Duration(ris) * time.Second)
+		}
+	}
+	if maxUntil := now.Add(time.Hour); until.After(maxUntil) {
+		until = maxUntil
+	}
+	e.mu.Lock()
+	if e.rateLimitCooldown == nil {
+		e.rateLimitCooldown = make(map[string]time.Time)
+	}
+	e.rateLimitCooldown[key] = until
+	e.mu.Unlock()
 }
 
 func (e *Extension) statuslineText() string {

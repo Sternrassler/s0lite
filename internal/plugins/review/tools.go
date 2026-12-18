@@ -426,6 +426,61 @@ func (b *BudgetTracker) ConsumeFileScan() error {
 	return nil
 }
 
+// BudgetLimits beschreibt die konfigurierten Obergrenzen eines BudgetTrackers.
+type BudgetLimits struct {
+	MaxSteps           int
+	MaxToolCalls       int
+	MaxReadBytes       int
+	MaxFilesScanned    int
+	MaxToolOutputBytes int
+	MaxDiffBytes       int
+}
+
+// Limits liefert die aktiven Budget-Obergrenzen.
+func (b *BudgetTracker) Limits() BudgetLimits {
+	if b == nil {
+		return BudgetLimits{}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return BudgetLimits{
+		MaxSteps:           b.maxSteps,
+		MaxToolCalls:       b.maxToolCalls,
+		MaxReadBytes:       b.maxReadBytes,
+		MaxFilesScanned:    b.maxFilesScanned,
+		MaxToolOutputBytes: b.maxToolOutputBytes,
+		MaxDiffBytes:       b.maxDiffBytes,
+	}
+}
+
+// RemainingSteps liefert die verbleibenden Review-Loop-Schritte.
+func (b *BudgetTracker) RemainingSteps() int {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rem := b.maxSteps - b.usage.Steps
+	if rem < 0 {
+		return 0
+	}
+	return rem
+}
+
+// RemainingToolCalls liefert die verbleibenden Tool-Aufrufe.
+func (b *BudgetTracker) RemainingToolCalls() int {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	rem := b.maxToolCalls - b.usage.ToolCalls
+	if rem < 0 {
+		return 0
+	}
+	return rem
+}
+
 // RemainingReadBytes liefert das noch verfügbare Lese-Byte-Budget.
 func (b *BudgetTracker) RemainingReadBytes() int {
 	b.mu.Lock()

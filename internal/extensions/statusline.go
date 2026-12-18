@@ -20,7 +20,7 @@ type Item struct {
 }
 
 // StatuslineExtension sammelt Statusline-Items über "statusline.items",
-// packt sie per Bin-Packing in "input.above" und stellt /statusline bereit.
+// packt sie per Bin-Packing in "ui.bottom_lines" und stellt /statusline bereit.
 type StatuslineExtension struct {
 	Config *core.Config
 	Hooks  *core.HookRegistry
@@ -357,7 +357,7 @@ func (s *StatuslineExtension) onInputAbove(call *core.Call) error {
 	width := s.ui().Columns()
 
 	s.mu.Lock()
-	inPreview := s.hasPreview && box != nil && box == s.previewBox
+	inPreview := s.hasPreview && (box == nil || box == s.previewBox)
 	var pOrder []string
 	var pOff map[string]bool
 	if inPreview {
@@ -705,12 +705,41 @@ func (s *StatuslineExtension) runStatuslineDialog(ctx context.Context, cfg *core
 	return 0, nil
 }
 
-// RegisterHooks registriert den "input.above"-Hook der StatuslineExtension.
+// onInputAbovePreview rendert die Live-Vorschau nur während des interaktiven /statusline-Dialogs
+// direkt über der Dialog-Box; im normalen Prompt bleibt input.above leer.
+func (s *StatuslineExtension) onInputAbovePreview(call *core.Call) error {
+	if call == nil {
+		return nil
+	}
+	var box *Box
+	var dst *[]string
+	for _, arg := range call.Args {
+		switch v := arg.(type) {
+		case *Box:
+			box = v
+		case *[]string:
+			dst = v
+		}
+	}
+	if box == nil || dst == nil {
+		return nil
+	}
+	s.mu.Lock()
+	inPreview := s.hasPreview && box == s.previewBox
+	s.mu.Unlock()
+	if !inPreview {
+		return nil
+	}
+	return s.onInputAbove(call)
+}
+
+// RegisterHooks registriert den "ui.bottom_lines"-Hook der StatuslineExtension.
 func (s *StatuslineExtension) RegisterHooks(hooks *core.HookRegistry) {
 	if hooks == nil {
 		return
 	}
-	hooks.After("input.above", 0, s.onInputAbove)
+	hooks.After("ui.bottom_lines", 0, s.onInputAbove)
+	hooks.After("input.above", 0, s.onInputAbovePreview)
 }
 
 // RegisterCommands registriert /statusline in cmds.
@@ -735,7 +764,8 @@ func (s *StatuslineExtension) Plugin() core.Plugin {
 			Description: "Konfigurierbare Statusline über der Input-Box (/statusline)",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.After("input.above", 0, s.onInputAbove)
+			reg.After("ui.bottom_lines", 0, s.onInputAbove)
+			reg.After("input.above", 0, s.onInputAbovePreview)
 			reg.RegisterCommand(s.statuslineCommand())
 		},
 	}

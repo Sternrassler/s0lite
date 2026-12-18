@@ -2047,7 +2047,7 @@ func (e *Extension) onInputAbove(call *core.Call) error {
 	if width > 0 {
 		clean = extensions.Cut(clean, width)
 	}
-	styled := u.Paint(clean, "muted", false)
+	styled := u.Paint(clean, "highlight", false)
 
 	if dst != nil {
 		*dst = append(*dst, styled)
@@ -2462,7 +2462,7 @@ func (e *Extension) registerHooksOn(target hookRegistrar) {
 	target.After("agent.sections", 0, e.onAgentSections)
 	target.After("tools.list", 0, e.onToolsList)
 	target.Before("tools.invoke", 0, e.onToolsInvoke)
-	target.After("input.above", 10, e.onInputAbove)
+	target.After("ui.bottom_lines", 10, e.onInputAbove)
 	target.After("input.notes", 0, e.onInputNotes)
 }
 

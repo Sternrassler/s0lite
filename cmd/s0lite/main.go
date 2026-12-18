@@ -677,6 +677,7 @@ func executeWithSignalStop(
 	kernel.Plugins.RegisterBundled(reviewExt.Plugin())
 
 	defer func() {
+		ui.ResetBottomBar()
 		voiceExt.Stop()
 		updateExt.Stop()
 		goalExt.Stop()

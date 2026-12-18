@@ -64,7 +64,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 				got.MaxDiffBytes != 262144 ||
 				got.MaxStepsPerReview != 12 ||
 				got.MaxToolCallsTotal != 24 ||
-				got.MaxReadBytesTotal != 524288 ||
+				got.MaxReadBytesTotal != 2097152 ||
 				got.MaxFilesScanned != 500 ||
 				got.MaxToolOutputBytes != 32768 ||
 				got.RateLimitMaxAgeSeconds != 120 {

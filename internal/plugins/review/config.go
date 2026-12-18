@@ -53,8 +53,8 @@ const (
 	DefaultMaxStepsPerReview = 12
 	// DefaultMaxToolCallsTotal ist das Tool-Aufruf-Limit pro Review-Lauf.
 	DefaultMaxToolCallsTotal = 24
-	// DefaultMaxReadBytesTotal ist das Lese-Byte-Limit pro Review-Lauf (512 KiB).
-	DefaultMaxReadBytesTotal = 524288
+	// DefaultMaxReadBytesTotal ist das Lese-Byte-Limit pro Review-Lauf (2 MiB).
+	DefaultMaxReadBytesTotal = 2 * 1024 * 1024
 	// DefaultMaxFilesScanned ist das Scan-Limit pro Review-Lauf.
 	DefaultMaxFilesScanned = 500
 	// DefaultMaxToolOutputBytes ist das Ausgabe-Limit je Tool-Aufruf (32 KiB).

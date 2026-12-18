@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"errors"
 	"io"
 	"net/http"
@@ -1145,5 +1146,45 @@ func TestStatuslineActiveReviewerItem(t *testing.T) {
 	}
 	if len(items) != 1 || items[0].Title != "review" {
 		t.Fatalf("nach Clear wieder genau ein review-Item erwartet, bekam %+v", items)
+	}
+}
+
+func TestExtensionRateLimitCooldown(t *testing.T) {
+	ext := &Extension{}
+	now := time.Date(2026, 12, 18, 17, 0, 0, 0, time.UTC)
+
+	// Kein Cooldown bei Nicht-429-Fehlern.
+	ext.recordRateLimitCooldown("codex", &llm.HTTPError{StatusCode: http.StatusBadRequest, Body: "bad"}, now)
+	if _, active := ext.checkRateLimitCooldown("codex", now); active {
+		t.Fatal("400-Fehler darf keinen Rate-Limit-Cooldown setzen")
+	}
+
+	// 429 mit resets_in_seconds setzt präzisen Cooldown (gedeckelt auf 1h).
+	ext.recordRateLimitCooldown("codex", &llm.HTTPError{
+		StatusCode: http.StatusTooManyRequests,
+		Body:       `{"error":{"resets_in_seconds":180}}`,
+	}, now)
+	until, active := ext.checkRateLimitCooldown("codex", now.Add(30*time.Second))
+	if !active || !until.Equal(now.Add(180*time.Second)) {
+		t.Fatalf("erwartete Cooldown bis +180s, bekam active=%v until=%v", active, until)
+	}
+	// Nach Ablauf wieder frei.
+	if _, active := ext.checkRateLimitCooldown("codex", now.Add(181*time.Second)); active {
+		t.Fatal("Cooldown hätte nach Ablauf wieder inaktiv sein müssen")
+	}
+
+	// 429 ohne Zeitangabe nutzt 60s-Fallback; extrem großes resets_at wird auf 1h gedeckelt.
+	ext.recordRateLimitCooldown("kimi", &llm.HTTPError{StatusCode: http.StatusTooManyRequests, Body: "rate limit"}, now)
+	untilFallback, activeFallback := ext.checkRateLimitCooldown("kimi", now)
+	if !activeFallback || !untilFallback.Equal(now.Add(60*time.Second)) {
+		t.Fatalf("erwartete 60s-Fallback-Cooldown, bekam active=%v until=%v", activeFallback, untilFallback)
+	}
+	ext.recordRateLimitCooldown("anthropic", &llm.HTTPError{
+		StatusCode: http.StatusTooManyRequests,
+		Body:       fmt.Sprintf(`{"resets_at":%d}`, now.Add(5*time.Hour).Unix()),
+	}, now)
+	untilCap, activeCap := ext.checkRateLimitCooldown("anthropic", now)
+	if !activeCap || !untilCap.Equal(now.Add(time.Hour)) {
+		t.Fatalf("erwartete 1h-Deckel, bekam active=%v until=%v", activeCap, untilCap)
 	}
 }
