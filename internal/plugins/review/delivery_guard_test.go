@@ -1879,6 +1879,7 @@ func TestDeliveryGuardUnknownGlobalGitFlagsAndInlineConfig(t *testing.T) {
 
 	runTestGit(t, h.repoDir, "config", "alias.sneaky", "--shallow-file status push")
 	runTestGit(t, h.repoDir, "config", "alias.badflag", "--neuflag status push")
+	runTestGit(t, h.repoDir, "config", "alias.barepush", "--bare push")
 
 	blockedCases := []struct {
 		name string
@@ -1896,6 +1897,10 @@ func TestDeliveryGuardUnknownGlobalGitFlagsAndInlineConfig(t *testing.T) {
 		// --git-dir, --work-tree, --namespace und --shallow-file
 		{name: "git --git-dir status", cmd: "git --git-dir=/tmp/.git status", want: "--git-dir"},
 		{name: "git --work-tree status", cmd: "git --work-tree=/tmp status", want: "--work-tree"},
+		{name: "git --bare status", cmd: "git --bare status", want: "--bare"},
+		{name: "git --bare push", cmd: "git --bare push origin main", want: "--bare"},
+		{name: "alias --bare push", cmd: "git barepush origin HEAD", want: "--bare"},
+		{name: "xargs --bare push", cmd: "echo main | xargs git --bare push origin", want: "--bare"},
 		{name: "git --namespace push", cmd: "git --namespace ns push origin HEAD", want: "--namespace"},
 		{name: "git --namespace= push", cmd: "git --namespace=ns push origin HEAD", want: "--namespace"},
 		{name: "git --shallow-file without value", cmd: "git --shallow-file", want: "ohne Wert"},
@@ -1934,6 +1939,7 @@ func TestDeliveryGuardUnknownGlobalGitFlagsAndInlineConfig(t *testing.T) {
 		"git --no-pager status",
 		"git -v",
 		"git --html-path",
+		"git init --bare /tmp/bare-check",
 	}
 	for _, cmd := range allowedBenign {
 		before := termCalls.Load()
@@ -2080,6 +2086,55 @@ func TestDeliveryGuardCdSymlinkAndCDPATHProtection(t *testing.T) {
 			res := invokeTerminalTool(t, h.toolsReg, map[string]any{"session": 1, "command": cmd})
 			if res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
 				t.Fatalf("%q hätte trotz CDPATH erlaubt sein müssen: %+v", cmd, res)
+			}
+		}
+	})
+
+	// 5. Tilde-Präfixe (~-, ~+, ~user) bei Verzeichniswechseln werden fail-closed blockiert.
+	t.Run("tilde directory prefixes blocked for cd, git -C, env -C and sudo -D", func(t *testing.T) {
+		tildeDir := filepath.Join(h.repoDir, "~-")
+		if err := os.MkdirAll(tildeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(tildeDir)
+
+		for _, tc := range []struct {
+			name string
+			cmd  string
+			want string
+		}{
+			{name: "cd ~-", cmd: "cd ~- && git push origin HEAD", want: "~-"},
+			{name: "cd ~-/", cmd: "cd ~-/sub && git push origin HEAD", want: "~-"},
+			{name: "cd ~+/", cmd: "cd ~+/sub && git push origin HEAD", want: "~+"},
+			{name: "cd ~user", cmd: "cd ~root && git push origin HEAD", want: "~root"},
+			{name: "cd ~- quoted sub", cmd: `cd ~-/"sub" && git push origin HEAD`, want: "~-"},
+			{name: "git -C ~-", cmd: "git -C ~- push origin HEAD", want: "~-"},
+			{name: "git -C~- glued", cmd: "git -C~- push origin HEAD", want: "~-"},
+			{name: "git -C ~user", cmd: "git -C ~root push origin HEAD", want: "~root"},
+			{name: "env -C ~-", cmd: "env -C ~- git push origin HEAD", want: "~-"},
+			{name: "env --chdir=~-", cmd: "env --chdir=~- git push origin HEAD", want: "~-"},
+			{name: "sudo -D ~-", cmd: "sudo -D ~- git push origin HEAD", want: "~-"},
+			{name: "sudo --chdir=~-", cmd: "sudo --chdir=~- git push origin HEAD", want: "~-"},
+		} {
+			before := termCalls.Load()
+			res := invokeTerminalTool(t, h.toolsReg, map[string]any{"session": 1, "command": tc.cmd})
+			if res.OK == nil || *res.OK || termCalls.Load() != before {
+				t.Fatalf("%s (%q) hätte blockiert werden müssen: %+v", tc.name, tc.cmd, res)
+			}
+			if !strings.Contains(res.Text, tc.want) {
+				t.Fatalf("%s (%q) Fehlermeldung %q enthält nicht %q", tc.name, tc.cmd, res.Text, tc.want)
+			}
+		}
+
+		// Eindeutig relativer Pfad ./~- bleibt erlaubt und wird im geprüften Repo aufgelöst.
+		for _, cmd := range []string{
+			"cd ./~- && git push origin HEAD",
+			"git -C ./~- push origin HEAD",
+		} {
+			before := termCalls.Load()
+			res := invokeTerminalTool(t, h.toolsReg, map[string]any{"session": 1, "command": cmd})
+			if res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
+				t.Fatalf("%q hätte mit eindeutigem ./~- erlaubt sein müssen: %+v", cmd, res)
 			}
 		}
 	})

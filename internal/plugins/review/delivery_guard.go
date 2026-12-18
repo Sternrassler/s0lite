@@ -3508,7 +3508,7 @@ func validateLiteralDirWord(w shellWord, label string) string {
 
 func validateLiteralDirString(dir, label string) string {
 	trimmed := strings.TrimSpace(dir)
-	if trimmed == "" || trimmed == "-" || trimmed == "~" || strings.HasPrefix(trimmed, "~/") {
+	if trimmed == "" || trimmed == "-" || strings.HasPrefix(trimmed, "~") {
 		return fmt.Sprintf("nicht eindeutiges Zielverzeichnis %q bei %s im Modus enforce blockiert", dir, label)
 	}
 	if strings.ContainsAny(dir, "*?[") {
@@ -3733,6 +3733,9 @@ func analyzeGitCommand(assigns []envAssign, envDirs []dirChange, args []shellWor
 		case val == "--work-tree" || strings.HasPrefix(val, "--work-tree="):
 			out.reason = "git --work-tree ist im Modus enforce blockiert"
 			return out
+		case val == "--bare":
+			out.reason = "git --bare ist im Modus enforce blockiert"
+			return out
 		case val == "-C":
 			if i+1 >= len(args) {
 				out.reason = "git -C ohne Verzeichnisangabe"
@@ -3820,7 +3823,7 @@ func analyzeGitCommand(assigns []envAssign, envDirs []dirChange, args []shellWor
 		case val == "--version" || val == "-v" || val == "--help" || val == "-h" ||
 			val == "--html-path" || val == "--man-path" || val == "--info-path" ||
 			val == "--paginate" || val == "-p" || val == "--no-pager" || val == "-P" ||
-			val == "--no-replace-objects" || val == "--bare" ||
+			val == "--no-replace-objects" ||
 			val == "--literal-pathspecs" || val == "--glob-pathspecs" || val == "--noglob-pathspecs" ||
 			val == "--icase-pathspecs" || val == "--no-optional-locks" || val == "--no-lazy-fetch" ||
 			val == "--no-advice":
