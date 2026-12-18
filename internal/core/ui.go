@@ -1414,10 +1414,10 @@ func (u *UI) RefreshBottomBar(extraArgs ...any) bool {
 
 	scrollEnd := rows - n
 	var sb strings.Builder
+	delta := 0
 	if regionChanged && n > u.bottomBarRows {
-		delta := n - u.bottomBarRows
-		sb.WriteString(strings.Repeat("\n", delta))
-		fmt.Fprintf(&sb, "\x1b[%dA", delta)
+		delta = n - u.bottomBarRows
+		fmt.Fprintf(&sb, "\x1b[%dS", delta)
 	}
 	sb.WriteString("\x1b7")
 	if regionChanged {
@@ -1430,6 +1430,9 @@ func (u *UI) RefreshBottomBar(extraArgs ...any) bool {
 		}
 	}
 	sb.WriteString("\x1b8")
+	if delta > 0 {
+		fmt.Fprintf(&sb, "\x1b[%dA", delta)
+	}
 	_, _ = io.WriteString(w, sb.String())
 	u.bottomBarRows = n
 	u.bottomBarCols = cols
