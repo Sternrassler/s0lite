@@ -3731,6 +3731,10 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 				} else {
 					scr.Clear()
 				}
+				if u != nil {
+					u.InvalidateBottomBar()
+					u.RefreshBottomBar(box)
+				}
 				return true, res, nil
 			}
 
