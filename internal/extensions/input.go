@@ -3711,6 +3711,10 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 			if done {
 				if err != nil {
 					scr.Clear()
+			if u != nil {
+				u.InvalidateBottomBar()
+				u.RefreshBottomBar(box)
+			}
 					if !box.Session && errors.Is(err, ErrDialogCancelled) {
 						scr.DiscardTrace()
 					}
