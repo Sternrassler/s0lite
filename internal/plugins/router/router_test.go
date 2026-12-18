@@ -823,15 +823,35 @@ func TestRouterStatuslineInputAboveAndSlashCommands(t *testing.T) {
 	// Turn-Klassifikation setzt Reason mit Steuerzeichen — Statusline muss bereinigen & einzeilig sein.
 	_, _ = h.hooks.Invoke("agent.turn", func(_ *core.Call) (any, error) {
 		above := bottomLines(nil)
-		if len(above) < 1 {
-			t.Fatalf("erwartete Statusline inkl. Router-Item, bekam %#v", above)
+		// Direktes statusline.items-Item prüfen (keine separate ui.bottom_lines-Zeile).
+		var items []extensions.Item
+		_, _ = h.hooks.Invoke("statusline.items", func(c *core.Call) (any, error) { return items, nil }, &items)
+		routerItems := 0
+		for _, it := range items {
+			if it.Title == "router" {
+				routerItems++
+				if it.Text != "⇄ mock-base -> mock-worker" {
+					t.Fatalf("Router-Statusline-Item unerwartet: %q", it.Text)
+				}
+			}
 		}
-		joined := strings.Join(above, "\n")
-		if strings.Contains(joined, "\x1b") {
-			t.Fatalf("Steuerzeichen nicht bereinigt: %q", joined)
+		if routerItems != 1 {
+			t.Fatalf("erwartete genau 1 router-Item in statusline.items, bekam %d (%#v)", routerItems, items)
 		}
-		if !strings.Contains(joined, "⇄ mock-base -> mock-worker") {
-			t.Fatalf("kompaktes Router-Statusline-Item fehlt: %q", joined)
+		if len(above) != 1 {
+			t.Fatalf("erwartete genau 1 gepackte Statusline-Zeile ohne separate Router-Zeile, bekam %#v", above)
+		}
+		if strings.Contains(above[0], "\x1b") {
+			t.Fatalf("Steuerzeichen nicht bereinigt: %q", above[0])
+		}
+		if !strings.Contains(above[0], "⇄ mock-base -> mock-worker") {
+			t.Fatalf("kompaktes Router-Statusline-Item fehlt: %q", above[0])
+		}
+		t.Setenv("COLUMNS", "32")
+		for _, l := range bottomLines(nil) {
+			if extensions.Cells(l) > 32 {
+				t.Fatalf("Statusline-Zeile überschreitet Terminalbreite 32: cells=%d line=%q", extensions.Cells(l), l)
+			}
 		}
 		return nil, nil
 	}, "arbeite bitte")

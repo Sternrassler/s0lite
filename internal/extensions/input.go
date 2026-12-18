@@ -3672,6 +3672,9 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 	})
 	defer stopWinch()
 
+	if u != nil {
+		u.RefreshBottomBar(box)
+	}
 	drawCurrent := func() {
 		c, r := u.Size()
 		scr.Draw(i.renderAllLines(box, c, r), false)
