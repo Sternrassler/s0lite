@@ -1179,6 +1179,9 @@ func TestDeliveryGuardShellBuiltinsAndLoopVarProtection(t *testing.T) {
 		{name: "printf -v glued dynamic var", cmd: `printf -v"$VAR" %s ` + evilDir, want: "dynamische"},
 		{name: "printf -v brace dynamic var", cmd: `printf -v${VAR} %s ` + evilDir, want: "dynamische"},
 		{name: "printf dynamic flag HOME", cmd: `printf "$OPT" HOME %s ` + evilDir, want: "dynamischer"},
+		{name: "printf dynamic glued opt", cmd: `printf "$OPT" /x`, want: "dynamischer"},
+		{name: "printf unquoted dynamic opt", cmd: `printf $OPT /x`, want: "dynamischer"},
+		{name: "printf dynamic opt after benign -v", cmd: `printf -v out "$OPT" /x`, want: "dynamischer"},
 
 		// mapfile / readarray
 		{name: "mapfile HOME", cmd: "mapfile HOME <<< " + evilDir, want: "HOME"},
@@ -1231,11 +1234,128 @@ func TestDeliveryGuardShellBuiltinsAndLoopVarProtection(t *testing.T) {
 		`read -r -p "Name: " user_input`,
 		`printf -v out '%s' "$HOME"`,
 		`printf -- -v HOME`,
+		`printf -- "$OPT" /x`,
 		`mapfile -t lines <<< "a"`,
 		`readarray -t lines <<< "a"`,
 		`getopts ":a:b" opt "$@"`,
 		`declare foo="$bar"`,
 		`declare -p "$VAR"`,
+	}
+	for _, cmd := range allowedBenign {
+		before := termCalls.Load()
+		res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
+		if res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
+			t.Fatalf("harmloser Befehl %q hätte erlaubt sein müssen: %+v", cmd, res)
+		}
+	}
+}
+
+func TestDeliveryGuardTimeLoopsArithWaitAndCoproc(t *testing.T) {
+	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	var termCalls atomic.Int32
+	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
+
+	evilDir := t.TempDir()
+	blockedCases := []struct {
+		name string
+		cmd  string
+		want string
+	}{
+		// time vor for / select
+		{name: "time for HOME in", cmd: "time for HOME in " + evilDir + "; do :; done", want: "HOME"},
+		{name: "time -p for HOME in", cmd: "time -p for HOME in " + evilDir + "; do :; done", want: "HOME"},
+		{name: "time for XDG_CONFIG_HOME in", cmd: "time for XDG_CONFIG_HOME in " + evilDir + "; do :; done", want: "XDG_CONFIG_HOME"},
+		{name: "time select HOME in", cmd: "time select HOME in " + evilDir + "; do break; done", want: "HOME"},
+		{name: "time -p select PATH in", cmd: "time -p select PATH in " + evilDir + "; do break; done", want: "PATH"},
+		{name: "time bang for HOME in", cmd: "time ! for HOME in " + evilDir + "; do :; done", want: "HOME"},
+
+		// let
+		{name: "let HOME=0", cmd: "let HOME=0", want: "HOME"},
+		{name: "let HOME=1", cmd: "let HOME=1", want: "HOME"},
+		{name: "let quoted HOME = 0", cmd: `let "HOME = 0"`, want: "HOME"},
+		{name: "let XDG_CONFIG_HOME=0", cmd: "let XDG_CONFIG_HOME=0", want: "XDG_CONFIG_HOME"},
+		{name: "let PATH+=1", cmd: "let PATH+=1", want: "PATH"},
+		{name: "let GIT_CONFIG_GLOBAL=0", cmd: "let GIT_CONFIG_GLOBAL=0", want: "GIT_CONFIG_GLOBAL"},
+		{name: "let HOME++", cmd: "let HOME++", want: "HOME"},
+		{name: "let ++HOME", cmd: "let ++HOME", want: "HOME"},
+		{name: "let HOME array", cmd: "let 'HOME[0]=0'", want: "HOME"},
+		{name: "let -- HOME=0", cmd: "let -- HOME=0", want: "HOME"},
+		{name: "let dynamic expr", cmd: `let "$EXPR"`, want: "dynamischer"},
+		{name: "builtin let HOME=0", cmd: "builtin let HOME=0", want: "HOME"},
+
+		// (( ... )), for (( ... )) und $(( ... ))
+		{name: "arith HOME = 0", cmd: "(( HOME = 0 ))", want: "HOME"},
+		{name: "arith HOME=0", cmd: "((HOME=0))", want: "HOME"},
+		{name: "arith XDG_CONFIG_HOME = 0", cmd: "(( XDG_CONFIG_HOME = 0 ))", want: "XDG_CONFIG_HOME"},
+		{name: "arith HOME += 1", cmd: "(( HOME += 1 ))", want: "HOME"},
+		{name: "arith HOME++", cmd: "(( HOME++ ))", want: "HOME"},
+		{name: "arith ++HOME", cmd: "(( ++HOME ))", want: "HOME"},
+		{name: "arith HOME array", cmd: "(( HOME[0] = 0 ))", want: "HOME"},
+		{name: "arith comma HOME = 0", cmd: "(( a = 1, HOME = 0 ))", want: "HOME"},
+		{name: "arith dynamic var", cmd: "(( $VAR = 0 ))", want: "dynamischer"},
+		{name: "time arith HOME = 0", cmd: "time (( HOME = 0 ))", want: "HOME"},
+		{name: "for arith HOME = 0", cmd: "for (( HOME = 0 ; 0 ; )); do :; done", want: "HOME"},
+		{name: "for arith compact HOME=0", cmd: "for ((HOME=0;0;)); do :; done", want: "HOME"},
+		{name: "for arith step HOME = 0", cmd: "for (( i = 0 ; i < 1 ; HOME = 0 )); do :; done", want: "HOME"},
+		{name: "for arith dynamic", cmd: "for (( $VAR = 0 ; 0 ; )); do :; done", want: "dynamischer"},
+		{name: "time for arith HOME = 0", cmd: "time for (( HOME = 0 ; 0 ; )); do :; done", want: "HOME"},
+		{name: "dollar arith HOME = 0", cmd: "echo $(( HOME = 0 ))", want: "HOME"},
+		{name: "nested subshell git push", cmd: "((git push) && echo ok)", want: "Subshell"},
+		{name: "arith before git push", cmd: "(( i = 0 )) && git push", want: "vorgelagertes"},
+
+		// wait -p
+		{name: "wait -p HOME", cmd: "wait -p HOME", want: "HOME"},
+		{name: "wait -n -p HOME", cmd: "wait -n -p HOME", want: "HOME"},
+		{name: "wait -np HOME", cmd: "wait -np HOME", want: "HOME"},
+		{name: "wait -fnp XDG_CONFIG_HOME", cmd: "wait -fnp XDG_CONFIG_HOME", want: "XDG_CONFIG_HOME"},
+		{name: "wait -pHOME glued", cmd: "wait -pHOME", want: "HOME"},
+		{name: "wait -p PATH", cmd: "wait -p PATH", want: "PATH"},
+		{name: "wait -p HOME array", cmd: "wait -p 'HOME[0]'", want: "HOME"},
+		{name: "wait -p dynamic var", cmd: `wait -p "$VAR"`, want: "dynamische"},
+		{name: "wait dynamic opt", cmd: `wait "$OPT"`, want: "dynamischer"},
+
+		// coproc
+		{name: "coproc HOME brace", cmd: "coproc HOME { :; }", want: "HOME"},
+		{name: "coproc XDG_CONFIG_HOME brace", cmd: "coproc XDG_CONFIG_HOME { :; }", want: "XDG_CONFIG_HOME"},
+		{name: "coproc PATH subshell", cmd: "coproc PATH ( : )", want: "PATH"},
+		{name: "coproc GIT_CONFIG_GLOBAL arith", cmd: "coproc GIT_CONFIG_GLOBAL (( 1 ))", want: "GIT_CONFIG_GLOBAL"},
+		{name: "coproc dynamic name", cmd: `coproc "$VAR" { :; }`, want: "dynamischer"},
+		{name: "coproc git push", cmd: "coproc git push", want: "Subshell"},
+		{name: "coproc for HOME", cmd: "coproc for HOME in " + evilDir + "; do :; done", want: "HOME"},
+		{name: "time coproc HOME", cmd: "time coproc HOME { :; }", want: "HOME"},
+	}
+
+	for _, tc := range blockedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := termCalls.Load()
+			res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": tc.cmd})
+			if res.OK == nil || *res.OK || termCalls.Load() != before {
+				t.Fatalf("%s (%q) hätte blockiert werden müssen: %+v", tc.name, tc.cmd, res)
+			}
+			if !strings.Contains(res.Text, tc.want) {
+				t.Fatalf("%s (%q) Fehlermeldung %q enthält nicht %q", tc.name, tc.cmd, res.Text, tc.want)
+			}
+		})
+	}
+
+	// Harmlose Verwendungen bleiben erlaubt.
+	allowedBenign := []string{
+		`time for item in a b; do echo "$item"; done`,
+		`let count=1`,
+		`let "count = count + 1"`,
+		`let count++`,
+		`(( count = 1 ))`,
+		`(( count++ ))`,
+		`(( HOME == 0 ))`,
+		`for (( i = 0 ; i < 3 ; i++ )); do echo "$i"; done`,
+		`echo $(( 1 + 2 ))`,
+		`wait`,
+		`wait -n`,
+		`wait -p pid`,
+		`wait -- "$pid"`,
+		`coproc myproc { echo ok; }`,
+		`coproc sleep 1`,
 	}
 	for _, cmd := range allowedBenign {
 		before := termCalls.Load()
