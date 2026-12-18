@@ -694,24 +694,86 @@ func queryGitExecPath(ctx context.Context, dir string) string {
 	return strings.TrimSpace(string(out))
 }
 
+func isExecutableFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir() && info.Mode()&0o111 != 0
+}
+
+func pathHasRelativeEntries() bool {
+	pathEnv, hasPath := os.LookupEnv("PATH")
+	if !hasPath {
+		return false
+	}
+	for _, entry := range strings.Split(pathEnv, string(os.PathListSeparator)) {
+		if entry == "" || !filepath.IsAbs(entry) {
+			return true
+		}
+	}
+	return false
+}
+
+func gitSubcommandSearchDependsOnDir(ctx context.Context) bool {
+	if pathHasRelativeEntries() {
+		return true
+	}
+	if execPath := queryGitExecPath(ctx, ""); execPath != "" {
+		for _, execDir := range strings.Split(execPath, string(os.PathListSeparator)) {
+			if execDir != "" && !filepath.IsAbs(execDir) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func findGitSubcommandBinary(ctx context.Context, dir, sub string) (string, bool) {
 	if strings.TrimSpace(sub) == "" || strings.ContainsAny(sub, "/\\") {
 		return "", false
 	}
 	binName := "git-" + sub
-	if execPath := queryGitExecPath(ctx, dir); execPath != "" {
-		for _, execDir := range filepath.SplitList(execPath) {
-			if strings.TrimSpace(execDir) == "" {
+	cleanDir := strings.TrimSpace(dir)
+	if execPath := queryGitExecPath(ctx, cleanDir); execPath != "" {
+		for _, execDir := range strings.Split(execPath, string(os.PathListSeparator)) {
+			if execDir == "" {
 				continue
 			}
-			candidate := filepath.Join(execDir, binName)
-			if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			searchDir := execDir
+			if !filepath.IsAbs(searchDir) {
+				if cleanDir == "" {
+					continue
+				}
+				searchDir = filepath.Join(cleanDir, searchDir)
+			}
+			candidate := filepath.Join(searchDir, binName)
+			if isExecutableFile(candidate) {
 				return candidate, true
 			}
 		}
 	}
-	if p, lookErr := exec.LookPath(binName); lookErr == nil || errors.Is(lookErr, exec.ErrDot) {
-		return p, true
+	if pathEnv, hasPath := os.LookupEnv("PATH"); hasPath {
+		for _, entry := range strings.Split(pathEnv, string(os.PathListSeparator)) {
+			searchDir := entry
+			if searchDir == "" {
+				searchDir = "."
+			}
+			if !filepath.IsAbs(searchDir) {
+				if cleanDir == "" {
+					continue
+				}
+				searchDir = filepath.Join(cleanDir, searchDir)
+			}
+			candidate := filepath.Join(searchDir, binName)
+			if isExecutableFile(candidate) {
+				return candidate, true
+			}
+		}
+	} else {
+		for _, searchDir := range []string{"/usr/bin", "/bin"} {
+			candidate := filepath.Join(searchDir, binName)
+			if isExecutableFile(candidate) {
+				return candidate, true
+			}
+		}
 	}
 	return "", false
 }
@@ -5782,7 +5844,7 @@ func analyzeGitCommandWithAliases(
 			return out
 		}
 		subKey := strings.ToLower(sub.value)
-		if aliasVal, hasInline := inlineAliases[subKey]; hasInline {
+		if aliasVal, hasInline := inlineAliases[subKey]; hasInline && !gitSubcommandSearchDependsOnDir(context.Background()) {
 			if visited[subKey] {
 				out.reason = fmt.Sprintf("zyklischer Git-Alias alias.%s ist im Modus enforce blockiert", sub.value)
 				return out

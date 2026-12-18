@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -3567,6 +3568,278 @@ func TestDeliveryGuardRound7AliasExternalAndTokenization(t *testing.T) {
 			if res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
 				t.Fatalf("erlaubter Git-Alias %q hätte bestehen müssen: %+v", cmd, res)
 			}
+		}
+	})
+}
+
+func TestDeliveryGuardRound8RelativePathTargetCwd(t *testing.T) {
+	t.Setenv("CDPATH", "")
+
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("git im PATH nicht gefunden: %v", err)
+	}
+	safeBin := t.TempDir()
+	if err := os.Symlink(gitBin, filepath.Join(safeBin, "git")); err != nil {
+		t.Fatalf("Symlink für git anlegen: %v", err)
+	}
+
+	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	var termCalls atomic.Int32
+	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+
+	procCwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("os.Getwd: %v", err)
+	}
+
+	evalPath := func(p string) string {
+		if resolved, evalErr := filepath.EvalSymlinks(p); evalErr == nil && resolved != "" {
+			return filepath.Clean(resolved)
+		}
+		return filepath.Clean(p)
+	}
+
+	// Session-0-Arbeitsverzeichnis abseits von Prozess-cwd und sauberem h.repoDir.
+	sessionDir := t.TempDir()
+	if evalPath(procCwd) == evalPath(sessionDir) {
+		t.Fatalf("Prozess-cwd %q darf nicht dem Session-Verzeichnis entsprechen", procCwd)
+	}
+
+	// 1. Separates Ziel-Repo (für absolutes git -C und abweichendes Session-1-cwd)
+	//    mit ausschließlich unter <targetRepo>/bin/git-lfs vorhandenem Helper.
+	targetRepo := setupTempGitRepo(t)
+	if evalPath(procCwd) == evalPath(targetRepo) {
+		t.Fatalf("Prozess-cwd %q darf nicht dem Ziel-Repo entsprechen", procCwd)
+	}
+	if err := os.MkdirAll(filepath.Join(targetRepo, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	targetLfsHelper := filepath.Join(evalPath(targetRepo), "bin", "git-lfs")
+	writeTestFile(t, targetLfsHelper, []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	runTestGit(t, targetRepo, "config", "alias.lfs", "status")
+
+	// 2. Relatives Unterverzeichnis "other" unterhalb von sessionDir
+	//    mit ausschließlich unter other/bin/git-lfs vorhandenem Helper.
+	otherDir := filepath.Join(sessionDir, "other")
+	if err := os.MkdirAll(filepath.Join(otherDir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, otherDir, "init")
+	otherLfsHelper := filepath.Join(evalPath(otherDir), "bin", "git-lfs")
+	writeTestFile(t, otherLfsHelper, []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	runTestGit(t, otherDir, "config", "alias.lfs", "status")
+
+	// Helper im Session-0-cwd für Gegenprobe mit git -C in ein Verzeichnis ohne diesen Helper.
+	if err := os.MkdirAll(filepath.Join(sessionDir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(sessionDir, "bin", "git-onlyhere"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	cleanDir := t.TempDir()
+
+	// Helper direkt in otherDir für leeren PATH-Eintrag (":<safeBin>" bedeutet ".").
+	otherDotHelper := filepath.Join(evalPath(otherDir), "git-relhelper")
+	writeTestFile(t, otherDotHelper, []byte("#!/bin/sh\nexit 0\n"), 0o755)
+
+	registerStaticTerminalCwdHook(h.hooks, map[int]string{
+		0: sessionDir,
+		1: targetRepo,
+	})
+
+	execPath := queryGitExecPath(context.Background(), h.repoDir)
+	lfsInExecPath := execPath != "" && isExecutableFile(filepath.Join(execPath, "git-lfs"))
+
+	// Fall A: PATH=<safeBin>:./bin (analog zu PATH=/usr/bin:./bin).
+	t.Run("relative PATH suffix ./bin checks effective target cwd", func(t *testing.T) {
+		t.Setenv("PATH", safeBin+string(os.PathListSeparator)+"./bin")
+
+		blockedCases := []struct {
+			name       string
+			session    int
+			cmd        string
+			want       string
+			wantHelper string
+		}{
+			{
+				name:       "git -C absolute targetRepo with inline alias.lfs=status",
+				session:    0,
+				cmd:        "git -C " + targetRepo + " -c alias.lfs=status lfs push origin --all",
+				want:       "externes Git-Subkommando",
+				wantHelper: targetLfsHelper,
+			},
+			{
+				name:       "git -C relative other with inline alias.lfs=status",
+				session:    0,
+				cmd:        "git -C other -c alias.lfs=status lfs push origin --all",
+				want:       "externes Git-Subkommando",
+				wantHelper: otherLfsHelper,
+			},
+			{
+				name:       "cd other && git inline alias.lfs=status",
+				session:    0,
+				cmd:        "cd other && git -c alias.lfs=status lfs push origin --all",
+				want:       "externes Git-Subkommando",
+				wantHelper: otherLfsHelper,
+			},
+			{
+				name:       "env -C other git inline alias.lfs=status",
+				session:    0,
+				cmd:        "env -C other git -c alias.lfs=status lfs push origin --all",
+				want:       "externes Git-Subkommando",
+				wantHelper: otherLfsHelper,
+			},
+			{
+				name:       "session cwd differs from process cwd without -C",
+				session:    1,
+				cmd:        "git -c alias.lfs=status lfs push origin --all",
+				want:       "externes Git-Subkommando",
+				wantHelper: targetLfsHelper,
+			},
+			{
+				name:       "configured alias.lfs=status in targetRepo via git -C",
+				session:    0,
+				cmd:        "git -C " + targetRepo + " lfs push origin --all",
+				want:       "externes Git-Subkommando",
+				wantHelper: targetLfsHelper,
+			},
+			{
+				name:       "configured alias.lfs=status in relative other via git -C",
+				session:    0,
+				cmd:        "git -C other lfs push origin --all",
+				want:       "externes Git-Subkommando",
+				wantHelper: otherLfsHelper,
+			},
+			{
+				name:       "chained inline alias pointing to targetRepo git-lfs",
+				session:    0,
+				cmd:        "git -C " + targetRepo + " -c alias.wrap=lfs -c alias.lfs=status wrap push origin --all",
+				want:       "externes Git-Subkommando",
+				wantHelper: targetLfsHelper,
+			},
+			{
+				name:    "nested eval with relative PATH fails closed",
+				session: 0,
+				cmd:     `eval "git -C other -c alias.relhelper=status relhelper push origin --all"`,
+				want:    "eval",
+			},
+			{
+				name:    "nested sh -c with relative PATH fails closed",
+				session: 0,
+				cmd:     `sh -c "git -C other -c alias.relhelper=status relhelper push origin --all"`,
+				want:    "sh -c",
+			},
+			{
+				name:    "nested xargs with relative PATH fails closed",
+				session: 0,
+				cmd:     "echo origin | xargs git -C other -c alias.relhelper=status relhelper",
+				want:    "xargs",
+			},
+		}
+
+		for _, tc := range blockedCases {
+			t.Run(tc.name, func(t *testing.T) {
+				before := termCalls.Load()
+				res := invokeTerminalTool(t, h.toolsReg, map[string]any{
+					"session": tc.session,
+					"command": tc.cmd,
+				})
+				if res.OK == nil || *res.OK || termCalls.Load() != before {
+					t.Fatalf("%s (%q) hätte blockiert werden müssen: %+v", tc.name, tc.cmd, res)
+				}
+				if !strings.Contains(res.Text, tc.want) {
+					t.Fatalf("%s (%q) Fehlermeldung %q enthält nicht %q", tc.name, tc.cmd, res.Text, tc.want)
+				}
+				if tc.wantHelper != "" && !lfsInExecPath && !strings.Contains(res.Text, tc.wantHelper) {
+					t.Fatalf("%s (%q) Fehlermeldung %q referenziert nicht erwarteten Helper %q", tc.name, tc.cmd, res.Text, tc.wantHelper)
+				}
+			})
+		}
+
+		// Harmlose Inline-Aliase ohne passenden Helper im effektiven Zielverzeichnis bleiben erlaubt.
+		allowedCases := []struct {
+			session int
+			cmd     string
+		}{
+			{session: 0, cmd: "git -C " + targetRepo + " -c alias.st=status st"},
+			{session: 0, cmd: "git -C other -c alias.st=status st"},
+			{session: 0, cmd: "git -C " + cleanDir + " -c alias.onlyhere=status onlyhere"},
+			{session: 0, cmd: "git -C " + h.repoDir + " -c alias.p=push p origin HEAD"},
+		}
+		for _, tc := range allowedCases {
+			before := termCalls.Load()
+			res := invokeTerminalTool(t, h.toolsReg, map[string]any{
+				"session": tc.session,
+				"command": tc.cmd,
+			})
+			if res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
+				t.Fatalf("erlaubter Befehl %q (session=%d) hätte bestehen müssen: %+v", tc.cmd, tc.session, res)
+			}
+		}
+	})
+
+	// Fall B: PATH=bin:<safeBin> (unpräfixter relativer Eintrag am Anfang von PATH).
+	t.Run("relative PATH prefix bin checks effective target cwd", func(t *testing.T) {
+		t.Setenv("PATH", "bin"+string(os.PathListSeparator)+safeBin)
+
+		for _, tc := range []struct {
+			name       string
+			session    int
+			cmd        string
+			wantHelper string
+		}{
+			{
+				name:       "git -C other inline alias.lfs=status",
+				session:    0,
+				cmd:        "git -C other -c alias.lfs=status lfs push origin --all",
+				wantHelper: otherLfsHelper,
+			},
+			{
+				name:       "git -C other configured alias.lfs=status",
+				session:    0,
+				cmd:        "git -C other lfs push origin --all",
+				wantHelper: otherLfsHelper,
+			},
+			{
+				name:       "session cwd targetRepo inline alias.lfs=status",
+				session:    1,
+				cmd:        "git -c alias.lfs=status lfs push origin --all",
+				wantHelper: targetLfsHelper,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				before := termCalls.Load()
+				res := invokeTerminalTool(t, h.toolsReg, map[string]any{
+					"session": tc.session,
+					"command": tc.cmd,
+				})
+				if res.OK == nil || *res.OK || termCalls.Load() != before {
+					t.Fatalf("%s (%q) hätte blockiert werden müssen: %+v", tc.name, tc.cmd, res)
+				}
+				if !strings.Contains(res.Text, "externes Git-Subkommando") {
+					t.Fatalf("%s (%q) Fehlermeldung %q enthält nicht %q", tc.name, tc.cmd, res.Text, "externes Git-Subkommando")
+				}
+				if !lfsInExecPath && !strings.Contains(res.Text, tc.wantHelper) {
+					t.Fatalf("%s (%q) Fehlermeldung %q referenziert nicht erwarteten Helper %q", tc.name, tc.cmd, res.Text, tc.wantHelper)
+				}
+			})
+		}
+	})
+
+	// Fall C: Leerer PATH-Eintrag (":<safeBin>" entspricht "." im Zielverzeichnis).
+	t.Run("empty PATH entry checks effective target cwd", func(t *testing.T) {
+		t.Setenv("PATH", string(os.PathListSeparator)+safeBin)
+
+		before := termCalls.Load()
+		cmd := "git -C other -c alias.relhelper=status relhelper push origin --all"
+		res := invokeTerminalTool(t, h.toolsReg, map[string]any{
+			"session": 0,
+			"command": cmd,
+		})
+		if res.OK == nil || *res.OK || termCalls.Load() != before {
+			t.Fatalf("%q hätte bei leerem PATH-Eintrag blockiert werden müssen: %+v", cmd, res)
+		}
+		if !strings.Contains(res.Text, "externes Git-Subkommando") || !strings.Contains(res.Text, otherDotHelper) {
+			t.Fatalf("%q Fehlermeldung %q erwartet externes Git-Subkommando und %q", cmd, res.Text, otherDotHelper)
 		}
 	})
 }
