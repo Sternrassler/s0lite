@@ -2571,3 +2571,215 @@ func TestDeliveryGuardRound3Hardening(t *testing.T) {
 		}
 	}
 }
+
+func TestDeliveryGuardRound4Hardening(t *testing.T) {
+	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	var termCalls atomic.Int32
+	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
+
+	runTestGit(t, h.repoDir, "config", "alias.co", "checkout")
+
+	blockedCases := []struct {
+		name string
+		cmd  string
+		want string
+	}{
+		// 1af7e448ea16: Unbekannte Ausführer-Fallbacks (Heredoc, Here-String, Pipe, Interpreter-Wrapper)
+		{
+			name: "fakeroot python3 heredoc subprocess",
+			cmd:  "fakeroot python3 <<'EOF'\nimport subprocess\nsubprocess.run([\"git\", \"push\", \"origin\", \"HEAD:main\"])\nEOF\n",
+			want: "subprocess",
+		},
+		{
+			name: "pipe to xvfb-run python3",
+			cmd:  `echo 'import os; os.system("git push")' | xvfb-run python3`,
+			want: "Skript-Interpreter",
+		},
+		{
+			name: "uv run python -c os.system",
+			cmd:  `uv run python -c "import os; os.system('echo hi')"`,
+			want: "os.system",
+		},
+		{
+			name: "unknown executor heredoc os.system",
+			cmd:  "fakeroot custom_exec <<'EOF'\nimport os; os.system('echo hi')\nEOF\n",
+			want: "os.system",
+		},
+		{
+			name: "unknown executor here-string subprocess",
+			cmd:  `fakeroot custom_exec <<< 'subprocess.run(["git", "push"])'`,
+			want: "subprocess",
+		},
+		{
+			name: "pipe to unknown executor",
+			cmd:  `echo 'git push' | custom_exec`,
+			want: "Pipe in unbekannten Ausführer",
+		},
+
+		// 56cddb0078d2: Git-Langoptions-Abkürzungen & ls-remote --exec
+		{
+			name: "git grep --open abbrev",
+			cmd:  `git grep --open='git push origin HEAD:main;:' -e package`,
+			want: "--open-files-in-pager",
+		},
+		{
+			name: "git grep --op abbrev",
+			cmd:  `git grep --op='git push' -e package`,
+			want: "--open-files-in-pager",
+		},
+		{
+			name: "git ls-remote --upload abbrev",
+			cmd:  `git ls-remote --upload='git push origin HEAD:main' /tmp/repo`,
+			want: "--upload-pack",
+		},
+		{
+			name: "git ls-remote --u abbrev",
+			cmd:  `git ls-remote --u='git push origin HEAD:main' /tmp/repo`,
+			want: "--upload-pack",
+		},
+		{
+			name: "git ls-remote --exec",
+			cmd:  `git ls-remote --exec='git push origin HEAD:main' /tmp/repo`,
+			want: "--exec",
+		},
+		{
+			name: "git ls-remote --exe abbrev",
+			cmd:  `git ls-remote --exe='git push origin HEAD:main' /tmp/repo`,
+			want: "--exec",
+		},
+		{
+			name: "git fetch --upload abbrev",
+			cmd:  `git fetch --upload='git push origin HEAD:main' /tmp/repo`,
+			want: "--upload-pack",
+		},
+		{
+			name: "git pull --upload abbrev",
+			cmd:  `git pull --upload='git push origin HEAD:main' /tmp/repo`,
+			want: "--upload-pack",
+		},
+		{
+			name: "git clone --upload abbrev",
+			cmd:  `git clone --upload='git push origin HEAD:main' /tmp/repo /tmp/dst`,
+			want: "--upload-pack",
+		},
+		{
+			name: "git archive --exe abbrev",
+			cmd:  `git archive --exe='git push' --remote=/tmp/repo HEAD`,
+			want: "--exec",
+		},
+		{
+			name: "git rebase --exe abbrev",
+			cmd:  `git rebase --exe='git push' HEAD~1`,
+			want: "git rebase --exec",
+		},
+		{
+			name: "inline python git grep --open abbrev",
+			cmd:  `python3 -c "s = \"git grep --open='git push' -e x\""`,
+			want: "git grep --open",
+		},
+
+		// a8c3e43c525b: Dynamische Variablenwörter vor -- bei gh repo create/new & gh release edit
+		{
+			name: "gh repo create var flag",
+			cmd:  `F=--push; gh repo create myrepo --source=. $F`,
+			want: "gh repo create",
+		},
+		{
+			name: "gh repo new var flag",
+			cmd:  `F=--push=true; gh repo new myrepo --source=. $F`,
+			want: "gh repo create",
+		},
+		{
+			name: "gh release edit var flag",
+			cmd:  `X=--draft=false; gh release edit v1 $X`,
+			want: "gh release edit",
+		},
+
+		// c1d830b4ad9d: rg mit Kommando-Flags bleibt blockiert
+		{
+			name: "rg --pre blocked",
+			cmd:  `rg --pre 'git push' README.md`,
+			want: "--pre",
+		},
+		{
+			name: "rg --hostname-bin blocked",
+			cmd:  `rg --hostname-bin='git push' README.md`,
+			want: "--hostname-bin",
+		},
+
+		// eb029820ed23: Alias-TOCTOU durch Kommando-/Prozess-Substitutionen vor oder im Alias-Statement
+		{
+			name: "alias toctou assign cmdsub before alias",
+			cmd:  `x=$(sed -i 's/co = checkout/co = push/' .git/config); git co origin HEAD:main`,
+			want: "vorgelagerter Befehl",
+		},
+		{
+			name: "alias toctou redir cmdsub before alias",
+			cmd:  `> "$(sed -i 's/co = checkout/co = push/' .git/config)"; git co origin HEAD:main`,
+			want: "vorgelagerter Befehl",
+		},
+		{
+			name: "alias toctou cmdsub in alias args",
+			cmd:  `git co $(sed -i 's/co = checkout/co = push/' .git/config) origin HEAD:main`,
+			want: "Substitution",
+		},
+		{
+			name: "alias toctou backtick in alias args",
+			cmd:  "git co `sed -i 's/co = checkout/co = push/' .git/config` origin HEAD:main",
+			want: "Substitution",
+		},
+		{
+			name: "alias toctou redir cmdsub in alias stmt",
+			cmd:  `git co > "$(sed -i 's/co = checkout/co = push/' .git/config)" origin HEAD:main`,
+			want: "Substitution",
+		},
+		{
+			name: "alias toctou input procsub in alias stmt",
+			cmd:  `git co <(sed -i 's/co = checkout/co = push/' .git/config) origin HEAD:main`,
+			want: "Substitution",
+		},
+		{
+			name: "alias toctou output procsub in alias stmt",
+			cmd:  `git co >(sed -i 's/co = checkout/co = push/' .git/config) origin HEAD:main`,
+			want: "Substitution",
+		},
+	}
+
+	for _, tc := range blockedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := termCalls.Load()
+			res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": tc.cmd})
+			if res.OK == nil || *res.OK || termCalls.Load() != before {
+				t.Fatalf("%s (%q) hätte blockiert werden müssen: %+v", tc.name, tc.cmd, res)
+			}
+			if !strings.Contains(res.Text, tc.want) {
+				t.Fatalf("%s (%q) Fehlermeldung %q enthält nicht %q", tc.name, tc.cmd, res.Text, tc.want)
+			}
+		})
+	}
+
+	allowedCases := []string{
+		`uv run python3 -c "print(1 + 2)"`,
+		`git grep --or -e foo -e bar`,
+		`git ls-remote --exit-code /tmp/repo`,
+		`git fetch --unshallow origin`,
+		`gh release edit v1 --notes "$NOTES"`,
+		`gh repo create myrepo --description "$DESC" --private`,
+		`gh repo create myrepo --private -- "$NAME"`,
+		`grep -n git go.mod`,
+		`rg git README.md`,
+		`grep -rn "git push" internal/`,
+		`git log | grep -n git`,
+		`head -n 5 README.md`,
+		`git co && git status`,
+		`(git co)`,
+	}
+	for _, cmd := range allowedCases {
+		before := termCalls.Load()
+		res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
+		if res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
+			t.Fatalf("erlaubter Befehl %q hätte bestehen müssen: %+v", cmd, res)
+		}
+	}
+}
