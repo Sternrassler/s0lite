@@ -178,27 +178,117 @@ func TestPluginEntrypointAndDisableReenable(t *testing.T) {
 		t.Fatalf("Plugin() unerwartet: %+v", topPlugin)
 	}
 
-	// Isolierte Prüfung des paketweiten Plugin()-Einstiegs.
-	isoHooks := core.NewHookRegistry()
-	isoCmds := core.NewCommandRegistry()
-	isoPlugins := core.NewPluginRegistry()
-	isoKernel := core.NewKernel(nil, isoHooks, isoCmds, isoPlugins, nil)
-	isoPlugins.RegisterBundled(Plugin())
-	t.Cleanup(func() {
-		tools.DefaultRegistry.Unregister(ToolReviewScope)
-		tools.DefaultRegistry.Unregister(ToolReviewRun)
-		tools.DefaultRegistry.Unregister(ToolReviewVerify)
-		core.SetDefaultConfig(nil)
-	})
-	if err := isoKernel.Configure(nil); err != nil {
-		t.Fatalf("isoKernel.Configure: %v", err)
-	}
-	if _, ok := isoCmds.Find("review"); !ok {
-		t.Fatal("paketweites Plugin() hat /review nicht registriert")
-	}
-	if _, ok := tools.DefaultRegistry.Get(ToolReviewScope); !ok {
-		t.Fatal("paketweites Plugin() hat review_scope nicht registriert")
-	}
+	// Isolierte Prüfung des paketweiten Plugin()-Einstiegs inklusive Config-Fallback bei /plugins off/on.
+	wantTools := []string{ToolReviewRun, ToolReviewScope, ToolReviewVerify}
+	func() {
+		origHooks := core.Hooks
+		origTools := tools.DefaultRegistry
+		core.Hooks = core.NewHookRegistry()
+		tools.DefaultRegistry = tools.NewRegistry(core.Hooks)
+		defer func() {
+			core.Hooks = origHooks
+			tools.DefaultRegistry = origTools
+			core.SetDefaultConfig(nil)
+		}()
+
+		isoBase := t.TempDir()
+		isoHome := filepath.Join(isoBase, "s0home")
+		isoUserHome := filepath.Join(isoBase, "user")
+		isoRepoDir := setupTempGitRepo(t)
+		if err := os.MkdirAll(isoUserHome, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("HOME", isoUserHome)
+		t.Setenv("S0LITE_HOME", isoHome)
+		t.Setenv("NO_COLOR", "1")
+		t.Setenv(EnvReviewMode, "")
+
+		isoHooks := core.NewHookRegistry()
+		isoCmds := core.NewCommandRegistry()
+		isoPlugins := core.NewPluginRegistry()
+		var isoOut, isoErr bytes.Buffer
+		isoUI := core.NewUI(strings.NewReader(""), &isoOut, &isoErr, func() bool { return false })
+		isoUI.IsStdinTTY = func() bool { return false }
+		isoUI.Hooks = isoHooks
+
+		isoCfg, err := core.NewConfigWithHooks(isoRepoDir, "", isoHooks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		isoKernel := core.NewKernel(isoCfg, isoHooks, isoCmds, isoPlugins, isoUI)
+		isoPluginsExt := extensions.NewPluginsExtension(isoCfg, isoHooks, isoCmds, isoPlugins, isoKernel, nil, isoUI, nil)
+		isoPlugins.RegisterBundled(isoPluginsExt.Plugin())
+		isoPlugins.RegisterBundled(Plugin())
+		if err := isoKernel.Configure(nil); err != nil {
+			t.Fatalf("isoKernel.Configure: %v", err)
+		}
+		if _, ok := isoCmds.Find("review"); !ok {
+			t.Fatal("paketweites Plugin() hat /review nicht registriert")
+		}
+		if _, ok := tools.DefaultRegistry.Get(ToolReviewScope); !ok {
+			t.Fatal("paketweites Plugin() hat review_scope nicht registriert")
+		}
+
+		// /plugins off s0lite/review über isolierte PluginRegistry greift über Config-Fallback.
+		if code, err := isoCmds.Run(context.Background(), "/plugins off s0lite/review"); err != nil || code != 0 {
+			t.Fatalf("iso /plugins off s0lite/review = (%d, %v)", code, err)
+		}
+		if _, ok := isoCmds.Find("review"); ok {
+			t.Fatal("iso /review darf nach /plugins off nicht aktiv sein")
+		}
+		if res := tools.DefaultRegistry.Run(context.Background(), llm.ToolCall{
+			ID:       "tc_iso_off",
+			Type:     "function",
+			Function: llm.ToolCallFunction{Name: ToolReviewScope, Arguments: `{}`},
+		}); res.OK == nil || *res.OK {
+			t.Fatalf("iso review_scope nach /plugins off muss OK=false liefern: %+v", res)
+		}
+		if got := reviewToolNames(tools.DefaultRegistry.List(context.Background())); len(got) != 0 {
+			t.Fatalf("iso Tools nach /plugins off müssen leer sein, bekam %v", got)
+		}
+		if _, ok := tools.DefaultRegistry.Get(ToolReviewScope); ok {
+			t.Fatal("iso review_scope sollte nach /plugins off aus tools.DefaultRegistry entfernt worden sein")
+		}
+		var isoSecs []agent.Section
+		if _, err := isoHooks.InvokeContext(context.Background(), "agent.sections", nil, &isoSecs); err != nil {
+			t.Fatalf("iso agent.sections nach off: %v", err)
+		}
+		if _, ok := findReviewSection(isoSecs); ok {
+			t.Fatal("iso agent.sections darf nach /plugins off keine Section anhängen")
+		}
+		var isoItems []extensions.Item
+		if _, err := isoHooks.InvokeContext(context.Background(), "statusline.items", nil, &isoItems); err != nil {
+			t.Fatalf("iso statusline.items nach off: %v", err)
+		}
+		if _, ok := findReviewStatusItem(isoItems); ok {
+			t.Fatal("iso statusline.items darf nach /plugins off kein review-Item anhängen")
+		}
+
+		// /plugins on s0lite/review reaktiviert Command, Tools und Hooks wieder.
+		if code, err := isoCmds.Run(context.Background(), "/plugins on s0lite/review"); err != nil || code != 0 {
+			t.Fatalf("iso /plugins on s0lite/review = (%d, %v)", code, err)
+		}
+		if _, ok := isoCmds.Find("review"); !ok {
+			t.Fatal("iso /review muss nach /plugins on wieder aktiv sein")
+		}
+		if got := reviewToolNames(tools.DefaultRegistry.List(context.Background())); !slices.Equal(got, wantTools) {
+			t.Fatalf("iso Tools nach /plugins on = %v, erwartet %v", got, wantTools)
+		}
+		isoSecs = nil
+		if _, err := isoHooks.InvokeContext(context.Background(), "agent.sections", nil, &isoSecs); err != nil {
+			t.Fatalf("iso agent.sections nach on: %v", err)
+		}
+		if _, ok := findReviewSection(isoSecs); !ok {
+			t.Fatal("iso agent.sections muss nach /plugins on wieder Section \"review\" enthalten")
+		}
+		isoItems = nil
+		if _, err := isoHooks.InvokeContext(context.Background(), "statusline.items", nil, &isoItems); err != nil {
+			t.Fatalf("iso statusline.items nach on: %v", err)
+		}
+		if it, ok := findReviewStatusItem(isoItems); !ok || it.Text != "rev:assist" {
+			t.Fatalf("iso statusline.items nach /plugins on unerwartet: ok=%t item=%+v", ok, it)
+		}
+	}()
 
 	// Vollständige Prüfung über Extension.Plugin() inklusive /plugins off/on s0lite/review.
 	h := newReviewPluginHarness(t, nil, nil)
@@ -206,7 +296,6 @@ func TestPluginEntrypointAndDisableReenable(t *testing.T) {
 	if _, ok := h.cmds.Find("review"); !ok {
 		t.Fatal("/review sollte nach Plugin-Init registriert sein")
 	}
-	wantTools := []string{ToolReviewRun, ToolReviewScope, ToolReviewVerify}
 	if got := reviewToolNames(h.toolsReg.List(context.Background())); !slices.Equal(got, wantTools) {
 		t.Fatalf("Tools nach Init = %v, erwartet %v", got, wantTools)
 	}
@@ -257,6 +346,12 @@ func TestPluginEntrypointAndDisableReenable(t *testing.T) {
 	if got := reviewToolNames(h.toolsReg.List(context.Background())); !slices.Equal(got, wantTools) {
 		t.Fatalf("Tools nach /plugins on = %v, erwartet %v", got, wantTools)
 	}
+	if _, ok := findReviewSection(h.ag.Sections(context.Background())); !ok {
+		t.Fatal("agent.sections muss nach /plugins on wieder Section \"review\" enthalten")
+	}
+	if it, ok := findReviewStatusItem(h.statusExt.Items()); !ok || it.Text != "rev:assist" {
+		t.Fatalf("statusline.items nach /plugins on unerwartet: ok=%t item=%+v", ok, it)
+	}
 }
 
 func TestTopLevelPluginDisableReenable(t *testing.T) {
@@ -273,10 +368,20 @@ func TestTopLevelPluginDisableReenable(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv(EnvReviewMode, "")
 
+	origHooks := core.Hooks
+	origCmds := core.Commands
+	origPlugins := core.Plugins
+	origTools := tools.DefaultRegistry
+
+	core.Hooks = core.NewHookRegistry()
+	core.Commands = core.NewCommandRegistry()
+	core.Plugins = core.NewPluginRegistry()
+	tools.DefaultRegistry = tools.NewRegistry(core.Hooks)
 	t.Cleanup(func() {
-		tools.DefaultRegistry.Unregister(ToolReviewScope)
-		tools.DefaultRegistry.Unregister(ToolReviewRun)
-		tools.DefaultRegistry.Unregister(ToolReviewVerify)
+		core.Hooks = origHooks
+		core.Commands = origCmds
+		core.Plugins = origPlugins
+		tools.DefaultRegistry = origTools
 		core.SetDefaultConfig(nil)
 	})
 
@@ -372,6 +477,25 @@ func TestTopLevelPluginDisableReenable(t *testing.T) {
 	if got := reviewToolNames(tools.DefaultRegistry.List(context.Background())); !slices.Equal(got, wantTools) {
 		t.Fatalf("Tools in tools.DefaultRegistry nach /plugins on = %v, erwartet %v", got, wantTools)
 	}
+	for _, name := range wantTools {
+		if _, ok := tools.DefaultRegistry.Get(name); !ok {
+			t.Fatalf("Tool %s sollte nach /plugins on wieder in tools.DefaultRegistry registriert sein", name)
+		}
+	}
+	secs = nil
+	if _, err := core.Hooks.InvokeContext(context.Background(), "agent.sections", nil, &secs); err != nil {
+		t.Fatalf("agent.sections Invoke nach on: %v", err)
+	}
+	if _, ok := findReviewSection(secs); !ok {
+		t.Fatal("agent.sections muss nach /plugins on wieder Section \"review\" enthalten")
+	}
+	items = nil
+	if _, err := core.Hooks.InvokeContext(context.Background(), "statusline.items", nil, &items); err != nil {
+		t.Fatalf("statusline.items Invoke nach on: %v", err)
+	}
+	if it, ok := findReviewStatusItem(items); !ok || it.Text != "rev:assist" {
+		t.Fatalf("statusline.items nach /plugins on unerwartet: ok=%t item=%+v", ok, it)
+	}
 }
 
 func TestReviewCommandsProviderToggleCascadeModeAndStatus(t *testing.T) {
@@ -461,8 +585,12 @@ func TestReviewCommandsProviderToggleCascadeModeAndStatus(t *testing.T) {
 	}
 	origLocalDir := h.cfg.LocalDir
 	h.cfg.LocalDir = blockingFile
+	h.stdout.Reset()
 	if code, err := h.cmds.Run(context.Background(), "/review off anth-prov"); err != nil || code != 0 {
 		t.Fatalf("/review off mit In-Memory-Fallback fehlgeschlagen: (%d, %v)", code, err)
+	}
+	if !strings.Contains(h.stdout.String(), "In-Memory-Fallback, nicht persistent nach Neustart") {
+		t.Fatalf("In-Memory-Fallback-Hinweis unvollständig: %q", h.stdout.String())
 	}
 	cands = ResolveCascadeCandidates(rc, h.cfg, "")
 	if !cands[0].Inactive {
@@ -521,8 +649,13 @@ func TestReviewCommandsProviderToggleCascadeModeAndStatus(t *testing.T) {
 	h.reviewExt.Input = ttyInput
 
 	var aboveCalls atomic.Int32
+	aboveCh := make(chan int32, 32)
 	h.hooks.After("input.above", 5, func(_ *core.Call) error {
-		aboveCalls.Add(1)
+		n := aboveCalls.Add(1)
+		select {
+		case aboveCh <- n:
+		default:
+		}
 		return nil
 	})
 
@@ -548,22 +681,39 @@ func TestReviewCommandsProviderToggleCascadeModeAndStatus(t *testing.T) {
 		}
 	}()
 
-	// Warte kurz bis die erste Zeichnung erfolgt ist.
-	deadline := time.Now().Add(2 * time.Second)
-	for aboveCalls.Load() < 1 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
+	waitForAbove := func(minCount int32) bool {
+		if aboveCalls.Load() >= minCount {
+			return true
+		}
+		timer := time.NewTimer(5 * time.Second)
+		defer timer.Stop()
+		for {
+			select {
+			case n := <-aboveCh:
+				if n >= minCount {
+					return true
+				}
+			case <-timer.C:
+				return aboveCalls.Load() >= minCount
+			}
+		}
+	}
+
+	// Warte ereignisgesteuert bis die erste Zeichnung erfolgt ist.
+	if !waitForAbove(1) {
+		t.Fatal("erste input.above-Zeichnung nicht eingetroffen")
 	}
 	beforeRefresh := aboveCalls.Load()
 
 	// /review mode off setzt Laufzeit-Override trotz gesetztem S0LITE_REVIEW_MODE, entfernt Tools und ruft Refresh() auf.
+	h.stdout.Reset()
 	if code, err := h.cmds.Run(context.Background(), "/review mode off"); err != nil || code != 0 {
 		t.Fatalf("/review mode off fehlgeschlagen: (%d, %v)", code, err)
 	}
-	deadline = time.Now().Add(2 * time.Second)
-	for aboveCalls.Load() <= beforeRefresh && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
+	if !strings.Contains(h.stdout.String(), "Laufzeit-Override") {
+		t.Fatalf("/review mode bei gesetztem S0LITE_REVIEW_MODE sollte Laufzeit-Override ausweisen: %q", h.stdout.String())
 	}
-	if aboveCalls.Load() <= beforeRefresh {
+	if !waitForAbove(beforeRefresh + 1) {
 		t.Fatalf("InputExtension.Refresh() wurde bei /review mode nicht ausgelöst (before=%d, after=%d)", beforeRefresh, aboveCalls.Load())
 	}
 	stopTTY()
@@ -757,23 +907,36 @@ func TestReviewRunApproveVerifyAndToolsCommitAndWorkingTree(t *testing.T) {
 		}
 	}
 
-	// /review verify ohne /review approve schlägt fehl (Exit-Code 1).
+	// /review verify ohne /review approve schlägt fehl (Exit-Code 1) ohne doppelte UI-Ausgabe.
+	h.stdout.Reset()
 	if code, err := h.cmds.Run(context.Background(), "/review verify"); err == nil || code != 1 {
 		t.Fatalf("/review verify vor approve hätte Exit-Code 1 liefern müssen: (%d, %v)", code, err)
 	}
+	if h.stdout.Len() != 0 {
+		t.Fatalf("/review verify darf Verstöße bei Fehler nicht zusätzlich über UI.Write duplizieren: %q", h.stdout.String())
+	}
 
-	// /review approve: ungültige IDs oder fehlender Run -> Exit-Code 1.
+	// /review approve: ungültige IDs, überzählige Parameter oder fehlender Run -> Exit-Code 1.
 	if code, err := h.cmds.Run(context.Background(), "/review approve ../bad "+runRep.RunID); err == nil || code != 1 {
 		t.Fatalf("/review approve mit Traversal-taskId hätte Exit-Code 1 liefern müssen: (%d, %v)", code, err)
+	}
+	if code, err := h.cmds.Run(context.Background(), "/review approve "+taskID+" "+runRep.RunID+" unexpected-extra"); err == nil || code != 1 {
+		t.Fatalf("/review approve mit überzähligem Parameter hätte Exit-Code 1 liefern müssen: (%d, %v)", code, err)
 	}
 	if code, err := h.cmds.Run(context.Background(), "/review approve "+taskID+" missing-run-id"); err == nil || code != 1 {
 		t.Fatalf("/review approve mit fehlendem Run hätte Exit-Code 1 liefern müssen: (%d, %v)", code, err)
 	}
 
-	// Gültiges /review approve -> erhält RecordSHA256 und bindet UserApproval.
+	// Gültiges /review approve -> erhält RecordSHA256, zeigt Laufkontext und bindet UserApproval.
 	origDigest := runRep.RecordSHA256
+	h.stdout.Reset()
 	if code, err := h.cmds.Run(context.Background(), "/review approve "+taskID+" "+runRep.RunID); err != nil || code != 0 {
 		t.Fatalf("/review approve fehlgeschlagen: (%d, %v)", code, err)
+	}
+	for _, want := range []string{"stage=stage3", "verdict=erfuellt", "gaps=0"} {
+		if !strings.Contains(h.stdout.String(), want) {
+			t.Errorf("/review approve Ausgabe fehlt %q: %q", want, h.stdout.String())
+		}
 	}
 	repoID := h.reviewExt.resolveRepoID(h.repoDir)
 	rc, err := LoadConfig(h.cfg)
@@ -898,5 +1061,53 @@ func TestReviewStatuslineAndSectionsStates(t *testing.T) {
 	}
 	if code, err := h.cmds.Run(context.Background(), "/review run unknown-trigger"); err == nil || code != 1 {
 		t.Fatalf("/review run mit unbekanntem Trigger hätte Exit-Code 1 liefern müssen: (%d, %v)", code, err)
+	}
+}
+
+func TestReviewCommandsWithoutPersistentConfig(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv(EnvReviewMode, "")
+	core.SetDefaultConfig(nil)
+	t.Cleanup(func() {
+		core.SetDefaultConfig(nil)
+	})
+
+	var stdout, stderr bytes.Buffer
+	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
+	ui.IsStdinTTY = func() bool { return false }
+
+	ext := NewExtension(nil, core.NewHookRegistry(), nil, nil, nil, nil, nil, nil, ui)
+	if ext.persistentConfig() != nil {
+		t.Fatal("erwartete persistentConfig() == nil")
+	}
+
+	// /review off <provider> ohne persistente Config muss Flag in providerExtrasFallback halten.
+	if code, err := ext.runReviewCommand(context.Background(), "off openai"); err != nil || code != 0 {
+		t.Fatalf("/review off openai ohne Config fehlgeschlagen: (%d, %v)", code, err)
+	}
+	if !strings.Contains(stdout.String(), "In-Memory-Fallback") {
+		t.Fatalf("erwartete In-Memory-Fallback-Hinweis, bekam: %q", stdout.String())
+	}
+	rc := Config{Cascade: []string{"openai"}}
+	cands := ext.resolveCandidatesWithFallback(rc, nil, "")
+	if len(cands) != 1 || !cands[0].Inactive {
+		t.Fatalf("providerExtrasFallback hätte openai als Inactive markieren müssen: %+v", cands)
+	}
+
+	// /review on <provider> hebt das Fallback-Flag wieder auf.
+	if code, err := ext.runReviewCommand(context.Background(), "on openai"); err != nil || code != 0 {
+		t.Fatalf("/review on openai ohne Config fehlgeschlagen: (%d, %v)", code, err)
+	}
+	cands = ext.resolveCandidatesWithFallback(rc, nil, "")
+	if len(cands) != 1 || cands[0].Inactive {
+		t.Fatalf("nach /review on sollte openai wieder aktiv sein: %+v", cands)
+	}
+
+	// /review cascade ohne persistente Config muss fail-closed mit Exit-Code 1 abbrechen.
+	if code, err := ext.runReviewCommand(context.Background(), "cascade openai"); err == nil || code != 1 {
+		t.Fatalf("/review cascade ohne persistente Config hätte Exit-Code 1 liefern müssen: (%d, %v)", code, err)
 	}
 }

@@ -31,8 +31,11 @@ const (
 	// ToolReviewVerify prüft den Review-Run gegen Ziel-Repo/HEAD im Verify-Gate.
 	ToolReviewVerify = "review_verify"
 
-	reviewSectionOrder = 45
+	reviewSectionOrder       = 45
+	reviewCommandInstanceKey = "_review_instance"
 )
+
+var nextReviewInstanceID atomic.Uint64
 
 // ScopeInput bündelt die Eingaben für die Review-Scope-Ermittlung.
 type ScopeInput struct {
@@ -166,6 +169,7 @@ type Extension struct {
 	TaskID   string
 	Now      func() time.Time
 
+	instanceToken        string
 	registeredAsPlugin   atomic.Bool
 	initializingPlugin   atomic.Bool
 	hooksRegistered      atomic.Bool
@@ -231,6 +235,7 @@ func NewExtension(
 		Plugins:                pluginsReg,
 		UI:                     ui,
 		Tracker:                NewWriterTracker(cfg, store),
+		instanceToken:          fmt.Sprintf("review-%d", nextReviewInstanceID.Add(1)),
 		providerExtrasFallback: make(map[string]map[string]bool),
 		lastRunByTask:          make(map[string]RunReport),
 	}
@@ -358,8 +363,18 @@ func (e *Extension) pluginRegistry() *core.PluginRegistry {
 	return e.discoveredPlugins.Load()
 }
 
-func (e *Extension) bindGlobalPluginsIfMatched(reg *core.PluginRegistrar) {
-	if e == nil || reg == nil || e.Plugins != nil || (e.Kernel != nil && e.Kernel.Plugins != nil) {
+func (e *Extension) commandInstanceToken() string {
+	if e == nil {
+		return ""
+	}
+	if e.instanceToken != "" {
+		return e.instanceToken
+	}
+	return fmt.Sprintf("review-%p", e)
+}
+
+func (e *Extension) bindGlobalPluginsIfMatched() {
+	if e == nil || e.Plugins != nil || (e.Kernel != nil && e.Kernel.Plugins != nil) {
 		return
 	}
 	registeredInGlobal := false
@@ -372,16 +387,14 @@ func (e *Extension) bindGlobalPluginsIfMatched(reg *core.PluginRegistrar) {
 	if !registeredInGlobal {
 		return
 	}
-	probeName := fmt.Sprintf("review.plugin.probe.%p", e)
-	var onCoreHooks atomic.Bool
-	reg.After(probeName, 0, func(_ *core.Call) error {
-		onCoreHooks.Store(true)
-		return nil
-	})
-	_, _ = core.Hooks.Invoke(probeName, nil)
-	core.Hooks.Clear(probeName)
-	if onCoreHooks.Load() {
-		e.discoveredPlugins.Store(core.Plugins)
+	tok := e.commandInstanceToken()
+	if tok == "" {
+		return
+	}
+	if cmd, ok := core.Commands.Find("review"); ok && cmd != nil && cmd.Extras != nil {
+		if got, ok := cmd.Extras[reviewCommandInstanceKey].(string); ok && got == tok {
+			e.discoveredPlugins.Store(core.Plugins)
+		}
 	}
 }
 
@@ -1766,9 +1779,9 @@ func (e *Extension) Plugin() core.Plugin {
 			e.initializingPlugin.Store(true)
 			defer e.initializingPlugin.Store(false)
 			if reg != nil {
-				e.bindGlobalPluginsIfMatched(reg)
 				e.registerHooksOn(reg)
 				reg.RegisterCommand(e.reviewCommand())
+				e.bindGlobalPluginsIfMatched()
 			}
 			e.ensureCleanupHook()
 			e.syncTools()

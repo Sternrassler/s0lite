@@ -29,7 +29,8 @@ func (e *Extension) reviewCommand() core.Command {
 			"approve <task-id> <runId>":        "Bindet eine Benutzerfreigabe an runId und recordSha256",
 			"verify [<task-id>]":               "Prüft den letzten Review-Run gegen das Ziel-Repo/HEAD",
 		},
-		Run: e.runReviewCommand,
+		Run:    e.runReviewCommand,
+		Extras: map[string]any{reviewCommandInstanceKey: e.commandInstanceToken()},
 	}
 }
 
@@ -99,8 +100,7 @@ func formatStatusList(items []string) string {
 func (e *Extension) runReviewStatus(ctx context.Context) (int, error) {
 	rc, modeSource, err := e.effectiveConfig()
 	if err != nil {
-		e.ui().Write(fmt.Sprintf("Review config error: %s\n", core.SanitizeTerminalText(err.Error())), core.WriteOptions{Color: "warning"})
-		return 1, err
+		return 1, fmt.Errorf("Review-Konfiguration ungültig: %w", err)
 	}
 
 	coreCfg := e.config()
@@ -300,17 +300,15 @@ func (e *Extension) runReviewProviderToggle(action, rawProvider string) (int, er
 
 	persisted := false
 	savedInMemory := false
+	var saveErr error
 	if cfg != nil {
 		if err := cfg.Save(patch, true); err != nil {
+			saveErr = err
 			if memErr := cfg.Save(patch, false); memErr == nil {
 				savedInMemory = true
 			}
 		} else {
 			persisted = true
-		}
-	} else if fallbackCfg := e.config(); fallbackCfg != nil {
-		if memErr := fallbackCfg.Save(patch, false); memErr == nil {
-			savedInMemory = true
 		}
 	}
 
@@ -341,7 +339,11 @@ func (e *Extension) runReviewProviderToggle(action, rawProvider string) (int, er
 
 	storageNote := ""
 	if !persisted {
-		storageNote = " (In-Memory-Fallback)"
+		if saveErr != nil {
+			storageNote = fmt.Sprintf(" (In-Memory-Fallback, nicht persistent nach Neustart: %s)", core.SanitizeTerminalText(saveErr.Error()))
+		} else {
+			storageNote = " (In-Memory-Fallback, nicht persistent nach Neustart: keine persistente Konfiguration geladen)"
+		}
 	}
 	e.ui().Write(fmt.Sprintf("Review provider %s: %s%s\n", core.SanitizeTerminalText(canonical), action, storageNote), core.WriteOptions{})
 	return 0, nil
@@ -362,10 +364,7 @@ func (e *Extension) runReviewCascade(args []string) (int, error) {
 
 	cfg := e.persistentConfig()
 	if cfg == nil {
-		cfg = e.config()
-	}
-	if cfg == nil {
-		return 1, errors.New("keine Konfiguration verfügbar")
+		return 1, errors.New("keine persistente Konfiguration verfügbar (review.cascade kann nicht gespeichert werden)")
 	}
 
 	if err := cfg.Save(map[string]any{
@@ -373,7 +372,7 @@ func (e *Extension) runReviewCascade(args []string) (int, error) {
 			"cascade": cascade,
 		},
 	}, true); err != nil {
-		return 1, err
+		return 1, fmt.Errorf("review.cascade konnte nicht gespeichert werden (keine In-Memory-Änderung übernommen): %w", err)
 	}
 
 	if e.Tracker != nil {
@@ -398,7 +397,7 @@ func (e *Extension) runReviewMode(rawMode string) (int, error) {
 				"mode": mode,
 			},
 		}, true); err != nil {
-			return 1, err
+			return 1, fmt.Errorf("review.mode konnte nicht gespeichert werden (keine In-Memory-Änderung übernommen): %w", err)
 		}
 	}
 
@@ -411,7 +410,13 @@ func (e *Extension) runReviewMode(rawMode string) (int, error) {
 	}
 	e.syncTools()
 	e.refresh()
-	e.ui().Write(fmt.Sprintf("Review mode: %s\n", mode), core.WriteOptions{})
+	modeNote := ""
+	if envModeRaw != "" {
+		modeNote = fmt.Sprintf(" (Laufzeit-Override für diese Sitzung; %s hat nach Neustart wieder Vorrang)", EnvReviewMode)
+	} else if cfg == nil {
+		modeNote = " (Laufzeit-Override für diese Sitzung; keine persistente Konfiguration geladen)"
+	}
+	e.ui().Write(fmt.Sprintf("Review mode: %s%s\n", mode, modeNote), core.WriteOptions{})
 	return 0, nil
 }
 
@@ -491,15 +496,11 @@ func (e *Extension) runReviewRun(ctx context.Context, args []string) (int, error
 }
 
 func (e *Extension) runReviewApprove(ctx context.Context, args []string) (int, error) {
-	if len(args) < 2 {
-		return 1, errors.New("Verwendung: /review approve <task-id> <runId> [<override-reason>]")
+	if len(args) != 2 {
+		return 1, errors.New("Verwendung: /review approve <task-id> <runId>")
 	}
 	taskID := args[0]
 	runID := args[1]
-	overrideReason := ""
-	if len(args) > 2 {
-		overrideReason = strings.TrimSpace(strings.Join(args[2:], " "))
-	}
 
 	if err := ValidatePathSegment("task-id", taskID); err != nil {
 		return 1, err
@@ -526,21 +527,23 @@ func (e *Extension) runReviewApprove(ctx context.Context, args []string) (int, e
 	}
 
 	updated, err := AttachUserApproval(rc, repoRoot, repoID, taskID, runID, UserApproval{
-		Approved:       true,
-		ApprovedBy:     approvedBy,
-		ApprovedAt:     e.now().UTC(),
-		RunID:          prevRec.RunID,
-		RecordSHA256:   prevRec.RecordSHA256,
-		OverrideReason: overrideReason,
+		Approved:     true,
+		ApprovedBy:   approvedBy,
+		ApprovedAt:   e.now().UTC(),
+		RunID:        prevRec.RunID,
+		RecordSHA256: prevRec.RecordSHA256,
 	})
 	if err != nil {
 		return 1, err
 	}
 
 	e.refresh()
-	e.ui().Write(fmt.Sprintf("Review approved: task=%s runId=%s recordSha256=%s\n",
+	e.ui().Write(fmt.Sprintf("Review approved: task=%s runId=%s stage=%s verdict=%s gaps=%d recordSha256=%s\n",
 		core.SanitizeTerminalText(updated.TaskID),
 		core.SanitizeTerminalText(updated.RunID),
+		core.SanitizeTerminalText(updated.Stage.String()),
+		core.SanitizeTerminalText(updated.Verdict),
+		len(updated.Gaps),
 		core.SanitizeTerminalText(updated.RecordSHA256),
 	), core.WriteOptions{})
 	return 0, nil
@@ -559,23 +562,14 @@ func (e *Extension) runReviewVerify(ctx context.Context, args []string) (int, er
 	}
 
 	rep, err := e.executeVerify(ctx, explicitTaskID, "", "HEAD")
-	u := e.ui()
-	if err != nil || !rep.Passed {
-		u.Write(fmt.Sprintf("Review verify FAILED: task=%s runId=%s violations=%d\n",
-			core.SanitizeTerminalText(rep.TaskID),
-			core.SanitizeTerminalText(rep.RunID),
-			len(rep.Violations),
-		), core.WriteOptions{Color: "warning"})
-		for _, v := range rep.Violations {
-			u.Write(fmt.Sprintf("  - %s\n", core.SanitizeTerminalText(v)), core.WriteOptions{Color: "warning"})
-		}
-		if err != nil {
-			return 1, err
-		}
-		return 1, fmt.Errorf("Verify-Gate fehlgeschlagen: %s", strings.Join(rep.Violations, "; "))
+	if err != nil {
+		return 1, err
+	}
+	if !rep.Passed {
+		return 1, fmt.Errorf("Verify-Gate fehlgeschlagen: %s", core.SanitizeTerminalText(strings.Join(rep.Violations, "; ")))
 	}
 
-	u.Write(fmt.Sprintf("Review verify PASSED: task=%s runId=%s stage=%s head=%s\n",
+	e.ui().Write(fmt.Sprintf("Review verify PASSED: task=%s runId=%s stage=%s head=%s\n",
 		core.SanitizeTerminalText(rep.TaskID),
 		core.SanitizeTerminalText(rep.RunID),
 		core.SanitizeTerminalText(rep.StageName),
