@@ -343,6 +343,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 		isQueryOnly   bool
 		isCD          bool
 		cdDir         string
+		cdErr         string
 		isDelivery    bool
 		deliveryLabel string
 		targetRef     string
@@ -408,6 +409,11 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 					})
 					continue
 				}
+				analyzed = append(analyzed, analyzedStmt{
+					stmt:  st,
+					cdErr: cdErr,
+				})
+				continue
 			}
 		}
 
@@ -471,6 +477,11 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 	if deliv.stmt.hasSubshell || deliv.stmt.hasCompound || deliv.stmt.pipeFromPrev {
 		return nil, fmt.Sprintf("Delivery-Kommando %q in Subshell, Block oder Pipeline ist im Modus enforce blockiert", deliv.deliveryLabel)
 	}
+	for i := deliveryIdx + 1; i < len(analyzed); i++ {
+		if !analyzed[i].isEmpty {
+			return nil, fmt.Sprintf("nachgelagerter Befehl nach Delivery-Kommando %q ist im Modus enforce blockiert", deliv.deliveryLabel)
+		}
+	}
 	switch deliv.stmt.sepAfter {
 	case "", ";", "\n":
 	default:
@@ -487,6 +498,9 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 			return nil, fmt.Sprintf("vorgelagertes Konstrukt vor %q ist im Modus enforce blockiert", deliv.deliveryLabel)
 		}
 		if !prev.isCD {
+			if prev.cdErr != "" {
+				return nil, fmt.Sprintf("cd vor Delivery-Kommando %q abgelehnt: %s", deliv.deliveryLabel, prev.cdErr)
+			}
 			return nil, fmt.Sprintf("vorgelagerter Befehl vor Delivery-Kommando %q ist im Modus enforce blockiert", deliv.deliveryLabel)
 		}
 		switch prev.stmt.sepAfter {
@@ -495,11 +509,6 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 			return nil, fmt.Sprintf("ungültige Verkettung (%s) nach cd vor %q", prev.stmt.sepAfter, deliv.deliveryLabel)
 		}
 		dirChanges = append(dirChanges, prev.cdDir)
-	}
-	for i := deliveryIdx + 1; i < len(analyzed); i++ {
-		if !analyzed[i].isEmpty {
-			return nil, fmt.Sprintf("nachgelagerter Befehl nach Delivery-Kommando %q ist im Modus enforce blockiert", deliv.deliveryLabel)
-		}
 	}
 
 	dirChanges = append(dirChanges, deliv.dirChanges...)

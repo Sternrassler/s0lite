@@ -179,6 +179,7 @@ type Extension struct {
 	discoveredHooks      atomic.Pointer[core.HookRegistry]
 	discoveredCfg        atomic.Pointer[core.Config]
 	discoveredStore      atomic.Pointer[chat.Store]
+	discoveredUI         atomic.Pointer[core.UI]
 
 	mu                     sync.Mutex
 	hasRuntimeMode         bool
@@ -275,8 +276,20 @@ func (e *Extension) store() *chat.Store {
 }
 
 func (e *Extension) ui() *core.UI {
-	if e != nil && e.UI != nil {
-		return e.UI
+	if e != nil {
+		if e.fromBundledPlugin {
+			if u := e.discoveredUI.Load(); u != nil {
+				return u
+			}
+			if reg := e.pluginRegistry(); reg != nil {
+				if u := reg.UI(); u != nil {
+					return u
+				}
+			}
+		}
+		if e.UI != nil {
+			return e.UI
+		}
 	}
 	return core.DefaultUI
 }
@@ -1904,6 +1917,9 @@ func (e *Extension) Plugin() core.Plugin {
 			if reg != nil {
 				if pReg := reg.Registry(); pReg != nil && e.Plugins == nil {
 					e.discoveredPlugins.Store(pReg)
+				}
+				if u := reg.UI(); u != nil && (e.fromBundledPlugin || e.UI == nil) {
+					e.discoveredUI.Store(u)
 				}
 				hookRegs := reg.HookRegistries()
 				if len(hookRegs) > 0 && (e.fromBundledPlugin || e.Hooks == nil) {

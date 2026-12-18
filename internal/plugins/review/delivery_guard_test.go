@@ -124,7 +124,7 @@ func setupPassingCommitReview(t *testing.T, mode string) (*reviewPluginHarness, 
 		t.Fatal(err)
 	}
 
-	if code, runErr := h.cmds.Run(context.Background(), "/review run "+baseSHA+".."+headSHA); runErr != nil || code != 0 {
+	if code, runErr := h.cmds.Run(context.Background(), "/review run stage2 "+baseSHA+".."+headSHA); runErr != nil || code != 0 {
 		t.Fatalf("/review run fehlgeschlagen: (%d, %v)", code, runErr)
 	}
 	if code, verErr := h.cmds.Run(context.Background(), "/review verify"); verErr != nil || code != 0 {
@@ -402,7 +402,7 @@ func TestDeliveryGuardRepoSwitchViaCdAndGitCWithRealTerminal(t *testing.T) {
 
 	origRepoRoot := h.reviewExt.RepoRoot
 	h.reviewExt.RepoRoot = repoB
-	if code, runErr := h.cmds.Run(context.Background(), "/review run "+baseB+".."+headB); runErr != nil || code != 0 {
+	if code, runErr := h.cmds.Run(context.Background(), "/review run stage2 "+baseB+".."+headB); runErr != nil || code != 0 {
 		t.Fatalf("/review run in repoB fehlgeschlagen: (%d, %v)", code, runErr)
 	}
 	h.reviewExt.RepoRoot = origRepoRoot

@@ -358,6 +358,8 @@ func executeWithSignalStop(
 	}
 
 	kernel := core.NewKernel(initialCfg, hooks, cmds, plugins, ui)
+	prevPluginUI := kernel.Plugins.BindUI(ui)
+	defer kernel.Plugins.BindUI(prevPluginUI)
 	llmClient := llm.NewClient(initialCfg, kernel.Hooks, nil)
 	mgr := terminal.NewManager(kernel.Hooks, ui)
 	toolsReg := tools.NewRegistry(kernel.Hooks)
