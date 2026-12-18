@@ -568,3 +568,103 @@ func TestCompactSummaryHookIncludesRunningSessions(t *testing.T) {
 		t.Fatalf("Running terminals erschien %dx statt 1x bei kombiniertem RegisterHooks+Plugin:\n%s", count, combinedStr)
 	}
 }
+
+func TestManagerSessionCwdAndTerminalCwdHook(t *testing.T) {
+	hooks := core.NewHookRegistry()
+	mgr := NewManager(hooks, nil)
+	RegisterHooks(hooks, mgr)
+	defer mgr.CloseAll()
+
+	// 1. Ohne gesetztes Dir vor Erststart liefert SessionCwd einen Fehler.
+	if cwd, err := mgr.SessionCwd(0); err == nil || cwd != "" {
+		t.Fatalf("SessionCwd(0) ohne Dir = (%q, %v), erwartet Fehler", cwd, err)
+	}
+	if _, err := hooks.InvokeContext(context.Background(), "terminal.cwd", nil, 0); err == nil {
+		t.Fatal("terminal.cwd ohne Dir hätte einen Fehler liefern müssen")
+	}
+
+	// 2. Vor Erststart liefert SessionCwd/terminal.cwd Manager.Dir().
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	realDirA, err := filepath.EvalSymlinks(dirA)
+	if err != nil {
+		realDirA = filepath.Clean(dirA)
+	}
+	realDirB, err := filepath.EvalSymlinks(dirB)
+	if err != nil {
+		realDirB = filepath.Clean(dirB)
+	}
+
+	mgr.SetDir(dirA)
+	gotPre, err := mgr.SessionCwd(0)
+	if err != nil || gotPre != filepath.Clean(dirA) {
+		t.Fatalf("SessionCwd(0) vor Start = (%q, %v), erwartet %q", gotPre, err, filepath.Clean(dirA))
+	}
+	hookPre, err := hooks.InvokeContext(context.Background(), "terminal.cwd", nil)
+	if err != nil || hookPre != filepath.Clean(dirA) {
+		t.Fatalf("terminal.cwd vor Start = (%#v, %v), erwartet %q", hookPre, err, filepath.Clean(dirA))
+	}
+
+	// 3. Nach Shell-Start und cd spiegelt SessionCwd /proc/<pid>/cwd je Session wider.
+	res0 := mgr.Execute(context.Background(), Request{Session: 0, Command: "cd " + shellQuote(dirB)})
+	if res0.OK == nil || !*res0.OK {
+		t.Fatalf("cd in Session 0 fehlgeschlagen: %#v", res0)
+	}
+	res1 := mgr.Execute(context.Background(), Request{Session: 1, Command: "cd " + shellQuote(dirA)})
+	if res1.OK == nil || !*res1.OK {
+		t.Fatalf("cd in Session 1 fehlgeschlagen: %#v", res1)
+	}
+
+	got0, err := mgr.SessionCwd(0)
+	if err != nil || got0 != realDirB {
+		t.Fatalf("SessionCwd(0) nach cd = (%q, %v), erwartet %q", got0, err, realDirB)
+	}
+	got1, err := mgr.SessionCwd(1)
+	if err != nil || got1 != realDirA {
+		t.Fatalf("SessionCwd(1) nach cd = (%q, %v), erwartet %q", got1, err, realDirA)
+	}
+
+	hook0, err := hooks.InvokeContext(context.Background(), "terminal.cwd", nil, 0)
+	if err != nil || hook0 != realDirB {
+		t.Fatalf("terminal.cwd(0) nach cd = (%#v, %v), erwartet %q", hook0, err, realDirB)
+	}
+	hook1, err := hooks.InvokeContext(context.Background(), "terminal.cwd", nil, 1)
+	if err != nil || hook1 != realDirA {
+		t.Fatalf("terminal.cwd(1) nach cd = (%#v, %v), erwartet %q", hook1, err, realDirA)
+	}
+
+	// 4. Nach Kill fällt Session 0 wieder auf Manager.Dir() zurück.
+	mgr.Kill(0)
+	gotAfterKill, err := mgr.SessionCwd(0)
+	if err != nil || gotAfterKill != filepath.Clean(dirA) {
+		t.Fatalf("SessionCwd(0) nach Kill = (%q, %v), erwartet %q", gotAfterKill, err, filepath.Clean(dirA))
+	}
+
+	// 5. Plugin-Registrierung über core.PluginRegistrar und Deaktivierung per config.plugins.terminal=false.
+	t.Setenv("S0LITE_HOME", t.TempDir())
+	pHooks := core.NewHookRegistry()
+	pCmds := core.NewCommandRegistry()
+	pPlugins := core.NewPluginRegistry()
+	pMgr := NewManager(pHooks, nil)
+	pMgr.SetDir(dirB)
+	defer pMgr.CloseAll()
+
+	pKernel := core.NewKernel(nil, pHooks, pCmds, pPlugins, nil)
+	pKernel.Plugins.RegisterBundled(Plugin(pMgr, nil))
+	if err := pKernel.Configure(nil); err != nil {
+		t.Fatalf("pKernel.Configure: %v", err)
+	}
+	pRes, err := pHooks.InvokeContext(context.Background(), "terminal.cwd", nil, 0)
+	if err != nil || pRes != filepath.Clean(dirB) {
+		t.Fatalf("Plugin terminal.cwd(0) = (%#v, %v), erwartet %q", pRes, err, filepath.Clean(dirB))
+	}
+
+	if err := pKernel.Config.Save(map[string]any{"plugins": map[string]any{"terminal": false}}, false); err != nil {
+		t.Fatal(err)
+	}
+	pKernel.Plugins.Load(pKernel.Config.Cwd, pKernel.Config)
+	pDisabledRes, err := pHooks.InvokeContext(context.Background(), "terminal.cwd", nil, 0)
+	if err != nil || pDisabledRes != nil {
+		t.Fatalf("Deaktiviertes terminal-Plugin darf terminal.cwd nicht beantworten: (%#v, %v)", pDisabledRes, err)
+	}
+}

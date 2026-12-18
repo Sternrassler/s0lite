@@ -27,6 +27,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/plugins/image"
 	"github.com/Sternrassler/s0lite/internal/plugins/kimi"
 	"github.com/Sternrassler/s0lite/internal/plugins/pipe"
+	"github.com/Sternrassler/s0lite/internal/plugins/review"
 	"github.com/Sternrassler/s0lite/internal/plugins/router"
 	"github.com/Sternrassler/s0lite/internal/plugins/tips"
 	"github.com/Sternrassler/s0lite/internal/plugins/transcript"
@@ -668,6 +669,7 @@ func executeWithSignalStop(
 	kernel.Plugins.RegisterBundled(codex.Plugin())
 	kernel.Plugins.RegisterBundled(kimi.Plugin())
 	kernel.Plugins.RegisterBundled(routerExt.Plugin())
+	kernel.Plugins.RegisterBundled(review.Plugin())
 
 	defer func() {
 		voiceExt.Stop()

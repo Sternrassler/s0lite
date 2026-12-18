@@ -27,7 +27,7 @@ internal/
                             Model/Params/Reasoning/Cache, Compact/Context, Usage, Branch, Header/Info, Trust,
                             Cwd, Today, Title, Wait, Steer, Session-IPC, Plugins-Manager, GitHub-Quelle, Background)
   plugins/                  Gebündelte s0lite/*-Plugins (acp, pipe, goal, transcript, image, heal,
-                            tips, update, voice, router, anthropic, gemini, codex, kimi)
+                            tips, update, voice, router, review, anthropic, gemini, codex, kimi)
   integration/              Offline-End-to-End-Paritätstests (Mock-LLM, temporäres S0LITE_HOME, Single-Binary)
 ```
 
@@ -84,6 +84,7 @@ Alle Standardfunktionen sind als gebündelte Plugins in `cmd/s0lite/main.go` reg
 | `s0lite/update` | Self-Update mit SHA-256-Prüfung, atomarem Binary-Tausch, Start-Hinweis (`F8` dismiss) und `/update` |
 | `s0lite/voice` | Lokales Live-Sprachdiktat über `F5`/`Enter`/`Esc`/`Ctrl+C` (`voice.*` / `S0LITE_VOICE_*`) |
 | `s0lite/router` | Flüchtiges Modell-/Reasoning-Routing pro Turn und Tool-Step (`switch_model_tier`, Guards, Statuszeile, `/router`) |
+| `s0lite/review` | Unabhängiges Code-Review-Gate (`/review`, Stufen 0–3, Kaskade, Delivery-Guard, `review_scope`, `review_run`, `review_verify`) |
 | `s0lite/anthropic` | Anthropic Messages API Adapter & Preset |
 | `s0lite/gemini` | Google Gemini API Adapter & Preset |
 | `s0lite/codex` | OpenAI Codex Responses API Adapter, Device-Code-Login & Preset |
@@ -153,6 +154,7 @@ Einzelbefehle können auch direkt beim Start übergeben werden, z. B. `s0lite in
 | `/statusline [<args>]` | — | Konfiguriert Elemente und Reihenfolge der Statusleiste |
 | `/plugins [<subcmd>]` | `/plugin` | Verwaltet Plugins (`list`, `on`, `off`, `check`, `install`, `update`, `remove`) |
 | `/router [<subcmd>]` | — | Zeigt oder steuert das flüchtige Modell-Routing (`status`, `auto`, `hint`, `off`, `set <tier>`, `reset`, `statusline on\|off`) |
+| `/review [<subcmd>]` | — | Steuert das Code-Review-Gate (`status`, `mode`, `cascade`, `on`/`off`/`suspend`/`resume`, `run`, `approve`, `verify`) |
 | `/tips` | — | Gibt alle geladenen Nutzungstipps zeilenweise aus |
 | `/update [check\|-y\|on\|off]` | — | Prüft auf neue Releases, installiert Updates mit SHA-256-Prüfung oder schaltet Auto-Checks um |
 | `/sessions` | — | Listet erreichbare laufende Session-IDs auf |
@@ -197,6 +199,10 @@ Einzelbefehle können auch direkt beim Start übergeben werden, z. B. `s0lite in
     - `router.rules`: Liste aus `{ tier, match, minLen, maxLen, reason }` (Go-Regexp).
     - `router.guards`: optionale Liste aus `{ tools, pathGlobs, commandPatterns, matchArgs, minTier, order, message }` über `Before("tools.invoke")` (greift nur bei aktivem Router mit konfigurierten Tiers für den aktiven Provider).
   - **Umgebungsvariable & Befehle:** `S0LITE_ROUTER_MODE` (`auto`/`hint`/`off`) überschreibt `router.mode`. `/router auto|hint|off` und `/router statusline on|off` steuern den Laufzeitzustand und speichern `router.mode` bzw. `router.statusline` analog anderen Konfigurationsbefehlen in der aktiven `config.json`. `/router set <tier>` wirkt rein flüchtig im RAM, pausiert das Regel-Routing und wird bei `router.autoReset: true` nach dem nächsten erfolgreichen Turn wieder zurückgesetzt (bei `autoReset: false` bis `/router reset`).
+- **Code-Review-Gate (`s0lite/review`):**
+  - **Modi (`review.mode` / `S0LITE_REVIEW_MODE`):** `assist` (Standard; `review_scope`, `review_run` und `review_verify` aktiv, kein harter Delivery-Block), `enforce` (harter, strikt fail-closed `Before("tools.invoke")`-Delivery-Guard für Delivery-Kommandos im `terminal`-Tool wie `git push`, `gh pr create|merge`, `gh release create|upload` inklusive `input`-Blockade und Prüfung des aktuellen Shell-`cwd` sowie Ziel-Refs gegen das `Verify`-Gate), `off` (Review-Tools, System-Prompt-Section und Delivery-Guard deaktiviert).
+  - **`/review`-Subcommands:** `/review` / `/review status` (Konfiguration, Kaskade, letzter Scope/Run/Verify), `/review mode assist|enforce|off`, `/review cascade <p1> ...`, `/review on|off|suspend|resume <provider>`, `/review run [<trigger>] [<base>..<head>]`, `/review approve <task-id> <runId>`, `/review verify [<task-id>]`.
+  - **Nachweisablage (`review.recordDir`):** `home` (Standard: `<S0LITE_HOME>/reviews/<repo-id>/<task-id>/runs/<runId>/`) oder `repo` (projektlokal unter `docs/reviews/<task-id>/runs/<runId>/`, mit integritätsgeprüfter Artefakt-Folgecommit-Ausnahme im `Verify`-Gate).
 
 - **Statuszeile (`statusline`, `branch`, `usage`):**
   - **Items:** Neben den bestehenden Elementen (`cwd`, `model`, `context`, `wait`, `terminals`, `title`, `goal`, optional `cache`) stellt `branch` den aktuellen Git-Branch (`branch`, via symlinksicherem `os.Root`-Lesen ohne `git`-Subprozess) und `usage` dauerhaft die Sitzungssummen und Provider-Limits bereit: `input` (`↓`), `output` (`↑`), `token_cache` (`⟲ read[+write]`), `cost` (`¤` in USD mit deutschem Komma) und `limits` (`⏱ 5h:…% Wk:…%` aus `anthropic`, `codex` und `kimi`). Sortierung und Ausblendung erfolgen über `status.order` und `status.off` bzw. `/statusline`.

@@ -48,6 +48,19 @@ func (p *PluginRegistrar) PluginName() string {
 	return p.plugin
 }
 
+// Registry gibt die zugehörige PluginRegistry zurück.
+func (p *PluginRegistrar) Registry() *PluginRegistry {
+	if p == nil {
+		return nil
+	}
+	return p.registry
+}
+
+// HookRegistries gibt alle an die PluginRegistry gebundenen HookRegistries zurück.
+func (p *PluginRegistrar) HookRegistries() []*HookRegistry {
+	return p.hookRegistries()
+}
+
 func (p *PluginRegistrar) hookRegistries() []*HookRegistry {
 	if p == nil || p.registry == nil {
 		return nil

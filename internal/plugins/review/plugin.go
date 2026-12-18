@@ -170,12 +170,15 @@ type Extension struct {
 	Now      func() time.Time
 
 	instanceToken        string
+	fromBundledPlugin    bool
 	registeredAsPlugin   atomic.Bool
 	initializingPlugin   atomic.Bool
 	hooksRegistered      atomic.Bool
 	cleanupHookInstalled atomic.Bool
 	discoveredPlugins    atomic.Pointer[core.PluginRegistry]
+	discoveredHooks      atomic.Pointer[core.HookRegistry]
 	discoveredCfg        atomic.Pointer[core.Config]
+	discoveredStore      atomic.Pointer[chat.Store]
 
 	mu                     sync.Mutex
 	hasRuntimeMode         bool
@@ -244,14 +247,31 @@ func NewExtension(
 
 // Plugin liefert das gebündelte Plugin s0lite/review für die globale PluginRegistry.
 func Plugin() core.Plugin {
-	return NewExtension(nil, core.Hooks, nil, nil, nil, llm.DefaultClient, tools.DefaultRegistry, nil, core.DefaultUI).Plugin()
+	ext := NewExtension(nil, core.Hooks, nil, nil, nil, llm.DefaultClient, tools.DefaultRegistry, nil, core.DefaultUI)
+	ext.fromBundledPlugin = true
+	return ext.Plugin()
 }
 
 func (e *Extension) hooks() *core.HookRegistry {
-	if e != nil && e.Hooks != nil {
-		return e.Hooks
+	if e != nil {
+		if h := e.discoveredHooks.Load(); h != nil && (e.fromBundledPlugin || e.Hooks == nil || e.Hooks == core.Hooks) {
+			return h
+		}
+		if e.Hooks != nil {
+			return e.Hooks
+		}
 	}
 	return core.Hooks
+}
+
+func (e *Extension) store() *chat.Store {
+	if e == nil {
+		return nil
+	}
+	if e.Store != nil {
+		return e.Store
+	}
+	return e.discoveredStore.Load()
 }
 
 func (e *Extension) ui() *core.UI {
@@ -293,14 +313,19 @@ func (e *Extension) toolsRegistry() *tools.Registry {
 }
 
 func (e *Extension) client() *llm.Client {
+	if e != nil && e.fromBundledPlugin {
+		if h := e.discoveredHooks.Load(); h != nil && h != core.Hooks && (e.Client == nil || e.Client == llm.DefaultClient) {
+			return llm.NewClient(e.config(), h, nil)
+		}
+	}
 	if e != nil && e.Client != nil {
 		return e.Client
 	}
 	if e != nil && e.Agent != nil && e.Agent.Client != nil {
 		return e.Agent.Client
 	}
-	if e != nil && e.Hooks != nil && e.Hooks != core.Hooks {
-		return llm.NewClient(e.config(), e.Hooks, nil)
+	if h := e.hooks(); h != nil && h != core.Hooks {
+		return llm.NewClient(e.config(), h, nil)
 	}
 	if llm.DefaultClient != nil {
 		return llm.DefaultClient
@@ -312,7 +337,7 @@ func (e *Extension) tracker() *WriterTracker {
 	if e != nil && e.Tracker != nil {
 		return e.Tracker
 	}
-	return NewWriterTracker(e.config(), e.Store)
+	return NewWriterTracker(e.config(), e.store())
 }
 
 func (e *Extension) now() time.Time {
@@ -525,8 +550,8 @@ func (e *Extension) resolveWorkingDir() string {
 	if cfg := e.config(); cfg != nil && strings.TrimSpace(cfg.Cwd) != "" {
 		return filepath.Clean(strings.TrimSpace(cfg.Cwd))
 	}
-	if e != nil && e.Store != nil && strings.TrimSpace(e.Store.Cwd()) != "" {
-		return filepath.Clean(strings.TrimSpace(e.Store.Cwd()))
+	if st := e.store(); st != nil && strings.TrimSpace(st.Cwd()) != "" {
+		return filepath.Clean(strings.TrimSpace(st.Cwd()))
 	}
 	if wd, err := os.Getwd(); err == nil && strings.TrimSpace(wd) != "" {
 		return filepath.Clean(wd)
@@ -549,6 +574,39 @@ func (e *Extension) resolveRepoRoot(ctx context.Context) string {
 	return cwd
 }
 
+func sameCanonicalPath(a, b string) bool {
+	ca := filepath.Clean(strings.TrimSpace(a))
+	cb := filepath.Clean(strings.TrimSpace(b))
+	if ca == "" || cb == "" {
+		return false
+	}
+	if aa, err := filepath.Abs(ca); err == nil {
+		ca = filepath.Clean(aa)
+	}
+	if ab, err := filepath.Abs(cb); err == nil {
+		cb = filepath.Clean(ab)
+	}
+	if ra, err := filepath.EvalSymlinks(ca); err == nil && strings.TrimSpace(ra) != "" {
+		ca = filepath.Clean(ra)
+	}
+	if rb, err := filepath.EvalSymlinks(cb); err == nil && strings.TrimSpace(rb) != "" {
+		cb = filepath.Clean(rb)
+	}
+	return ca == cb
+}
+
+func (e *Extension) resolveRepoIDForTarget(repoRoot string) string {
+	if e != nil && strings.TrimSpace(e.RepoID) != "" {
+		if strings.TrimSpace(e.RepoRoot) == "" || sameCanonicalPath(e.RepoRoot, repoRoot) {
+			cand := strings.TrimSpace(e.RepoID)
+			if ValidatePathSegment("repo-id", cand) == nil {
+				return cand
+			}
+		}
+	}
+	return e.computeRepoID(repoRoot)
+}
+
 func (e *Extension) resolveRepoID(repoRoot string) string {
 	if e != nil && strings.TrimSpace(e.RepoID) != "" {
 		cand := strings.TrimSpace(e.RepoID)
@@ -556,6 +614,10 @@ func (e *Extension) resolveRepoID(repoRoot string) string {
 			return cand
 		}
 	}
+	return e.computeRepoID(repoRoot)
+}
+
+func (e *Extension) computeRepoID(repoRoot string) string {
 	canon := filepath.Clean(repoRoot)
 	if abs, err := filepath.Abs(canon); err == nil {
 		canon = filepath.Clean(abs)
@@ -606,8 +668,8 @@ func (e *Extension) resolveTaskID(ctx context.Context, explicit string) (string,
 			return id, nil
 		}
 	}
-	if e != nil && e.Store != nil {
-		if id := strings.TrimSpace(e.Store.ID()); id != "" && ValidatePathSegment("task-id", id) == nil {
+	if st := e.store(); st != nil {
+		if id := strings.TrimSpace(st.ID()); id != "" && ValidatePathSegment("task-id", id) == nil {
 			return id, nil
 		}
 	}
@@ -1692,9 +1754,44 @@ func (e *Extension) onLLMComplete(call *core.Call) error {
 	return e.Tracker.onLLMComplete(call)
 }
 
-func (e *Extension) ensureCleanupHook() {
-	if e == nil || e.Hooks == nil {
+func (e *Extension) onCoreConfigLoad(call *core.Call) error {
+	if e == nil || call == nil || len(call.Args) == 0 {
+		return nil
+	}
+	if cfg, ok := call.Args[0].(*core.Config); ok && cfg != nil && e.Kernel == nil && e.Config == nil {
+		e.discoveredCfg.Store(cfg)
+	}
+	return nil
+}
+
+func (e *Extension) onChatLifecycle(call *core.Call) error {
+	if e == nil || call == nil {
+		return nil
+	}
+	for _, arg := range call.Args {
+		if st, ok := arg.(*chat.Store); ok && st != nil {
+			if e.Store == nil {
+				e.discoveredStore.Store(st)
+			}
+			if e.Tracker != nil {
+				e.Tracker.SetActiveTaskID(st.ID())
+			}
+			break
+		}
+	}
+	return nil
+}
+
+func (e *Extension) ensureCleanupHook(targets []*core.HookRegistry) {
+	if e == nil {
 		return
+	}
+	if len(targets) == 0 {
+		if !e.fromBundledPlugin && e.Hooks != nil {
+			targets = []*core.HookRegistry{e.Hooks}
+		} else {
+			return
+		}
 	}
 	if !e.cleanupHookInstalled.CompareAndSwap(false, true) {
 		return
@@ -1708,9 +1805,7 @@ func (e *Extension) ensureCleanupHook() {
 		e.syncTools()
 		return nil
 	}
-	e.Hooks.After("kernel.configure", 100, syncLifecycle)
-	e.Hooks.After("plugins.changed", 100, syncLifecycle)
-	e.Hooks.After("tools.list", 100, func(call *core.Call) error {
+	filterDisabledTools := func(call *core.Call) error {
 		if e.isPluginActive() {
 			return nil
 		}
@@ -1721,7 +1816,15 @@ func (e *Extension) ensureCleanupHook() {
 			}
 		}
 		return nil
-	})
+	}
+	for _, h := range targets {
+		if h == nil {
+			continue
+		}
+		h.After("kernel.configure", 100, syncLifecycle)
+		h.After("plugins.changed", 100, syncLifecycle)
+		h.After("tools.list", 100, filterDisabledTools)
+	}
 }
 
 type hookRegistrar interface {
@@ -1737,9 +1840,14 @@ func (e *Extension) registerHooksOn(target hookRegistrar) {
 	if !e.hooksRegistered.CompareAndSwap(false, true) {
 		return
 	}
+	target.After("core.config.load", 0, e.onCoreConfigLoad)
+	target.After("chat.start", 0, e.onChatLifecycle)
+	target.After("chat.new", 0, e.onChatLifecycle)
+	target.After("chat.reset", 0, e.onChatLifecycle)
 	target.After("agent.sections", 0, e.onAgentSections)
 	target.After("statusline.items", 0, e.onStatuslineItems)
 	target.After("tools.list", 0, e.onToolsList)
+	target.Before("tools.invoke", 0, e.onToolsInvoke)
 	target.After("kernel.configure", 0, e.onKernelConfigure)
 	target.After("plugins.changed", 0, e.onKernelConfigure)
 	target.After("llm.complete", 0, e.onLLMComplete)
@@ -1792,12 +1900,21 @@ func (e *Extension) Plugin() core.Plugin {
 			e.initializingPlugin.Store(true)
 			defer e.initializingPlugin.Store(false)
 			e.refreshDiscoveredConfig()
+			var cleanupTargets []*core.HookRegistry
 			if reg != nil {
+				if pReg := reg.Registry(); pReg != nil && e.Plugins == nil {
+					e.discoveredPlugins.Store(pReg)
+				}
+				hookRegs := reg.HookRegistries()
+				if len(hookRegs) > 0 && (e.fromBundledPlugin || e.Hooks == nil) {
+					e.discoveredHooks.Store(hookRegs[0])
+				}
+				cleanupTargets = hookRegs
 				e.registerHooksOn(reg)
 				reg.RegisterCommand(e.reviewCommand())
 				e.bindGlobalPluginsIfMatched()
 			}
-			e.ensureCleanupHook()
+			e.ensureCleanupHook(cleanupTargets)
 			e.syncTools()
 		},
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
 func TestExecuteLoadsConfigEnvPluginsHooks(t *testing.T) {
@@ -368,7 +369,7 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 		"input", "paste", "markdown", "progress", "statusline",
 		"plugins", "github",
 		"s0lite/acp", "s0lite/pipe",
-		"s0lite/goal", "s0lite/transcript", "s0lite/image", "s0lite/heal", "s0lite/tips", "s0lite/update", "s0lite/voice",
+		"s0lite/goal", "s0lite/transcript", "s0lite/image", "s0lite/heal", "s0lite/tips", "s0lite/update", "s0lite/voice", "s0lite/review",
 		"s0lite/anthropic", "s0lite/gemini", "s0lite/codex", "s0lite/kimi",
 	} {
 		if !loadedNames[wantPlugin] {
@@ -380,7 +381,7 @@ func TestExecuteAllPluginsRegisteredAndHelpListsAllCommands(t *testing.T) {
 	for _, wantCmd := range []string{
 		"acp", "cleanup", "clear", "compact", "context", "continue", "cwd", "exit", "goal", "help", "image", "info", "init",
 		"model", "params", "pipe", "plugins", "provider", "reasoning", "redraw", "reload",
-		"resume", "statusline", "terminals", "tips", "title", "transcript", "trust", "update", "verbosity", "version", "wait",
+		"resume", "review", "statusline", "terminals", "tips", "title", "transcript", "trust", "update", "verbosity", "version", "wait",
 	} {
 		if !strings.Contains(out, wantCmd) {
 			t.Errorf("--help Ausgabe fehlt Befehl %q:\n%s", wantCmd, out)
@@ -2028,7 +2029,7 @@ func TestExecuteBranchAndUsagePluginsStatuslineIntegration(t *testing.T) {
 	}
 
 	out := stdout.String()
-	wantLine := "Statusline aktiv: cwd branch model context input output token_cache cost limits wait terminals title goal"
+	wantLine := "Statusline aktiv: cwd branch model context input output token_cache cost limits wait terminals review title goal"
 	if !strings.Contains(out, wantLine) {
 		t.Fatalf("Statusline-Ausgabe fehlt erwartete Reihenfolge %q:\n%s", wantLine, out)
 	}
@@ -2038,9 +2039,178 @@ func TestExecuteBranchAndUsagePluginsStatuslineIntegration(t *testing.T) {
 		t.Fatalf("input.above Fehler: %v", err)
 	}
 	rendered := strings.Join(above, " ")
-	for _, want := range []string{"~/demo-repo", "⌥ main", "↓ 0", "↑ 0", "⟲ 0", "¤ 0,00 $"} {
+	for _, want := range []string{"~/demo-repo", "⌥ main", "↓ 0", "↑ 0", "⟲ 0", "¤ 0,00 $", "rev:assist"} {
 		if !strings.Contains(rendered, want) {
 			t.Fatalf("gerenderte Statuszeile fehlt %q:\n%s", want, rendered)
 		}
+	}
+}
+
+func TestExecuteReviewPluginRegistrationHelpStatuslineAndDeliveryGuard(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("S0LITE_REVIEW_MODE", "")
+
+	// 1. Isolierte Registries: review-Plugin, /help, /review status, Statusline und /plugins off/on prüfen.
+	isoHooks := core.NewHookRegistry()
+	isoCmds := core.NewCommandRegistry()
+	isoPlugins := core.NewPluginRegistry()
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		[]string{"--help"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		isoHooks,
+		isoCmds,
+		isoPlugins,
+	)
+	if code != 0 {
+		t.Fatalf("--help Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	var reviewLoaded bool
+	for _, p := range isoPlugins.Loaded() {
+		if p.Name == "s0lite/review" && p.Bundled {
+			reviewLoaded = true
+			break
+		}
+	}
+	if !reviewLoaded {
+		t.Fatalf("s0lite/review wurde in isolierter Registry nicht als Bundled-Plugin geladen: %v", isoPlugins.Loaded())
+	}
+	helpOut := stdout.String()
+	for _, want := range []string{"review", "approve", "verify"} {
+		if !strings.Contains(helpOut, want) {
+			t.Fatalf("--help Ausgabe fehlt %q:\n%s", want, helpOut)
+		}
+	}
+	if _, ok := isoCmds.Find("review"); !ok {
+		t.Fatal("Befehl /review fehlt in isolierter CommandRegistry")
+	}
+
+	// 2. Globale Registries (nil, nil, nil): executeWithSignalStop bindet ebenfalls sauber über PluginRegistrar.
+	func() {
+		origHooks := core.Hooks
+		origCmds := core.Commands
+		origPlugins := core.Plugins
+		origTools := tools.DefaultRegistry
+		core.Hooks = core.NewHookRegistry()
+		core.Commands = core.NewCommandRegistry()
+		core.Plugins = core.NewPluginRegistry()
+		tools.DefaultRegistry = tools.NewRegistry(core.Hooks)
+		llm.Presets.RegisterHooks(core.Hooks)
+		defer func() {
+			core.Hooks = origHooks
+			core.Commands = origCmds
+			core.Plugins = origPlugins
+			tools.DefaultRegistry = origTools
+			core.SetDefaultConfig(nil)
+		}()
+
+		stdout.Reset()
+		stderr.Reset()
+		code = executeWithRegistries(
+			context.Background(),
+			nil,
+			strings.NewReader("/statusline\n/review status\n/exit\n"),
+			&stdout,
+			&stderr,
+			nil,
+			nil,
+			nil,
+			nil,
+		)
+		if code != 0 {
+			t.Fatalf("globale Session Exit-Code = %d, stderr=%q", code, stderr.String())
+		}
+		sessOut := stdout.String()
+		if !strings.Contains(sessOut, "Statusline aktiv:") || !strings.Contains(sessOut, "review") {
+			t.Fatalf("Statusline fehlt \"review\":\n%s", sessOut)
+		}
+		if !strings.Contains(sessOut, "Review mode: assist") {
+			t.Fatalf("/review status Ausgabe unerwartet:\n%s", sessOut)
+		}
+	}()
+
+	// 3. Isolierter End-to-End-Lauf mit S0LITE_REVIEW_MODE=enforce:
+	//    Delivery-Guard blockiert git push über Before("tools.invoke") + terminal.cwd.
+	t.Setenv("S0LITE_REVIEW_MODE", "enforce")
+	var reqCount atomic.Int32
+	var sawGuardBlock atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		var payload struct {
+			Messages []llm.Message `json:"messages"`
+		}
+		_ = json.Unmarshal(raw, &payload)
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		if reqCount.Add(1) == 1 {
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_push_1\",\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"arguments\":\"{\\\"command\\\":\\\"git push\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		for _, m := range payload.Messages {
+			if m.Role == "tool" && strings.Contains(m.Text(), "Review-Delivery-Guard") {
+				sawGuardBlock.Store(true)
+			}
+		}
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Push durch Guard blockiert\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	globalRoot := filepath.Join(home, "config", ".s0lite")
+	if err := os.MkdirAll(globalRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgJSON, err := json.Marshal(map[string]any{
+		"provider": "mock",
+		"model":    "mock-model",
+		"providers": map[string]any{
+			"mock": map[string]any{
+				"url": srv.URL,
+				"key": "",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalRoot, "config.json"), cfgJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	enforceHooks := core.NewHookRegistry()
+	enforceCmds := core.NewCommandRegistry()
+	enforcePlugins := core.NewPluginRegistry()
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		nil,
+		strings.NewReader("Bitte pushen\n"),
+		&stdout,
+		&stderr,
+		nil,
+		enforceHooks,
+		enforceCmds,
+		enforcePlugins,
+	)
+	if code != 0 {
+		t.Fatalf("Enforce-Turn Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	if !sawGuardBlock.Load() {
+		t.Fatal("Review-Delivery-Guard hat git push im Modus enforce nicht blockiert")
+	}
+	if !strings.Contains(stdout.String(), "Push durch Guard blockiert") {
+		t.Fatalf("Modellantwort fehlt nach Guard-Blockade: %q", stdout.String())
 	}
 }
