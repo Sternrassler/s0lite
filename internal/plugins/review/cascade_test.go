@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -686,5 +687,281 @@ func TestCascadeSameVendorDifferentModelFallbackAndErrorClassification(t *testin
 	}
 	if out, _ := ClassifyCandidateError(fakeNetErr{msg: "i/o timeout", timeout: true}, nil, nil); out != CandidateTimeout {
 		t.Fatalf("Timeout-net.Error muss timeout sein, bekam %q", out)
+	}
+}
+
+func TestEvaluateRateLimitEvidenceMaxAgeCap(t *testing.T) {
+	now := time.Date(2026, 12, 18, 8, 0, 0, 0, time.UTC)
+	target := RateLimitTarget{
+		Endpoint:        "https://api.anthropic.com/v1/messages",
+		AuthContextHash: "hash-cap",
+		Model:           "claude-sonnet-5",
+	}
+
+	// Große ev.MaxAgeSeconds (3600s) darf konfiguriertes RateLimitMaxAgeSeconds (120s) nicht aushebeln.
+	oversizedEv := &llm.RateLimitEvidence{
+		ObservedAt:      now.Add(-180 * time.Second),
+		MaxAgeSeconds:   3600,
+		Source:          "anthropic-headers",
+		Endpoint:        target.Endpoint,
+		AuthContextHash: target.AuthContextHash,
+		Model:           target.Model,
+		ResetAt:         now.Add(10 * time.Minute),
+		RemainingPct:    floatPtr(0),
+	}
+	if got := EvaluateRateLimitEvidence(oversizedEv, target, now, 120); got.Status != RateLimitStatusUnknown || got.Excluded {
+		t.Fatalf("ev.MaxAgeSeconds=3600 darf Konfigurationslimit 120s nicht überschreiben, bekam %+v", got)
+	}
+
+	// Strengeres ev.MaxAgeSeconds (60s < 120s) bleibt wirksam.
+	stricterEv := oversizedEv.Clone()
+	stricterEv.ObservedAt = now.Add(-90 * time.Second)
+	stricterEv.MaxAgeSeconds = 60
+	if got := EvaluateRateLimitEvidence(stricterEv, target, now, 120); got.Status != RateLimitStatusUnknown || got.Excluded {
+		t.Fatalf("strengeres ev.MaxAgeSeconds=60 muss greifen, bekam %+v", got)
+	}
+
+	// Fehlende ev.MaxAgeSeconds (0) fällt auf defaultMaxAgeSeconds (90s) zurück.
+	fallbackEv := oversizedEv.Clone()
+	fallbackEv.ObservedAt = now.Add(-90 * time.Second)
+	fallbackEv.MaxAgeSeconds = 0
+	if got := EvaluateRateLimitEvidence(fallbackEv, target, now, 90); got.Status != RateLimitStatusLimit || !got.Excluded {
+		t.Fatalf("exakt auf defaultMaxAgeSeconds=90 muss Limit greifen, bekam %+v", got)
+	}
+	fallbackEv.ObservedAt = now.Add(-91 * time.Second)
+	if got := EvaluateRateLimitEvidence(fallbackEv, target, now, 90); got.Status != RateLimitStatusUnknown || got.Excluded {
+		t.Fatalf("jenseits defaultMaxAgeSeconds=90 muss unknown gelten, bekam %+v", got)
+	}
+}
+
+func TestCascadeLimitSelfReviewIgnoresSameVendorFallback(t *testing.T) {
+	now := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+
+	candidates := []CascadeCandidate{
+		{Name: "codex-o3", Provider: llm.Provider{Name: "codex", URL: "https://chatgpt.com/backend-api/codex", API: "codex"}, Model: "o3"},
+		{Name: "anthropic", Provider: llm.Provider{Name: "anthropic", URL: "https://api.anthropic.com/v1", API: "anthropic"}, Model: "claude-sonnet-5"},
+	}
+
+	// Fall 1: anthropic scheidet mit excluded_auth aus, danach fällt Same-Vendor-Fallback codex/o3 in Pass 2 mit 429 aus.
+	// Kein Kandidat eines anderen Vendors schied mit limit aus -> limitSelfReview MUSS verweigert werden.
+	sel, hooks := newCascadeTestSelector(t, cfg, now)
+	registerStaticAuthReady(hooks, map[string]llm.AuthReadiness{
+		"codex":     {Status: llm.AuthStatusAvailable, AuthContextHash: "h-codex"},
+		"anthropic": {Status: llm.AuthStatusExcluded, Reason: "kein API-Key", AuthContextHash: "h-anth"},
+	})
+	sel.Invoke = func(_ context.Context, cand CascadeCandidate) (CascadeInvokeResult, error) {
+		if cand.Name == "codex-o3" {
+			return CascadeInvokeResult{}, &llm.HTTPError{StatusCode: http.StatusTooManyRequests, Body: "429"}
+		}
+		return CascadeInvokeResult{}, errors.New("unerwarteter Aufruf")
+	}
+
+	res, err := sel.SelectAndRun(context.Background(), CascadeRequest{
+		Stage:                         Stage2,
+		WriterVendors:                 []string{VendorOpenAI},
+		WriterModels:                  []string{"gpt-5.4"},
+		AllowSameVendorDifferentModel: true,
+		Candidates:                    candidates,
+	})
+	if err != nil {
+		t.Fatalf("SelectAndRun(SameVendorFallback 429) Fehler: %v", err)
+	}
+	if res.Selected != nil {
+		t.Fatalf("erwartete keine Auswahl, bekam %+v", res.Selected)
+	}
+	if res.LimitSelfReview.Allowed || res.LimitSelfReview.LimitCount != 0 {
+		t.Fatalf("Same-Vendor-Fallback mit 429 darf limitSelfReview nicht zulassen: %+v (tried=%+v)", res.LimitSelfReview, res.CandidatesTried)
+	}
+
+	// Fall 2: anthropic (anderer Vendor) fällt mit 429 aus, Same-Vendor-Fallback codex/o3 ebenfalls mit 429.
+	// limitSelfReview ist zulässig, aber limitCount darf nur den unabhängigen Vendor zählen (1, nicht 2).
+	selBoth, hooksBoth := newCascadeTestSelector(t, cfg, now)
+	registerStaticAuthReady(hooksBoth, map[string]llm.AuthReadiness{
+		"codex":     {Status: llm.AuthStatusAvailable, AuthContextHash: "h-codex"},
+		"anthropic": {Status: llm.AuthStatusAvailable, AuthContextHash: "h-anth"},
+	})
+	selBoth.Invoke = func(_ context.Context, _ CascadeCandidate) (CascadeInvokeResult, error) {
+		return CascadeInvokeResult{}, &llm.HTTPError{StatusCode: http.StatusTooManyRequests, Body: "429"}
+	}
+
+	resBoth, err := selBoth.SelectAndRun(context.Background(), CascadeRequest{
+		Stage:                         Stage2,
+		WriterVendors:                 []string{VendorOpenAI},
+		WriterModels:                  []string{"gpt-5.4"},
+		AllowSameVendorDifferentModel: true,
+		Candidates:                    candidates,
+	})
+	if err != nil {
+		t.Fatalf("SelectAndRun(Independent+SameVendor 429) Fehler: %v", err)
+	}
+	if !resBoth.LimitSelfReview.Allowed || resBoth.LimitSelfReview.LimitCount != 1 {
+		t.Fatalf("erwartete Allowed=true mit LimitCount=1 (nur unabhängiger Vendor), bekam %+v", resBoth.LimitSelfReview)
+	}
+}
+
+func TestCascadeLimitSelfReviewOpenIndependenceReason(t *testing.T) {
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+
+	candidates := []CascadeCandidate{
+		{Name: "anthropic", Provider: llm.Provider{Name: "anthropic", URL: "https://api.anthropic.com/v1", API: "anthropic"}, Model: "claude-sonnet-5"},
+		{Name: "unknown-agg", Provider: llm.Provider{Name: "openrouter", URL: "https://openrouter.ai/api/v1", API: "chat"}, Model: "acme/proprietary-model"},
+	}
+
+	sel, hooks := newCascadeTestSelector(t, cfg, now)
+	registerStaticAuthReady(hooks, map[string]llm.AuthReadiness{
+		"anthropic": {Status: llm.AuthStatusAvailable, AuthContextHash: "h-anth"},
+	})
+	sel.Invoke = func(_ context.Context, _ CascadeCandidate) (CascadeInvokeResult, error) {
+		return CascadeInvokeResult{}, &llm.HTTPError{StatusCode: http.StatusTooManyRequests, Body: "429"}
+	}
+
+	res, err := sel.SelectAndRun(context.Background(), CascadeRequest{
+		Stage:         Stage2,
+		WriterVendors: []string{VendorOpenAI},
+		Candidates:    candidates,
+	})
+	if err != nil {
+		t.Fatalf("SelectAndRun(OpenIndependence) Fehler: %v", err)
+	}
+	if res.LimitSelfReview.Allowed {
+		t.Fatalf("offene Unabhängigkeit muss limitSelfReview fail-closed verweigern: %+v", res.LimitSelfReview)
+	}
+	if !strings.Contains(res.LimitSelfReview.Reason, "Unabhängigkeit") || !strings.Contains(res.LimitSelfReview.Reason, "offen") {
+		t.Fatalf("Begründung muss offene Unabhängigkeit benennen, bekam %q", res.LimitSelfReview.Reason)
+	}
+	if strings.Contains(res.LimitSelfReview.Reason, "wurde nicht geprüft") {
+		t.Fatalf("Begründung darf nicht irreführend 'wurde nicht geprüft' melden, bekam %q", res.LimitSelfReview.Reason)
+	}
+
+	// Direktaufruf von EvaluateLimitSelfReview ohne Eintrag des unbekannten Kandidaten in candidatesTried:
+	decDirect := EvaluateLimitSelfReview(
+		Stage2,
+		[]string{VendorOpenAI},
+		candidates,
+		[]CandidateAttempt{
+			{Candidate: "anthropic", Provider: "anthropic", Model: "claude-sonnet-5", Vendor: VendorAnthropic, Active: true, Checked: true, Independent: true, Outcome: CandidateLimit},
+		},
+		cfg,
+	)
+	if decDirect.Allowed {
+		t.Fatalf("direkte Prüfung mit unbekanntem Vendor muss fail-closed verweigern: %+v", decDirect)
+	}
+	if !strings.Contains(decDirect.Reason, "Unabhängigkeit") || !strings.Contains(decDirect.Reason, "offen") || strings.Contains(decDirect.Reason, "wurde nicht geprüft") {
+		t.Fatalf("direkte Prüfung muss offene Unabhängigkeit klar begründen, bekam %q", decDirect.Reason)
+	}
+}
+
+func TestCascadeAuthReadyTimeoutDeniesLimitSelfReview(t *testing.T) {
+	now := time.Date(2026, 12, 18, 11, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+
+	candidates := []CascadeCandidate{
+		{Name: "anthropic", Provider: llm.Provider{Name: "anthropic", URL: "https://api.anthropic.com/v1", API: "anthropic"}, Model: "claude-sonnet-5"},
+		{Name: "gemini", Provider: llm.Provider{Name: "gemini", URL: "https://generativelanguage.googleapis.com/v1beta", API: "gemini"}, Model: "gemini-2.5-pro"},
+	}
+
+	// Fall 1: Gesamt-Timeout läuft während CheckAuthReady des letzten Kandidaten ab ->
+	// Kandidat muss als timeout (nicht excluded_auth) erfasst werden und limitSelfReview ausschließen.
+	selTotal, hooksTotal := newCascadeTestSelector(t, cfg, now)
+	hooksTotal.Before("llm.auth_ready", 0, func(call *core.Call) error {
+		prov, ok := call.Args[0].(llm.Provider)
+		if !ok {
+			return nil
+		}
+		if prov.Name == "gemini" {
+			<-call.Context.Done()
+			return call.Context.Err()
+		}
+		ar := llm.AuthReadiness{Status: llm.AuthStatusAvailable, AuthContextHash: "h-anth"}
+		if handled, ok := call.Args[1].(*bool); ok && handled != nil {
+			*handled = true
+		}
+		if out, ok := call.Args[2].(*llm.AuthReadiness); ok && out != nil {
+			*out = ar
+		}
+		call.SetResult(ar)
+		return nil
+	})
+	selTotal.WithTimeout = func(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+		if d == 300*time.Second {
+			return context.WithTimeout(parent, 60*time.Millisecond)
+		}
+		return context.WithTimeout(parent, d)
+	}
+	selTotal.Invoke = func(_ context.Context, _ CascadeCandidate) (CascadeInvokeResult, error) {
+		return CascadeInvokeResult{}, &llm.HTTPError{StatusCode: http.StatusTooManyRequests, Body: "429"}
+	}
+
+	resTotal, err := selTotal.SelectAndRun(context.Background(), CascadeRequest{
+		Stage:         Stage2,
+		WriterVendors: []string{VendorOpenAI},
+		Candidates:    candidates,
+	})
+	if err != nil {
+		t.Fatalf("SelectAndRun(AuthReady TotalTimeout) Fehler: %v", err)
+	}
+	if len(resTotal.CandidatesTried) != 2 {
+		t.Fatalf("erwartete 2 Einträge in CandidatesTried, bekam %+v", resTotal.CandidatesTried)
+	}
+	if resTotal.CandidatesTried[0].Outcome != CandidateLimit {
+		t.Fatalf("anthropic muss limit sein, bekam %+v", resTotal.CandidatesTried[0])
+	}
+	if resTotal.CandidatesTried[1].Outcome != CandidateTimeout {
+		t.Fatalf("gemini muss bei TotalTimeout während CheckAuthReady als timeout (nicht excluded_auth) gelten, bekam %+v", resTotal.CandidatesTried[1])
+	}
+	if resTotal.LimitSelfReview.Allowed {
+		t.Fatalf("limitSelfReview darf bei AuthReady-Timeout nicht zulässig sein: %+v", resTotal.LimitSelfReview)
+	}
+
+	// Fall 2: Kandidaten-Timeout läuft während CheckAuthReady des ersten Kandidaten ab,
+	// Gesamt-Timeout bleibt aktiv -> Kaskade wechselt zum nächsten Kandidaten.
+	selCand, hooksCand := newCascadeTestSelector(t, cfg, now)
+	hooksCand.Before("llm.auth_ready", 0, func(call *core.Call) error {
+		prov, ok := call.Args[0].(llm.Provider)
+		if !ok {
+			return nil
+		}
+		if prov.Name == "anthropic" {
+			<-call.Context.Done()
+			return call.Context.Err()
+		}
+		ar := llm.AuthReadiness{Status: llm.AuthStatusAvailable, AuthContextHash: "h-gem"}
+		if handled, ok := call.Args[1].(*bool); ok && handled != nil {
+			*handled = true
+		}
+		if out, ok := call.Args[2].(*llm.AuthReadiness); ok && out != nil {
+			*out = ar
+		}
+		call.SetResult(ar)
+		return nil
+	})
+	selCand.WithTimeout = func(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+		if d == 120*time.Second {
+			return context.WithTimeout(parent, 60*time.Millisecond)
+		}
+		return context.WithTimeout(parent, d)
+	}
+	selCand.Invoke = func(_ context.Context, cand CascadeCandidate) (CascadeInvokeResult, error) {
+		return CascadeInvokeResult{
+			Response: llm.Response{Provider: cand.Provider.Name, Model: cand.Model},
+			Verdict:  VerdictErfuellt,
+		}, nil
+	}
+
+	resCand, err := selCand.SelectAndRun(context.Background(), CascadeRequest{
+		Stage:         Stage2,
+		WriterVendors: []string{VendorOpenAI},
+		Candidates:    candidates,
+	})
+	if err != nil {
+		t.Fatalf("SelectAndRun(AuthReady CandidateTimeout) Fehler: %v", err)
+	}
+	if resCand.Selected == nil || resCand.Selected.Candidate != "gemini" {
+		t.Fatalf("nach Kandidaten-Timeout in CheckAuthReady muss gemini gewählt werden, bekam %+v", resCand.Selected)
+	}
+	if len(resCand.CandidatesTried) != 2 || resCand.CandidatesTried[0].Outcome != CandidateTimeout {
+		t.Fatalf("anthropic muss als timeout erfasst werden, bekam %+v", resCand.CandidatesTried)
 	}
 }

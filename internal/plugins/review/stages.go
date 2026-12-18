@@ -192,6 +192,12 @@ func (d StageDecision) Validate() error {
 }
 
 // EvaluateStage wertet Dateipfade, Bundles, Globs und Trigger gemäß der Stufenlogik 0–3 aus.
+//
+// Stufe 0 greift nur, wenn alle Pfade als nicht-normative Dokumentation erkannt werden
+// (siehe isNonNormativeDocPath) und kein Treffer in PlanGlobs, CriticalGlobs oder Stage3Globs
+// sowie kein höherstufiger Trigger vorliegt. Projektspezifische normative Dokumente außerhalb
+// der eingebauten Ausschlussliste (z. B. CONTRIBUTING.md oder SECURITY.md) werden gezielt
+// über Config.PlanGlobs, Config.CriticalGlobs oder Config.Stage3Globs eskaliert.
 func EvaluateStage(cfg Config, input StageInput) (StageDecision, error) {
 	if err := validateStageConfig(cfg); err != nil {
 		return StageDecision{}, err
@@ -458,6 +464,13 @@ func allNonNormativeDocs(paths []string) bool {
 	return true
 }
 
+// isNonNormativeDocPath klassifiziert Pfade für die Stufe-0-Erkennung.
+// Standardmäßig gelten reine Dokumentationsendungen (.md, .markdown, .txt, .rst, .adoc, .asciidoc)
+// sowie übliche Projekt-Textdateien ohne Endung (README, CHANGELOG, LICENSE usw.) als nicht-normativ,
+// während bekannte Regel-/Governance-Dateien (AGENTS.md, CLAUDE.md, GEMINI.md, COPILOT.md,
+// RULES.md, CODEOWNERS) fest ausgeschlossen sind und nie in Stufe 0 fallen.
+// Weitere projektspezifische normative Dokumente (z. B. CONTRIBUTING.md, SECURITY.md) werden
+// über Config.PlanGlobs, Config.CriticalGlobs oder Config.Stage3Globs aus Stufe 0 ausgeschlossen.
 func isNonNormativeDocPath(p string) bool {
 	norm := normalizeRepoPath(p)
 	if norm == "" {

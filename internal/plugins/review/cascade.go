@@ -218,6 +218,9 @@ func evidenceMatchesTarget(evEndpoint, evModel string, target RateLimitTarget) (
 
 // EvaluateRateLimitEvidence prüft eine RateLimitEvidence streng fail-closed gegen
 // AuthContextHash, Endpoint, Model (bzw. gemeinsamen Limitbereich), MaxAgeSeconds und ResetAt.
+// Sind sowohl ev.MaxAgeSeconds als auch defaultMaxAgeSeconds (> 0) gesetzt, greift der strengere
+// Grenzwert min(ev.MaxAgeSeconds, defaultMaxAgeSeconds), sodass Evidenz-Metadaten den
+// konfigurierten Frische-Grenzwert (Config.RateLimitMaxAgeSeconds) nicht aushebeln können.
 // Bei fehlenden Metadaten, Abweichungen oder abgelaufener Evidenz ist der Status "unknown"
 // (kein stiller Ausschluss).
 func EvaluateRateLimitEvidence(ev *llm.RateLimitEvidence, target RateLimitTarget, now time.Time, defaultMaxAgeSeconds int) RateLimitAssessment {
@@ -275,7 +278,7 @@ func EvaluateRateLimitEvidence(ev *llm.RateLimitEvidence, target RateLimitTarget
 	}
 
 	maxAge := ev.MaxAgeSeconds
-	if maxAge <= 0 {
+	if defaultMaxAgeSeconds > 0 && (maxAge <= 0 || defaultMaxAgeSeconds < maxAge) {
 		maxAge = defaultMaxAgeSeconds
 	}
 	if maxAge <= 0 {
@@ -676,6 +679,9 @@ func (s *CascadeSelector) PreflightCandidates(ctx context.Context, req CascadeRe
 		}
 
 		authRes := authCli.CheckAuthReady(ctx, cand.Provider)
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
 		att.AuthStatus = authRes.Status
 		att.AuthContextHash = authRes.AuthContextHash
 		if authRes.Status == llm.AuthStatusExcluded {
@@ -686,6 +692,9 @@ func (s *CascadeSelector) PreflightCandidates(ctx context.Context, req CascadeRe
 		}
 
 		rlAss, rl := s.assessRateLimits(ctx, cand, authRes, req)
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
 		att.RateLimitStatus = rlAss.Status
 		att.RateLimits = rl
 		if rlAss.Excluded {
@@ -773,7 +782,27 @@ func (s *CascadeSelector) SelectAndRun(ctx context.Context, req CascadeRequest) 
 			return false, false, false, nil
 		}
 
-		authRes := authCli.CheckAuthReady(totalCtx, cand.Provider)
+		candCtx, candCancel := s.withTimeout(totalCtx, candTimeout)
+		defer candCancel()
+
+		authRes := authCli.CheckAuthReady(candCtx, cand.Provider)
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return false, true, false, context.Canceled
+		}
+		if totalCtx.Err() != nil {
+			att.Outcome = CandidateTimeout
+			att.ErrorCode = "timeout"
+			att.Reason = "Gesamt-Timeout (totalTimeoutSeconds) während Auth-Prüfung abgelaufen"
+			res.CandidatesTried = append(res.CandidatesTried, att)
+			return false, false, true, nil
+		}
+		if candCtx.Err() != nil {
+			att.Outcome = CandidateTimeout
+			att.ErrorCode = "timeout"
+			att.Reason = "Kandidaten-Timeout (candidateTimeoutSeconds) während Auth-Prüfung abgelaufen"
+			res.CandidatesTried = append(res.CandidatesTried, att)
+			return false, false, false, nil
+		}
 		att.AuthStatus = authRes.Status
 		att.AuthContextHash = authRes.AuthContextHash
 		if authRes.Status == llm.AuthStatusExcluded {
@@ -783,7 +812,24 @@ func (s *CascadeSelector) SelectAndRun(ctx context.Context, req CascadeRequest) 
 			return false, false, false, nil
 		}
 
-		rlAss, rl := s.assessRateLimits(totalCtx, cand, authRes, req)
+		rlAss, rl := s.assessRateLimits(candCtx, cand, authRes, req)
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return false, true, false, context.Canceled
+		}
+		if totalCtx.Err() != nil {
+			att.Outcome = CandidateTimeout
+			att.ErrorCode = "timeout"
+			att.Reason = "Gesamt-Timeout (totalTimeoutSeconds) während Rate-Limit-Prüfung abgelaufen"
+			res.CandidatesTried = append(res.CandidatesTried, att)
+			return false, false, true, nil
+		}
+		if candCtx.Err() != nil {
+			att.Outcome = CandidateTimeout
+			att.ErrorCode = "timeout"
+			att.Reason = "Kandidaten-Timeout (candidateTimeoutSeconds) während Rate-Limit-Prüfung abgelaufen"
+			res.CandidatesTried = append(res.CandidatesTried, att)
+			return false, false, false, nil
+		}
 		att.RateLimitStatus = rlAss.Status
 		att.RateLimits = rl
 		if rlAss.Excluded {
@@ -797,10 +843,8 @@ func (s *CascadeSelector) SelectAndRun(ctx context.Context, req CascadeRequest) 
 			return false, false, false, errors.New("CascadeSelector erfordert eine Invoke-Funktion")
 		}
 
-		candCtx, candCancel := s.withTimeout(totalCtx, candTimeout)
 		invokeRes, invokeErr := invokeFn(candCtx, cand)
 		candDeadlineErr := candCtx.Err()
-		candCancel()
 
 		if invokeErr == nil {
 			att.Outcome = CandidateSucceeded
@@ -936,7 +980,7 @@ func (s *CascadeSelector) SelectAndRun(ctx context.Context, req CascadeRequest) 
 	// auf gleiche Vendoren mit abweichendem Modell zurückfallen.
 	if !independentBudgetExhausted && len(sameVendorDiffCandidates) > 0 && totalCtx.Err() == nil {
 		for _, cand := range sameVendorDiffCandidates {
-			succeeded, canceled, _, err := tryCandidate(cand, false, true)
+			succeeded, canceled, totalTimedOut, err := tryCandidate(cand, false, true)
 			if err != nil {
 				return res, err
 			}
@@ -946,6 +990,9 @@ func (s *CascadeSelector) SelectAndRun(ctx context.Context, req CascadeRequest) 
 			if succeeded {
 				res.UsedSameVendorDifferentModel = true
 				return res, nil
+			}
+			if totalTimedOut {
+				break
 			}
 		}
 	}
@@ -1054,12 +1101,15 @@ func classifyCandidateFailure(err, candCtxErr, totalCtxErr error) (CandidateOutc
 // EvaluateLimitSelfReview prüft die strikten Voraussetzungen für limitSelfReview:
 //   - ausschließlich in Stufe 2 zulässig,
 //   - bekannte, nicht-leere writerVendors[],
+//   - keine aktiven Kandidaten mit offener Unabhängigkeit (unbekannter Vendor),
 //   - alle aktiven Kandidaten anderer Vendoren wurden in candidatesTried tatsächlich geprüft,
 //   - mindestens ein aktiver Kandidat eines anderen Vendors schied mit "limit" aus,
-//   - alle übrigen aktiven Kandidaten schieden ausschließlich mit "limit", "excluded_auth"
-//     oder "unsupported_trigger" aus;
+//   - alle übrigen aktiven Kandidaten anderer Vendoren schieden ausschließlich mit "limit",
+//     "excluded_auth" oder "unsupported_trigger" aus;
+//   - Same-Vendor-Fallbacks (Independent == false) zählen weder für limitCount noch als
+//     Ersatz für andere Vendoren;
 //   - ungeprüfte, wegen Timeout, Netzwerkfehler oder sonstiger Fehler ausgefallene Kandidaten
-//     schließen limitSelfReview strikt aus.
+//     anderer Vendoren schließen limitSelfReview strikt aus.
 func EvaluateLimitSelfReview(
 	stage Stage,
 	writerVendors []string,
@@ -1094,8 +1144,37 @@ func EvaluateLimitSelfReview(
 	limitCount := 0
 
 	for _, att := range candidatesTried {
-		if att.Outcome == CandidateInactive || att.Outcome == CandidateNotIndependent {
+		if att.Outcome == CandidateInactive {
 			continue
+		}
+		if att.Outcome == CandidateSucceeded {
+			return LimitSelfReviewDecision{
+				Allowed: false,
+				Reason:  "limitSelfReview nicht zulässig, da ein Kandidat erfolgreich war",
+			}
+		}
+		if att.IndependenceOpen {
+			return LimitSelfReviewDecision{
+				Allowed: false,
+				Reason:  fmt.Sprintf("limitSelfReview ausgeschlossen: Unabhängigkeit von Kandidat %q ist offen (unbekannter Vendor)", att.Candidate),
+			}
+		}
+		// Nur Einträge anderer Vendoren (Independent == true und kein Same-Vendor-Fallback)
+		// werden für limitCount und die Ausschlussgründe berücksichtigt.
+		if att.Outcome == CandidateNotIndependent || att.SameVendorDiff || !att.Independent {
+			continue
+		}
+		if attVendor := attemptVendor(cfg, att); attVendor != "" {
+			ind := CheckVendorIndependence(writerVendors, attVendor)
+			if ind.Open {
+				return LimitSelfReviewDecision{
+					Allowed: false,
+					Reason:  fmt.Sprintf("limitSelfReview ausgeschlossen: Unabhängigkeit von Kandidat %q ist offen (unbekannter Vendor)", att.Candidate),
+				}
+			}
+			if !ind.Independent {
+				continue
+			}
 		}
 		if !att.Checked || att.Outcome == CandidateUntried {
 			return LimitSelfReviewDecision{
@@ -1123,11 +1202,6 @@ func EvaluateLimitSelfReview(
 				Allowed: false,
 				Reason:  fmt.Sprintf("limitSelfReview ausgeschlossen: Kandidat %q fiel wegen Fehler (%s) aus", att.Candidate, att.ErrorCode),
 			}
-		case CandidateSucceeded:
-			return LimitSelfReviewDecision{
-				Allowed: false,
-				Reason:  "limitSelfReview nicht zulässig, da ein Kandidat erfolgreich war",
-			}
 		default:
 			return LimitSelfReviewDecision{
 				Allowed: false,
@@ -1145,7 +1219,13 @@ func EvaluateLimitSelfReview(
 		}
 		vr := ResolveVendor(cfg, cand.Provider.Name, cand.Model)
 		ind := CheckVendorIndependence(writerVendors, vr.Vendor)
-		if !ind.Independent && !ind.Open {
+		if ind.Open {
+			return LimitSelfReviewDecision{
+				Allowed: false,
+				Reason:  fmt.Sprintf("limitSelfReview ausgeschlossen: Unabhängigkeit von Kandidat %q ist offen (unbekannter Vendor)", cand.Name),
+			}
+		}
+		if !ind.Independent {
 			continue
 		}
 		key := cascadeAttemptKey(cand.Name, vr.Provider, cand.Model)
@@ -1170,6 +1250,16 @@ func EvaluateLimitSelfReview(
 		LimitCount: limitCount,
 		Reason:     "limitSelfReview zulässig: alle aktiven Kandidaten anderer Vendoren vollständig geprüft und mindestens einer limitiert",
 	}
+}
+
+func attemptVendor(cfg Config, att CandidateAttempt) string {
+	if strings.TrimSpace(att.Vendor) != "" {
+		return NormalizeVendor(att.Vendor)
+	}
+	if strings.TrimSpace(att.Provider) != "" || strings.TrimSpace(att.Model) != "" {
+		return ResolveVendor(cfg, att.Provider, att.Model).Vendor
+	}
+	return ""
 }
 
 func cascadeAttemptKey(candidate, provider, model string) string {
