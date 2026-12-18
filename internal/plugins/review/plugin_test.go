@@ -274,6 +274,11 @@ func TestPluginEntrypointAndDisableReenable(t *testing.T) {
 		if got := reviewToolNames(tools.DefaultRegistry.List(context.Background())); !slices.Equal(got, wantTools) {
 			t.Fatalf("iso Tools nach /plugins on = %v, erwartet %v", got, wantTools)
 		}
+		for _, name := range wantTools {
+			if _, ok := tools.DefaultRegistry.Get(name); !ok {
+				t.Fatalf("iso Tool %s sollte nach /plugins on wieder in tools.DefaultRegistry registriert sein", name)
+			}
+		}
 		isoSecs = nil
 		if _, err := isoHooks.InvokeContext(context.Background(), "agent.sections", nil, &isoSecs); err != nil {
 			t.Fatalf("iso agent.sections nach on: %v", err)

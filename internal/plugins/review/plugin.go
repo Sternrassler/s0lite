@@ -1653,17 +1653,26 @@ func (e *Extension) onAgentSections(call *core.Call) error {
 	return nil
 }
 
-func (e *Extension) onKernelConfigure(_ *core.Call) error {
-	if !e.isPluginActive() {
-		e.unregisterTools()
-		return nil
+func (e *Extension) refreshDiscoveredConfig() {
+	if e == nil {
+		return
 	}
 	if e.Kernel != nil && e.Kernel.Config != nil {
 		e.Config = e.Kernel.Config
-	} else if e.Kernel == nil {
+		return
+	}
+	if e.Kernel == nil && e.Config == nil {
 		if defCfg, err := core.DefaultConfig(); err == nil && defCfg != nil {
 			e.discoveredCfg.Store(defCfg)
 		}
+	}
+}
+
+func (e *Extension) onKernelConfigure(_ *core.Call) error {
+	e.refreshDiscoveredConfig()
+	if !e.isPluginActive() {
+		e.unregisterTools()
+		return nil
 	}
 	if e.Tracker != nil {
 		e.Tracker.Config = e.config()
@@ -1690,14 +1699,17 @@ func (e *Extension) ensureCleanupHook() {
 	if !e.cleanupHookInstalled.CompareAndSwap(false, true) {
 		return
 	}
-	cleanup := func(_ *core.Call) error {
+	syncLifecycle := func(_ *core.Call) error {
+		e.refreshDiscoveredConfig()
 		if !e.isPluginActive() {
 			e.unregisterTools()
+			return nil
 		}
+		e.syncTools()
 		return nil
 	}
-	e.Hooks.After("kernel.configure", 100, cleanup)
-	e.Hooks.After("plugins.changed", 100, cleanup)
+	e.Hooks.After("kernel.configure", 100, syncLifecycle)
+	e.Hooks.After("plugins.changed", 100, syncLifecycle)
 	e.Hooks.After("tools.list", 100, func(call *core.Call) error {
 		if e.isPluginActive() {
 			return nil
@@ -1729,6 +1741,7 @@ func (e *Extension) registerHooksOn(target hookRegistrar) {
 	target.After("statusline.items", 0, e.onStatuslineItems)
 	target.After("tools.list", 0, e.onToolsList)
 	target.After("kernel.configure", 0, e.onKernelConfigure)
+	target.After("plugins.changed", 0, e.onKernelConfigure)
 	target.After("llm.complete", 0, e.onLLMComplete)
 }
 
@@ -1778,6 +1791,7 @@ func (e *Extension) Plugin() core.Plugin {
 			e.registeredAsPlugin.Store(true)
 			e.initializingPlugin.Store(true)
 			defer e.initializingPlugin.Store(false)
+			e.refreshDiscoveredConfig()
 			if reg != nil {
 				e.registerHooksOn(reg)
 				reg.RegisterCommand(e.reviewCommand())
