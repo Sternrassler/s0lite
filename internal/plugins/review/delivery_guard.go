@@ -69,15 +69,18 @@ func (w shellWord) isDynamic() bool {
 }
 
 type shellStmt struct {
-	words         []shellWord
-	cmdSubs       []string // aus Redirections / unquoted Heredocs
-	arithExprs    []shellArithExpr
-	heredocBodies []string // rohe Heredoc-Bodys dieser Anweisung
+	words []shellWord
+	// aus Redirections / unquoted Heredocs
+	cmdSubs    []string
+	arithExprs []shellArithExpr
+	// rohe Heredoc-Bodys dieser Anweisung
+	heredocBodies []string
 	hasInputRedir bool
-	sepAfter      string // "", ";", "\n", "&&", "||", "|", "|&", "&"
-	pipeFromPrev  bool
-	hasSubshell   bool
-	hasCompound   bool
+	// "", ";", "\n", "&&", "||", "|", "|&", "&"
+	sepAfter     string
+	pipeFromPrev bool
+	hasSubshell  bool
+	hasCompound  bool
 }
 
 type envAssign struct {
@@ -137,6 +140,10 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 	resetFlag, err := parseTerminalBoolArg(args["reset"])
 	if err != nil {
 		e.blockTerminalCall(call, fmt.Sprintf("ungültiges \"reset\"-Argument: %v", err))
+		return nil
+	}
+	if _, err := parseTerminalBoolArg(args["background"]); err != nil {
+		e.blockTerminalCall(call, fmt.Sprintf("ungültiges \"background\"-Argument: %v", err))
 		return nil
 	}
 
@@ -355,7 +362,7 @@ func gitConfigQueryEnv() []string {
 	env := make([]string, 0, 6)
 	for _, key := range []string{"PATH", "HOME", "XDG_CONFIG_HOME"} {
 		if val, ok := os.LookupEnv(key); ok {
-			env = append(env, key+"="+val)
+			env = append(env, key + "=" + val)
 		}
 	}
 	env = append(env,
@@ -465,7 +472,8 @@ func resolveConfiguredGitAlias(ctx context.Context, effectiveCwd string, intent 
 
 	aliasStmts, parseErr := parseShellStatements(trimmedAlias)
 	if parseErr != nil || len(aliasStmts) != 1 || len(aliasStmts[0].words) == 0 ||
-		aliasStmts[0].hasSubshell || aliasStmts[0].hasCompound || len(aliasStmts[0].cmdSubs) > 0 {
+		aliasStmts[0].hasSubshell || aliasStmts[0].hasCompound ||
+		len(aliasStmts[0].cmdSubs) > 0 || len(aliasStmts[0].arithExprs) > 0 {
 		return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s konnte im Modus enforce nicht sicher aufgelöst werden", sub)
 	}
 
@@ -3393,7 +3401,7 @@ func parseShellStatements(src string) ([]shellStmt, error) {
 				if hd.stmtIdx >= 0 && hd.stmtIdx < len(stmts) {
 					stmts[hd.stmtIdx].heredocBodies = append(stmts[hd.stmtIdx].heredocBodies, body)
 					if !hd.quoted {
-						subWord, _, _ := parseShellWord(`"`+strings.ReplaceAll(body, `"`, `\"`)+`"`, 0)
+						subWord, _, _ := parseShellWord(`"` + strings.ReplaceAll(body, `"`, `\"`) + `"`, 0)
 						stmts[hd.stmtIdx].cmdSubs = append(stmts[hd.stmtIdx].cmdSubs, subWord.cmdSubs...)
 						for _, ae := range subWord.arithExprs {
 							stmts[hd.stmtIdx].arithExprs = append(stmts[hd.stmtIdx].arithExprs, shellArithExpr{expr: ae, label: "$((...))"})

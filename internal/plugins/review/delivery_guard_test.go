@@ -230,6 +230,7 @@ func TestDeliveryGuardInputBlockadeAndWaitResetAllowed(t *testing.T) {
 		{name: "ungueltig typisierter int-Input", args: map[string]any{"input": 123}},
 		{name: "ungueltig typisierter bool-Input", args: map[string]any{"input": true}},
 		{name: "ungueltig typisiertes Object-Input", args: map[string]any{"input": map[string]any{"k": "v"}}},
+		{name: "ungueltig typisiertes Background", args: map[string]any{"command": "echo ok", "background": 123}},
 		{name: "reset mit Delivery-Command", args: map[string]any{"reset": true, "command": "git push"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
