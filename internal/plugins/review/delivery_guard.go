@@ -52,17 +52,22 @@ type shellArithExpr struct {
 }
 
 type shellWord struct {
-	value         string
-	anyQuoted     bool
-	hasVar        bool
-	hasCmdSub     bool
-	hasANSI       bool
-	hasWildcard   bool
-	isEnvAssign   bool
-	envName       string
-	envValDynamic bool
-	cmdSubs       []string
-	arithExprs    []string
+	value               string
+	anyQuoted           bool
+	hasVar              bool
+	hasCmdSub           bool
+	hasANSI             bool
+	hasWildcard         bool
+	isEnvAssign         bool
+	envName             string
+	envSubscript        string
+	envHasSubscript     bool
+	envSubscriptDynamic bool
+	envRHS              string
+	envValDynamic       bool
+	cmdSubs             []string
+	arithExprs          []shellArithExpr
+	blockReasons        []string
 }
 
 func (w shellWord) isDynamic() bool {
@@ -72,8 +77,10 @@ func (w shellWord) isDynamic() bool {
 type shellStmt struct {
 	words []shellWord
 	// aus Redirections / unquoted Heredocs
-	cmdSubs    []string
-	arithExprs []shellArithExpr
+	cmdSubs      []string
+	arithExprs   []shellArithExpr
+	blockReasons []string
+	condExprs    [][]shellWord
 	// rohe Heredoc-Bodys dieser Anweisung
 	heredocBodies []string
 	hasInputRedir bool
@@ -85,8 +92,23 @@ type shellStmt struct {
 }
 
 type envAssign struct {
-	name    string
-	dynamic bool
+	name             string
+	dynamic          bool
+	subscript        string
+	hasSubscript     bool
+	subscriptDynamic bool
+	rhs              string
+}
+
+func envAssignFromWord(w shellWord) envAssign {
+	return envAssign{
+		name:             w.envName,
+		dynamic:          w.envValDynamic || w.isDynamic(),
+		subscript:        w.envSubscript,
+		hasSubscript:     w.envHasSubscript,
+		subscriptDynamic: w.envSubscriptDynamic,
+		rhs:              w.envRHS,
+	}
 }
 
 func (e *Extension) onToolsInvoke(call *core.Call) error {
@@ -512,7 +534,8 @@ func resolveConfiguredGitAlias(ctx context.Context, effectiveCwd string, intent 
 		aliasStmts, parseErr := parseShellStatements(trimmedAlias)
 		if parseErr != nil || len(aliasStmts) != 1 || len(aliasStmts[0].words) == 0 ||
 			aliasStmts[0].hasSubshell || aliasStmts[0].hasCompound ||
-			len(aliasStmts[0].cmdSubs) > 0 || len(aliasStmts[0].arithExprs) > 0 {
+			len(aliasStmts[0].cmdSubs) > 0 || len(aliasStmts[0].arithExprs) > 0 ||
+			len(aliasStmts[0].blockReasons) > 0 || len(aliasStmts[0].condExprs) > 0 {
 			return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s konnte im Modus enforce nicht sicher aufgelöst werden", sub)
 		}
 
@@ -717,10 +740,15 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 		return nil, ""
 	}
 
-	// Alle Kommando-Substitutionen ($(...) / Backticks) sowie arithmetische
-	// Ausdrücke (((...)), for ((...)), $((...))) prüfen, auch innerhalb von
-	// Nicht-Delivery-Befehlen wie echo "$(git push)" oder echo "$((HOME=0))".
+	// Alle Kommando-Substitutionen ($(...) / Backticks), bedingten Ausdrücke ([[ ... ]])
+	// sowie arithmetischen Ausdrücke (((...)), for ((...)), $((...)), $[...], Subskripte/Offsets)
+	// prüfen, auch innerhalb von Nicht-Delivery-Befehlen wie echo "$(git push)" oder echo "${a[HOME=0]}".
 	for _, st := range stmts {
+		for _, reason := range st.blockReasons {
+			if reason != "" {
+				return nil, reason
+			}
+		}
 		for _, sub := range st.cmdSubs {
 			if subIntent, reason := analyzeShellScript(sub, true); reason != "" {
 				return nil, reason
@@ -733,7 +761,17 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 				return nil, reason
 			}
 		}
+		for _, cond := range st.condExprs {
+			if reason := checkDoubleBracketCond(cond); reason != "" {
+				return nil, reason
+			}
+		}
 		for _, w := range st.words {
+			for _, reason := range w.blockReasons {
+				if reason != "" {
+					return nil, reason
+				}
+			}
 			for _, sub := range w.cmdSubs {
 				if subIntent, reason := analyzeShellScript(sub, true); reason != "" {
 					return nil, reason
@@ -742,7 +780,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 				}
 			}
 			for _, ae := range w.arithExprs {
-				if reason := checkArithExpr(ae, "$((...))"); reason != "" {
+				if reason := checkArithExpr(ae.expr, ae.label); reason != "" {
 					return nil, reason
 				}
 			}
@@ -814,6 +852,9 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 			}
 		}
 		if queryOnly {
+			if reason := checkBareEnvAssignments(assigns); reason != "" {
+				return nil, reason
+			}
 			analyzed = append(analyzed, analyzedStmt{stmt: st, isQueryOnly: true})
 			continue
 		}
@@ -822,7 +863,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 			if reason := checkBareEnvAssignments(assigns); reason != "" {
 				return nil, reason
 			}
-			isEmptyStmt := len(st.arithExprs) == 0 && !st.hasCompound && !st.hasSubshell
+			isEmptyStmt := len(st.arithExprs) == 0 && len(st.condExprs) == 0 && len(st.blockReasons) == 0 && !st.hasCompound && !st.hasSubshell
 			analyzed = append(analyzed, analyzedStmt{stmt: st, isEmpty: isEmptyStmt})
 			continue
 		}
@@ -903,6 +944,10 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 			}
 		case "set":
 			if reason := checkSetInvocation(unwrapped[1:]); reason != "" {
+				return nil, reason
+			}
+		case "test", "[":
+			if reason := checkTestInvocation(cmdBase, unwrapped[1:]); reason != "" {
 				return nil, reason
 			}
 		case "source", ".":
@@ -1152,7 +1197,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 	for i < len(words) {
 		w := words[i]
 		if w.isEnvAssign {
-			assigns = append(assigns, envAssign{name: w.envName, dynamic: w.envValDynamic || w.isDynamic()})
+			assigns = append(assigns, envAssignFromWord(w))
 			i++
 			continue
 		}
@@ -1166,7 +1211,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 			for i < len(words) {
 				cur := words[i]
 				if cur.isEnvAssign {
-					assigns = append(assigns, envAssign{name: cur.envName, dynamic: cur.envValDynamic || cur.isDynamic()})
+					assigns = append(assigns, envAssignFromWord(cur))
 					i++
 					continue
 				}
@@ -1512,7 +1557,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 			for i < len(words) {
 				cur := words[i]
 				if cur.isEnvAssign {
-					assigns = append(assigns, envAssign{name: cur.envName, dynamic: cur.envValDynamic || cur.isDynamic()})
+					assigns = append(assigns, envAssignFromWord(cur))
 					i++
 					continue
 				}
@@ -1947,10 +1992,143 @@ func isProtectedShellEnvVar(name string) bool {
 	}
 }
 
+func checkShellVarSubscript(raw, label string) string {
+	s := strings.TrimSpace(raw)
+	idx := strings.IndexByte(s, '[')
+	if idx < 0 {
+		return ""
+	}
+	sub, endIdx, ok := scanBalancedBracketSubscript(s, idx)
+	if !ok || endIdx != len(s) {
+		return fmt.Sprintf("ungeschlossenes oder ungültiges Array-Subskript bei %s ist im Modus enforce blockiert", label)
+	}
+	trimmed := strings.TrimSpace(sub)
+	if trimmed == "@" || trimmed == "*" {
+		return ""
+	}
+	return checkArithExpr(sub, label)
+}
+
+func scanBalancedBracketSubscript(s string, start int) (string, int, bool) {
+	n := len(s)
+	if start < 0 || start >= n || s[start] != '[' {
+		return "", 0, false
+	}
+	depth := 1
+	i := start + 1
+	for i < n {
+		switch s[i] {
+		case '\\':
+			if i+1 < n {
+				i += 2
+			} else {
+				i++
+			}
+		case '\'':
+			i++
+			end := strings.IndexByte(s[i:], '\'')
+			if end < 0 {
+				return "", 0, false
+			}
+			i += end + 1
+		case '"':
+			i++
+			closed := false
+			for i < n {
+				if s[i] == '\\' && i+1 < n {
+					i += 2
+					continue
+				}
+				if s[i] == '"' {
+					i++
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return "", 0, false
+			}
+		case '[':
+			depth++
+			i++
+		case ']':
+			depth--
+			if depth == 0 {
+				subStart := start + 1
+				return s[subStart:i], i + 1, true
+			}
+			i++
+		default:
+			i++
+		}
+	}
+	return "", 0, false
+}
+
+func splitShellAssignText(raw string) (name string, subscript string, hasSubscript bool, rhs string, hasEq bool, errMsg string) {
+	s := strings.TrimSpace(raw)
+	n := len(s)
+	if n == 0 {
+		return "", "", false, "", false, ""
+	}
+	i := 0
+	if isShellVarStart(s[0]) {
+		i = 1
+		for i < n && isShellVarCont(s[i]) {
+			i++
+		}
+		name = s[:i]
+	} else {
+		left, right, eq := strings.Cut(s, "=")
+		left = strings.TrimSuffix(strings.TrimSpace(left), "+")
+		return extractShellVarName(left), "", false, right, eq, ""
+	}
+	if i < n && s[i] == '[' {
+		sub, nextIdx, ok := scanBalancedBracketSubscript(s, i)
+		if !ok {
+			return name, "", false, "", false, "ungeschlossenes Array-Subskript"
+		}
+		subscript = sub
+		hasSubscript = true
+		i = nextIdx
+	}
+	if i < n && s[i] == '+' && i+1 < n && s[i+1] == '=' {
+		i++
+	}
+	if i < n && s[i] == '=' {
+		hasEq = true
+		rhsStart := i + 1
+		rhs = s[rhsStart:]
+		return name, subscript, hasSubscript, rhs, hasEq, ""
+	}
+	return name, subscript, hasSubscript, "", false, ""
+}
+
+func checkAssignSubscriptAndRHS(a envAssign, label string) string {
+	if a.hasSubscript {
+		if a.subscriptDynamic {
+			return fmt.Sprintf("dynamischer arithmetischer Ausdruck bei %s ist im Modus enforce blockiert", label)
+		}
+		if reason := checkArithExpr(a.subscript, label); reason != "" {
+			return reason
+		}
+	}
+	if a.rhs != "" {
+		if reason := checkArithMutationStatic(a.rhs, "Zuweisung"); reason != "" {
+			return reason
+		}
+	}
+	return ""
+}
+
 func checkBareEnvAssignments(assigns []envAssign) string {
 	for _, a := range assigns {
 		if isProtectedShellEnvVar(a.name) {
 			return fmt.Sprintf("Setzen der geschützten Shell-Variable %s ist im Modus enforce blockiert", a.name)
+		}
+		if reason := checkAssignSubscriptAndRHS(a, "Array-Subskript"); reason != "" {
+			return reason
 		}
 	}
 	return ""
@@ -2004,15 +2182,30 @@ func checkExportInvocation(args []shellWord) string {
 			if isProtectedShellEnvVar(a.envName) {
 				return fmt.Sprintf("Exportieren der geschützten Variable %s ist im Modus enforce blockiert", a.envName)
 			}
+			if reason := checkAssignSubscriptAndRHS(envAssignFromWord(a), "export Array-Subskript"); reason != "" {
+				return reason
+			}
 			continue
 		}
 		if a.isDynamic() {
 			return "dynamischer export-Aufruf ist im Modus enforce blockiert"
 		}
-		name, _, _ := strings.Cut(a.value, "=")
-		name = extractShellVarName(strings.TrimSuffix(strings.TrimSpace(name), "+"))
+		name, sub, hasSub, rhs, hasEq, subErr := splitShellAssignText(a.value)
+		if subErr != "" {
+			return fmt.Sprintf("%s bei export ist im Modus enforce blockiert", subErr)
+		}
 		if isProtectedShellEnvVar(name) {
 			return fmt.Sprintf("Exportieren der geschützten Variable %s ist im Modus enforce blockiert", name)
+		}
+		if hasSub {
+			if reason := checkArithExpr(sub, "export Array-Subskript"); reason != "" {
+				return reason
+			}
+		}
+		if hasEq && rhs != "" {
+			if reason := checkArithMutationStatic(rhs, "export"); reason != "" {
+				return reason
+			}
 		}
 	}
 	return ""
@@ -2023,6 +2216,7 @@ func checkDeclareInvocation(cmdName string, args []shellWord) string {
 	hasExport := false
 	hasGlobal := false
 	hasNameref := false
+	hasInteger := false
 	hasPrintOnly := false
 	for _, a := range args {
 		if !afterEnd && !a.isDynamic() && a.value == "--" {
@@ -2041,6 +2235,9 @@ func checkDeclareInvocation(cmdName string, args []shellWord) string {
 				if strings.ContainsRune(flags, 'n') {
 					hasNameref = true
 				}
+				if strings.ContainsRune(flags, 'i') {
+					hasInteger = true
+				}
 				if strings.ContainsRune(flags, 'p') || strings.ContainsRune(flags, 'f') || strings.ContainsRune(flags, 'F') {
 					hasPrintOnly = true
 				}
@@ -2051,28 +2248,74 @@ func checkDeclareInvocation(cmdName string, args []shellWord) string {
 			if isProtectedShellEnvVar(a.envName) {
 				return fmt.Sprintf("Änderung der geschützten Variable %s über %s ist im Modus enforce blockiert", a.envName, cmdName)
 			}
+			if a.envHasSubscript {
+				if a.envSubscriptDynamic {
+					return fmt.Sprintf("dynamischer arithmetischer Ausdruck bei %s Array-Subskript ist im Modus enforce blockiert", cmdName)
+				}
+				if reason := checkArithExpr(a.envSubscript, cmdName+" Array-Subskript"); reason != "" {
+					return reason
+				}
+			}
 			if hasNameref {
-				_, rhs, _ := strings.Cut(a.value, "=")
-				if a.envValDynamic || isProtectedShellEnvVar(extractShellVarName(rhs)) {
+				if a.envValDynamic || isProtectedShellEnvVar(extractShellVarName(a.envRHS)) {
 					return fmt.Sprintf("Nameref-Bindung über %s -n ist im Modus enforce blockiert", cmdName)
+				}
+				if reason := checkShellVarSubscript(a.envRHS, cmdName+" -n"); reason != "" {
+					return reason
+				}
+			}
+			if hasInteger {
+				if a.envValDynamic {
+					return fmt.Sprintf("dynamischer arithmetischer Ausdruck bei %s -i ist im Modus enforce blockiert", cmdName)
+				}
+				if reason := checkArithExpr(a.envRHS, cmdName+" -i"); reason != "" {
+					return reason
+				}
+			} else if a.envRHS != "" {
+				if reason := checkArithMutationStatic(a.envRHS, cmdName); reason != "" {
+					return reason
 				}
 			}
 			continue
 		}
 		if a.isDynamic() {
-			if hasExport || hasGlobal || hasNameref || !hasPrintOnly {
+			if hasExport || hasGlobal || hasNameref || hasInteger || !hasPrintOnly {
 				return fmt.Sprintf("dynamischer %s-Aufruf ist im Modus enforce blockiert", cmdName)
 			}
 			continue
 		}
-		name, rhs, hasEq := strings.Cut(a.value, "=")
-		name = extractShellVarName(strings.TrimSuffix(strings.TrimSpace(name), "+"))
+		name, sub, hasSub, rhs, hasEq, subErr := splitShellAssignText(a.value)
+		if subErr != "" {
+			return fmt.Sprintf("%s bei %s ist im Modus enforce blockiert", subErr, cmdName)
+		}
 		if isProtectedShellEnvVar(name) {
 			return fmt.Sprintf("Änderung der geschützten Variable %s über %s ist im Modus enforce blockiert", name, cmdName)
 		}
-		if hasNameref && hasEq && isProtectedShellEnvVar(extractShellVarName(rhs)) {
-			return fmt.Sprintf("Nameref-Bindung an geschützte Variable %s über %s -n ist im Modus enforce blockiert", extractShellVarName(rhs), cmdName)
+		if hasSub {
+			if reason := checkArithExpr(sub, cmdName+" Array-Subskript"); reason != "" {
+				return reason
+			}
 		}
+		if hasNameref && hasEq {
+			if isProtectedShellEnvVar(extractShellVarName(rhs)) {
+				return fmt.Sprintf("Nameref-Bindung an geschützte Variable %s über %s -n ist im Modus enforce blockiert", extractShellVarName(rhs), cmdName)
+			}
+			if reason := checkShellVarSubscript(rhs, cmdName+" -n"); reason != "" {
+				return reason
+			}
+		}
+		if hasInteger && hasEq {
+			if reason := checkArithExpr(rhs, cmdName+" -i"); reason != "" {
+				return reason
+			}
+		} else if hasEq && rhs != "" {
+			if reason := checkArithMutationStatic(rhs, cmdName); reason != "" {
+				return reason
+			}
+		}
+	}
+	if hasInteger && !hasPrintOnly {
+		return fmt.Sprintf("Setzen des Integer-Attributs (-i) über %s ist im Modus enforce blockiert", cmdName)
 	}
 	return ""
 }
@@ -2099,6 +2342,9 @@ func checkUnsetInvocation(args []shellWord) string {
 		}
 		if name := extractShellVarName(a.value); isProtectedShellEnvVar(name) {
 			return fmt.Sprintf("Aufheben der geschützten Variable %s über unset ist im Modus enforce blockiert", name)
+		}
+		if reason := checkShellVarSubscript(a.value, "unset"); reason != "" {
+			return reason
 		}
 	}
 	return ""
@@ -2143,6 +2389,9 @@ func checkReadInvocation(args []shellWord) string {
 				if name := extractShellVarName(targetWord.value); isProtectedShellEnvVar(name) {
 					return fmt.Sprintf("Änderung der geschützten Variable %s über read -a ist im Modus enforce blockiert", name)
 				}
+				if reason := checkShellVarSubscript(targetWord.value, "read -a"); reason != "" {
+					return reason
+				}
 				j = len(flags)
 			case 'd', 'i', 'n', 'N', 'p', 't', 'u':
 				if j+1 < len(flags) {
@@ -2166,6 +2415,9 @@ func checkReadInvocation(args []shellWord) string {
 		}
 		if name := extractShellVarName(w.value); isProtectedShellEnvVar(name) {
 			return fmt.Sprintf("Änderung der geschützten Variable %s über read ist im Modus enforce blockiert", name)
+		}
+		if reason := checkShellVarSubscript(w.value, "read"); reason != "" {
+			return reason
 		}
 	}
 	return ""
@@ -2193,6 +2445,9 @@ func checkPrintfInvocation(args []shellWord) string {
 			if name := extractShellVarName(target.value); isProtectedShellEnvVar(name) {
 				return fmt.Sprintf("Änderung der geschützten Variable %s über printf -v ist im Modus enforce blockiert", name)
 			}
+			if reason := checkShellVarSubscript(target.value, "printf -v"); reason != "" {
+				return reason
+			}
 			i += 2
 			continue
 		}
@@ -2202,6 +2457,9 @@ func checkPrintfInvocation(args []shellWord) string {
 			}
 			if name := extractShellVarName(val[2:]); isProtectedShellEnvVar(name) {
 				return fmt.Sprintf("Änderung der geschützten Variable %s über printf -v ist im Modus enforce blockiert", name)
+			}
+			if reason := checkShellVarSubscript(val[2:], "printf -v"); reason != "" {
+				return reason
 			}
 			i++
 			continue
@@ -2279,6 +2537,9 @@ func checkMapfileInvocation(cmdName string, args []shellWord) string {
 		if name := extractShellVarName(w.value); isProtectedShellEnvVar(name) {
 			return fmt.Sprintf("Änderung der geschützten Variable %s über %s ist im Modus enforce blockiert", name, cmdName)
 		}
+		if reason := checkShellVarSubscript(w.value, cmdName); reason != "" {
+			return reason
+		}
 	}
 	return ""
 }
@@ -2299,6 +2560,9 @@ func checkGetoptsInvocation(args []shellWord) string {
 				if name := extractShellVarName(args[k].value); isProtectedShellEnvVar(name) {
 					return fmt.Sprintf("Änderung der geschützten Variable %s über getopts ist im Modus enforce blockiert", name)
 				}
+				if reason := checkShellVarSubscript(args[k].value, "getopts"); reason != "" {
+					return reason
+				}
 			}
 		}
 		return ""
@@ -2312,6 +2576,9 @@ func checkGetoptsInvocation(args []shellWord) string {
 	}
 	if name := extractShellVarName(target.value); isProtectedShellEnvVar(name) {
 		return fmt.Sprintf("Änderung der geschützten Variable %s über getopts ist im Modus enforce blockiert", name)
+	}
+	if reason := checkShellVarSubscript(target.value, "getopts"); reason != "" {
+		return reason
 	}
 	return ""
 }
@@ -2370,6 +2637,9 @@ func checkWaitInvocation(args []shellWord) string {
 				if name := extractShellVarName(targetWord.value); isProtectedShellEnvVar(name) {
 					return fmt.Sprintf("Änderung der geschützten Variable %s über wait -p ist im Modus enforce blockiert", name)
 				}
+				if reason := checkShellVarSubscript(targetWord.value, "wait -p"); reason != "" {
+					return reason
+				}
 				j = len(flags)
 			default:
 				return fmt.Sprintf("unbekannte wait-Option %q ist im Modus enforce blockiert", val)
@@ -2398,6 +2668,14 @@ type arithToken struct {
 }
 
 func checkArithExpr(expr, label string) string {
+	return checkArithExprWithMode(expr, label, false)
+}
+
+func checkArithMutationStatic(expr, label string) string {
+	return checkArithExprWithMode(expr, label, true)
+}
+
+func checkArithExprWithMode(expr, label string, allowDynamic bool) string {
 	s := strings.ReplaceAll(strings.ReplaceAll(expr, "\\\r\n", ""), "\\\n", "")
 	n := len(s)
 	toks := make([]arithToken, 0, 8)
@@ -2409,7 +2687,12 @@ func checkArithExpr(expr, label string) string {
 			continue
 		}
 		if ch == '$' || ch == '`' {
-			return fmt.Sprintf("dynamischer arithmetischer Ausdruck bei %s ist im Modus enforce blockiert", label)
+			if !allowDynamic {
+				return fmt.Sprintf("dynamischer arithmetischer Ausdruck bei %s ist im Modus enforce blockiert", label)
+			}
+			toks = append(toks, arithToken{kind: arithOtherOp, text: s[i : i+1]})
+			i++
+			continue
 		}
 		if isShellVarStart(ch) {
 			j := i + 1
@@ -2488,11 +2771,226 @@ func checkArithExpr(expr, label string) string {
 				nextIdx++
 			}
 			if depth != 0 {
+				if allowDynamic {
+					continue
+				}
 				return fmt.Sprintf("ungeschlossener Array-Index bei %s ist im Modus enforce blockiert", label)
 			}
 		}
 		if nextIdx < len(toks) && (toks[nextIdx].kind == arithAssignOp || toks[nextIdx].kind == arithIncDec) {
 			return fmt.Sprintf("Änderung der geschützten Variable %s über %s ist im Modus enforce blockiert", tok.text, label)
+		}
+	}
+	return ""
+}
+
+func isCondArithBinaryOp(w shellWord) bool {
+	if w.anyQuoted || w.isDynamic() {
+		return false
+	}
+	switch w.value {
+	case "-eq", "-ne", "-lt", "-le", "-gt", "-ge":
+		return true
+	default:
+		return false
+	}
+}
+
+func isCondNonArithBinaryOp(w shellWord) bool {
+	if w.anyQuoted || w.isDynamic() {
+		return false
+	}
+	switch w.value {
+	case "==", "=", "!=", "=~", "<", ">", "-ef", "-nt", "-ot":
+		return true
+	default:
+		return false
+	}
+}
+
+func isCondBinaryOp(w shellWord) bool {
+	return isCondArithBinaryOp(w) || isCondNonArithBinaryOp(w)
+}
+
+func isCondUnaryOp(w shellWord) bool {
+	if w.anyQuoted || w.isDynamic() {
+		return false
+	}
+	if len(w.value) != 2 || w.value[0] != '-' {
+		return false
+	}
+	switch w.value[1] {
+	case 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'k', 'p', 'r', 's', 't', 'u', 'w', 'x',
+		'G', 'L', 'N', 'O', 'S', 'o', 'v', 'R', 'z', 'n':
+		return true
+	default:
+		return false
+	}
+}
+
+func isCondLogicOrClose(w shellWord) bool {
+	if w.anyQuoted || w.isDynamic() {
+		return false
+	}
+	switch w.value {
+	case "&&", "||", ")":
+		return true
+	default:
+		return false
+	}
+}
+
+type condParser struct {
+	words []shellWord
+	pos   int
+}
+
+func (p *condParser) parseOr() string {
+	if err := p.parseAnd(); err != "" {
+		return err
+	}
+	for p.pos < len(p.words) && !p.words[p.pos].anyQuoted && !p.words[p.pos].isDynamic() && p.words[p.pos].value == "||" {
+		p.pos++
+		if err := p.parseAnd(); err != "" {
+			return err
+		}
+	}
+	return ""
+}
+
+func (p *condParser) parseAnd() string {
+	if err := p.parseNot(); err != "" {
+		return err
+	}
+	for p.pos < len(p.words) && !p.words[p.pos].anyQuoted && !p.words[p.pos].isDynamic() && p.words[p.pos].value == "&&" {
+		p.pos++
+		if err := p.parseNot(); err != "" {
+			return err
+		}
+	}
+	return ""
+}
+
+func (p *condParser) parseNot() string {
+	for p.pos < len(p.words) && !p.words[p.pos].anyQuoted && !p.words[p.pos].isDynamic() && p.words[p.pos].value == "!" {
+		if p.pos+2 < len(p.words) && isCondBinaryOp(p.words[p.pos+1]) && !isCondLogicOrClose(p.words[p.pos+2]) {
+			break
+		}
+		p.pos++
+	}
+	return p.parsePrimary()
+}
+
+func (p *condParser) parsePrimary() string {
+	if p.pos >= len(p.words) {
+		return "unvollständiger bedingter Ausdruck [[ ... ]] ist im Modus enforce blockiert"
+	}
+	cur := p.words[p.pos]
+	if !cur.anyQuoted && !cur.isDynamic() && cur.value == "(" {
+		p.pos++
+		if err := p.parseOr(); err != "" {
+			return err
+		}
+		if p.pos >= len(p.words) || p.words[p.pos].anyQuoted || p.words[p.pos].isDynamic() || p.words[p.pos].value != ")" {
+			return "ungeschlossene Klammer in [[ ... ]] ist im Modus enforce blockiert"
+		}
+		p.pos++
+		return ""
+	}
+	if p.pos+2 < len(p.words) && isCondBinaryOp(p.words[p.pos+1]) && !isCondLogicOrClose(p.words[p.pos+2]) {
+		lhs := p.words[p.pos]
+		op := p.words[p.pos+1]
+		rhs := p.words[p.pos+2]
+		p.pos += 3
+		if isCondArithBinaryOp(op) {
+			if lhs.isDynamic() {
+				return "dynamischer arithmetischer Ausdruck bei [[ ... ]] ist im Modus enforce blockiert"
+			}
+			if err := checkArithExpr(lhs.value, "[[ ... ]]"); err != "" {
+				return err
+			}
+			if rhs.isDynamic() {
+				return "dynamischer arithmetischer Ausdruck bei [[ ... ]] ist im Modus enforce blockiert"
+			}
+			if err := checkArithExpr(rhs.value, "[[ ... ]]"); err != "" {
+				return err
+			}
+		}
+		return ""
+	}
+	if isCondUnaryOp(cur) && p.pos+1 < len(p.words) && !isCondLogicOrClose(p.words[p.pos+1]) {
+		arg := p.words[p.pos+1]
+		p.pos += 2
+		if cur.value == "-v" || cur.value == "-R" {
+			if arg.isDynamic() {
+				return fmt.Sprintf("dynamischer Operand bei [[ %s ... ]] ist im Modus enforce blockiert", cur.value)
+			}
+			if err := checkShellVarSubscript(arg.value, "[[ "+cur.value+" ]]"); err != "" {
+				return err
+			}
+		}
+		return ""
+	}
+	if !isCondLogicOrClose(cur) {
+		p.pos++
+		return ""
+	}
+	return "unerwartetes Token in [[ ... ]] ist im Modus enforce blockiert"
+}
+
+func checkDoubleBracketCond(words []shellWord) string {
+	if len(words) == 0 {
+		return ""
+	}
+	p := &condParser{words: words}
+	if err := p.parseOr(); err != "" {
+		return err
+	}
+	if p.pos != len(p.words) {
+		return "unerwartetes Token in [[ ... ]] ist im Modus enforce blockiert"
+	}
+	return ""
+}
+
+func isTestBinaryOp(w shellWord) bool {
+	if w.anyQuoted || w.isDynamic() {
+		return false
+	}
+	switch w.value {
+	case "=", "==", "!=", "<", ">", "-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-ef", "-nt", "-ot":
+		return true
+	default:
+		return false
+	}
+}
+
+func checkTestInvocation(cmdName string, args []shellWord) string {
+	if cmdName == "[" && len(args) > 0 {
+		last := args[len(args)-1]
+		if !last.anyQuoted && !last.isDynamic() && last.value == "]" {
+			args = args[:len(args)-1]
+		}
+	}
+	for i := 0; i < len(args); i++ {
+		w := args[i]
+		if i > 0 && isTestBinaryOp(w) {
+			i++
+			continue
+		}
+		if !w.anyQuoted && !w.isDynamic() && (w.value == "-v" || w.value == "-R") {
+			if i+2 < len(args) && isTestBinaryOp(args[i+1]) {
+				continue
+			}
+			if i+1 < len(args) {
+				target := args[i+1]
+				if target.isDynamic() {
+					return fmt.Sprintf("dynamischer Operand bei %s %s ist im Modus enforce blockiert", cmdName, w.value)
+				}
+				if reason := checkShellVarSubscript(target.value, cmdName+" "+w.value); reason != "" {
+					return reason
+				}
+				i++
+			}
 		}
 	}
 	return ""
@@ -2592,6 +3090,9 @@ func checkGitConfigOverrideAssigns(assigns []envAssign, cmdLabel string) string 
 		if a.dynamic && (a.name == "PATH" || strings.HasPrefix(a.name, "GIT_")) {
 			return fmt.Sprintf("dynamische Zuweisung an %s ist im Modus enforce blockiert", a.name)
 		}
+		if reason := checkAssignSubscriptAndRHS(a, "Array-Subskript"); reason != "" {
+			return reason
+		}
 	}
 	return ""
 }
@@ -2635,6 +3136,9 @@ func hasForbiddenGitEnv(assigns []envAssign) string {
 		}
 		if a.dynamic && (a.name == "PATH" || strings.HasPrefix(a.name, "GIT_") || strings.HasPrefix(a.name, "GH_")) {
 			return fmt.Sprintf("dynamische Zuweisung an %s ist im Modus enforce blockiert", a.name)
+		}
+		if reason := checkAssignSubscriptAndRHS(a, "Array-Subskript"); reason != "" {
+			return reason
 		}
 	}
 	return ""
@@ -3418,9 +3922,10 @@ func parseShellStatements(src string) ([]shellStmt, error) {
 	expectRedirTarget := false
 	inSubshellDepth := 0
 	inBraceGroup := false
+	lastWordEnd := -1
 
 	flushStmt := func(sep string) {
-		if len(cur.words) > 0 || len(cur.cmdSubs) > 0 || len(cur.arithExprs) > 0 || len(cur.heredocBodies) > 0 || cur.hasInputRedir || cur.hasSubshell || cur.hasCompound {
+		if len(cur.words) > 0 || len(cur.cmdSubs) > 0 || len(cur.arithExprs) > 0 || len(cur.blockReasons) > 0 || len(cur.condExprs) > 0 || len(cur.heredocBodies) > 0 || cur.hasInputRedir || cur.hasSubshell || cur.hasCompound {
 			cur.sepAfter = sep
 			stmts = append(stmts, cur)
 		}
@@ -3431,6 +3936,7 @@ func parseShellStatements(src string) ([]shellStmt, error) {
 			hasCompound:  inBraceGroup,
 		}
 		expectRedirTarget = false
+		lastWordEnd = -1
 	}
 
 	n := len(src)
@@ -3473,9 +3979,8 @@ func parseShellStatements(src string) ([]shellStmt, error) {
 						quotedBody := `"` + strings.ReplaceAll(body, `"`, `\"`) + `"`
 						subWord, _, _ := parseShellWord(quotedBody, 0)
 						stmts[hd.stmtIdx].cmdSubs = append(stmts[hd.stmtIdx].cmdSubs, subWord.cmdSubs...)
-						for _, ae := range subWord.arithExprs {
-							stmts[hd.stmtIdx].arithExprs = append(stmts[hd.stmtIdx].arithExprs, shellArithExpr{expr: ae, label: "$((...))"})
-						}
+						stmts[hd.stmtIdx].arithExprs = append(stmts[hd.stmtIdx].arithExprs, subWord.arithExprs...)
+						stmts[hd.stmtIdx].blockReasons = append(stmts[hd.stmtIdx].blockReasons, subWord.blockReasons...)
 					}
 				}
 			}
@@ -3570,6 +4075,18 @@ func parseShellStatements(src string) ([]shellStmt, error) {
 			i++
 			continue
 		case '(':
+			if lastWordEnd == i && len(cur.words) > 0 {
+				prev := cur.words[len(cur.words)-1]
+				if prev.isEnvAssign && prev.envRHS == "" && strings.HasSuffix(prev.value, "=") {
+					nextPos, arrErr := scanArrayLiteral(src, i+1, &cur)
+					if arrErr != nil {
+						return nil, arrErr
+					}
+					i = nextPos
+					lastWordEnd = -1
+					continue
+				}
+			}
 			inSubshellDepth++
 			cur.hasSubshell = true
 			flushStmt("(")
@@ -3624,22 +4141,339 @@ func parseShellStatements(src string) ([]shellStmt, error) {
 
 		if expectRedirTarget {
 			expectRedirTarget = false
+			lastWordEnd = -1
 			cur.cmdSubs = append(cur.cmdSubs, w.cmdSubs...)
-			for _, ae := range w.arithExprs {
-				cur.arithExprs = append(cur.arithExprs, shellArithExpr{expr: ae, label: "$((...))"})
+			cur.arithExprs = append(cur.arithExprs, w.arithExprs...)
+			cur.blockReasons = append(cur.blockReasons, w.blockReasons...)
+			continue
+		}
+		if !w.anyQuoted && !w.isDynamic() && w.value == "[[" && isDoubleBracketCommandStart(cur.words) {
+			condWords, condEnd, condErr := scanDoubleBracketCond(src, i)
+			if condErr != nil {
+				return nil, condErr
 			}
+			cur.hasCompound = true
+			cur.words = append(cur.words, w)
+			for _, cw := range condWords {
+				cur.cmdSubs = append(cur.cmdSubs, cw.cmdSubs...)
+				cur.arithExprs = append(cur.arithExprs, cw.arithExprs...)
+				cur.blockReasons = append(cur.blockReasons, cw.blockReasons...)
+			}
+			cur.condExprs = append(cur.condExprs, condWords)
+			i = condEnd
+			lastWordEnd = -1
 			continue
 		}
 		cur.words = append(cur.words, w)
+		lastWordEnd = i
 	}
 
-	if len(cur.words) > 0 || len(cur.cmdSubs) > 0 || len(cur.arithExprs) > 0 || len(cur.heredocBodies) > 0 || cur.hasInputRedir {
+	if len(cur.words) > 0 || len(cur.cmdSubs) > 0 || len(cur.arithExprs) > 0 || len(cur.blockReasons) > 0 || len(cur.condExprs) > 0 || len(cur.heredocBodies) > 0 || cur.hasInputRedir {
 		stmts = append(stmts, cur)
 	}
 	if len(pending) > 0 {
 		return nil, fmt.Errorf("ungeschlossenes Heredoc (%q)", pending[0].delim)
 	}
 	return stmts, nil
+}
+
+func isDoubleBracketCommandStart(words []shellWord) bool {
+	if len(words) == 0 {
+		return true
+	}
+	i := 0
+	for i < len(words) {
+		w := words[i]
+		if w.anyQuoted || w.isDynamic() {
+			return false
+		}
+		switch w.value {
+		case "if", "then", "elif", "else", "do", "while", "until", "!", "{", "time", "-p":
+			i++
+		case "coproc":
+			i++
+			if i < len(words) && !words[i].anyQuoted && !words[i].isDynamic() && !isCoprocCompoundStart(words[i]) {
+				i++
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func scanDoubleBracketCond(src string, start int) ([]shellWord, int, error) {
+	var words []shellWord
+	n := len(src)
+	i := start
+	expectRegex := false
+
+	for i < n {
+		if src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n' {
+			i++
+			continue
+		}
+		if src[i] == '\\' && i+1 < n && (src[i+1] == '\n' || (src[i+1] == '\r' && i+2 < n && src[i+2] == '\n')) {
+			if src[i+1] == '\r' {
+				i += 3
+			} else {
+				i += 2
+			}
+			continue
+		}
+		if src[i] == '#' {
+			for i < n && src[i] != '\n' {
+				i++
+			}
+			continue
+		}
+
+		if expectRegex {
+			expectRegex = false
+			w, nextPos, err := parseDoubleBracketRegexWord(src, i)
+			if err != nil {
+				return nil, 0, err
+			}
+			if !w.anyQuoted && !w.isDynamic() && w.value == "]]" {
+				return nil, 0, errors.New("fehlender Regex-Operand vor ]] in [[ ... ]]")
+			}
+			words = append(words, w)
+			i = nextPos
+			continue
+		}
+
+		if i+1 < n {
+			two := src[i : i+2]
+			if two == "&&" || two == "||" {
+				words = append(words, shellWord{value: two})
+				i += 2
+				continue
+			}
+		}
+		switch src[i] {
+		case '(', ')', '<', '>':
+			words = append(words, shellWord{value: src[i : i+1]})
+			i++
+			continue
+		case ';', '&', '|':
+			return nil, 0, fmt.Errorf("unerwarteter Operator %q in [[ ... ]]", string(src[i]))
+		}
+
+		w, nextPos, err := parseShellWord(src, i)
+		if err != nil {
+			return nil, 0, err
+		}
+		i = nextPos
+		if !w.anyQuoted && !w.isDynamic() && w.value == "]]" {
+			return words, i, nil
+		}
+		if !w.anyQuoted && !w.isDynamic() && w.value == "=~" {
+			expectRegex = true
+		}
+		words = append(words, w)
+	}
+	return nil, 0, errors.New("ungeschlossener bedingter Ausdruck [[ ... ]]")
+}
+
+func parseDoubleBracketRegexWord(src string, start int) (shellWord, int, error) {
+	var w shellWord
+	var val strings.Builder
+	n := len(src)
+	i := start
+	parenDepth := 0
+
+	for i < n {
+		ch := src[i]
+		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == ';' {
+			break
+		}
+		if ch == '&' {
+			break
+		}
+		if ch == '|' && i+1 < n && src[i+1] == '|' && parenDepth == 0 {
+			break
+		}
+		if ch == ')' && parenDepth == 0 {
+			break
+		}
+		switch ch {
+		case '\'':
+			w.anyQuoted = true
+			i++
+			end := strings.IndexByte(src[i:], '\'')
+			if end < 0 {
+				return w, 0, errors.New("ungeschlossenes einfaches Anführungszeichen in [[ ... ]]")
+			}
+			chunkEnd := i + end
+			val.WriteString(src[i:chunkEnd])
+			i = chunkEnd + 1
+		case '"':
+			w.anyQuoted = true
+			i++
+			closed := false
+			for i < n {
+				dc := src[i]
+				if dc == '"' {
+					i++
+					closed = true
+					break
+				}
+				if dc == '\\' && i+1 < n {
+					next := src[i+1]
+					if next == '\n' {
+						i += 2
+						continue
+					}
+					if next == '\r' && i+2 < n && src[i+2] == '\n' {
+						i += 3
+						continue
+					}
+					if next == '"' || next == '\\' || next == '$' || next == '`' {
+						val.WriteByte(next)
+						i += 2
+						continue
+					}
+					val.WriteByte('\\')
+					val.WriteByte(next)
+					i += 2
+					continue
+				}
+				if dc == '$' {
+					nextPos, consumed, err := consumeDollarInWord(src, i, &w, &val)
+					if err != nil {
+						return w, 0, err
+					}
+					if consumed {
+						i = nextPos
+						continue
+					}
+				}
+				if dc == '`' {
+					inner, nextPos, err := scanBacktick(src, i+1)
+					if err != nil {
+						return w, 0, err
+					}
+					w.hasCmdSub = true
+					w.cmdSubs = append(w.cmdSubs, inner)
+					i = nextPos
+					continue
+				}
+				val.WriteByte(dc)
+				i++
+			}
+			if !closed {
+				return w, 0, errors.New("ungeschlossenes doppeltes Anführungszeichen in [[ ... ]]")
+			}
+		case '\\':
+			w.anyQuoted = true
+			if i+1 >= n {
+				i++
+				break
+			}
+			next := src[i+1]
+			if next == '\n' {
+				i += 2
+				continue
+			}
+			if next == '\r' && i+2 < n && src[i+2] == '\n' {
+				i += 3
+				continue
+			}
+			val.WriteByte(next)
+			i += 2
+		case '$':
+			nextPos, consumed, err := consumeDollarInWord(src, i, &w, &val)
+			if err != nil {
+				return w, 0, err
+			}
+			if consumed {
+				i = nextPos
+				continue
+			}
+			val.WriteByte('$')
+			i++
+		case '`':
+			inner, nextPos, err := scanBacktick(src, i+1)
+			if err != nil {
+				return w, 0, err
+			}
+			w.hasCmdSub = true
+			w.cmdSubs = append(w.cmdSubs, inner)
+			i = nextPos
+		case '(':
+			parenDepth++
+			val.WriteByte(ch)
+			i++
+		case ')':
+			parenDepth--
+			val.WriteByte(ch)
+			i++
+		default:
+			val.WriteByte(ch)
+			i++
+		}
+	}
+	w.value = val.String()
+	return w, i, nil
+}
+
+func scanArrayLiteral(src string, start int, cur *shellStmt) (int, error) {
+	n := len(src)
+	i := start
+	for i < n {
+		if src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n' {
+			i++
+			continue
+		}
+		if src[i] == '\\' && i+1 < n && (src[i+1] == '\n' || (src[i+1] == '\r' && i+2 < n && src[i+2] == '\n')) {
+			if src[i+1] == '\r' {
+				i += 3
+			} else {
+				i += 2
+			}
+			continue
+		}
+		if src[i] == '#' {
+			for i < n && src[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if src[i] == ')' {
+			return i + 1, nil
+		}
+		if src[i] == ';' || src[i] == '&' || src[i] == '|' || src[i] == '(' || src[i] == '<' || src[i] == '>' {
+			return 0, fmt.Errorf("unerwartetes Token %q in Array-Literal (...)", string(src[i]))
+		}
+		elemStart := i
+		w, nextPos, err := parseShellWord(src, i)
+		if err != nil {
+			return 0, err
+		}
+		cur.cmdSubs = append(cur.cmdSubs, w.cmdSubs...)
+		cur.arithExprs = append(cur.arithExprs, w.arithExprs...)
+		cur.blockReasons = append(cur.blockReasons, w.blockReasons...)
+
+		rawElem := src[elemStart:nextPos]
+		if strings.HasPrefix(rawElem, "[") {
+			if sub, afterBracket, ok := scanBalancedBracketSubscript(rawElem, 0); ok {
+				rest := rawElem[afterBracket:]
+				if strings.HasPrefix(rest, "=") || strings.HasPrefix(rest, "+=") {
+					cur.arithExprs = append(cur.arithExprs, shellArithExpr{expr: sub, label: "Array-Subskript"})
+					rhs := strings.TrimPrefix(strings.TrimPrefix(rest, "+"), "=")
+					if reason := checkArithMutationStatic(rhs, "Array-Literal"); reason != "" {
+						cur.blockReasons = append(cur.blockReasons, reason)
+					}
+				}
+			}
+		} else if w.value != "" {
+			if reason := checkArithMutationStatic(w.value, "Array-Literal"); reason != "" {
+				cur.blockReasons = append(cur.blockReasons, reason)
+			}
+		}
+		i = nextPos
+	}
+	return 0, errors.New("ungeschlossenes Array-Literal (...)")
 }
 
 func wordsEndWithKeyword(words []shellWord, kw string) bool {
@@ -3720,6 +4554,14 @@ func tryScanDoubleParenArith(src string, start int, allowSemicolon bool) (string
 				j = endPos
 				continue
 			}
+			if j+1 < n && src[j+1] == '[' {
+				endPos, err := scanLegacyArithExpansion(src, j+2)
+				if err != nil {
+					return "", 0, false, err
+				}
+				j = endPos
+				continue
+			}
 			j++
 		case '`':
 			_, endPos, err := scanBacktick(src, j+1)
@@ -3755,10 +4597,14 @@ func tryScanDoubleParenArith(src string, start int, allowSemicolon bool) (string
 func parseShellWord(src string, start int) (shellWord, int, error) {
 	var w shellWord
 	var val strings.Builder
+	var subBuf strings.Builder
+	var rhsBuf strings.Builder
 	n := len(src)
 	i := start
-	seenQuoted := false
-	eqChecked := false
+	// assignStage: 0=Name, 1=Subskript [...], 2=nach ], 3=RHS nach =, -1=keine Zuweisung.
+	assignStage := 0
+	bracketDepth := 0
+	subDynamic := false
 
 	for i < n {
 		ch := src[i]
@@ -3770,18 +4616,29 @@ func parseShellWord(src string, start int) (shellWord, int, error) {
 		switch ch {
 		case '\'':
 			w.anyQuoted = true
-			seenQuoted = true
+			if assignStage == 0 || assignStage == 2 {
+				assignStage = -1
+			}
 			i++
 			end := strings.IndexByte(src[i:], '\'')
 			if end < 0 {
 				return w, 0, errors.New("ungeschlossenes einfaches Anführungszeichen")
 			}
-			val.WriteString(src[i : i+end])
-			i += end + 1
+			chunkEnd := i + end
+			chunk := src[i:chunkEnd]
+			val.WriteString(chunk)
+			if assignStage == 1 {
+				subBuf.WriteString(chunk)
+			} else if assignStage == 3 {
+				rhsBuf.WriteString(chunk)
+			}
+			i = chunkEnd + 1
 
 		case '"':
 			w.anyQuoted = true
-			seenQuoted = true
+			if assignStage == 0 || assignStage == 2 {
+				assignStage = -1
+			}
 			i++
 			closed := false
 			for i < n {
@@ -3803,20 +4660,39 @@ func parseShellWord(src string, start int) (shellWord, int, error) {
 					}
 					if next == '"' || next == '\\' || next == '$' || next == '`' {
 						val.WriteByte(next)
+						if assignStage == 1 {
+							subBuf.WriteByte(next)
+						} else if assignStage == 3 {
+							rhsBuf.WriteByte(next)
+						}
 						i += 2
 						continue
 					}
 					val.WriteByte('\\')
 					val.WriteByte(next)
+					if assignStage == 1 {
+						subBuf.WriteByte('\\')
+						subBuf.WriteByte(next)
+					} else if assignStage == 3 {
+						rhsBuf.WriteByte('\\')
+						rhsBuf.WriteByte(next)
+					}
 					i += 2
 					continue
 				}
 				if dc == '$' {
+					valBefore := val.Len()
 					nextPos, consumed, err := consumeDollarInWord(src, i, &w, &val)
 					if err != nil {
 						return w, 0, err
 					}
 					if consumed {
+						if assignStage == 1 {
+							subDynamic = true
+							subBuf.WriteString(val.String()[valBefore:])
+						} else if assignStage == 3 {
+							rhsBuf.WriteString(val.String()[valBefore:])
+						}
 						i = nextPos
 						continue
 					}
@@ -3828,6 +4704,9 @@ func parseShellWord(src string, start int) (shellWord, int, error) {
 					}
 					w.hasCmdSub = true
 					w.cmdSubs = append(w.cmdSubs, inner)
+					if assignStage == 1 {
+						subDynamic = true
+					}
 					if w.isEnvAssign {
 						w.envValDynamic = true
 					}
@@ -3835,6 +4714,11 @@ func parseShellWord(src string, start int) (shellWord, int, error) {
 					continue
 				}
 				val.WriteByte(dc)
+				if assignStage == 1 {
+					subBuf.WriteByte(dc)
+				} else if assignStage == 3 {
+					rhsBuf.WriteByte(dc)
+				}
 				i++
 			}
 			if !closed {
@@ -3843,7 +4727,9 @@ func parseShellWord(src string, start int) (shellWord, int, error) {
 
 		case '\\':
 			w.anyQuoted = true
-			seenQuoted = true
+			if assignStage == 0 || assignStage == 2 {
+				assignStage = -1
+			}
 			if i+1 >= n {
 				i++
 				break
@@ -3858,6 +4744,11 @@ func parseShellWord(src string, start int) (shellWord, int, error) {
 				continue
 			}
 			val.WriteByte(next)
+			if assignStage == 1 {
+				subBuf.WriteByte(next)
+			} else if assignStage == 3 {
+				rhsBuf.WriteByte(next)
+			}
 			i += 2
 
 		case '$':
@@ -3865,7 +4756,11 @@ func parseShellWord(src string, start int) (shellWord, int, error) {
 				quote := src[i+1]
 				w.anyQuoted = true
 				w.hasANSI = true
-				seenQuoted = true
+				if assignStage == 0 || assignStage == 2 {
+					assignStage = -1
+				} else if assignStage == 1 {
+					subDynamic = true
+				}
 				if w.isEnvAssign {
 					w.envValDynamic = true
 				}
@@ -3888,13 +4783,29 @@ func parseShellWord(src string, start int) (shellWord, int, error) {
 				}
 				continue
 			}
+			valBefore := val.Len()
 			nextPos, consumed, err := consumeDollarInWord(src, i, &w, &val)
 			if err != nil {
 				return w, 0, err
 			}
 			if consumed {
+				if assignStage == 0 || assignStage == 2 {
+					assignStage = -1
+				} else if assignStage == 1 {
+					subDynamic = true
+					subBuf.WriteString(val.String()[valBefore:])
+				} else if assignStage == 3 {
+					rhsBuf.WriteString(val.String()[valBefore:])
+				}
 				i = nextPos
 				continue
+			}
+			if assignStage == 0 || assignStage == 2 {
+				assignStage = -1
+			} else if assignStage == 1 {
+				subBuf.WriteByte('$')
+			} else if assignStage == 3 {
+				rhsBuf.WriteByte('$')
 			}
 			val.WriteByte('$')
 			i++
@@ -3906,20 +4817,70 @@ func parseShellWord(src string, start int) (shellWord, int, error) {
 			}
 			w.hasCmdSub = true
 			w.cmdSubs = append(w.cmdSubs, inner)
+			if assignStage == 0 || assignStage == 2 {
+				assignStage = -1
+			} else if assignStage == 1 {
+				subDynamic = true
+			}
 			if w.isEnvAssign {
 				w.envValDynamic = true
 			}
 			i = nextPos
 
 		default:
-			if ch == '=' && !eqChecked && !seenQuoted {
-				eqChecked = true
-				prefix := strings.TrimSuffix(val.String(), "+")
-				baseName := extractShellVarName(prefix)
-				if isValidShellVarName(baseName) {
-					w.isEnvAssign = true
-					w.envName = baseName
+			switch assignStage {
+			case 0:
+				if ch == '=' {
+					prefix := strings.TrimSuffix(val.String(), "+")
+					if isValidShellVarName(prefix) {
+						w.isEnvAssign = true
+						w.envName = prefix
+						assignStage = 3
+					} else {
+						assignStage = -1
+					}
+				} else if ch == '[' {
+					if isValidShellVarName(val.String()) {
+						w.envName = val.String()
+						assignStage = 1
+						bracketDepth = 1
+					} else {
+						assignStage = -1
+					}
+				} else if ch == '+' {
+					if !(isValidShellVarName(val.String()) && i+1 < n && src[i+1] == '=') {
+						assignStage = -1
+					}
+				} else if (val.Len() == 0 && !isShellVarStart(ch)) || (val.Len() > 0 && !isShellVarCont(ch)) {
+					assignStage = -1
 				}
+			case 1:
+				if ch == '[' {
+					bracketDepth++
+					subBuf.WriteByte(ch)
+				} else if ch == ']' {
+					bracketDepth--
+					if bracketDepth == 0 {
+						assignStage = 2
+					} else {
+						subBuf.WriteByte(ch)
+					}
+				} else {
+					subBuf.WriteByte(ch)
+				}
+			case 2:
+				if ch == '=' {
+					w.isEnvAssign = true
+					w.envHasSubscript = true
+					w.envSubscript = subBuf.String()
+					w.envSubscriptDynamic = subDynamic
+					assignStage = 3
+				} else if !(ch == '+' && i+1 < n && src[i+1] == '=') {
+					w.envName = ""
+					assignStage = -1
+				}
+			case 3:
+				rhsBuf.WriteByte(ch)
 			}
 			if ch == '*' || ch == '?' || ch == '[' {
 				w.hasWildcard = true
@@ -3930,6 +4891,11 @@ func parseShellWord(src string, start int) (shellWord, int, error) {
 	}
 
 	w.value = val.String()
+	if w.isEnvAssign {
+		w.envRHS = rhsBuf.String()
+	} else {
+		w.envName = ""
+	}
 	return w, i, nil
 }
 
@@ -3942,15 +4908,16 @@ func consumeDollarInWord(src string, idx int, w *shellWord, val *strings.Builder
 	if next == '(' {
 		if idx+2 < n && src[idx+2] == '(' {
 			// Arithmetische Expansion $((...)).
-			endPos, err := scanArithExpansion(src, idx+3)
+			exprStart := idx + 3
+			endPos, err := scanArithExpansion(src, exprStart)
 			if err != nil {
 				return 0, true, err
 			}
 			exprEnd := endPos - 2
-			if exprEnd < idx+3 {
-				exprEnd = idx + 3
+			if exprEnd < exprStart {
+				exprEnd = exprStart
 			}
-			w.arithExprs = append(w.arithExprs, src[idx+3:exprEnd])
+			w.arithExprs = append(w.arithExprs, shellArithExpr{expr: src[exprStart:exprEnd], label: "$((...))"})
 			w.hasVar = true
 			if w.isEnvAssign {
 				w.envValDynamic = true
@@ -3963,6 +4930,24 @@ func consumeDollarInWord(src string, idx int, w *shellWord, val *strings.Builder
 		}
 		w.hasCmdSub = true
 		w.cmdSubs = append(w.cmdSubs, inner)
+		if w.isEnvAssign {
+			w.envValDynamic = true
+		}
+		return endPos, true, nil
+	}
+	if next == '[' {
+		// Veraltete Bash-Arithmetik-Expansion $[...].
+		exprStart := idx + 2
+		endPos, err := scanLegacyArithExpansion(src, exprStart)
+		if err != nil {
+			return 0, true, err
+		}
+		exprEnd := endPos - 1
+		if exprEnd < exprStart {
+			exprEnd = exprStart
+		}
+		w.arithExprs = append(w.arithExprs, shellArithExpr{expr: src[exprStart:exprEnd], label: "$[...]"})
+		w.hasVar = true
 		if w.isEnvAssign {
 			w.envValDynamic = true
 		}
@@ -4135,6 +5120,28 @@ func scanArithExpansion(src string, start int) (int, error) {
 	return 0, errors.New("ungeschlossene arithmetische Expansion $((...))")
 }
 
+func scanLegacyArithExpansion(src string, start int) (int, error) {
+	depth := 1
+	n := len(src)
+	i := start
+	for i < n {
+		if src[i] == '\\' && i+1 < n {
+			i += 2
+			continue
+		}
+		if src[i] == '[' {
+			depth++
+		} else if src[i] == ']' {
+			depth--
+			if depth == 0 {
+				return i + 1, nil
+			}
+		}
+		i++
+	}
+	return 0, errors.New("ungeschlossene arithmetische Expansion $[...]")
+}
+
 func scanBraceExpansion(src string, start int, w *shellWord) (int, error) {
 	depth := 1
 	n := len(src)
@@ -4167,28 +5174,53 @@ func scanBraceExpansion(src string, start int, w *shellWord) (int, error) {
 					closed = true
 					break
 				}
-				if src[i] == '$' && i+1 < n && src[i+1] == '(' {
-					if i+2 < n && src[i+2] == '(' {
-						endPos, err := scanArithExpansion(src, i+3)
+				if src[i] == '$' && i+1 < n {
+					if src[i+1] == '(' {
+						if i+2 < n && src[i+2] == '(' {
+							exprStart := i + 3
+							endPos, err := scanArithExpansion(src, exprStart)
+							if err != nil {
+								return 0, err
+							}
+							exprEnd := endPos - 2
+							if exprEnd < exprStart {
+								exprEnd = exprStart
+							}
+							w.arithExprs = append(w.arithExprs, shellArithExpr{expr: src[exprStart:exprEnd], label: "$((...))"})
+							i = endPos
+							continue
+						}
+						inner, endPos, err := scanCmdSubParen(src, i+2)
 						if err != nil {
 							return 0, err
 						}
-						exprEnd := endPos - 2
-						if exprEnd < i+3 {
-							exprEnd = i + 3
-						}
-						w.arithExprs = append(w.arithExprs, src[i+3:exprEnd])
+						w.hasCmdSub = true
+						w.cmdSubs = append(w.cmdSubs, inner)
 						i = endPos
 						continue
 					}
-					inner, endPos, err := scanCmdSubParen(src, i+2)
-					if err != nil {
-						return 0, err
+					if src[i+1] == '[' {
+						exprStart := i + 2
+						endPos, err := scanLegacyArithExpansion(src, exprStart)
+						if err != nil {
+							return 0, err
+						}
+						exprEnd := endPos - 1
+						if exprEnd < exprStart {
+							exprEnd = exprStart
+						}
+						w.arithExprs = append(w.arithExprs, shellArithExpr{expr: src[exprStart:exprEnd], label: "$[...]"})
+						i = endPos
+						continue
 					}
-					w.hasCmdSub = true
-					w.cmdSubs = append(w.cmdSubs, inner)
-					i = endPos
-					continue
+					if src[i+1] == '{' {
+						endPos, err := scanBraceExpansion(src, i+2, w)
+						if err != nil {
+							return 0, err
+						}
+						i = endPos
+						continue
+					}
 				}
 				if src[i] == '`' {
 					inner, endPos, err := scanBacktick(src, i+1)
@@ -4206,28 +5238,53 @@ func scanBraceExpansion(src string, start int, w *shellWord) (int, error) {
 				return 0, errors.New("ungeschlossenes Zitat in ${...}")
 			}
 		case '$':
-			if i+1 < n && src[i+1] == '(' {
-				if i+2 < n && src[i+2] == '(' {
-					endPos, err := scanArithExpansion(src, i+3)
+			if i+1 < n {
+				if src[i+1] == '(' {
+					if i+2 < n && src[i+2] == '(' {
+						exprStart := i + 3
+						endPos, err := scanArithExpansion(src, exprStart)
+						if err != nil {
+							return 0, err
+						}
+						exprEnd := endPos - 2
+						if exprEnd < exprStart {
+							exprEnd = exprStart
+						}
+						w.arithExprs = append(w.arithExprs, shellArithExpr{expr: src[exprStart:exprEnd], label: "$((...))"})
+						i = endPos
+						continue
+					}
+					inner, endPos, err := scanCmdSubParen(src, i+2)
 					if err != nil {
 						return 0, err
 					}
-					exprEnd := endPos - 2
-					if exprEnd < i+3 {
-						exprEnd = i + 3
-					}
-					w.arithExprs = append(w.arithExprs, src[i+3:exprEnd])
+					w.hasCmdSub = true
+					w.cmdSubs = append(w.cmdSubs, inner)
 					i = endPos
 					continue
 				}
-				inner, endPos, err := scanCmdSubParen(src, i+2)
-				if err != nil {
-					return 0, err
+				if src[i+1] == '[' {
+					exprStart := i + 2
+					endPos, err := scanLegacyArithExpansion(src, exprStart)
+					if err != nil {
+						return 0, err
+					}
+					exprEnd := endPos - 1
+					if exprEnd < exprStart {
+						exprEnd = exprStart
+					}
+					w.arithExprs = append(w.arithExprs, shellArithExpr{expr: src[exprStart:exprEnd], label: "$[...]"})
+					i = endPos
+					continue
 				}
-				w.hasCmdSub = true
-				w.cmdSubs = append(w.cmdSubs, inner)
-				i = endPos
-				continue
+				if src[i+1] == '{' {
+					endPos, err := scanBraceExpansion(src, i+2, w)
+					if err != nil {
+						return 0, err
+					}
+					i = endPos
+					continue
+				}
 			}
 			i++
 		case '`':
@@ -4244,6 +5301,7 @@ func scanBraceExpansion(src string, start int, w *shellWord) (int, error) {
 		case '}':
 			depth--
 			if depth == 0 {
+				analyzeBraceExpansionBody(src[start:i], w)
 				return i + 1, nil
 			}
 			i++
@@ -4252,6 +5310,77 @@ func scanBraceExpansion(src string, start int, w *shellWord) (int, error) {
 		}
 	}
 	return 0, errors.New("ungeschlossene Variablenexpansion ${...}")
+}
+
+func analyzeBraceExpansionBody(body string, w *shellWord) {
+	if body == "" || w == nil {
+		return
+	}
+	i := 0
+	n := len(body)
+	hasPrefixOp := false
+	if body[i] == '#' || body[i] == '!' {
+		if n > 1 && (isShellVarStart(body[1]) || isSpecialShellParam(body[1])) {
+			hasPrefixOp = true
+			i++
+		}
+	}
+
+	varName := ""
+	if i < n && isShellVarStart(body[i]) {
+		nameStart := i
+		i++
+		for i < n && isShellVarCont(body[i]) {
+			i++
+		}
+		varName = body[nameStart:i]
+	} else if i < n && isSpecialShellParam(body[i]) {
+		nameStart := i
+		if body[i] >= '0' && body[i] <= '9' {
+			for i < n && body[i] >= '0' && body[i] <= '9' {
+				i++
+			}
+		} else {
+			i++
+		}
+		varName = body[nameStart:i]
+	} else {
+		return
+	}
+
+	if i < n && body[i] == '[' {
+		sub, nextIdx, ok := scanBalancedBracketSubscript(body, i)
+		if !ok {
+			w.blockReasons = append(w.blockReasons, "ungeschlossenes Array-Subskript in ${...} ist im Modus enforce blockiert")
+			return
+		}
+		trimmedSub := strings.TrimSpace(sub)
+		if trimmedSub != "@" && trimmedSub != "*" {
+			w.arithExprs = append(w.arithExprs, shellArithExpr{expr: sub, label: "${...[...]}"})
+		}
+		i = nextIdx
+	}
+
+	if i >= n || hasPrefixOp {
+		return
+	}
+	rest := body[i:]
+	switch {
+	case strings.HasPrefix(rest, ":=") || strings.HasPrefix(rest, "="):
+		if isProtectedShellEnvVar(varName) {
+			w.blockReasons = append(w.blockReasons, fmt.Sprintf("Änderung der geschützten Variable %s über ${...=...} ist im Modus enforce blockiert", varName))
+			return
+		}
+		rhs := strings.TrimPrefix(strings.TrimPrefix(rest, ":"), "=")
+		if reason := checkArithMutationStatic(rhs, "${...=...}"); reason != "" {
+			w.blockReasons = append(w.blockReasons, reason)
+		}
+	case rest[0] == ':':
+		if len(rest) >= 2 && (rest[1] == '-' || rest[1] == '?' || rest[1] == '+') {
+			return
+		}
+		w.arithExprs = append(w.arithExprs, shellArithExpr{expr: rest[1:], label: "${...:...}"})
+	}
 }
 
 func parseHeredocSpec(src string, start int) (nextPos int, delim string, stripTabs bool, quoted bool, err error) {

@@ -1424,3 +1424,144 @@ func TestDeliveryGuardTimeLoopsArithWaitAndCoproc(t *testing.T) {
 		}
 	}
 }
+
+func TestDeliveryGuardExtendedArithSubscriptsAndDeclareInt(t *testing.T) {
+	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	var termCalls atomic.Int32
+	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
+
+	blockedCases := []struct {
+		name string
+		cmd  string
+		want string
+	}{
+		// [[ ... ]] arithmetische Vergleiche & -v Subskripte
+		{name: "cond HOME=0 -eq 0", cmd: "[[ HOME=0 -eq 0 ]]", want: "HOME"},
+		{name: "cond HOME=5 -eq 5", cmd: "[[ HOME=5 -eq 5 ]]", want: "HOME"},
+		{name: "cond 0 -eq HOME=0", cmd: "[[ 0 -eq HOME=0 ]]", want: "HOME"},
+		{name: "cond XDG_CONFIG_HOME=0 -eq 0", cmd: "[[ XDG_CONFIG_HOME=0 -eq 0 ]]", want: "XDG_CONFIG_HOME"},
+		{name: "cond HOME+=1 -ne 0", cmd: "[[ HOME+=1 -ne 0 ]]", want: "HOME"},
+		{name: "cond ++HOME -gt 0", cmd: "[[ ++HOME -gt 0 ]]", want: "HOME"},
+		{name: "cond HOME++ -ge 0", cmd: "[[ HOME++ -ge 0 ]]", want: "HOME"},
+		{name: "cond HOME[0]=0 -lt 1", cmd: "[[ HOME[0]=0 -lt 1 ]]", want: "HOME"},
+		{name: "cond quoted HOME = 0 -le 0", cmd: `[[ "HOME = 0" -le 0 ]]`, want: "HOME"},
+		{name: "cond dynamic -eq", cmd: "[[ $EXPR -eq 0 ]]", want: "dynamischer"},
+		{name: "cond and HOME=0", cmd: "[[ 1 -eq 1 && 0 -eq HOME=0 ]]", want: "HOME"},
+		{name: "cond or grouped not HOME=5", cmd: "[[ 1 -eq 0 || ( ! 0 -eq HOME=5 ) ]]", want: "HOME"},
+		{name: "if cond HOME=0", cmd: "if [[ HOME=0 -eq 0 ]]; then :; fi", want: "HOME"},
+		{name: "time cond HOME=0", cmd: "time [[ HOME=0 -eq 0 ]]", want: "HOME"},
+		{name: "cond -v subscript HOME=0", cmd: "[[ -v a[HOME=0] ]]", want: "HOME"},
+		{name: "cond -v dynamic", cmd: `[[ -v "$VAR" ]]`, want: "dynamischer"},
+		{name: "test -v subscript HOME=0", cmd: "test -v 'a[HOME=0]'", want: "HOME"},
+		{name: "bracket -v subscript HOME=0", cmd: "[ -v 'a[HOME=0]' ]", want: "HOME"},
+		{name: "cond before git push", cmd: "[[ 1 -eq 1 ]] && git push", want: "vorgelagertes"},
+
+		// Array-Subskripte bei Zuweisungen, Expansionen und Builtins
+		{name: "assign subscript HOME=0", cmd: "a[HOME=0]=1", want: "HOME"},
+		{name: "assign subscript HOME=5", cmd: "a[HOME=5]=1", want: "HOME"},
+		{name: "assign append subscript HOME=5", cmd: "a[HOME=5]+=1", want: "HOME"},
+		{name: "assign subscript XDG_CONFIG_HOME=0", cmd: "a[XDG_CONFIG_HOME=0]=1", want: "XDG_CONFIG_HOME"},
+		{name: "assign single-quoted subscript HOME=5", cmd: "a['HOME = 5']=1", want: "HOME"},
+		{name: "assign double-quoted subscript HOME=5", cmd: `a["HOME = 5"]=1`, want: "HOME"},
+		{name: "assign nested subscript HOME=0", cmd: "a[b[HOME=0]]=1", want: "HOME"},
+		{name: "assign dynamic subscript", cmd: "a[$EXPR]=1", want: "dynamischer"},
+		{name: "inline assign subscript before echo", cmd: "a[HOME=5]=1 echo ok", want: "HOME"},
+		{name: "inline assign subscript before git push", cmd: "a[HOME=5]=1 git push origin HEAD", want: "HOME"},
+		{name: "array literal subscript HOME=0", cmd: "a=([HOME=0]=1)", want: "HOME"},
+		{name: "quoted index protected HOME assign", cmd: "HOME['0']=/tmp/evil", want: "HOME"},
+		{name: "brace subscript HOME=0", cmd: "echo ${a[HOME=0]}", want: "HOME"},
+		{name: "double-quoted brace subscript HOME=0", cmd: `echo "${a[HOME=0]}"`, want: "HOME"},
+		{name: "brace length subscript HOME=0", cmd: "echo ${#a[HOME=0]}", want: "HOME"},
+		{name: "brace indirect subscript HOME=0", cmd: "echo ${!a[HOME=0]}", want: "HOME"},
+		{name: "brace subscript XDG_CONFIG_HOME=0", cmd: "echo ${a[XDG_CONFIG_HOME=0]}", want: "XDG_CONFIG_HOME"},
+		{name: "brace dynamic subscript", cmd: "echo ${a[$EXPR]}", want: "dynamischer"},
+		{name: "nested brace subscript HOME=0", cmd: "echo ${FOO:-${a[HOME=0]}}", want: "HOME"},
+		{name: "brace substring offset HOME=0", cmd: "echo ${x:HOME=0}", want: "HOME"},
+		{name: "brace substring length HOME=0", cmd: "echo ${x:0:HOME=0}", want: "HOME"},
+		{name: "brace array slice offset HOME=0", cmd: "echo ${a[@]:HOME=0:1}", want: "HOME"},
+		{name: "brace substring paren offset HOME=0", cmd: "echo ${x:(HOME=0)}", want: "HOME"},
+		{name: "brace substring dynamic offset", cmd: "echo ${x:$OFF}", want: "dynamischer"},
+		{name: "brace default assign HOME", cmd: "echo ${HOME:=/tmp/evil}", want: "HOME"},
+		{name: "brace default assign XDG_CONFIG_HOME", cmd: ": ${XDG_CONFIG_HOME=/tmp/evil}", want: "XDG_CONFIG_HOME"},
+		{name: "legacy dollar bracket arith HOME=0", cmd: "echo $[HOME=0]", want: "HOME"},
+		{name: "unset quoted subscript HOME=0", cmd: "unset 'a[HOME=0]'", want: "HOME"},
+		{name: "unset unquoted subscript HOME=0", cmd: "unset a[HOME=0]", want: "HOME"},
+		{name: "read subscript HOME=0", cmd: "read 'a[HOME=0]' <<< x", want: "HOME"},
+		{name: "printf -v subscript HOME=0", cmd: "printf -v 'a[HOME=0]' %s x", want: "HOME"},
+		{name: "declare quoted subscript HOME=0", cmd: "declare 'a[HOME=0]=1'", want: "HOME"},
+		{name: "declare unquoted subscript HOME=0", cmd: "declare a[HOME=0]=1", want: "HOME"},
+
+		// declare/typeset/local/readonly -i sowie zweistufige Integer-Zuweisungen
+		{name: "declare -i x=HOME=0", cmd: "declare -i x=HOME=0", want: "HOME"},
+		{name: "typeset -i x=HOME=0", cmd: "typeset -i x=HOME=0", want: "HOME"},
+		{name: "local -i x=HOME=0", cmd: "local -i x=HOME=0", want: "HOME"},
+		{name: "readonly -i x=HOME=0", cmd: "readonly -i x=HOME=0", want: "HOME"},
+		{name: "declare -i x=XDG_CONFIG_HOME=0", cmd: "declare -i x=XDG_CONFIG_HOME=0", want: "XDG_CONFIG_HOME"},
+		{name: "declare -i x+=HOME=0", cmd: "declare -i x+=HOME=0", want: "HOME"},
+		{name: "declare -ix x=HOME=0", cmd: "declare -ix x=HOME=0", want: "HOME"},
+		{name: "declare -i quoted x=HOME=0", cmd: "declare -i 'x=HOME=0'", want: "HOME"},
+		{name: "declare -i dynamic rhs", cmd: `declare -i x="$EXPR"`, want: "dynamischer"},
+		{name: "declare -i bare", cmd: "declare -i x", want: "-i"},
+		{name: "declare -i two-step assign", cmd: "declare -i x; x=HOME=0", want: "-i"},
+		{name: "declare -i two-step append", cmd: "declare -i x; x+=HOME=0", want: "-i"},
+		{name: "bare assign rhs HOME=0", cmd: "x=HOME=0", want: "HOME"},
+		{name: "bare append rhs HOME=0", cmd: "x+=HOME=0", want: "HOME"},
+		{name: "bare assign rhs ++HOME", cmd: "x=++HOME", want: "HOME"},
+		{name: "export rhs HOME=0", cmd: "export x=HOME=0", want: "HOME"},
+		{name: "declare rhs HOME=0", cmd: "declare x=HOME=0", want: "HOME"},
+	}
+
+	for _, tc := range blockedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := termCalls.Load()
+			res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": tc.cmd})
+			if res.OK == nil || *res.OK || termCalls.Load() != before {
+				t.Fatalf("%s (%q) hätte blockiert werden müssen: %+v", tc.name, tc.cmd, res)
+			}
+			if !strings.Contains(res.Text, tc.want) {
+				t.Fatalf("%s (%q) Fehlermeldung %q enthält nicht %q", tc.name, tc.cmd, res.Text, tc.want)
+			}
+		})
+	}
+
+	// Harmlose Verwendungen bleiben erlaubt.
+	allowedBenign := []string{
+		`[[ -f /tmp/foo ]]`,
+		`[[ -n "$HOME" ]]`,
+		`[[ "$FOO" == "bar" ]]`,
+		`[[ "$FOO" =~ ^(a|b)$ ]]`,
+		`[[ 1 -eq 1 ]]`,
+		`[[ count -lt 10 ]]`,
+		`[[ HOME -eq 0 ]]`,
+		`[[ -v arr[0] ]]`,
+		`[[ ( -f a || -f b ) && count -gt 0 ]]`,
+		`[[ $x == -eq ]]`,
+		`[ -n "$HOME" ]`,
+		`[ "$n" -eq 0 ]`,
+		`test -v 'arr[0]'`,
+		`a[0]=foo`,
+		`a[i+1]=bar`,
+		`a=(foo bar)`,
+		`a=([0]=foo [1]=bar)`,
+		`echo "${a[0]}"`,
+		`echo "${a[@]}"`,
+		`echo "${#a[@]}"`,
+		`echo "${x:0:5}"`,
+		`echo "${x: -1}"`,
+		`echo "${HOME:-/tmp}"`,
+		`echo "${HOME:0:5}"`,
+		`echo '${a[HOME=0]}'`,
+		`echo $[1+2]`,
+		`FOO="$HOME"`,
+		`declare -ip`,
+		`declare -a arr`,
+	}
+	for _, cmd := range allowedBenign {
+		before := termCalls.Load()
+		res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
+		if res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
+			t.Fatalf("harmloser Befehl %q hätte erlaubt sein müssen: %+v", cmd, res)
+		}
+	}
+}
