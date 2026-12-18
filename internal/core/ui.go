@@ -1414,9 +1414,10 @@ func (u *UI) RefreshBottomBar(extraArgs ...any) bool {
 
 	scrollEnd := rows - n
 	var sb strings.Builder
-	if regionChanged && u.bottomBarRows == 0 {
-		sb.WriteString(strings.Repeat("\n", n))
-		fmt.Fprintf(&sb, "\x1b[%dA", n)
+	if regionChanged && n > u.bottomBarRows {
+		delta := n - u.bottomBarRows
+		sb.WriteString(strings.Repeat("\n", delta))
+		fmt.Fprintf(&sb, "\x1b[%dA", delta)
 	}
 	sb.WriteString("\x1b7")
 	if regionChanged {
