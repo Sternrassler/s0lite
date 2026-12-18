@@ -1342,9 +1342,9 @@ func stdoutFileLocked(w io.Writer) (*os.File, bool) {
 
 // RefreshBottomBar sammelt Zeilen über den Hook "ui.bottom_lines", reserviert die
 // untersten Terminalzeilen via DECSTBM-Scroll-Region und zeichnet sie fixiert.
-func (u *UI) RefreshBottomBar(extraArgs ...any) {
+func (u *UI) RefreshBottomBar(extraArgs ...any) bool {
 	if u == nil || !u.TTY() {
-		return
+		return false
 	}
 	var hookLines []string
 	args := make([]any, 0, len(extraArgs)+1)
@@ -1354,7 +1354,7 @@ func (u *UI) RefreshBottomBar(extraArgs ...any) {
 		return hookLines, nil
 	}, args...)
 	if err != nil {
-		return
+		return false
 	}
 	lines, _ := res.([]string)
 	if len(hookLines) > len(lines) {
@@ -1362,7 +1362,7 @@ func (u *UI) RefreshBottomBar(extraArgs ...any) {
 	}
 	cols, rows := u.Size()
 	if rows < 6 || cols < 10 {
-		return
+		return false
 	}
 	n := len(lines)
 	if n > 4 {
@@ -1381,7 +1381,7 @@ func (u *UI) RefreshBottomBar(extraArgs ...any) {
 		w = f
 	}
 	if w == nil {
-		return
+		return false
 	}
 	if n <= 0 {
 		if u.bottomBarRows > 0 {
@@ -1391,7 +1391,7 @@ func (u *UI) RefreshBottomBar(extraArgs ...any) {
 			u.bottomBarTermR = 0
 			u.bottomBarLines = nil
 		}
-		return
+		return false
 	}
 
 	cutLines := make([]string, n)
@@ -1409,7 +1409,7 @@ func (u *UI) RefreshBottomBar(extraArgs ...any) {
 		}
 	}
 	if !regionChanged && !linesChanged {
-		return
+		return false
 	}
 
 	scrollEnd := rows - n
@@ -1434,12 +1434,17 @@ func (u *UI) RefreshBottomBar(extraArgs ...any) {
 	u.bottomBarCols = cols
 	u.bottomBarTermR = rows
 	u.bottomBarLines = cutLines
+	return regionChanged
 }
 
 // RedrawBottomBar zeichnet die zuletzt berechneten Bottom-Bar-Zeilen ohne erneute
 // Hook-Abfrage oder Regionsänderung neu (z. B. nach Screen.Draw/Clear).
 func (u *UI) RedrawBottomBar() {
 	if u == nil || !u.TTY() {
+		return
+	}
+	_, rows := u.Size()
+	if rows < 6 {
 		return
 	}
 	u.writeMu.Lock()
@@ -1451,10 +1456,6 @@ func (u *UI) RedrawBottomBar() {
 		w = f
 	}
 	if w == nil || u.bottomBarRows <= 0 || len(u.bottomBarLines) == 0 {
-		return
-	}
-	_, rows := u.Size()
-	if rows < 6 {
 		return
 	}
 	n := u.bottomBarRows
