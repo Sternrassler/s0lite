@@ -48,27 +48,6 @@ func (p *PluginRegistrar) PluginName() string {
 	return p.plugin
 }
 
-// Registry gibt die zugehörige PluginRegistry zurück.
-func (p *PluginRegistrar) Registry() *PluginRegistry {
-	if p == nil {
-		return nil
-	}
-	return p.registry
-}
-
-// HookRegistries gibt alle an die PluginRegistry gebundenen HookRegistries zurück.
-func (p *PluginRegistrar) HookRegistries() []*HookRegistry {
-	return p.hookRegistries()
-}
-
-// UI gibt die an die zugehörige PluginRegistry gebundene Terminal-UI zurück (oder nil).
-func (p *PluginRegistrar) UI() *UI {
-	if p == nil || p.registry == nil {
-		return nil
-	}
-	return p.registry.UI()
-}
-
 func (p *PluginRegistrar) hookRegistries() []*HookRegistry {
 	if p == nil || p.registry == nil {
 		return nil
@@ -79,15 +58,7 @@ func (p *PluginRegistrar) hookRegistries() []*HookRegistry {
 		return nil
 	}
 	out := make([]*HookRegistry, 0, len(p.registry.hookRegs))
-	if primary := p.registry.primaryHookReg; primary != nil {
-		if _, ok := p.registry.hookRegs[primary]; ok {
-			out = append(out, primary)
-		}
-	}
 	for h := range p.registry.hookRegs {
-		if h == p.registry.primaryHookReg {
-			continue
-		}
 		out = append(out, h)
 	}
 	return out
@@ -161,40 +132,15 @@ type Plugin struct {
 
 // PluginRegistry verwaltet gebündelte, gefundene und geladene Plugins.
 type PluginRegistry struct {
-	mu             sync.RWMutex
-	initMu         sync.Mutex
-	bundled        map[string]Plugin
-	loaded         []Plugin
-	initialized    map[string]struct{}
-	initializing   map[string]chan struct{}
-	disabled       map[string]bool
-	hookRegs       map[*HookRegistry]struct{}
-	primaryHookReg *HookRegistry
-	cmdRegs        map[*CommandRegistry]struct{}
-	ui             *UI
-}
-
-// BindUI verknüpft die aktive Terminal-UI mit dieser PluginRegistry und gibt
-// die zuvor gebundene UI zurück (nil hebt die Bindung auf).
-func (r *PluginRegistry) BindUI(u *UI) *UI {
-	if r == nil {
-		return nil
-	}
-	r.mu.Lock()
-	prev := r.ui
-	r.ui = u
-	r.mu.Unlock()
-	return prev
-}
-
-// UI gibt die an diese PluginRegistry gebundene Terminal-UI zurück (oder nil).
-func (r *PluginRegistry) UI() *UI {
-	if r == nil {
-		return nil
-	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.ui
+	mu           sync.RWMutex
+	initMu       sync.Mutex
+	bundled      map[string]Plugin
+	loaded       []Plugin
+	initialized  map[string]struct{}
+	initializing map[string]chan struct{}
+	disabled     map[string]bool
+	hookRegs     map[*HookRegistry]struct{}
+	cmdRegs      map[*CommandRegistry]struct{}
 }
 
 // NewPluginRegistry erstellt eine isolierte Plugin-Registry.
@@ -317,7 +263,6 @@ func (r *PluginRegistry) tryBindHookRegistryIfUnbound(h *HookRegistry) bool {
 		r.hookRegs = make(map[*HookRegistry]struct{})
 	}
 	r.hookRegs[h] = struct{}{}
-	r.primaryHookReg = h
 	var disabledCopy map[string]bool
 	if len(r.disabled) > 0 {
 		disabledCopy = make(map[string]bool, len(r.disabled))
@@ -382,7 +327,6 @@ func (r *PluginRegistry) bindHookRegistry(h *HookRegistry) {
 	if !already {
 		r.hookRegs[h] = struct{}{}
 	}
-	r.primaryHookReg = h
 	var disabledCopy map[string]bool
 	if !already && len(r.disabled) > 0 {
 		disabledCopy = make(map[string]bool, len(r.disabled))

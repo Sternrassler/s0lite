@@ -31,9 +31,15 @@ import (
 // daher außerhalb dieser Prüfung; beim Wechsel auf enforce empfiehlt sich ein Shell-Reset
 // (/terminals kill all bzw. reset=true).
 
+type dirChange struct {
+	Path     string
+	IsCd     bool
+	Physical bool
+}
+
 type deliveryIntent struct {
 	CommandLabel        string
-	DirChanges          []string
+	DirChanges          []dirChange
 	TargetRef           string
 	IsGitPush           bool
 	IsGhDelivery        bool
@@ -238,23 +244,29 @@ func (e *Extension) verifyDeliveryIntent(
 		e.blockTerminalCall(call, fmt.Sprintf("%s: Shell-Arbeitsverzeichnis %q ist kein erreichbares Verzeichnis", intent.CommandLabel, effectiveCwd))
 		return
 	}
-
-	for _, dirChange := range intent.DirChanges {
-		nextDir := dirChange
-		if !filepath.IsAbs(nextDir) {
-			nextDir = filepath.Join(effectiveCwd, nextDir)
-		}
-		effectiveCwd = filepath.Clean(nextDir)
-		info, statErr := os.Stat(effectiveCwd)
-		if statErr != nil || !info.IsDir() {
-			e.blockTerminalCall(call, fmt.Sprintf("%s: Zielverzeichnis %q existiert nicht oder ist kein Verzeichnis", intent.CommandLabel, effectiveCwd))
-			return
-		}
+	if resolvedCwd, evalErr := filepath.EvalSymlinks(effectiveCwd); evalErr == nil && strings.TrimSpace(resolvedCwd) != "" {
+		effectiveCwd = filepath.Clean(resolvedCwd)
 	}
 
-	if envErr := checkInheritedProcessEnv(intent.IsGhDelivery); envErr != "" {
+	hasRelativeCd := false
+	for _, dc := range intent.DirChanges {
+		if dc.IsCd && !filepath.IsAbs(dc.Path) {
+			hasRelativeCd = true
+			break
+		}
+	}
+	if envErr := checkInheritedProcessEnv(intent.IsGhDelivery, hasRelativeCd); envErr != "" {
 		e.blockTerminalCall(call, fmt.Sprintf("%s: %s", intent.CommandLabel, envErr))
 		return
+	}
+
+	for _, dc := range intent.DirChanges {
+		nextDir, dirErr := resolvePhysicalDirStep(effectiveCwd, dc.Path)
+		if dirErr != nil {
+			e.blockTerminalCall(call, fmt.Sprintf("%s: Zielverzeichnis %q existiert nicht oder ist kein Verzeichnis", intent.CommandLabel, dc.Path))
+			return
+		}
+		effectiveCwd = nextDir
 	}
 
 	if intent.PendingGitAlias {
@@ -267,17 +279,13 @@ func (e *Extension) verifyDeliveryIntent(
 			return
 		}
 		intent = resolved
-		for _, dirChange := range extraDirs {
-			nextDir := dirChange
-			if !filepath.IsAbs(nextDir) {
-				nextDir = filepath.Join(effectiveCwd, nextDir)
-			}
-			effectiveCwd = filepath.Clean(nextDir)
-			info, statErr := os.Stat(effectiveCwd)
-			if statErr != nil || !info.IsDir() {
-				e.blockTerminalCall(call, fmt.Sprintf("%s: Zielverzeichnis %q existiert nicht oder ist kein Verzeichnis", intent.CommandLabel, effectiveCwd))
+		for _, dc := range extraDirs {
+			nextDir, dirErr := resolvePhysicalDirStep(effectiveCwd, dc.Path)
+			if dirErr != nil {
+				e.blockTerminalCall(call, fmt.Sprintf("%s: Zielverzeichnis %q existiert nicht oder ist kein Verzeichnis", intent.CommandLabel, dc.Path))
 				return
 			}
+			effectiveCwd = nextDir
 		}
 	}
 
@@ -372,10 +380,59 @@ func (e *Extension) verifyDeliveryIntent(
 	}
 }
 
+func pathHasDotDotSegment(p string) bool {
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func resolvePhysicalDirStep(baseDir, target string) (string, error) {
+	cur := filepath.Clean(baseDir)
+	if resolved, err := filepath.EvalSymlinks(cur); err == nil && strings.TrimSpace(resolved) != "" {
+		cur = filepath.Clean(resolved)
+	}
+	if filepath.IsAbs(target) {
+		cur = string(filepath.Separator)
+	}
+	for _, seg := range strings.Split(target, "/") {
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
+		default:
+			next := filepath.Join(cur, seg)
+			resolved, err := filepath.EvalSymlinks(next)
+			if err != nil {
+				return "", err
+			}
+			info, statErr := os.Stat(resolved)
+			if statErr != nil {
+				return "", statErr
+			}
+			if !info.IsDir() {
+				return "", fmt.Errorf("%q ist kein Verzeichnis", next)
+			}
+			cur = filepath.Clean(resolved)
+		}
+	}
+	info, err := os.Stat(cur)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%q ist kein Verzeichnis", cur)
+	}
+	return cur, nil
+}
+
 // checkInheritedProcessEnv prüft geerbte Umgebungsvariablen des s0lite-Prozesses
 // (nicht Laufzeit-Mutationen innerhalb einer bereits laufenden Terminal-Shell,
 // z. B. vor einem Moduswechsel auf enforce).
-func checkInheritedProcessEnv(isGh bool) string {
+func checkInheritedProcessEnv(isGh bool, hasRelativeCd bool) string {
 	gitVars := []string{
 		"GIT_DIR",
 		"GIT_WORK_TREE",
@@ -394,6 +451,11 @@ func checkInheritedProcessEnv(isGh bool) string {
 	for _, key := range gitVars {
 		if val, ok := os.LookupEnv(key); ok && strings.TrimSpace(val) != "" {
 			return fmt.Sprintf("geerbte Prozess-Umgebungsvariable %s ist im Modus enforce für Delivery-Kommandos blockiert", key)
+		}
+	}
+	if hasRelativeCd {
+		if val, ok := os.LookupEnv("CDPATH"); ok && val != "" {
+			return "geerbte Prozess-Umgebungsvariable CDPATH ist im Modus enforce bei relativem cd vor Delivery-Kommandos blockiert"
 		}
 	}
 	if isGh {
@@ -494,13 +556,13 @@ func findGitSubcommandBinary(ctx context.Context, dir, sub string) (string, bool
 	return "", false
 }
 
-func resolveConfiguredGitAlias(ctx context.Context, effectiveCwd string, intent *deliveryIntent) (*deliveryIntent, bool, []string, string) {
+func resolveConfiguredGitAlias(ctx context.Context, effectiveCwd string, intent *deliveryIntent) (*deliveryIntent, bool, []dirChange, string) {
 	const maxAliasDepth = 8
 	visited := make(map[string]bool)
 	curSub := intent.GitSubcommand
 	curArgs := intent.GitSubArgs
 	curCwd := effectiveCwd
-	var extraDirs []string
+	var extraDirs []dirChange
 	forbiddenOpt := intent.GitForbiddenOpt
 
 	for depth := 0; depth < maxAliasDepth; depth++ {
@@ -554,17 +616,13 @@ func resolveConfiguredGitAlias(ctx context.Context, effectiveCwd string, intent 
 		if res.forbiddenOptReason != "" && forbiddenOpt == "" {
 			forbiddenOpt = res.forbiddenOptReason
 		}
-		for _, dirChange := range res.dirChanges {
-			nextDir := dirChange
-			if !filepath.IsAbs(nextDir) {
-				nextDir = filepath.Join(curCwd, nextDir)
+		for _, dc := range res.dirChanges {
+			nextDir, dirErr := resolvePhysicalDirStep(curCwd, dc.Path)
+			if dirErr != nil {
+				return nil, false, nil, fmt.Sprintf("git %s: Zielverzeichnis %q existiert nicht oder ist kein Verzeichnis", intent.GitSubcommand, dc.Path)
 			}
-			curCwd = filepath.Clean(nextDir)
-			info, statErr := os.Stat(curCwd)
-			if statErr != nil || !info.IsDir() {
-				return nil, false, nil, fmt.Sprintf("git %s: Zielverzeichnis %q existiert nicht oder ist kein Verzeichnis", intent.GitSubcommand, curCwd)
-			}
-			extraDirs = append(extraDirs, dirChange)
+			curCwd = nextDir
+			extraDirs = append(extraDirs, dc)
 		}
 
 		if res.pendingAlias {
@@ -797,6 +855,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 		isQueryOnly         bool
 		isCD                bool
 		cdDir               string
+		cdPhysical          bool
 		cdErr               string
 		isDelivery          bool
 		isGitPush           bool
@@ -810,7 +869,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 		gitForbiddenOpt     string
 		deliveryLabel       string
 		targetRef           string
-		dirChanges          []string
+		dirChanges          []dirChange
 	}
 
 	analyzed := make([]analyzedStmt, 0, len(stmts))
@@ -839,7 +898,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 		// Kommando-Präfixe (time, env, command, ...) bis zum Fixpunkt entpacken,
 		// damit z. B. "time for HOME in ..." oder "time coproc HOME ..." geprüft wird.
 		var assigns []envAssign
-		var envDirs []string
+		var envDirs []dirChange
 		words := st.words
 		queryOnly := false
 		sawExec := false
@@ -993,12 +1052,13 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 			return nil, fmt.Sprintf("Einbinden externer Shell-Skripte (%s) ist im Modus enforce blockiert", cmdBase)
 		case "cd":
 			if len(assigns) == 0 && len(envDirs) == 0 {
-				cdDir, cdErr := parseLiteralCdDir(unwrapped[1:])
+				cdDir, cdPhysical, cdErr := parseLiteralCdDir(unwrapped[1:])
 				if cdErr == "" {
 					analyzed = append(analyzed, analyzedStmt{
-						stmt:  st,
-						isCD:  true,
-						cdDir: cdDir,
+						stmt:       st,
+						isCD:       true,
+						cdDir:      cdDir,
+						cdPhysical: cdPhysical,
 					})
 					finalizeStmtScopes()
 					continue
@@ -1135,7 +1195,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 		return nil, fmt.Sprintf("verkettetes Delivery-Kommando %q (%s) ist im Modus enforce blockiert", deliv.deliveryLabel, deliv.stmt.sepAfter)
 	}
 
-	var dirChanges []string
+	var dirChanges []dirChange
 	for i := 0; i < deliveryIdx; i++ {
 		prev := analyzed[i]
 		if prev.isEmpty {
@@ -1155,7 +1215,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 		default:
 			return nil, fmt.Sprintf("ungültige Verkettung (%s) nach cd vor %q", prev.stmt.sepAfter, deliv.deliveryLabel)
 		}
-		dirChanges = append(dirChanges, prev.cdDir)
+		dirChanges = append(dirChanges, dirChange{Path: prev.cdDir, IsCd: true, Physical: prev.cdPhysical})
 	}
 
 	dirChanges = append(dirChanges, deliv.dirChanges...)
@@ -1358,7 +1418,7 @@ func isShellExecutorName(name string) bool {
 	}
 }
 
-func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWord, dirChanges []string, queryOnly bool, sawExec bool, blockErr string) {
+func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWord, dirChanges []dirChange, queryOnly bool, sawExec bool, blockErr string) {
 	i := 0
 	for i < len(words) {
 		w := words[i]
@@ -1415,7 +1475,7 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 						if errMsg := validateLiteralDirWord(next, "env -C"); errMsg != "" {
 							return assigns, nil, dirChanges, false, sawExec, errMsg
 						}
-						dirChanges = append(dirChanges, next.value)
+						dirChanges = append(dirChanges, dirChange{Path: next.value, Physical: true})
 					}
 					if val == "-S" || val == "--split-string" {
 						if next.isDynamic() {
@@ -1443,14 +1503,14 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 					if errMsg := validateLiteralDirString(dir, "env --chdir"); errMsg != "" {
 						return assigns, nil, dirChanges, false, sawExec, errMsg
 					}
-					dirChanges = append(dirChanges, dir)
+					dirChanges = append(dirChanges, dirChange{Path: dir, Physical: true})
 					i++
 				case strings.HasPrefix(val, "-C") && len(val) > 2:
 					dir := val[2:]
 					if errMsg := validateLiteralDirString(dir, "env -C"); errMsg != "" {
 						return assigns, nil, dirChanges, false, sawExec, errMsg
 					}
-					dirChanges = append(dirChanges, dir)
+					dirChanges = append(dirChanges, dirChange{Path: dir, Physical: true})
 					i++
 				case strings.HasPrefix(val, "--split-string=") || (strings.HasPrefix(val, "-S") && len(val) > 2):
 					script := strings.TrimPrefix(val, "--split-string=")
@@ -1754,21 +1814,21 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 					if errMsg := validateLiteralDirWord(words[i+1], "sudo -D"); errMsg != "" {
 						return assigns, nil, dirChanges, false, sawExec, errMsg
 					}
-					dirChanges = append(dirChanges, words[i+1].value)
+					dirChanges = append(dirChanges, dirChange{Path: words[i+1].value, Physical: true})
 					i += 2
 				case strings.HasPrefix(val, "--chdir="):
 					dir := strings.TrimPrefix(val, "--chdir=")
 					if errMsg := validateLiteralDirString(dir, "sudo --chdir"); errMsg != "" {
 						return assigns, nil, dirChanges, false, sawExec, errMsg
 					}
-					dirChanges = append(dirChanges, dir)
+					dirChanges = append(dirChanges, dirChange{Path: dir, Physical: true})
 					i++
 				case strings.HasPrefix(val, "-D") && len(val) > 2:
 					dir := val[2:]
 					if errMsg := validateLiteralDirString(dir, "sudo -D"); errMsg != "" {
 						return assigns, nil, dirChanges, false, sawExec, errMsg
 					}
-					dirChanges = append(dirChanges, dir)
+					dirChanges = append(dirChanges, dirChange{Path: dir, Physical: true})
 					i++
 				case val == "-A" || val == "--askpass" || val == "-b" || val == "--background" ||
 					val == "-E" || val == "--preserve-env" || val == "-H" || val == "--set-home" ||
@@ -3457,32 +3517,47 @@ func validateLiteralDirString(dir, label string) string {
 	return ""
 }
 
-func parseLiteralCdDir(args []shellWord) (string, string) {
+func parseLiteralCdDir(args []shellWord) (string, bool, string) {
 	var pos []shellWord
 	afterEnd := false
+	physical := false
 	for _, w := range args {
 		if w.isDynamic() {
-			return "", "dynamisches Ziel bei cd ist im Modus enforce blockiert"
+			return "", false, "dynamisches Ziel bei cd ist im Modus enforce blockiert"
 		}
 		if !afterEnd && w.value == "--" {
 			afterEnd = true
 			continue
 		}
-		if !afterEnd && (w.value == "-L" || w.value == "-P" || w.value == "-e") {
+		if !afterEnd && strings.HasPrefix(w.value, "-") && w.value != "-" {
+			if strings.HasPrefix(w.value, "--") {
+				return "", false, fmt.Sprintf("nicht eindeutige cd-Option %q", w.value)
+			}
+			for j := 1; j < len(w.value); j++ {
+				switch w.value[j] {
+				case 'P':
+					physical = true
+				case 'L':
+					physical = false
+				case 'e':
+				default:
+					return "", false, fmt.Sprintf("nicht eindeutige cd-Option %q", w.value)
+				}
+			}
 			continue
-		}
-		if !afterEnd && strings.HasPrefix(w.value, "-") {
-			return "", fmt.Sprintf("nicht eindeutige cd-Option %q", w.value)
 		}
 		pos = append(pos, w)
 	}
 	if len(pos) != 1 {
-		return "", "cd erfordert genau ein literales Zielverzeichnis"
+		return "", false, "cd erfordert genau ein literales Zielverzeichnis"
 	}
 	if errMsg := validateLiteralDirWord(pos[0], "cd"); errMsg != "" {
-		return "", errMsg
+		return "", false, errMsg
 	}
-	return pos[0].value, ""
+	if !physical && pathHasDotDotSegment(pos[0].value) {
+		return "", false, "logisches cd mit \"..\" ist wegen möglicher Symlink-Abweichung im Modus enforce blockiert (bitte absoluten Pfad oder cd -P verwenden)"
+	}
+	return pos[0].value, physical, ""
 }
 
 func isGitConfigOverrideEnv(name string) bool {
@@ -3576,7 +3651,7 @@ func hasForbiddenGhEnv(assigns []envAssign) string {
 type gitCommandAnalysis struct {
 	isDelivery          bool
 	pendingAlias        bool
-	dirChanges          []string
+	dirChanges          []dirChange
 	targetRef           string
 	implicitPushRefspec bool
 	pushRemote          string
@@ -3594,6 +3669,9 @@ func isForbiddenGitConfigKey(keyLower string) bool {
 		strings.HasSuffix(keyLower, ".mirror") || strings.HasSuffix(keyLower, ".url") || strings.HasSuffix(keyLower, ".pushurl")) {
 		return true
 	}
+	if strings.HasPrefix(keyLower, "url.") && (strings.HasSuffix(keyLower, ".insteadof") || strings.HasSuffix(keyLower, ".pushinsteadof")) {
+		return true
+	}
 	switch keyLower {
 	case "core.worktree", "core.hookspath", "core.sshcommand", "include.path":
 		return true
@@ -3608,19 +3686,21 @@ func inspectGitInlineConfigOpt(rawKV string) (immediateErr string, deliveryErr s
 	if strings.HasPrefix(keyLower, "alias.") {
 		return fmt.Sprintf("git -c %s (Alias-Definition) ist im Modus enforce blockiert", rawKV), ""
 	}
-	if keyLower == "include.path" || strings.HasPrefix(keyLower, "includeif.") {
+	if keyLower == "include.path" || strings.HasPrefix(keyLower, "includeif.") ||
+		keyLower == "core.hookspath" || keyLower == "core.sshcommand" {
 		return fmt.Sprintf("git -c %s ist im Modus enforce blockiert", keyLower), ""
 	}
 	if keyLower == "core.worktree" {
 		return "", "-c core.worktree ist im Modus enforce bei Delivery-Kommandos blockiert"
 	}
-	if strings.HasPrefix(keyLower, "push.") || strings.HasPrefix(keyLower, "remote.") {
+	if strings.HasPrefix(keyLower, "push.") || strings.HasPrefix(keyLower, "remote.") ||
+		(strings.HasPrefix(keyLower, "url.") && (strings.HasSuffix(keyLower, ".insteadof") || strings.HasSuffix(keyLower, ".pushinsteadof"))) {
 		return "", fmt.Sprintf("-c %s ist im Modus enforce bei Delivery-Kommandos blockiert", keyLower)
 	}
 	return "", ""
 }
 
-func analyzeGitCommand(assigns []envAssign, envDirs []string, args []shellWord, dashed bool) gitCommandAnalysis {
+func analyzeGitCommand(assigns []envAssign, envDirs []dirChange, args []shellWord, dashed bool) gitCommandAnalysis {
 	var out gitCommandAnalysis
 	out.dirChanges = append(out.dirChanges, envDirs...)
 
@@ -3648,19 +3728,11 @@ func analyzeGitCommand(assigns []envAssign, envDirs []string, args []shellWord, 
 
 		switch {
 		case val == "--git-dir" || strings.HasPrefix(val, "--git-dir="):
-			out.forbiddenOptReason = "--git-dir ist im Modus enforce bei Delivery-Kommandos blockiert"
-			if val == "--git-dir" {
-				i += 2
-			} else {
-				i++
-			}
+			out.reason = "git --git-dir ist im Modus enforce blockiert"
+			return out
 		case val == "--work-tree" || strings.HasPrefix(val, "--work-tree="):
-			out.forbiddenOptReason = "--work-tree ist im Modus enforce bei Delivery-Kommandos blockiert"
-			if val == "--work-tree" {
-				i += 2
-			} else {
-				i++
-			}
+			out.reason = "git --work-tree ist im Modus enforce blockiert"
+			return out
 		case val == "-C":
 			if i+1 >= len(args) {
 				out.reason = "git -C ohne Verzeichnisangabe"
@@ -3670,7 +3742,7 @@ func analyzeGitCommand(assigns []envAssign, envDirs []string, args []shellWord, 
 				out.reason = errMsg
 				return out
 			}
-			out.dirChanges = append(out.dirChanges, args[i+1].value)
+			out.dirChanges = append(out.dirChanges, dirChange{Path: args[i+1].value, Physical: true})
 			i += 2
 		case strings.HasPrefix(val, "-C") && len(val) > 2:
 			dir := val[2:]
@@ -3678,7 +3750,7 @@ func analyzeGitCommand(assigns []envAssign, envDirs []string, args []shellWord, 
 				out.reason = errMsg
 				return out
 			}
-			out.dirChanges = append(out.dirChanges, dir)
+			out.dirChanges = append(out.dirChanges, dirChange{Path: dir, Physical: true})
 			i++
 		case val == "--config-env" || strings.HasPrefix(val, "--config-env="):
 			out.reason = "git --config-env ist im Modus enforce blockiert"
@@ -3718,23 +3790,44 @@ func analyzeGitCommand(assigns []envAssign, envDirs []string, args []shellWord, 
 				out.forbiddenOptReason = delivErr
 			}
 			i++
-		case val == "--namespace" || val == "--super-prefix" || val == "--attr-source":
+		case val == "--namespace":
+			if i+1 >= len(args) {
+				out.reason = "git-Option \"--namespace\" ohne Wert"
+				return out
+			}
+			if args[i+1].isDynamic() {
+				out.reason = "dynamischer Wert für git-Option \"--namespace\" ist im Modus enforce blockiert"
+				return out
+			}
+			out.forbiddenOptReason = "--namespace ist im Modus enforce bei Delivery-Kommandos blockiert"
+			i += 2
+		case strings.HasPrefix(val, "--namespace="):
+			out.forbiddenOptReason = "--namespace ist im Modus enforce bei Delivery-Kommandos blockiert"
+			i++
+		case val == "--super-prefix" || val == "--attr-source" || val == "--shallow-file":
 			if i+1 >= len(args) {
 				out.reason = fmt.Sprintf("git-Option %q ohne Wert", val)
 				return out
 			}
+			if args[i+1].isDynamic() {
+				out.reason = fmt.Sprintf("dynamischer Wert für git-Option %q ist im Modus enforce blockiert", val)
+				return out
+			}
 			i += 2
-		case strings.HasPrefix(val, "--namespace=") || strings.HasPrefix(val, "--super-prefix=") ||
-			strings.HasPrefix(val, "--attr-source=") || strings.HasPrefix(val, "--list-cmds="):
+		case strings.HasPrefix(val, "--super-prefix=") || strings.HasPrefix(val, "--attr-source=") ||
+			strings.HasPrefix(val, "--shallow-file=") || strings.HasPrefix(val, "--list-cmds="):
 			i++
-		case val == "--version" || val == "--help" || val == "-h" || val == "--paginate" || val == "-p" ||
-			val == "--no-pager" || val == "-P" || val == "--no-replace-objects" || val == "--bare" ||
+		case val == "--version" || val == "-v" || val == "--help" || val == "-h" ||
+			val == "--html-path" || val == "--man-path" || val == "--info-path" ||
+			val == "--paginate" || val == "-p" || val == "--no-pager" || val == "-P" ||
+			val == "--no-replace-objects" || val == "--bare" ||
 			val == "--literal-pathspecs" || val == "--glob-pathspecs" || val == "--noglob-pathspecs" ||
 			val == "--icase-pathspecs" || val == "--no-optional-locks" || val == "--no-lazy-fetch" ||
 			val == "--no-advice":
 			i++
 		default:
-			i++
+			out.reason = fmt.Sprintf("unbekannte globale git-Option %q ist im Modus enforce blockiert", val)
+			return out
 		}
 	}
 
@@ -4092,7 +4185,7 @@ func ghFlagTakesValue(label, flag string) bool {
 	return false
 }
 
-func analyzeGhCommand(assigns []envAssign, _ []string, args []shellWord) (isDelivery bool, label string, targetRef string, reason string) {
+func analyzeGhCommand(assigns []envAssign, _ []dirChange, args []shellWord) (isDelivery bool, label string, targetRef string, reason string) {
 	hasRepoFlag := false
 	repoFlagName := ""
 

@@ -170,16 +170,13 @@ type Extension struct {
 	Now      func() time.Time
 
 	instanceToken        string
-	fromBundledPlugin    bool
 	registeredAsPlugin   atomic.Bool
 	initializingPlugin   atomic.Bool
 	hooksRegistered      atomic.Bool
 	cleanupHookInstalled atomic.Bool
 	discoveredPlugins    atomic.Pointer[core.PluginRegistry]
-	discoveredHooks      atomic.Pointer[core.HookRegistry]
 	discoveredCfg        atomic.Pointer[core.Config]
 	discoveredStore      atomic.Pointer[chat.Store]
-	discoveredUI         atomic.Pointer[core.UI]
 
 	mu                     sync.Mutex
 	hasRuntimeMode         bool
@@ -249,18 +246,12 @@ func NewExtension(
 // Plugin liefert das gebündelte Plugin s0lite/review für die globale PluginRegistry.
 func Plugin() core.Plugin {
 	ext := NewExtension(nil, core.Hooks, nil, nil, nil, llm.DefaultClient, tools.DefaultRegistry, nil, core.DefaultUI)
-	ext.fromBundledPlugin = true
 	return ext.Plugin()
 }
 
 func (e *Extension) hooks() *core.HookRegistry {
-	if e != nil {
-		if h := e.discoveredHooks.Load(); h != nil && (e.fromBundledPlugin || e.Hooks == nil || e.Hooks == core.Hooks) {
-			return h
-		}
-		if e.Hooks != nil {
-			return e.Hooks
-		}
+	if e != nil && e.Hooks != nil {
+		return e.Hooks
 	}
 	return core.Hooks
 }
@@ -276,20 +267,8 @@ func (e *Extension) store() *chat.Store {
 }
 
 func (e *Extension) ui() *core.UI {
-	if e != nil {
-		if e.fromBundledPlugin {
-			if u := e.discoveredUI.Load(); u != nil {
-				return u
-			}
-			if reg := e.pluginRegistry(); reg != nil {
-				if u := reg.UI(); u != nil {
-					return u
-				}
-			}
-		}
-		if e.UI != nil {
-			return e.UI
-		}
+	if e != nil && e.UI != nil {
+		return e.UI
 	}
 	return core.DefaultUI
 }
@@ -326,11 +305,6 @@ func (e *Extension) toolsRegistry() *tools.Registry {
 }
 
 func (e *Extension) client() *llm.Client {
-	if e != nil && e.fromBundledPlugin {
-		if h := e.discoveredHooks.Load(); h != nil && h != core.Hooks && (e.Client == nil || e.Client == llm.DefaultClient) {
-			return llm.NewClient(e.config(), h, nil)
-		}
-	}
 	if e != nil && e.Client != nil {
 		return e.Client
 	}
@@ -1795,16 +1769,13 @@ func (e *Extension) onChatLifecycle(call *core.Call) error {
 	return nil
 }
 
-func (e *Extension) ensureCleanupHook(targets []*core.HookRegistry) {
+func (e *Extension) ensureCleanupHook() {
 	if e == nil {
 		return
 	}
-	if len(targets) == 0 {
-		if !e.fromBundledPlugin && e.Hooks != nil {
-			targets = []*core.HookRegistry{e.Hooks}
-		} else {
-			return
-		}
+	h := e.hooks()
+	if h == nil {
+		return
 	}
 	if !e.cleanupHookInstalled.CompareAndSwap(false, true) {
 		return
@@ -1830,14 +1801,9 @@ func (e *Extension) ensureCleanupHook(targets []*core.HookRegistry) {
 		}
 		return nil
 	}
-	for _, h := range targets {
-		if h == nil {
-			continue
-		}
-		h.After("kernel.configure", 100, syncLifecycle)
-		h.After("plugins.changed", 100, syncLifecycle)
-		h.After("tools.list", 100, filterDisabledTools)
-	}
+	h.After("kernel.configure", 100, syncLifecycle)
+	h.After("plugins.changed", 100, syncLifecycle)
+	h.After("tools.list", 100, filterDisabledTools)
 }
 
 type hookRegistrar interface {
@@ -1913,24 +1879,12 @@ func (e *Extension) Plugin() core.Plugin {
 			e.initializingPlugin.Store(true)
 			defer e.initializingPlugin.Store(false)
 			e.refreshDiscoveredConfig()
-			var cleanupTargets []*core.HookRegistry
 			if reg != nil {
-				if pReg := reg.Registry(); pReg != nil && e.Plugins == nil {
-					e.discoveredPlugins.Store(pReg)
-				}
-				if u := reg.UI(); u != nil && (e.fromBundledPlugin || e.UI == nil) {
-					e.discoveredUI.Store(u)
-				}
-				hookRegs := reg.HookRegistries()
-				if len(hookRegs) > 0 && (e.fromBundledPlugin || e.Hooks == nil) {
-					e.discoveredHooks.Store(hookRegs[0])
-				}
-				cleanupTargets = hookRegs
 				e.registerHooksOn(reg)
 				reg.RegisterCommand(e.reviewCommand())
 				e.bindGlobalPluginsIfMatched()
 			}
-			e.ensureCleanupHook(cleanupTargets)
+			e.ensureCleanupHook()
 			e.syncTools()
 		},
 	}
