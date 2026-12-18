@@ -975,15 +975,9 @@ func (a *Adapter) handleChooseProvider(ctx context.Context, call *core.Call, cfg
 	case authModeAPIKey, "api_key", "apikey":
 		return a.handleAPIKeyAuth(ctx, call, cfg, hooks, ui, prov)
 	case authModeOAuth, "kimi-subscription-oauth", "subscription":
-		if err := cfg.SetEnv(EnvAuthBaseURL, DefaultAuthBaseURL); err != nil {
-			return err
-		}
-		return a.handleDeviceLogin(ctx, call, cfg, hooks, ui)
+		return a.handleDeviceLogin(ctx, call, cfg, hooks, ui, DefaultAuthBaseURL)
 	case authModeOAuthAI:
-		if err := cfg.SetEnv(EnvAuthBaseURL, DefaultAuthBaseURLAI); err != nil {
-			return err
-		}
-		return a.handleDeviceLogin(ctx, call, cfg, hooks, ui)
+		return a.handleDeviceLogin(ctx, call, cfg, hooks, ui, DefaultAuthBaseURLAI)
 	default:
 		call.SetResult("")
 		return nil
@@ -1074,7 +1068,7 @@ func formatTTL(d time.Duration) string {
 	return d.Round(time.Second).String()
 }
 
-func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
+func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI, targetAuthBaseURL string) error {
 	toks := readTokensFromEnv(cfg)
 	if toks.accessToken != "" || toks.refreshToken != "" {
 		choiceBox := extensions.NewBox()
@@ -1099,6 +1093,11 @@ func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *c
 	}
 
 	httpClient := a.authHTTPClient()
+	if strings.TrimSpace(targetAuthBaseURL) != "" {
+		if err := cfg.SetEnv(EnvAuthBaseURL, targetAuthBaseURL); err != nil {
+			return err
+		}
+	}
 	grant, err := a.requestDeviceCode(ctx, cfg, httpClient)
 	if err != nil {
 		return fmt.Errorf("Kimi-Device-Code-Anfrage fehlgeschlagen: %s", core.SanitizeTerminalText(err.Error()))

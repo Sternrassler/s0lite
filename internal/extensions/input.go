@@ -3099,9 +3099,6 @@ func (i *InputExtension) renderAllLines(box *Box, cols, rows int) []string {
 	box.syncPendingChoices()
 	box.syncPendingText()
 	u := i.ui()
-	if u != nil {
-		u.RefreshBottomBar()
-	}
 	var lines []string
 
 	// Slots Above, Notes und Live bewahren bewusst SGR-/Cut-Formatierung (z. B. Statusline/Progress);
@@ -3678,6 +3675,10 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 	drawCurrent := func() {
 		c, r := u.Size()
 		scr.Draw(i.renderAllLines(box, c, r), false)
+		if u != nil {
+			u.InvalidateBottomBar()
+			u.RefreshBottomBar(box)
+		}
 	}
 	drawCurrent()
 

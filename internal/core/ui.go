@@ -1328,14 +1328,17 @@ func Read(ctx context.Context) (string, error) {
 
 // RefreshBottomBar sammelt Zeilen über den Hook "ui.bottom_lines", reserviert die
 // untersten Terminalzeilen via DECSTBM-Scroll-Region und zeichnet sie fixiert.
-func (u *UI) RefreshBottomBar() {
+func (u *UI) RefreshBottomBar(extraArgs ...any) {
 	if u == nil || !u.TTY() {
 		return
 	}
 	var hookLines []string
+	args := make([]any, 0, len(extraArgs)+1)
+	args = append(args, extraArgs...)
+	args = append(args, &hookLines)
 	res, err := u.hooks().Invoke("ui.bottom_lines", func(c *Call) (any, error) {
 		return hookLines, nil
-	}, &hookLines)
+	}, args...)
 	if err != nil {
 		return
 	}
@@ -1355,6 +1358,8 @@ func (u *UI) RefreshBottomBar() {
 		n = rows - 4
 	}
 
+	u.writeMu.Lock()
+	defer u.writeMu.Unlock()
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	w := u.Stdout
@@ -1410,11 +1415,23 @@ func (u *UI) RefreshBottomBar() {
 	u.bottomBarLines = cutLines
 }
 
+// InvalidateBottomBar erzwingt ein Neuzeichnen der Bottom-Bar beim nächsten RefreshBottomBar.
+func (u *UI) InvalidateBottomBar() {
+	if u == nil {
+		return
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.bottomBarLines = nil
+}
+
 // ResetBottomBar setzt eine gesetzte DECSTBM-Scroll-Region zurück.
 func (u *UI) ResetBottomBar() {
 	if u == nil || !u.TTY() {
 		return
 	}
+	u.writeMu.Lock()
+	defer u.writeMu.Unlock()
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.bottomBarRows > 0 && u.Stdout != nil {
