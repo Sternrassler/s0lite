@@ -3,6 +3,8 @@ package review
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -896,5 +898,269 @@ func TestNeutralizationIncludesAndWorktreeConfig(t *testing.T) {
 	}
 	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("Diff-Treiber aus Include oder config.worktree darf bei CommitCoverage nicht ausgeführt werden (stat err=%v)", statErr)
+	}
+}
+
+func TestCommitCoverageHeaderCollisionWithSpoofedRename(t *testing.T) {
+	setupCollisionRepo := func(t *testing.T, withAttributes bool) string {
+		t.Helper()
+		repoDir := setupTempGitRepo(t)
+		writeTestFile(t, filepath.Join(repoDir, "x b", "y"), []byte("line1\nline2\n"), 0o644)
+		writeTestFile(t, filepath.Join(repoDir, "x"), []byte("alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n"), 0o644)
+		if withAttributes {
+			writeTestFile(t, filepath.Join(repoDir, ".gitattributes"), []byte("y?b/** -diff\n"), 0o644)
+		}
+		runTestGit(t, repoDir, "add", ".")
+		runTestGit(t, repoDir, "commit", "-m", "base files for header collision")
+
+		// Normale Textänderung an "x b/y" plus gespoofter Rename "x" -> "y b/x b/y".
+		// Beide erzeugen die exakt identische unquotierte Kopfzeile "diff --git a/x b/y b/x b/y".
+		writeTestFile(t, filepath.Join(repoDir, "x b", "y"), []byte("line1\nline2\nreal change on x b/y\n"), 0o644)
+		if err := os.Remove(filepath.Join(repoDir, "x")); err != nil {
+			t.Fatalf("Remove x: %v", err)
+		}
+		writeTestFile(t, filepath.Join(repoDir, "y b", "x b", "y"), []byte("alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\nspoofed rename change\n"), 0o644)
+		runTestGit(t, repoDir, "add", "-A")
+		runTestGit(t, repoDir, "commit", "-m", "modify x b/y and rename x to y b/x b/y")
+		return repoDir
+	}
+
+	repoSpoofed := setupCollisionRepo(t, true)
+	repoClean := setupCollisionRepo(t, false)
+
+	// Vorbedingung absichern: Beide Abschnitte teilen tatsächlich dieselbe diff --git Zeile
+	// und .gitattributes hat den Rename tatsächlich als binär maskiert.
+	rawDiff := runTestGit(t, repoSpoofed, "-c", "diff.renames=true", "diff", "HEAD~1", "HEAD", "--")
+	if cnt := strings.Count(rawDiff, "diff --git a/x b/y b/x b/y\n"); cnt != 2 {
+		t.Fatalf("erwartete exakt 2 kollidierende Header im Roh-Diff, bekam %d:\n%s", cnt, rawDiff)
+	}
+	rawNumstat := runTestGit(t, repoSpoofed, "-c", "diff.renames=true", "diff", "--numstat", "-z", "HEAD~1", "HEAD", "--")
+	if !strings.Contains(rawNumstat, "-\t-\t") {
+		t.Fatalf("erwartete binär gespooftes numstat für Rename-Ziel, bekam %q", rawNumstat)
+	}
+
+	covSpoofed, err := CollectCommitCoverage(context.Background(), repoSpoofed, "HEAD~1", "HEAD")
+	if err != nil {
+		t.Fatalf("CollectCommitCoverage (spoofed collision) fehlgeschlagen: %v", err)
+	}
+	covClean, err := CollectCommitCoverage(context.Background(), repoClean, "HEAD~1", "HEAD")
+	if err != nil {
+		t.Fatalf("CollectCommitCoverage (clean collision) fehlgeschlagen: %v", err)
+	}
+
+	byPath := make(map[string]ManifestEntry, len(covSpoofed.Manifest))
+	for _, e := range covSpoofed.Manifest {
+		byPath[e.Path] = e
+	}
+	if modEntry, ok := byPath["x b/y"]; !ok || modEntry.Status != "M" || modEntry.Binary || modEntry.Added != 1 || modEntry.Deleted != 0 {
+		t.Fatalf("normaler Eintrag 'x b/y' unerwartet: ok=%v entry=%+v", ok, modEntry)
+	}
+	if renEntry, ok := byPath["y b/x b/y"]; !ok || renEntry.Status != "R" || renEntry.OldPath != "x" || renEntry.Binary || renEntry.Added != 1 || renEntry.Deleted != 0 {
+		t.Fatalf("Rename-Eintrag 'y b/x b/y' unerwartet: ok=%v entry=%+v", ok, renEntry)
+	}
+	if !strings.Contains(covSpoofed.Patch, "+real change on x b/y") {
+		t.Fatalf("echter Diff von 'x b/y' darf bei Header-Kollision nicht verloren gehen:\n%s", covSpoofed.Patch)
+	}
+	if !strings.Contains(covSpoofed.Patch, "+spoofed rename change") {
+		t.Fatalf("reparierter Diff von 'y b/x b/y' fehlt im Patch:\n%s", covSpoofed.Patch)
+	}
+	if covSpoofed.DiffSHA256 != covClean.DiffSHA256 {
+		t.Fatalf("DiffSHA256 bei Header-Kollision weicht ab: spoofed=%s clean=%s\n--- spoofed ---\n%s\n--- clean ---\n%s",
+			covSpoofed.DiffSHA256, covClean.DiffSHA256, covSpoofed.Patch, covClean.Patch)
+	}
+}
+
+func TestMatchDiffSectionsAndRepairFailClosedOnCollisionsAndAllowTypechange(t *testing.T) {
+	// 1. Mehrfach belegter Manifestschlüssel wird in matchDiffSections fail-closed abgelehnt.
+	dupManifest := []ManifestEntry{
+		{Status: "M", Path: "dup.go"},
+		{Status: "A", Path: "dup.go"},
+	}
+	if _, err := matchDiffSections(nil, dupManifest, []int{0, 1}); err == nil {
+		t.Fatal("matchDiffSections hätte doppelten Manifestpfad fail-closed ablehnen müssen")
+	}
+
+	// 2. Zweiter Abschnitt für denselben Nicht-Typwechsel-Index wird beim Ersetzen fail-closed abgelehnt.
+	repoDup := setupTempGitRepo(t)
+	writeTestFile(t, filepath.Join(repoDup, ".gitattributes"), []byte("*.go -diff\n"), 0o644)
+	writeTestFile(t, filepath.Join(repoDup, "internal", "old_name.go"), []byte("package internal\n// changed\n"), 0o644)
+	runTestGit(t, repoDup, "add", ".")
+	runTestGit(t, repoDup, "commit", "-m", "spoofed go change")
+
+	baseSHA, err := ResolveCommitSHA(context.Background(), repoDup, "HEAD~1")
+	if err != nil {
+		t.Fatalf("ResolveCommitSHA BASE: %v", err)
+	}
+	headSHA, err := ResolveCommitSHA(context.Background(), repoDup, "HEAD")
+	if err != nil {
+		t.Fatalf("ResolveCommitSHA HEAD: %v", err)
+	}
+	dupPatch := []byte(strings.Join([]string{
+		"diff --git a/internal/old_name.go b/internal/old_name.go",
+		"index 1111111..2222222 100644",
+		"Binary files a/internal/old_name.go and b/internal/old_name.go differ",
+		"diff --git a/internal/old_name.go b/internal/old_name.go",
+		"index 1111111..3333333 100644",
+		"--- a/internal/old_name.go",
+		"+++ b/internal/old_name.go",
+		"@@ -1 +1,2 @@",
+		" package internal",
+		"+// second colliding section",
+		"",
+	}, "\n"))
+	manifestDup := []ManifestEntry{
+		{Status: "M", Path: "internal/old_name.go", Binary: true},
+	}
+	if err := repairSpoofedTextStatsAndPatch(context.Background(), repoDup, nil, baseSHA, headSHA, manifestDup, []int{0}, &dupPatch); err == nil {
+		t.Fatal("repairSpoofedTextStatsAndPatch hätte zweiten Abschnitt desselben Nicht-Typwechsel-Index fail-closed ablehnen müssen")
+	}
+
+	// 3. Legitimer Typwechsel (Status T: Symlink -> reguläre Textdatei) über gleiches Pfadpaar bleibt erlaubt.
+	setupTypechangeRepo := func(t *testing.T, withAttributes bool) string {
+		t.Helper()
+		repoDir := setupTempGitRepo(t)
+		if err := os.Symlink("README.md", filepath.Join(repoDir, "swap.go")); err != nil {
+			t.Fatalf("Symlink swap.go: %v", err)
+		}
+		if withAttributes {
+			writeTestFile(t, filepath.Join(repoDir, ".gitattributes"), []byte("*.go -diff\n"), 0o644)
+		}
+		runTestGit(t, repoDir, "add", ".")
+		runTestGit(t, repoDir, "commit", "-m", "add symlink swap.go")
+
+		if err := os.Remove(filepath.Join(repoDir, "swap.go")); err != nil {
+			t.Fatalf("Remove symlink swap.go: %v", err)
+		}
+		writeTestFile(t, filepath.Join(repoDir, "swap.go"), []byte("package swap\n// now regular file\n"), 0o644)
+		runTestGit(t, repoDir, "add", "swap.go")
+		runTestGit(t, repoDir, "commit", "-m", "replace symlink with regular go file")
+		return repoDir
+	}
+
+	repoTypeSpoofed := setupTypechangeRepo(t, true)
+	repoTypeClean := setupTypechangeRepo(t, false)
+	covTypeSpoofed, err := CollectCommitCoverage(context.Background(), repoTypeSpoofed, "HEAD~1", "HEAD")
+	if err != nil {
+		t.Fatalf("CollectCommitCoverage bei gespooftem Typwechsel fehlgeschlagen: %v", err)
+	}
+	covTypeClean, err := CollectCommitCoverage(context.Background(), repoTypeClean, "HEAD~1", "HEAD")
+	if err != nil {
+		t.Fatalf("CollectCommitCoverage bei sauberem Typwechsel fehlgeschlagen: %v", err)
+	}
+	if len(covTypeSpoofed.Manifest) != 1 || covTypeSpoofed.Manifest[0].Status != "T" || covTypeSpoofed.Manifest[0].Binary || covTypeSpoofed.Manifest[0].Added != 2 {
+		t.Fatalf("Typwechsel-Manifest unerwartet: %+v", covTypeSpoofed.Manifest)
+	}
+	if !strings.Contains(covTypeSpoofed.Patch, "+// now regular file") {
+		t.Fatalf("reparierter Typwechsel-Patch fehlt:\n%s", covTypeSpoofed.Patch)
+	}
+	if covTypeSpoofed.DiffSHA256 != covTypeClean.DiffSHA256 {
+		t.Fatalf("DiffSHA256 bei Typwechsel weicht ab: spoofed=%s clean=%s", covTypeSpoofed.DiffSHA256, covTypeClean.DiffSHA256)
+	}
+}
+
+func TestCommitCoverageMultipleSpoofedRenamesPerPairRepair(t *testing.T) {
+	setupMultiRenameRepo := func(t *testing.T, withAttributes bool) string {
+		t.Helper()
+		repoDir := setupTempGitRepo(t)
+		shared := "package demo\n\nconst (\n\tk1 = 1\n\tk2 = 2\n\tk3 = 3\n\tk4 = 4\n\tk5 = 5\n\tk6 = 6\n)\n"
+		writeTestFile(t, filepath.Join(repoDir, "src_a.go"), []byte(shared+"// file A\n"), 0o644)
+		writeTestFile(t, filepath.Join(repoDir, "src_b.go"), []byte(shared+"// file B\n"), 0o644)
+		if withAttributes {
+			writeTestFile(t, filepath.Join(repoDir, ".gitattributes"), []byte("*.go -diff\n"), 0o644)
+		}
+		runTestGit(t, repoDir, "add", ".")
+		runTestGit(t, repoDir, "commit", "-m", "add two similar files")
+
+		if err := os.Remove(filepath.Join(repoDir, "src_a.go")); err != nil {
+			t.Fatalf("Remove src_a.go: %v", err)
+		}
+		if err := os.Remove(filepath.Join(repoDir, "src_b.go")); err != nil {
+			t.Fatalf("Remove src_b.go: %v", err)
+		}
+		writeTestFile(t, filepath.Join(repoDir, "dst_a.go"), []byte(shared+"// file A\n// moved A\n"), 0o644)
+		writeTestFile(t, filepath.Join(repoDir, "dst_b.go"), []byte(shared+"// file B\n// moved B\n"), 0o644)
+		runTestGit(t, repoDir, "add", "-A")
+		runTestGit(t, repoDir, "commit", "-m", "rename both similar files")
+		return repoDir
+	}
+
+	repoSpoofed := setupMultiRenameRepo(t, true)
+	repoClean := setupMultiRenameRepo(t, false)
+
+	covSpoofed, err := CollectCommitCoverage(context.Background(), repoSpoofed, "HEAD~1", "HEAD")
+	if err != nil {
+		t.Fatalf("CollectCommitCoverage (multi-rename spoofed) fehlgeschlagen: %v", err)
+	}
+	covClean, err := CollectCommitCoverage(context.Background(), repoClean, "HEAD~1", "HEAD")
+	if err != nil {
+		t.Fatalf("CollectCommitCoverage (multi-rename clean) fehlgeschlagen: %v", err)
+	}
+
+	byPath := make(map[string]ManifestEntry, len(covSpoofed.Manifest))
+	for _, e := range covSpoofed.Manifest {
+		byPath[e.Path] = e
+	}
+	if a := byPath["dst_a.go"]; a.Status != "R" || a.OldPath != "src_a.go" || a.Binary || a.Added != 1 {
+		t.Fatalf("Rename dst_a.go unerwartet: %+v", a)
+	}
+	if b := byPath["dst_b.go"]; b.Status != "R" || b.OldPath != "src_b.go" || b.Binary || b.Added != 1 {
+		t.Fatalf("Rename dst_b.go unerwartet: %+v", b)
+	}
+	if covSpoofed.DiffSHA256 != covClean.DiffSHA256 {
+		t.Fatalf("DiffSHA256 bei mehreren gespooften Renames weicht ab: spoofed=%s clean=%s", covSpoofed.DiffSHA256, covClean.DiffSHA256)
+	}
+}
+
+func TestWorkingTreeSnapshotByteAccurateWithConversionAttributes(t *testing.T) {
+	repoDir := setupTempGitRepo(t)
+	writeTestFile(t, filepath.Join(repoDir, ".gitattributes"), []byte("crlf.txt text eol=crlf\nident.txt ident\nlf_auto.txt text=auto\n"), 0o644)
+	writeTestFile(t, filepath.Join(repoDir, "crlf.txt"), []byte("line1\nline2\n"), 0o644)
+	writeTestFile(t, filepath.Join(repoDir, "ident.txt"), []byte("$Id$\n"), 0o644)
+	writeTestFile(t, filepath.Join(repoDir, "lf_auto.txt"), []byte("same\n"), 0o644)
+	runTestGit(t, repoDir, "add", ".")
+	runTestGit(t, repoDir, "commit", "-m", "add conversion-attributed files")
+
+	identBlobSHA := strings.TrimSpace(runTestGit(t, repoDir, "rev-parse", "HEAD:ident.txt"))
+	crlfBytes := []byte("line1\r\nline2\r\n")
+	identBytes := []byte(fmt.Sprintf("$Id: %s $\n", identBlobSHA))
+	writeTestFile(t, filepath.Join(repoDir, "crlf.txt"), crlfBytes, 0o644)
+	writeTestFile(t, filepath.Join(repoDir, "ident.txt"), identBytes, 0o644)
+
+	// Vorbedingung: git diff HEAD sieht alle drei Dateien nach Checkin-Konvertierung als unverändert.
+	if diffOut := strings.TrimSpace(runTestGit(t, repoDir, "diff", "--name-status", "HEAD")); diffOut != "" {
+		t.Fatalf("erwartete leeren git diff HEAD nach Konvertierung, bekam: %q", diffOut)
+	}
+
+	snap, err := CreateWorkingTreeSnapshot(context.Background(), repoDir, nil)
+	if err != nil {
+		t.Fatalf("CreateWorkingTreeSnapshot mit Konvertierungsattributen fehlgeschlagen: %v", err)
+	}
+
+	wantCRLFSum := sha256.Sum256(crlfBytes)
+	wantIdentSum := sha256.Sum256(identBytes)
+
+	fCRLF, ok := snap.File("crlf.txt")
+	if !ok || fCRLF.Status != "unmodified" || !bytes.Equal(fCRLF.Content, crlfBytes) || fCRLF.SHA256 != hex.EncodeToString(wantCRLFSum[:]) || fCRLF.BlobSHA != "" {
+		t.Fatalf("crlf.txt muss bytegenau von Disk eingefroren sein: ok=%v file=%+v content=%q", ok, fCRLF, string(fCRLF.Content))
+	}
+
+	fIdent, ok := snap.File("ident.txt")
+	if !ok || fIdent.Status != "unmodified" || !bytes.Equal(fIdent.Content, identBytes) || fIdent.SHA256 != hex.EncodeToString(wantIdentSum[:]) || fIdent.BlobSHA != "" {
+		t.Fatalf("ident.txt muss bytegenau von Disk eingefroren sein: ok=%v file=%+v content=%q", ok, fIdent, string(fIdent.Content))
+	}
+
+	fAuto, ok := snap.File("lf_auto.txt")
+	if !ok || fAuto.Status != "unmodified" || !IsValidSHA40(fAuto.BlobSHA) || fAuto.Content != nil {
+		t.Fatalf("byte-identische lf_auto.txt muss weiterhin ohne Disk-Read über HEAD-Blob-SHA eingefroren sein: ok=%v file=%+v", ok, fAuto)
+	}
+
+	// Nach Rückumstellung auf LF-Disk-Bytes ändert sich SnapshotSHA256 bytegenau.
+	writeTestFile(t, filepath.Join(repoDir, "crlf.txt"), []byte("line1\nline2\n"), 0o644)
+	snapLF, err := CreateWorkingTreeSnapshot(context.Background(), repoDir, nil)
+	if err != nil {
+		t.Fatalf("zweiter CreateWorkingTreeSnapshot nach LF-Umstellung fehlgeschlagen: %v", err)
+	}
+	if snapLF.SnapshotSHA256 == snap.SnapshotSHA256 {
+		t.Fatal("SnapshotSHA256 muss sich zwischen CRLF- und LF-Disk-Bytes unterscheiden")
 	}
 }
