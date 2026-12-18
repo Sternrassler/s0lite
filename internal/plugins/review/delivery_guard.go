@@ -81,8 +81,9 @@ type shellStmt struct {
 	arithExprs   []shellArithExpr
 	blockReasons []string
 	condExprs    [][]shellWord
-	// rohe Heredoc-Bodys dieser Anweisung
+	// rohe Heredoc-Bodys und Here-Strings (<<<) dieser Anweisung
 	heredocBodies []string
+	hereStrings   []shellWord
 	hasInputRedir bool
 	// "", ";", "\n", "&&", "||", "|", "|&", "&"
 	sepAfter     string
@@ -94,6 +95,7 @@ type shellStmt struct {
 type envAssign struct {
 	name             string
 	dynamic          bool
+	hasANSI          bool
 	subscript        string
 	hasSubscript     bool
 	subscriptDynamic bool
@@ -104,6 +106,7 @@ func envAssignFromWord(w shellWord) envAssign {
 	return envAssign{
 		name:             w.envName,
 		dynamic:          w.envValDynamic || w.isDynamic(),
+		hasANSI:          w.hasANSI,
 		subscript:        w.envSubscript,
 		hasSubscript:     w.envHasSubscript,
 		subscriptDynamic: w.envSubscriptDynamic,
@@ -919,7 +922,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 				return nil, reason
 			}
 		case "read":
-			if reason := checkReadInvocation(unwrapped[1:]); reason != "" {
+			if reason := checkReadInvocation(unwrapped[1:], st); reason != "" {
 				return nil, reason
 			}
 		case "printf":
@@ -927,7 +930,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 				return nil, reason
 			}
 		case "mapfile", "readarray":
-			if reason := checkMapfileInvocation(cmdBase, unwrapped[1:]); reason != "" {
+			if reason := checkMapfileInvocation(cmdBase, unwrapped[1:], st); reason != "" {
 				return nil, reason
 			}
 		case "getopts":
@@ -2105,6 +2108,19 @@ func splitShellAssignText(raw string) (name string, subscript string, hasSubscri
 	return name, subscript, hasSubscript, "", false, ""
 }
 
+func checkUnsafeValueString(val, label string) string {
+	if strings.Contains(val, "$(") {
+		return fmt.Sprintf("Kommando-Substitution \"$(\" im Wert bei %s ist im Modus enforce blockiert", label)
+	}
+	if strings.ContainsRune(val, '`') {
+		return fmt.Sprintf("Backtick-Substitution im Wert bei %s ist im Modus enforce blockiert", label)
+	}
+	if strings.ContainsRune(val, '[') {
+		return fmt.Sprintf("Subskript-Zeichen \"[\" im Wert bei %s ist im Modus enforce blockiert", label)
+	}
+	return ""
+}
+
 func checkAssignSubscriptAndRHS(a envAssign, label string) string {
 	if a.hasSubscript {
 		if a.subscriptDynamic {
@@ -2113,6 +2129,9 @@ func checkAssignSubscriptAndRHS(a envAssign, label string) string {
 		if reason := checkArithExpr(a.subscript, label); reason != "" {
 			return reason
 		}
+	}
+	if a.hasANSI {
+		return "ANSI-C-Zeichenkette in Zuweisung ist im Modus enforce blockiert"
 	}
 	if a.rhs != "" {
 		if reason := checkArithMutationStatic(a.rhs, "Zuweisung"); reason != "" {
@@ -2271,9 +2290,14 @@ func checkDeclareInvocation(cmdName string, args []shellWord) string {
 				if reason := checkArithExpr(a.envRHS, cmdName+" -i"); reason != "" {
 					return reason
 				}
-			} else if a.envRHS != "" {
-				if reason := checkArithMutationStatic(a.envRHS, cmdName); reason != "" {
-					return reason
+			} else {
+				if a.hasANSI {
+					return fmt.Sprintf("ANSI-C-Zeichenkette bei %s ist im Modus enforce blockiert", cmdName)
+				}
+				if a.envRHS != "" {
+					if reason := checkArithMutationStatic(a.envRHS, cmdName); reason != "" {
+						return reason
+					}
 				}
 			}
 			continue
@@ -2350,7 +2374,7 @@ func checkUnsetInvocation(args []shellWord) string {
 	return ""
 }
 
-func checkReadInvocation(args []shellWord) string {
+func checkReadInvocation(args []shellWord, st shellStmt) string {
 	i := 0
 	for i < len(args) {
 		w := args[i]
@@ -2395,12 +2419,25 @@ func checkReadInvocation(args []shellWord) string {
 				j = len(flags)
 			case 'd', 'i', 'n', 'N', 'p', 't', 'u':
 				if j+1 < len(flags) {
+					if ch == 'i' {
+						if reason := checkUnsafeValueString(flags[j+1:], "read -i"); reason != "" {
+							return reason
+						}
+					}
 					j = len(flags)
 				} else {
 					if i+1 >= len(args) {
 						return fmt.Sprintf("read-Option -%c ohne Wert ist im Modus enforce blockiert", ch)
 					}
 					i++
+					if ch == 'i' {
+						if args[i].hasANSI {
+							return "ANSI-C-Zeichenkette bei read -i ist im Modus enforce blockiert"
+						}
+						if reason := checkUnsafeValueString(args[i].value, "read -i"); reason != "" {
+							return reason
+						}
+					}
 					j = len(flags)
 				}
 			default:
@@ -2420,15 +2457,30 @@ func checkReadInvocation(args []shellWord) string {
 			return reason
 		}
 	}
+	for _, hs := range st.hereStrings {
+		if hs.hasANSI {
+			return "ANSI-C-Zeichenkette bei read ist im Modus enforce blockiert"
+		}
+		if reason := checkUnsafeValueString(hs.value, "read"); reason != "" {
+			return reason
+		}
+	}
+	for _, body := range st.heredocBodies {
+		if reason := checkUnsafeValueString(body, "read"); reason != "" {
+			return reason
+		}
+	}
 	return ""
 }
 
 func checkPrintfInvocation(args []shellWord) string {
+	hasAssignTarget := false
 	i := 0
 	for i < len(args) {
 		w := args[i]
 		val := w.value
 		if !w.isDynamic() && val == "--" {
+			i++
 			break
 		}
 		if val == "-v" {
@@ -2448,6 +2500,7 @@ func checkPrintfInvocation(args []shellWord) string {
 			if reason := checkShellVarSubscript(target.value, "printf -v"); reason != "" {
 				return reason
 			}
+			hasAssignTarget = true
 			i += 2
 			continue
 		}
@@ -2461,6 +2514,7 @@ func checkPrintfInvocation(args []shellWord) string {
 			if reason := checkShellVarSubscript(val[2:], "printf -v"); reason != "" {
 				return reason
 			}
+			hasAssignTarget = true
 			i++
 			continue
 		}
@@ -2469,10 +2523,128 @@ func checkPrintfInvocation(args []shellWord) string {
 		}
 		break
 	}
+	if hasAssignTarget {
+		for _, arg := range args[i:] {
+			if arg.hasANSI {
+				return "ANSI-C-Zeichenkette bei printf -v ist im Modus enforce blockiert"
+			}
+			if reason := checkUnsafeValueString(arg.value, "printf -v"); reason != "" {
+				return reason
+			}
+			if decoded, hasEsc := decodePrintfEscapes(arg.value, false); hasEsc {
+				if reason := checkUnsafeValueString(decoded, "printf -v"); reason != "" {
+					return reason
+				}
+			}
+			if decoded, hasEsc := decodePrintfEscapes(arg.value, true); hasEsc {
+				if reason := checkUnsafeValueString(decoded, "printf -v"); reason != "" {
+					return reason
+				}
+			}
+		}
+	}
 	return ""
 }
 
-func checkMapfileInvocation(cmdName string, args []shellWord) string {
+func decodePrintfEscapes(s string, skipLeadingZero bool) (string, bool) {
+	if !strings.ContainsRune(s, '\\') {
+		return s, false
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	changed := false
+	n := len(s)
+	for i := 0; i < n; i++ {
+		if s[i] != '\\' || i+1 >= n {
+			b.WriteByte(s[i])
+			continue
+		}
+		next := s[i+1]
+		switch {
+		case next == '\\':
+			b.WriteByte('\\')
+			changed = true
+			i++
+		case next == 'x':
+			val := 0
+			digits := 0
+			j := i + 2
+			for j < n && digits < 2 {
+				d, ok := parseHexDigit(s[j])
+				if !ok {
+					break
+				}
+				val = val*16 + d
+				digits++
+				j++
+			}
+			if digits > 0 {
+				b.WriteByte(byte(val))
+				changed = true
+				i = j - 1
+			} else {
+				b.WriteByte('\\')
+			}
+		case next == 'u' || next == 'U':
+			maxDigits := 4
+			if next == 'U' {
+				maxDigits = 8
+			}
+			var val rune
+			digits := 0
+			j := i + 2
+			for j < n && digits < maxDigits {
+				d, ok := parseHexDigit(s[j])
+				if !ok {
+					break
+				}
+				val = val*16 + rune(d)
+				digits++
+				j++
+			}
+			if digits > 0 {
+				b.WriteRune(val)
+				changed = true
+				i = j - 1
+			} else {
+				b.WriteByte('\\')
+			}
+		case next >= '0' && next <= '7':
+			val := 0
+			digits := 0
+			j := i + 1
+			if skipLeadingZero && next == '0' && j+1 < n && s[j+1] >= '0' && s[j+1] <= '7' {
+				j++
+			}
+			for j < n && digits < 3 && s[j] >= '0' && s[j] <= '7' {
+				val = val*8 + int(s[j]-'0')
+				digits++
+				j++
+			}
+			b.WriteByte(byte(val))
+			changed = true
+			i = j - 1
+		default:
+			b.WriteByte('\\')
+		}
+	}
+	return b.String(), changed
+}
+
+func parseHexDigit(c byte) (int, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0'), true
+	case c >= 'a' && c <= 'f':
+		return int(c-'a') + 10, true
+	case c >= 'A' && c <= 'F':
+		return int(c-'A') + 10, true
+	default:
+		return 0, false
+	}
+}
+
+func checkMapfileInvocation(cmdName string, args []shellWord, st shellStmt) string {
 	i := 0
 	for i < len(args) {
 		w := args[i]
@@ -2538,6 +2710,19 @@ func checkMapfileInvocation(cmdName string, args []shellWord) string {
 			return fmt.Sprintf("Änderung der geschützten Variable %s über %s ist im Modus enforce blockiert", name, cmdName)
 		}
 		if reason := checkShellVarSubscript(w.value, cmdName); reason != "" {
+			return reason
+		}
+	}
+	for _, hs := range st.hereStrings {
+		if hs.hasANSI {
+			return fmt.Sprintf("ANSI-C-Zeichenkette bei %s ist im Modus enforce blockiert", cmdName)
+		}
+		if reason := checkUnsafeValueString(hs.value, cmdName); reason != "" {
+			return reason
+		}
+	}
+	for _, body := range st.heredocBodies {
+		if reason := checkUnsafeValueString(body, cmdName); reason != "" {
 			return reason
 		}
 	}
@@ -2779,6 +2964,17 @@ func checkArithExprWithMode(expr, label string, allowDynamic bool) string {
 		}
 		if nextIdx < len(toks) && (toks[nextIdx].kind == arithAssignOp || toks[nextIdx].kind == arithIncDec) {
 			return fmt.Sprintf("Änderung der geschützten Variable %s über %s ist im Modus enforce blockiert", tok.text, label)
+		}
+	}
+	if allowDynamic {
+		return checkUnsafeValueString(expr, label)
+	}
+	for _, tok := range toks {
+		if tok.kind == arithIdent {
+			return fmt.Sprintf("Bezeichner %q in arithmetischem Ausdruck bei %s ist im Modus enforce blockiert", tok.text, label)
+		}
+		if tok.kind == arithLBracket || tok.kind == arithRBracket {
+			return fmt.Sprintf("Array-Subskript in arithmetischem Ausdruck bei %s ist im Modus enforce blockiert", label)
 		}
 	}
 	return ""
@@ -3920,12 +4116,13 @@ func parseShellStatements(src string) ([]shellStmt, error) {
 	var cur shellStmt
 	var pending []pendingHeredoc
 	expectRedirTarget := false
+	expectHereString := false
 	inSubshellDepth := 0
 	inBraceGroup := false
 	lastWordEnd := -1
 
 	flushStmt := func(sep string) {
-		if len(cur.words) > 0 || len(cur.cmdSubs) > 0 || len(cur.arithExprs) > 0 || len(cur.blockReasons) > 0 || len(cur.condExprs) > 0 || len(cur.heredocBodies) > 0 || cur.hasInputRedir || cur.hasSubshell || cur.hasCompound {
+		if len(cur.words) > 0 || len(cur.cmdSubs) > 0 || len(cur.arithExprs) > 0 || len(cur.blockReasons) > 0 || len(cur.condExprs) > 0 || len(cur.heredocBodies) > 0 || len(cur.hereStrings) > 0 || cur.hasInputRedir || cur.hasSubshell || cur.hasCompound {
 			cur.sepAfter = sep
 			stmts = append(stmts, cur)
 		}
@@ -3936,6 +4133,7 @@ func parseShellStatements(src string) ([]shellStmt, error) {
 			hasCompound:  inBraceGroup,
 		}
 		expectRedirTarget = false
+		expectHereString = false
 		lastWordEnd = -1
 	}
 
@@ -4006,6 +4204,7 @@ func parseShellStatements(src string) ([]shellStmt, error) {
 						cur.hasInputRedir = true
 						i += 3
 						expectRedirTarget = true
+						expectHereString = true
 						continue
 					}
 					cur.hasInputRedir = true
@@ -4141,6 +4340,10 @@ func parseShellStatements(src string) ([]shellStmt, error) {
 
 		if expectRedirTarget {
 			expectRedirTarget = false
+			if expectHereString {
+				expectHereString = false
+				cur.hereStrings = append(cur.hereStrings, w)
+			}
 			lastWordEnd = -1
 			cur.cmdSubs = append(cur.cmdSubs, w.cmdSubs...)
 			cur.arithExprs = append(cur.arithExprs, w.arithExprs...)
@@ -4168,7 +4371,7 @@ func parseShellStatements(src string) ([]shellStmt, error) {
 		lastWordEnd = i
 	}
 
-	if len(cur.words) > 0 || len(cur.cmdSubs) > 0 || len(cur.arithExprs) > 0 || len(cur.blockReasons) > 0 || len(cur.condExprs) > 0 || len(cur.heredocBodies) > 0 || cur.hasInputRedir {
+	if len(cur.words) > 0 || len(cur.cmdSubs) > 0 || len(cur.arithExprs) > 0 || len(cur.blockReasons) > 0 || len(cur.condExprs) > 0 || len(cur.heredocBodies) > 0 || len(cur.hereStrings) > 0 || cur.hasInputRedir {
 		stmts = append(stmts, cur)
 	}
 	if len(pending) > 0 {
@@ -4453,6 +4656,9 @@ func scanArrayLiteral(src string, start int, cur *shellStmt) (int, error) {
 		cur.cmdSubs = append(cur.cmdSubs, w.cmdSubs...)
 		cur.arithExprs = append(cur.arithExprs, w.arithExprs...)
 		cur.blockReasons = append(cur.blockReasons, w.blockReasons...)
+		if w.hasANSI {
+			cur.blockReasons = append(cur.blockReasons, "ANSI-C-Zeichenkette in Array-Literal ist im Modus enforce blockiert")
+		}
 
 		rawElem := src[elemStart:nextPos]
 		if strings.HasPrefix(rawElem, "[") {
@@ -5319,7 +5525,12 @@ func analyzeBraceExpansionBody(body string, w *shellWord) {
 	i := 0
 	n := len(body)
 	hasPrefixOp := false
-	if body[i] == '#' || body[i] == '!' {
+	isIndirect := false
+	if body[i] == '!' {
+		isIndirect = true
+		hasPrefixOp = true
+		i++
+	} else if body[i] == '#' {
 		if n > 1 && (isShellVarStart(body[1]) || isSpecialShellParam(body[1])) {
 			hasPrefixOp = true
 			i++
@@ -5345,6 +5556,9 @@ func analyzeBraceExpansionBody(body string, w *shellWord) {
 		}
 		varName = body[nameStart:i]
 	} else {
+		if isIndirect {
+			w.blockReasons = append(w.blockReasons, "indirekte Variablenexpansion ${!...} ist im Modus enforce blockiert")
+		}
 		return
 	}
 
@@ -5356,11 +5570,21 @@ func analyzeBraceExpansionBody(body string, w *shellWord) {
 		}
 		trimmedSub := strings.TrimSpace(sub)
 		if trimmedSub != "@" && trimmedSub != "*" {
-			w.arithExprs = append(w.arithExprs, shellArithExpr{expr: sub, label: "${...[...]}"})
+			if isIndirect {
+				if reason := checkArithExpr(sub, "${...[...]}"); reason != "" {
+					w.blockReasons = append(w.blockReasons, reason)
+				}
+			} else {
+				w.arithExprs = append(w.arithExprs, shellArithExpr{expr: sub, label: "${...[...]}"})
+			}
 		}
 		i = nextIdx
 	}
 
+	if isIndirect {
+		w.blockReasons = append(w.blockReasons, "indirekte Variablenexpansion ${!...} ist im Modus enforce blockiert")
+		return
+	}
 	if i >= n || hasPrefixOp {
 		return
 	}

@@ -1362,6 +1362,13 @@ func TestDeliveryGuardTimeLoopsArithWaitAndCoproc(t *testing.T) {
 		{name: "dollar arith HOME = 0", cmd: "echo $(( HOME = 0 ))", want: "HOME"},
 		{name: "nested subshell git push", cmd: "((git push) && echo ok)", want: "Subshell"},
 		{name: "arith before git push", cmd: "(( i = 0 )) && git push", want: "vorgelagertes"},
+		{name: "let ident count", cmd: "let count=1", want: "Bezeichner"},
+		{name: "let ident expr", cmd: `let "count = count + 1"`, want: "Bezeichner"},
+		{name: "let ident inc", cmd: "let count++", want: "Bezeichner"},
+		{name: "arith ident assign", cmd: "(( count = 1 ))", want: "Bezeichner"},
+		{name: "arith ident inc", cmd: "(( count++ ))", want: "Bezeichner"},
+		{name: "arith read HOME", cmd: "(( HOME == 0 ))", want: "HOME"},
+		{name: "for arith ident", cmd: "for (( i = 0 ; i < 3 ; i++ )); do echo \"$i\"; done", want: "Bezeichner"},
 
 		// wait -p
 		{name: "wait -p HOME", cmd: "wait -p HOME", want: "HOME"},
@@ -1401,13 +1408,9 @@ func TestDeliveryGuardTimeLoopsArithWaitAndCoproc(t *testing.T) {
 	// Harmlose Verwendungen bleiben erlaubt.
 	allowedBenign := []string{
 		`time for item in a b; do echo "$item"; done`,
-		`let count=1`,
-		`let "count = count + 1"`,
-		`let count++`,
-		`(( count = 1 ))`,
-		`(( count++ ))`,
-		`(( HOME == 0 ))`,
-		`for (( i = 0 ; i < 3 ; i++ )); do echo "$i"; done`,
+		`let "1 + 2"`,
+		`(( 1 + 2 == 3 ))`,
+		`for (( 0 ; 0 ; 0 )); do :; done`,
 		`echo $(( 1 + 2 ))`,
 		`wait`,
 		`wait -n`,
@@ -1510,6 +1513,10 @@ func TestDeliveryGuardExtendedArithSubscriptsAndDeclareInt(t *testing.T) {
 		{name: "bare assign rhs ++HOME", cmd: "x=++HOME", want: "HOME"},
 		{name: "export rhs HOME=0", cmd: "export x=HOME=0", want: "HOME"},
 		{name: "declare rhs HOME=0", cmd: "declare x=HOME=0", want: "HOME"},
+		{name: "cond ident count -lt 10", cmd: "[[ count -lt 10 ]]", want: "Bezeichner"},
+		{name: "cond ident HOME -eq 0", cmd: "[[ HOME -eq 0 ]]", want: "HOME"},
+		{name: "cond compound ident count -gt 0", cmd: "[[ ( -f a || -f b ) && count -gt 0 ]]", want: "Bezeichner"},
+		{name: "assign ident subscript", cmd: "a[i+1]=bar", want: "Bezeichner"},
 	}
 
 	for _, tc := range blockedCases {
@@ -1532,16 +1539,15 @@ func TestDeliveryGuardExtendedArithSubscriptsAndDeclareInt(t *testing.T) {
 		`[[ "$FOO" == "bar" ]]`,
 		`[[ "$FOO" =~ ^(a|b)$ ]]`,
 		`[[ 1 -eq 1 ]]`,
-		`[[ count -lt 10 ]]`,
-		`[[ HOME -eq 0 ]]`,
+		`[[ 1 -lt 10 ]]`,
 		`[[ -v arr[0] ]]`,
-		`[[ ( -f a || -f b ) && count -gt 0 ]]`,
+		`[[ ( -f a || -f b ) && 1 -gt 0 ]]`,
 		`[[ $x == -eq ]]`,
 		`[ -n "$HOME" ]`,
 		`[ "$n" -eq 0 ]`,
 		`test -v 'arr[0]'`,
 		`a[0]=foo`,
-		`a[i+1]=bar`,
+		`a[1+1]=bar`,
 		`a=(foo bar)`,
 		`a=([0]=foo [1]=bar)`,
 		`echo "${a[0]}"`,
@@ -1556,6 +1562,100 @@ func TestDeliveryGuardExtendedArithSubscriptsAndDeclareInt(t *testing.T) {
 		`FOO="$HOME"`,
 		`declare -ip`,
 		`declare -a arr`,
+	}
+	for _, cmd := range allowedBenign {
+		before := termCalls.Load()
+		res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
+		if res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
+			t.Fatalf("harmloser Befehl %q hätte erlaubt sein müssen: %+v", cmd, res)
+		}
+	}
+}
+
+func TestDeliveryGuardRecursiveArithAndIndirectBypassProtection(t *testing.T) {
+	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	var termCalls atomic.Int32
+	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
+
+	blockedCases := []struct {
+		name string
+		cmd  string
+		want string
+	}{
+		// Rekursive Arithmetik über read, printf -v, dynamische Zuweisung
+		{name: "read HOME=0 then dollar arith", cmd: "read y <<< 'HOME=0'; echo $((y))", want: "Bezeichner"},
+		{name: "read x HOME=0 then dollar arith", cmd: "read x <<< 'HOME=0'; echo $((x))", want: "Bezeichner"},
+		{name: "printf -v HOME=0 then dollar arith", cmd: "printf -v y %s HOME=0; echo $((y))", want: "Bezeichner"},
+		{name: "printf -v HOME=0 then double paren", cmd: "printf -v y %s HOME=0; (( y ))", want: "Bezeichner"},
+		{name: "cmdsub HOME=0 then cond arith", cmd: "x=$(printf 'HOME=0'); [[ x -eq 0 ]]", want: "Bezeichner"},
+		{name: "concat HOME=0 then dollar arith", cmd: `a=HO; b="${a}ME=0"; : $((b))`, want: "Bezeichner"},
+		{name: "cond ident y", cmd: "[[ y -eq 0 ]]", want: "Bezeichner"},
+		{name: "subscript ident y", cmd: "a[y]=1", want: "Bezeichner"},
+		{name: "brace subscript ident y", cmd: "echo ${a[y]}", want: "Bezeichner"},
+		{name: "brace slice ident y", cmd: "echo ${x:y:1}", want: "Bezeichner"},
+		{name: "legacy dollar bracket ident y", cmd: "echo $[y]", want: "Bezeichner"},
+		{name: "let ident y", cmd: "let y", want: "Bezeichner"},
+		{name: "for arith ident y", cmd: "for (( y; 0; )); do :; done", want: "Bezeichner"},
+
+		// Indirekte Variablenexpansion ${!...}
+		{name: "indirect expansion unquoted", cmd: "echo ${!x}", want: "indirekte Variablenexpansion"},
+		{name: "indirect expansion quoted", cmd: `echo "${!x}"`, want: "indirekte Variablenexpansion"},
+		{name: "indirect array keys", cmd: "echo ${!arr[@]}", want: "indirekte Variablenexpansion"},
+		{name: "indirect array element", cmd: "echo ${!a[0]}", want: "indirekte Variablenexpansion"},
+		{name: "nested indirect expansion", cmd: "echo ${FOO:-${!x}}", want: "indirekte Variablenexpansion"},
+
+		// $(, Backticks, [ und ANSI-C in Zuweisungen, read und printf -v
+		{name: "assign single-quoted cmdsub subscript and arith", cmd: "x='a[$(git push origin HEAD:main)]'; echo $((x))", want: "Bezeichner"},
+		{name: "assign single-quoted cmdsub", cmd: "x='a[$(git push origin HEAD:main)]'", want: "Kommando-Substitution"},
+		{name: "assign double-quoted escaped cmdsub", cmd: `x="a[\$(git push origin HEAD:main)]"`, want: "Kommando-Substitution"},
+		{name: "assign single-quoted backtick", cmd: "x='a[`git push`]'", want: "Backtick"},
+		{name: "assign backtick literal", cmd: "x='`git push`'", want: "Backtick"},
+		{name: "assign bracket literal", cmd: "x='a[0]'", want: "Subskript-Zeichen"},
+		{name: "assign ansi-c", cmd: "x=$'a[0]'", want: "ANSI-C"},
+		{name: "export cmdsub", cmd: "export x='a[$(git push)]'", want: "Kommando-Substitution"},
+		{name: "export quoted bracket", cmd: "export 'x=a[0]'", want: "Subskript-Zeichen"},
+		{name: "declare cmdsub", cmd: "declare x='a[$(git push)]'", want: "Kommando-Substitution"},
+		{name: "declare quoted bracket", cmd: "declare 'x=a[0]'", want: "Subskript-Zeichen"},
+		{name: "array literal cmdsub", cmd: "a=('a[$(git push)]')", want: "Kommando-Substitution"},
+		{name: "array literal keyed bracket", cmd: "a=([0]='a[0]')", want: "Subskript-Zeichen"},
+		{name: "brace default assign cmdsub", cmd: ": ${x:='a[$(git push)]'}", want: "Kommando-Substitution"},
+		{name: "read here-string cmdsub", cmd: "read x <<< 'a[$(git push origin HEAD:main)]'", want: "Kommando-Substitution"},
+		{name: "read here-string backtick", cmd: "read x <<< 'a[`git push`]'", want: "Backtick"},
+		{name: "read here-string bracket", cmd: "read x <<< 'a[0]'", want: "Subskript-Zeichen"},
+		{name: "read here-string ansi-c", cmd: "read x <<< $'a\\x5b0\\x5d'", want: "ANSI-C"},
+		{name: "read heredoc cmdsub", cmd: "read x <<'EOF'\na[$(git push)]\nEOF\n", want: "Kommando-Substitution"},
+		{name: "read -i bracket", cmd: "read -i 'a[0]' x", want: "Subskript-Zeichen"},
+		{name: "printf -v cmdsub", cmd: "printf -v x %s 'a[$(git push origin HEAD:main)]'", want: "Kommando-Substitution"},
+		{name: "printf -v backtick", cmd: "printf -v x %s 'a[`git push`]'", want: "Backtick"},
+		{name: "printf -v bracket", cmd: "printf -v x %s 'a[0]'", want: "Subskript-Zeichen"},
+		{name: "printf -v glued bracket", cmd: "printf -vx %s 'a[0]'", want: "Subskript-Zeichen"},
+		{name: "printf -v hex escape bracket", cmd: `printf -v x '\x5b0\x5d'`, want: "Subskript-Zeichen"},
+		{name: "printf -v octal escape cmdsub", cmd: `printf -v x '\044(git push)'`, want: "Kommando-Substitution"},
+		{name: "printf -v %b octal escape bracket", cmd: `printf -v x %b '\01330\0135'`, want: "Subskript-Zeichen"},
+	}
+
+	for _, tc := range blockedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := termCalls.Load()
+			res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": tc.cmd})
+			if res.OK == nil || *res.OK || termCalls.Load() != before {
+				t.Fatalf("%s (%q) hätte blockiert werden müssen: %+v", tc.name, tc.cmd, res)
+			}
+			if !strings.Contains(res.Text, tc.want) {
+				t.Fatalf("%s (%q) Fehlermeldung %q enthält nicht %q", tc.name, tc.cmd, res.Text, tc.want)
+			}
+		})
+	}
+
+	allowedBenign := []string{
+		`read -r line <<< "hello"`,
+		`printf -v out '%s\n' "$HOME"`,
+		`printf '%s\n' 'a[0]'`,
+		`echo 'a[0]'`,
+		`git commit -m "fix [issue-55]"`,
+		`echo $(( 1 + 2 * 3 ))`,
+		`[[ 10 -gt 2 && -n "$HOME" ]]`,
 	}
 	for _, cmd := range allowedBenign {
 		before := termCalls.Load()
