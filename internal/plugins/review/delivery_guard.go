@@ -362,7 +362,7 @@ func gitConfigQueryEnv() []string {
 	env := make([]string, 0, 6)
 	for _, key := range []string{"PATH", "HOME", "XDG_CONFIG_HOME"} {
 		if val, ok := os.LookupEnv(key); ok {
-			env = append(env, key + "=" + val)
+			env = append(env, key+"="+val)
 		}
 	}
 	env = append(env,
@@ -3401,7 +3401,8 @@ func parseShellStatements(src string) ([]shellStmt, error) {
 				if hd.stmtIdx >= 0 && hd.stmtIdx < len(stmts) {
 					stmts[hd.stmtIdx].heredocBodies = append(stmts[hd.stmtIdx].heredocBodies, body)
 					if !hd.quoted {
-						subWord, _, _ := parseShellWord(`"` + strings.ReplaceAll(body, `"`, `\"`) + `"`, 0)
+						quotedBody := `"` + strings.ReplaceAll(body, `"`, `\"`) + `"`
+						subWord, _, _ := parseShellWord(quotedBody, 0)
 						stmts[hd.stmtIdx].cmdSubs = append(stmts[hd.stmtIdx].cmdSubs, subWord.cmdSubs...)
 						for _, ae := range subWord.arithExprs {
 							stmts[hd.stmtIdx].arithExprs = append(stmts[hd.stmtIdx].arithExprs, shellArithExpr{expr: ae, label: "$((...))"})
