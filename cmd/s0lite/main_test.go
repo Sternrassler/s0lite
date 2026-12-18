@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -2137,12 +2138,131 @@ func TestExecuteReviewPluginRegistrationHelpStatuslineAndDeliveryGuard(t *testin
 		}
 	}()
 
+	// 2b. Toggle via /plugins off|on s0lite/review prüfen.
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		nil,
+		strings.NewReader("/plugins off s0lite/review\n/exit\n"),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("/plugins off s0lite/review Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	offCmds := core.NewCommandRegistry()
+	offPlugins := core.NewPluginRegistry()
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		[]string{"--help"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		offCmds,
+		offPlugins,
+	)
+	if code != 0 {
+		t.Fatalf("--help nach /plugins off Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	for _, p := range offPlugins.Loaded() {
+		if p.Name == "s0lite/review" {
+			t.Fatal("deaktiviertes Plugin s0lite/review wurde trotzdem geladen")
+		}
+	}
+	if _, ok := offCmds.Find("review"); ok {
+		t.Fatal("Befehl /review dürfte bei deaktiviertem Plugin nicht registriert sein")
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		nil,
+		strings.NewReader("/plugins on s0lite/review\n/exit\n"),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("/plugins on s0lite/review Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	onCmds := core.NewCommandRegistry()
+	onPlugins := core.NewPluginRegistry()
+	stdout.Reset()
+	stderr.Reset()
+	code = executeWithRegistries(
+		context.Background(),
+		[]string{"--help"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		onCmds,
+		onPlugins,
+	)
+	if code != 0 {
+		t.Fatalf("--help nach /plugins on Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	reloadedReview := false
+	for _, p := range onPlugins.Loaded() {
+		if p.Name == "s0lite/review" {
+			reloadedReview = true
+			break
+		}
+	}
+	if !reloadedReview {
+		t.Fatal("wieder aktiviertes Plugin s0lite/review wurde nicht geladen")
+	}
+	if _, ok := onCmds.Find("review"); !ok {
+		t.Fatal("Befehl /review fehlt nach /plugins on s0lite/review")
+	}
+
 	// 3. Isolierter End-to-End-Lauf mit S0LITE_REVIEW_MODE=enforce:
-	//    Delivery-Guard blockiert git push über Before("tools.invoke") + terminal.cwd,
-	//    und reviewExt registriert die Review-Tools in der lokalen toolsReg.
+	//    Session 0 wechselt per cd von demo-repo-a nach demo-repo-b; anschließend
+	//    blockiert der Delivery-Guard git push spezifisch wegen fehlendem Review-Run
+	//    für demo-repo-b (weist die Live-Shell-cwd-Anbindung in main.go nach).
+	origWd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chdir(origWd)
+	})
+	initGitRepo := func(dir string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("git", "init")
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git init %s fehlgeschlagen: %v (%s)", dir, err, string(out))
+		}
+	}
+	repoA := filepath.Join(base, "demo-repo-a")
+	repoB := filepath.Join(base, "demo-repo-b")
+	initGitRepo(repoA)
+	initGitRepo(repoB)
+	if err := os.Chdir(repoA); err != nil {
+		t.Fatal(err)
+	}
+
 	t.Setenv("S0LITE_REVIEW_MODE", "enforce")
 	var reqCount atomic.Int32
-	var sawGuardBlock atomic.Bool
+	var guardBlockMsg atomic.Value
 	var sawReviewTools atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/chat/completions" {
@@ -2157,7 +2277,8 @@ func TestExecuteReviewPluginRegistrationHelpStatuslineAndDeliveryGuard(t *testin
 		_ = json.Unmarshal(raw, &payload)
 
 		w.Header().Set("Content-Type", "text/event-stream")
-		if reqCount.Add(1) == 1 {
+		switch reqCount.Add(1) {
+		case 1:
 			foundTools := make(map[string]bool, len(payload.Tools))
 			for _, td := range payload.Tools {
 				foundTools[td.Function.Name] = true
@@ -2165,12 +2286,32 @@ func TestExecuteReviewPluginRegistrationHelpStatuslineAndDeliveryGuard(t *testin
 			if foundTools["review_scope"] && foundTools["review_run"] && foundTools["review_verify"] {
 				sawReviewTools.Store(true)
 			}
+			cdArgs, _ := json.Marshal(map[string]any{"command": "cd '" + strings.ReplaceAll(repoB, "'", `'\''`) + "'"})
+			evt, _ := json.Marshal(map[string]any{
+				"choices": []map[string]any{{
+					"delta": map[string]any{
+						"tool_calls": []map[string]any{{
+							"index": 0,
+							"id":    "call_cd_1",
+							"type":  "function",
+							"function": map[string]any{
+								"name":      "terminal",
+								"arguments": string(cdArgs),
+							},
+						}},
+					},
+					"finish_reason": "tool_calls",
+				}},
+			})
+			_, _ = io.WriteString(w, "data: "+string(evt)+"\n\ndata: [DONE]\n\n")
+			return
+		case 2:
 			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_push_1\",\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"arguments\":\"{\\\"command\\\":\\\"git push\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
 			return
 		}
 		for _, m := range payload.Messages {
-			if m.Role == "tool" && strings.Contains(m.Text(), "Review-Delivery-Guard") {
-				sawGuardBlock.Store(true)
+			if m.Role == "tool" && m.ToolCallID == "call_push_1" {
+				guardBlockMsg.Store(m.Text())
 			}
 		}
 		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Push durch Guard blockiert\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
@@ -2220,8 +2361,11 @@ func TestExecuteReviewPluginRegistrationHelpStatuslineAndDeliveryGuard(t *testin
 	if !sawReviewTools.Load() {
 		t.Fatal("review_scope/review_run/review_verify fehlen in der lokalen Tool-Registry von main.go")
 	}
-	if !sawGuardBlock.Load() {
-		t.Fatal("Review-Delivery-Guard hat git push im Modus enforce nicht blockiert")
+	gotBlock, _ := guardBlockMsg.Load().(string)
+	for _, want := range []string{"Review-Delivery-Guard", "kein Review-Run", "demo-repo-b-"} {
+		if !strings.Contains(gotBlock, want) {
+			t.Fatalf("Delivery-Guard-Antwort %q enthält nicht erwarteten Blockadegrund %q (Live-cwd nach cd in demo-repo-b)", gotBlock, want)
+		}
 	}
 	if !strings.Contains(stdout.String(), "Push durch Guard blockiert") {
 		t.Fatalf("Modellantwort fehlt nach Guard-Blockade: %q", stdout.String())

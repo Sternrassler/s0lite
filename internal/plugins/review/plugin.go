@@ -172,6 +172,15 @@ type Extension struct {
 	// TerminalCwdFunc liefert optional direkt das Arbeitsverzeichnis einer Terminal-Session
 	// (fällt andernfalls auf den Hook "terminal.cwd" zurück).
 	TerminalCwdFunc func(session int) (string, bool)
+	// TerminalBusyFunc meldet optional, ob aktuell eine Terminal-Session im Vorder- oder
+	// Hintergrund läuft (fällt andernfalls auf den Hook "terminal.running" zurück).
+	TerminalBusyFunc func() bool
+
+	guardMu                sync.Mutex
+	inFlightToolInvokes    int
+	activeDeliveryCount    int
+	parallelBatchRemaining int
+	parallelBatchActive    bool
 
 	instanceToken        string
 	registeredAsPlugin   atomic.Bool
@@ -1830,7 +1839,11 @@ func (e *Extension) registerHooksOn(target hookRegistrar) {
 	target.After("agent.sections", 0, e.onAgentSections)
 	target.After("statusline.items", 0, e.onStatuslineItems)
 	target.After("tools.list", 0, e.onToolsList)
+	target.After("tools.group", 0, e.onToolsGroup)
+	target.Wrap("tools.run", -100, e.wrapToolsRun)
+	target.Wrap("tools.invoke", -100, e.wrapToolsInvoke)
 	target.Before("tools.invoke", 0, e.onToolsInvoke)
+	target.After("agent.more", 0, e.onAgentMore)
 	target.After("kernel.configure", 0, e.onKernelConfigure)
 	target.After("plugins.changed", 0, e.onKernelConfigure)
 	target.After("llm.complete", 0, e.onLLMComplete)

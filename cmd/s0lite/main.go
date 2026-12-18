@@ -404,6 +404,8 @@ func executeWithSignalStop(
 	voiceExt := voice.NewExtension(initialCfg, kernel.Hooks, kernel, ag, inputExt, ui)
 	routerExt := router.NewExtension(initialCfg, kernel.Hooks, kernel, ag, toolsReg, inputExt, ui)
 	reviewExt := review.NewExtension(initialCfg, kernel.Hooks, kernel, store, ag, llmClient, toolsReg, inputExt, ui)
+	reviewExt.TerminalCwdFunc = mgr.SessionCwd
+	reviewExt.TerminalBusyFunc = func() bool { return mgr.RunningCount() > 0 }
 	cmdsExt.Header = headerExt
 
 	var cleanExit atomic.Bool

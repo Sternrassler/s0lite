@@ -145,6 +145,186 @@ func envAssignFromWord(w shellWord) envAssign {
 	}
 }
 
+const (
+	reviewInvokeWrappedExtra  = "_review_invoke_wrapped"
+	reviewDeliveryActiveExtra = "_review_delivery_active"
+)
+
+func (e *Extension) onToolsGroup(call *core.Call) error {
+	if e == nil || call == nil || len(call.Args) != 1 || !e.isPluginActive() {
+		return nil
+	}
+	n, ok := call.Args[0].(int)
+	if !ok || n <= 1 {
+		return nil
+	}
+	e.guardMu.Lock()
+	e.parallelBatchRemaining += n
+	e.parallelBatchActive = true
+	e.guardMu.Unlock()
+	return nil
+}
+
+func (e *Extension) onAgentMore(_ *core.Call) error {
+	if e == nil {
+		return nil
+	}
+	e.guardMu.Lock()
+	if e.parallelBatchRemaining == 0 {
+		e.parallelBatchActive = false
+	}
+	e.guardMu.Unlock()
+	return nil
+}
+
+func (e *Extension) wrapToolsRun(call *core.Call, next func() error) error {
+	if e == nil {
+		return next()
+	}
+	defer func() {
+		e.guardMu.Lock()
+		if e.parallelBatchRemaining > 0 {
+			e.parallelBatchRemaining--
+			if e.parallelBatchRemaining == 0 {
+				e.parallelBatchActive = false
+			}
+		}
+		e.guardMu.Unlock()
+	}()
+	return next()
+}
+
+func (e *Extension) wrapToolsInvoke(call *core.Call, next func() error) error {
+	if e == nil || call == nil {
+		return next()
+	}
+	if call.Extras == nil {
+		call.Extras = make(map[string]any)
+	}
+	call.Extras[reviewInvokeWrappedExtra] = true
+
+	e.guardMu.Lock()
+	e.inFlightToolInvokes++
+	e.guardMu.Unlock()
+
+	defer func() {
+		e.guardMu.Lock()
+		if e.inFlightToolInvokes > 0 {
+			e.inFlightToolInvokes--
+		}
+		if active, _ := call.Extras[reviewDeliveryActiveExtra].(bool); active {
+			delete(call.Extras, reviewDeliveryActiveExtra)
+			if e.activeDeliveryCount > 0 {
+				e.activeDeliveryCount--
+			}
+		}
+		e.guardMu.Unlock()
+	}()
+
+	return next()
+}
+
+func (e *Extension) isDeliveryActive() bool {
+	e.guardMu.Lock()
+	defer e.guardMu.Unlock()
+	return e.activeDeliveryCount > 0
+}
+
+func (e *Extension) tryBeginDelivery(call *core.Call, label string) string {
+	e.guardMu.Lock()
+	defer e.guardMu.Unlock()
+	if e.parallelBatchActive || e.parallelBatchRemaining > 1 {
+		return fmt.Sprintf("%s: parallele Tool-Aufrufe in derselben Nachricht sind im Modus enforce wegen TOCTOU-Gefahr blockiert", label)
+	}
+	if e.inFlightToolInvokes > 1 {
+		return fmt.Sprintf("%s: parallele Tool-Ausführung ist im Modus enforce wegen TOCTOU-Gefahr blockiert", label)
+	}
+	if e.activeDeliveryCount > 0 {
+		return fmt.Sprintf("%s: parallele Delivery-Ausführung ist im Modus enforce blockiert", label)
+	}
+	if call != nil && call.Extras != nil {
+		if wrapped, _ := call.Extras[reviewInvokeWrappedExtra].(bool); wrapped {
+			e.activeDeliveryCount++
+			call.Extras[reviewDeliveryActiveExtra] = true
+		}
+	}
+	return ""
+}
+
+func (e *Extension) checkRunningTerminalSessions(ctx context.Context, label string) string {
+	if e.TerminalBusyFunc != nil {
+		if e.TerminalBusyFunc() {
+			return fmt.Sprintf("%s: aktive oder im Hintergrund laufende Terminal-Sessions sind im Modus enforce wegen TOCTOU-Gefahr blockiert", label)
+		}
+		return ""
+	}
+	res, err := e.hooks().InvokeContext(ctx, "terminal.running", nil)
+	if err != nil {
+		return fmt.Sprintf("%s: Zustand laufender Terminal-Sessions nicht ermittelbar: %v", label, err)
+	}
+	switch v := res.(type) {
+	case int:
+		if v > 0 {
+			return fmt.Sprintf("%s: %d aktive oder im Hintergrund laufende Terminal-Session(s) blockieren Delivery im Modus enforce wegen TOCTOU-Gefahr", label, v)
+		}
+	case bool:
+		if v {
+			return fmt.Sprintf("%s: aktive oder im Hintergrund laufende Terminal-Sessions sind im Modus enforce wegen TOCTOU-Gefahr blockiert", label)
+		}
+	}
+	return ""
+}
+
+// resolveDeliveryGuardMode ermittelt vorrangig den effektiven Review-Modus (Laufzeit,
+// S0LITE_REVIEW_MODE, review.mode, Default assist), bevor die übrigen Konfigurationsfelder
+// strikt validiert werden. So bleiben terminal-Aufrufe bei eindeutigem Modus assist/off
+// nutzbar, während ein nicht bestimmbarer Modus oder eine ungültige Konfiguration im Modus
+// enforce weiterhin fail-closed blockieren.
+func (e *Extension) resolveDeliveryGuardMode() (string, error) {
+	envNow := strings.TrimSpace(os.Getenv(EnvReviewMode))
+	e.mu.Lock()
+	hasRuntime := e.hasRuntimeMode && e.runtimeModeEnvSnap == envNow
+	runtimeMode := e.runtimeMode
+	e.mu.Unlock()
+	if hasRuntime {
+		if norm, valid := parseReviewMode(runtimeMode); valid {
+			return norm, nil
+		}
+		return "", fmt.Errorf("review.mode (Laufzeit): ungültiger Modus %q (erlaubt: assist, enforce, off)", runtimeMode)
+	}
+
+	if envModeRaw, ok := os.LookupEnv(EnvReviewMode); ok && strings.TrimSpace(envModeRaw) != "" {
+		norm, valid := parseReviewMode(envModeRaw)
+		if !valid {
+			return "", fmt.Errorf("%s: ungültiger Modus %q (erlaubt: assist, enforce, off)", EnvReviewMode, envModeRaw)
+		}
+		return norm, nil
+	}
+
+	coreCfg := e.config()
+	if coreCfg != nil {
+		if rawReview, exists := coreCfg.Get("review"); exists && rawReview != nil {
+			reviewMap, ok := rawReview.(map[string]any)
+			if !ok {
+				return "", fmt.Errorf("review: Objekt erwartet (bekam %T)", rawReview)
+			}
+			if rawMode, hasMode := reviewMap["mode"]; hasMode && rawMode != nil {
+				s, ok := rawMode.(string)
+				if !ok {
+					return "", fmt.Errorf("review.mode: Zeichenkette erwartet (bekam %T)", rawMode)
+				}
+				norm, valid := parseReviewMode(s)
+				if !valid {
+					return "", fmt.Errorf("review.mode: ungültiger Modus %q (erlaubt: assist, enforce, off)", s)
+				}
+				return norm, nil
+			}
+		}
+	}
+
+	return DefaultMode, nil
+}
+
 func (e *Extension) onToolsInvoke(call *core.Call) error {
 	if call == nil || call.HasResult() || call.Err != nil || !e.isPluginActive() {
 		return nil
@@ -157,12 +337,26 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 		return nil
 	}
 
+	mode, modeErr := e.resolveDeliveryGuardMode()
+	if modeErr != nil {
+		e.blockTerminalCall(call, fmt.Sprintf("Review-Konfiguration ungültig: %v", modeErr))
+		return nil
+	}
+	if mode != ModeEnforce {
+		return nil
+	}
+
 	rc, _, cfgErr := e.effectiveConfig()
 	if cfgErr != nil {
 		e.blockTerminalCall(call, fmt.Sprintf("Review-Konfiguration ungültig: %v", cfgErr))
 		return nil
 	}
 	if rc.Mode != ModeEnforce {
+		return nil
+	}
+
+	if e.isDeliveryActive() {
+		e.blockTerminalCall(call, "paralleler Terminal-Aufruf während einer laufenden Delivery-Prüfung/-Ausführung ist im Modus enforce blockiert")
 		return nil
 	}
 
@@ -204,6 +398,14 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 	}
 	if req.Reset {
 		e.blockTerminalCall(call, fmt.Sprintf("%s mit reset=true ist im Modus enforce blockiert, da der Reset das Shell-Arbeitsverzeichnis zurücksetzt", intent.CommandLabel))
+		return nil
+	}
+	if concurrencyErr := e.tryBeginDelivery(call, intent.CommandLabel); concurrencyErr != "" {
+		e.blockTerminalCall(call, concurrencyErr)
+		return nil
+	}
+	if busyErr := e.checkRunningTerminalSessions(ctx, intent.CommandLabel); busyErr != "" {
+		e.blockTerminalCall(call, busyErr)
 		return nil
 	}
 	e.verifyDeliveryIntent(ctx, call, rc, req.Session, intent)
@@ -1557,6 +1759,9 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 			if gitRes.reason != "" {
 				return nil, gitRes.reason
 			}
+			if isDashedGit && strings.ContainsAny(cmdWord.value, "/\\") && !isTrustedGitExecPathBinary(context.Background(), cmdWord.value) {
+				return nil, fmt.Sprintf("Dashed-Git-Aufruf %q außerhalb von git --exec-path ist im Modus enforce blockiert", cmdWord.value)
+			}
 			if gitRes.isDelivery {
 				if reason := checkBareEnvAssignments(assigns); reason != "" {
 					return nil, reason
@@ -2775,13 +2980,16 @@ func checkXargsInvocation(assigns []envAssign, args []shellWord) string {
 				}
 				gitRes := analyzeGitCommand(allAssigns, envDirs, gitArgs, isDashedGit)
 				if gitRes.reason != "" {
-					return gitRes.reason
+					return "xargs " + gitRes.reason
 				}
 				if gitRes.isDelivery {
 					if isDashedGit {
 						return fmt.Sprintf("Delivery-Konstrukt über xargs %s ist im Modus enforce blockiert", base)
 					}
 					return "Delivery-Konstrukt über xargs git push ist im Modus enforce blockiert"
+				}
+				if isDashedGit && strings.ContainsAny(unwrapped[0].value, "/\\") && !isTrustedGitExecPathBinary(context.Background(), unwrapped[0].value) {
+					return fmt.Sprintf("Dashed-Git-Aufruf %q über xargs außerhalb von git --exec-path ist im Modus enforce blockiert", unwrapped[0].value)
 				}
 				if gitRes.pendingAlias {
 					return fmt.Sprintf("Delivery- oder Alias-Konstrukt über xargs git %s ist im Modus enforce blockiert", gitRes.gitSubcommand)
@@ -2858,6 +3066,9 @@ func checkNestedCommandWords(label string, outerAssigns []envAssign, cmdWords []
 		gitRes := analyzeGitCommand(allAssigns, envDirs, gitArgs, isDashedGit)
 		if gitRes.reason != "" {
 			return gitRes.reason
+		}
+		if isDashedGit && strings.ContainsAny(unwrapped[0].value, "/\\") && !isTrustedGitExecPathBinary(context.Background(), unwrapped[0].value) {
+			return fmt.Sprintf("Dashed-Git-Aufruf %q über %s außerhalb von git --exec-path ist im Modus enforce blockiert", unwrapped[0].value, label)
 		}
 		if gitRes.isDelivery {
 			if isDashedGit {
@@ -3529,6 +3740,9 @@ func scanLiteralDeliveryWords(label string, args []shellWord) string {
 			return fmt.Sprintf("%s mit Shell-Ausführung (%s) ist im Modus enforce blockiert", label, base)
 		}
 		if dashedSub, isDashedGit := gitDashSubcommand(base); isDashedGit {
+			if strings.ContainsAny(w.value, "/\\") && !isTrustedGitExecPathBinary(context.Background(), w.value) {
+				return fmt.Sprintf("Dashed-Git-Aufruf %q über %s außerhalb von git --exec-path ist im Modus enforce blockiert", w.value, label)
+			}
 			gitArgs := prependShellWord(dashedSub, args[j+1:])
 			gitRes := analyzeGitCommand(nil, nil, gitArgs, true)
 			if gitRes.reason != "" || gitRes.isDelivery || gitRes.pendingAlias {
@@ -5519,6 +5733,41 @@ func gitDashSubcommand(cmdBase string) (string, bool) {
 	return "", false
 }
 
+// isTrustedGitExecPathBinary prüft bei Dashed-Git-Aufrufen mit Pfadpräfix (z. B.
+// /usr/lib/git-core/git-push), ob das Binary direkt im echten git --exec-path liegt.
+// Relative oder beliebige andere Pfade (z. B. ./git-status, /tmp/git-push) werden
+// fail-closed abgelehnt.
+func isTrustedGitExecPathBinary(ctx context.Context, rawPath string) bool {
+	if !strings.ContainsAny(rawPath, "/\\") {
+		return true
+	}
+	if strings.ContainsRune(rawPath, '\\') || !filepath.IsAbs(rawPath) {
+		return false
+	}
+	cleanPath := filepath.Clean(rawPath)
+	if !strings.HasPrefix(filepath.Base(cleanPath), "git-") {
+		return false
+	}
+	parentDir := filepath.Dir(cleanPath)
+	if parentDir == "" || parentDir == "." || parentDir == cleanPath {
+		return false
+	}
+	execPath := queryGitExecPath(ctx, "")
+	if execPath == "" {
+		return false
+	}
+	for _, execDir := range strings.Split(execPath, string(os.PathListSeparator)) {
+		execDir = strings.TrimSpace(execDir)
+		if execDir == "" || !filepath.IsAbs(execDir) {
+			continue
+		}
+		if sameCanonicalPath(parentDir, execDir) {
+			return true
+		}
+	}
+	return false
+}
+
 func prependShellWord(val string, rest []shellWord) []shellWord {
 	out := make([]shellWord, 0, len(rest)+1)
 	out = append(out, shellWord{value: val})
@@ -5750,15 +5999,9 @@ func analyzeGitCommandWithAliases(
 		case val == "--config-env" || strings.HasPrefix(val, "--config-env="):
 			out.reason = "git --config-env ist im Modus enforce blockiert"
 			return out
-		case strings.HasPrefix(val, "--exec-path="):
+		case val == "--exec-path" || strings.HasPrefix(val, "--exec-path="):
 			out.reason = "git --exec-path ist im Modus enforce blockiert"
 			return out
-		case val == "--exec-path":
-			if i+1 < len(args) {
-				out.reason = "git --exec-path mit Folgeargumenten ist im Modus enforce blockiert"
-				return out
-			}
-			i++
 		case val == "-c":
 			if i+1 >= len(args) {
 				out.reason = "git-Option \"-c\" ohne Wert"

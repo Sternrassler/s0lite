@@ -1084,8 +1084,14 @@ func (m *Manager) Dir() string {
 	return m.dir
 }
 
+var readProcCwdLink = os.Readlink
+
 // SessionCwd ermittelt das aktuelle Arbeitsverzeichnis der gewählten Session
 // über /proc/<pid>/cwd laufender Shells bzw. Manager.Dir() / os.Getwd() vor Erststart oder nach Exit.
+// Voraussetzung für laufende Shells ist ein lesbares Linux-procfs (internal/terminal ist Linux-only,
+// //go:build linux). Ist /proc/<pid>/cwd nicht verfügbar oder unlesbar (z. B. ohne gemountetes procfs,
+// eingeschränkte Berechtigungen oder gelöschtes Zielverzeichnis), liefert SessionCwd fail-closed
+// ("", false), sodass der Review-Delivery-Guard im Modus enforce Delivery-Kommandos blockiert.
 func (m *Manager) SessionCwd(session int) (string, bool) {
 	if m == nil {
 		return "", false
@@ -1108,7 +1114,7 @@ func (m *Manager) SessionCwd(session int) (string, bool) {
 			if pty.PID <= 0 {
 				return "", false
 			}
-			cwd, err := os.Readlink(fmt.Sprintf("/proc/%d/cwd", pty.PID))
+			cwd, err := readProcCwdLink(fmt.Sprintf("/proc/%d/cwd", pty.PID))
 			if err != nil {
 				return "", false
 			}

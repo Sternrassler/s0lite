@@ -11,8 +11,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
@@ -806,12 +808,15 @@ func TestDeliveryGuardHardeningWrappersAndInvalidArgs(t *testing.T) {
 		})
 	}
 
-	// Alleinstehendes git --exec-path ohne = und ohne Folgeargumente bleibt erlaubt.
+	// Auch alleinstehendes git --exec-path ohne Folgeargumente wird gemäß AK 5 fail-closed blockiert.
 	for _, cmd := range []string{"git --exec-path", "git --no-pager --exec-path"} {
 		before := termCalls.Load()
 		res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
-		if res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
-			t.Fatalf("alleinstehendes %q hätte erlaubt sein müssen: %+v", cmd, res)
+		if res.OK == nil || *res.OK || termCalls.Load() != before {
+			t.Fatalf("alleinstehendes %q hätte fail-closed blockiert werden müssen: %+v", cmd, res)
+		}
+		if !strings.Contains(res.Text, "--exec-path") {
+			t.Fatalf("alleinstehendes %q Fehlermeldung %q enthält nicht \"--exec-path\"", cmd, res.Text)
 		}
 	}
 }
@@ -1068,9 +1073,11 @@ func TestDeliveryGuardUnknownGitSubcommandsAndDashedForms(t *testing.T) {
 	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
-	// Externes git-customhelper im PATH sowie echtes git --exec-path prüfen.
+	// Externes git-customhelper sowie manipuliertes git-status außerhalb von git --exec-path prüfen.
 	binDir := t.TempDir()
 	writeTestFile(t, filepath.Join(binDir, "git-customhelper"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	fakeGitStatus := filepath.Join(binDir, "git-status")
+	writeTestFile(t, fakeGitStatus, []byte("#!/bin/sh\nexit 0\n"), 0o755)
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	execPath := queryGitExecPath(context.Background(), h.repoDir)
@@ -1105,8 +1112,15 @@ func TestDeliveryGuardUnknownGitSubcommandsAndDashedForms(t *testing.T) {
 		{name: "dashed git-p4", cmd: "git-p4 submit", want: "p4"},
 		{name: "dashed git-unknown", cmd: "git-unbekannt", want: "unbekanntes Git-Subkommando"},
 		{name: "dashed git-push --all", cmd: "/usr/lib/git-core/git-push --all", want: "--all"},
+		{name: "git --exec-path bare", cmd: "git --exec-path", want: "--exec-path"},
 		{name: "git --exec-path with =", cmd: "git --exec-path=/tmp/fake status", want: "--exec-path"},
 		{name: "git --exec-path with subcmd", cmd: "git --exec-path status", want: "--exec-path"},
+		{name: "relative dashed ./git-status", cmd: "./git-status", want: "git --exec-path"},
+		{name: "arbitrary path /tmp/git-status", cmd: "/tmp/git-status", want: "git --exec-path"},
+		{name: "arbitrary path /tmp/git-push", cmd: "/tmp/git-push origin HEAD", want: "git --exec-path"},
+		{name: "agent-written fake git-status", cmd: fakeGitStatus, want: "git --exec-path"},
+		{name: "xargs relative ./git-status", cmd: "echo a | xargs ./git-status", want: "git --exec-path"},
+		{name: "find exec relative ./git-status", cmd: `find . -exec ./git-status \;`, want: "git --exec-path"},
 		{name: "xargs git send-pack", cmd: "echo HEAD | xargs git send-pack https://example.com/repo.git", want: "git send-pack"},
 		{name: "xargs dashed git-push", cmd: "echo HEAD | xargs /usr/lib/git-core/git-push origin", want: "xargs git-push"},
 	}
@@ -1124,13 +1138,13 @@ func TestDeliveryGuardUnknownGitSubcommandsAndDashedForms(t *testing.T) {
 		})
 	}
 
-	// Dashed git-push auf geprüftem HEAD, dashed git-status sowie alleinstehendes git --exec-path bleiben erlaubt.
+	// Dashed git-push auf geprüftem HEAD, dashed git-status sowie Pfade unter dem echten git --exec-path bleiben erlaubt.
 	for _, cmd := range []string{
 		"git-push",
 		"git-push origin HEAD",
-		"/usr/lib/git-core/git-push origin HEAD",
+		filepath.Join(execPath, "git-push") + " origin HEAD",
+		filepath.Join(execPath, "git-status"),
 		"git-status",
-		"git --exec-path",
 	} {
 		before := termCalls.Load()
 		res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
@@ -3873,6 +3887,386 @@ func TestDeliveryGuardRound8RelativePathTargetCwd(t *testing.T) {
 		}
 		if !strings.Contains(res.Text, "externes Git-Subkommando") || !strings.Contains(res.Text, otherDotHelper) {
 			t.Fatalf("%q Fehlermeldung %q erwartet externes Git-Subkommando und %q", cmd, res.Text, otherDotHelper)
+		}
+	})
+}
+
+func TestDeliveryGuardInvalidConfigModePrecedence(t *testing.T) {
+	t.Run("mode off mit unbekanntem Schlüssel blockiert terminal nicht", func(t *testing.T) {
+		h := newReviewPluginHarness(t, map[string]any{
+			"review": map[string]any{
+				"mode":            "off",
+				"unbekannterKey1": true,
+			},
+		}, nil)
+		var termCalls atomic.Int32
+		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
+
+		for _, cmd := range []string{"echo hi", "git push origin main"} {
+			before := termCalls.Load()
+			res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
+			if res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
+				t.Fatalf("mode=off mit unbekanntem Schlüssel darf %q nicht blockieren: %+v", cmd, res)
+			}
+		}
+	})
+
+	t.Run("mode assist und Default-Modus mit fehlerhafter Nebenoption blockieren terminal nicht", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			review map[string]any
+		}{
+			{
+				name:   "explizit assist",
+				review: map[string]any{"mode": "assist", "recordDir": "ungueltig"},
+			},
+			{
+				name:   "default assist ohne mode",
+				review: map[string]any{"unbekannterKey2": 123},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				h := newReviewPluginHarness(t, map[string]any{
+					"review": tc.review,
+				}, nil)
+				var termCalls atomic.Int32
+				registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+				registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
+
+				for _, cmd := range []string{"echo hi", "git push origin main"} {
+					before := termCalls.Load()
+					res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
+					if res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
+						t.Fatalf("%s darf %q nicht blockieren: %+v", tc.name, cmd, res)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("mode enforce mit fehlerhafter Nebenoption blockiert, aber S0LITE_REVIEW_MODE=off und /review mode off heben Blockade auf", func(t *testing.T) {
+		h := newReviewPluginHarness(t, map[string]any{
+			"review": map[string]any{
+				"mode":            "enforce",
+				"unbekannterKey3": true,
+			},
+		}, nil)
+		var termCalls atomic.Int32
+		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
+
+		// Ohne Override greift fail-closed Blockade im Modus enforce.
+		resBlocked := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "echo hi"})
+		if resBlocked.OK == nil || *resBlocked.OK || termCalls.Load() != 0 {
+			t.Fatalf("mode=enforce mit ungültiger Nebenoption muss fail-closed blockieren: %+v", resBlocked)
+		}
+		if !strings.Contains(resBlocked.Text, "Review-Konfiguration ungültig") {
+			t.Fatalf("unerwartete Fehlermeldung: %q", resBlocked.Text)
+		}
+
+		// S0LITE_REVIEW_MODE=off setzt den Modus eindeutig auf off und gibt terminal frei.
+		t.Setenv(EnvReviewMode, ModeOff)
+		resEnvOff := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "echo hi"})
+		if resEnvOff.OK == nil || !*resEnvOff.OK || termCalls.Load() != 1 {
+			t.Fatalf("S0LITE_REVIEW_MODE=off muss terminal freigeben: %+v", resEnvOff)
+		}
+
+		// Bei S0LITE_REVIEW_MODE=enforce kann /review mode off per Laufzeitmodus freigeben.
+		t.Setenv(EnvReviewMode, ModeEnforce)
+		resEnvEnforce := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "echo hi"})
+		if resEnvEnforce.OK == nil || *resEnvEnforce.OK || termCalls.Load() != 1 {
+			t.Fatalf("S0LITE_REVIEW_MODE=enforce mit ungültiger Config muss blockieren: %+v", resEnvEnforce)
+		}
+		if code, err := h.cmds.Run(context.Background(), "/review mode off"); err != nil || code != 0 {
+			t.Fatalf("/review mode off fehlgeschlagen: (%d, %v)", code, err)
+		}
+		resRuntimeOff := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "echo hi"})
+		if resRuntimeOff.OK == nil || !*resRuntimeOff.OK || termCalls.Load() != 2 {
+			t.Fatalf("/review mode off (Laufzeitmodus) muss terminal freigeben: %+v", resRuntimeOff)
+		}
+	})
+
+	t.Run("nicht bestimmbarer Modus blockiert weiterhin fail-closed", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			review any
+		}{
+			{name: "ungueltiger review.mode", review: map[string]any{"mode": "strict"}},
+			{name: "review kein Objekt", review: "enforce"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				h := newReviewPluginHarness(t, map[string]any{
+					"review": tc.review,
+				}, nil)
+				var termCalls atomic.Int32
+				registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+
+				res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "echo hi"})
+				if res.OK == nil || *res.OK || termCalls.Load() != 0 {
+					t.Fatalf("%s hätte fail-closed blockieren müssen: %+v", tc.name, res)
+				}
+				if !strings.Contains(res.Text, "Review-Konfiguration ungültig") {
+					t.Fatalf("%s unerwartete Fehlermeldung: %q", tc.name, res.Text)
+				}
+			})
+		}
+	})
+}
+
+func TestDeliveryGuardParallelAndBackgroundTOCTOU(t *testing.T) {
+	t.Run("paralleler Tool-Batch über tools.group blockiert Delivery fail-closed", func(t *testing.T) {
+		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+		var termCalls atomic.Int32
+		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
+
+		otherRepo := setupTempGitRepo(t)
+		cdRaw, err := json.Marshal(map[string]any{"command": "cd " + otherRepo})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pushRaw, err := json.Marshal(map[string]any{"command": "git push origin HEAD"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := h.hooks.InvokeContext(context.Background(), "tools.group", nil, 2); err != nil {
+			t.Fatalf("tools.group Hook Fehler: %v", err)
+		}
+
+		var resCd, resPush tools.Result
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			resCd = h.toolsReg.Run(context.Background(), llm.ToolCall{
+				ID:   "tc_cd",
+				Type: "function",
+				Function: llm.ToolCallFunction{
+					Name:      "terminal",
+					Arguments: string(cdRaw),
+				},
+			})
+		}()
+		go func() {
+			defer wg.Done()
+			resPush = h.toolsReg.Run(context.Background(), llm.ToolCall{
+				ID:   "tc_push",
+				Type: "function",
+				Function: llm.ToolCallFunction{
+					Name:      "terminal",
+					Arguments: string(pushRaw),
+				},
+			})
+		}()
+		wg.Wait()
+		_ = resCd
+
+		if resPush.OK == nil || *resPush.OK {
+			t.Fatalf("git push im parallelen Tool-Batch hätte blockiert werden müssen: %+v", resPush)
+		}
+		if !strings.Contains(resPush.Text, "TOCTOU") {
+			t.Fatalf("Fehlermeldung %q enthält keinen TOCTOU-Hinweis", resPush.Text)
+		}
+
+		// Nach Abschluss des Batches besteht ein einzelner sequenzieller git push wieder.
+		before := termCalls.Load()
+		resSingle := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push origin HEAD"})
+		if resSingle.OK == nil || !*resSingle.OK || termCalls.Load() != before+1 {
+			t.Fatalf("sequenzieller git push nach Batch-Ende hätte bestehen müssen: %+v", resSingle)
+		}
+	})
+
+	t.Run("laufender anderer tools.invoke-Aufruf blockiert parallele Delivery", func(t *testing.T) {
+		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
+
+		startedCh := make(chan struct{})
+		releaseCh := make(chan struct{})
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(releaseCh) }) }
+		defer release()
+
+		var pushCalls atomic.Int32
+		h.toolsReg.Register(tools.Tool{
+			Name:        "terminal",
+			Description: "blocking mock terminal",
+			Run: func(_ context.Context, args map[string]any) (tools.Result, error) {
+				cmd, _ := args["command"].(string)
+				if cmd == "slow-other" {
+					close(startedCh)
+					<-releaseCh
+					return tools.Result{Text: "other-done", OK: tools.BoolPtr(true)}, nil
+				}
+				if strings.Contains(cmd, "git push") {
+					pushCalls.Add(1)
+				}
+				return tools.Result{Text: "ok", OK: tools.BoolPtr(true)}, nil
+			},
+		})
+
+		otherRaw, err := json.Marshal(map[string]any{"command": "slow-other"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		doneOther := make(chan tools.Result, 1)
+		go func() {
+			doneOther <- h.toolsReg.Run(context.Background(), llm.ToolCall{
+				ID:   "tc_other",
+				Type: "function",
+				Function: llm.ToolCallFunction{
+					Name:      "terminal",
+					Arguments: string(otherRaw),
+				},
+			})
+		}()
+
+		select {
+		case <-startedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatal("paralleler slow-other Aufruf startete nicht rechtzeitig")
+		}
+
+		resPush := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push origin HEAD"})
+		if resPush.OK == nil || *resPush.OK || pushCalls.Load() != 0 {
+			t.Fatalf("git push während laufendem tools.invoke hätte blockiert werden müssen: %+v", resPush)
+		}
+		if !strings.Contains(resPush.Text, "TOCTOU") {
+			t.Fatalf("Fehlermeldung %q enthält keinen TOCTOU-Hinweis", resPush.Text)
+		}
+
+		release()
+		<-doneOther
+
+		resAfter := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push origin HEAD"})
+		if resAfter.OK == nil || !*resAfter.OK || pushCalls.Load() != 1 {
+			t.Fatalf("git push nach Abschluss von slow-other hätte bestehen müssen: %+v", resAfter)
+		}
+	})
+
+	t.Run("paralleler terminal-Aufruf während laufender Delivery wird blockiert", func(t *testing.T) {
+		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
+
+		delivStarted := make(chan struct{})
+		delivRelease := make(chan struct{})
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(delivRelease) }) }
+		defer release()
+
+		var cdCalls atomic.Int32
+		h.toolsReg.Register(tools.Tool{
+			Name:        "terminal",
+			Description: "blocking delivery mock terminal",
+			Run: func(_ context.Context, args map[string]any) (tools.Result, error) {
+				cmd, _ := args["command"].(string)
+				if strings.Contains(cmd, "git push") {
+					close(delivStarted)
+					<-delivRelease
+					return tools.Result{Text: "push-done", OK: tools.BoolPtr(true)}, nil
+				}
+				cdCalls.Add(1)
+				return tools.Result{Text: "ok", OK: tools.BoolPtr(true)}, nil
+			},
+		})
+
+		pushRaw, err := json.Marshal(map[string]any{"command": "git push origin HEAD"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		donePush := make(chan tools.Result, 1)
+		go func() {
+			donePush <- h.toolsReg.Run(context.Background(), llm.ToolCall{
+				ID:   "tc_push_active",
+				Type: "function",
+				Function: llm.ToolCallFunction{
+					Name:      "terminal",
+					Arguments: string(pushRaw),
+				},
+			})
+		}()
+
+		select {
+		case <-delivStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Delivery-Aufruf startete nicht rechtzeitig")
+		}
+
+		resConcurrentCd := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "cd /tmp"})
+		if resConcurrentCd.OK == nil || *resConcurrentCd.OK || cdCalls.Load() != 0 {
+			t.Fatalf("paralleler terminal-Aufruf während laufender Delivery hätte blockiert werden müssen: %+v", resConcurrentCd)
+		}
+		if !strings.Contains(resConcurrentCd.Text, "laufenden Delivery") {
+			t.Fatalf("unerwartete Fehlermeldung: %q", resConcurrentCd.Text)
+		}
+
+		release()
+		resPushDone := <-donePush
+		if resPushDone.OK == nil || !*resPushDone.OK {
+			t.Fatalf("laufender git push hätte bestehen müssen: %+v", resPushDone)
+		}
+
+		resNormalAfter := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "echo ok"})
+		if resNormalAfter.OK == nil || !*resNormalAfter.OK || cdCalls.Load() != 1 {
+			t.Fatalf("terminal-Aufruf nach Delivery-Ende hätte bestehen müssen: %+v", resNormalAfter)
+		}
+	})
+
+	t.Run("aktive Background-Terminal-Session blockiert Delivery bis zum Ende", func(t *testing.T) {
+		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+
+		mgr := terminal.NewManager(h.hooks, h.ui)
+		mgr.SetDir(h.repoDir)
+		times := terminal.DefaultTimes()
+		times.Grace = 50 * time.Millisecond
+		mgr.SetTimes(times)
+		defer mgr.CloseAll()
+
+		h.plugins.RegisterBundled(terminal.Plugin(mgr, h.ui))
+		if err := h.kernel.Configure(nil); err != nil {
+			t.Fatalf("kernel.Configure nach terminal-Registrierung: %v", err)
+		}
+
+		var termCalls atomic.Int32
+		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+
+		bgRes := mgr.Execute(context.Background(), terminal.Request{
+			Session:    1,
+			Command:    "sleep 0.5",
+			Background: true,
+		})
+		if bgRes.OK != nil || bgRes.Output != terminal.BackgroundRunningMessage {
+			t.Fatalf("Background-Session nicht gestartet: %#v", bgRes)
+		}
+		if mgr.RunningCount() == 0 {
+			t.Fatal("erwartete mindestens eine aktive Background-Session")
+		}
+
+		resWhileBG := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push origin HEAD"})
+		if resWhileBG.OK == nil || *resWhileBG.OK || termCalls.Load() != 0 {
+			t.Fatalf("git push während aktiver Background-Session hätte blockiert werden müssen: %+v", resWhileBG)
+		}
+		if !strings.Contains(resWhileBG.Text, "Terminal-Session") {
+			t.Fatalf("Fehlermeldung %q nennt keine aktive Terminal-Session", resWhileBG.Text)
+		}
+
+		mgr.Kill(1)
+		resAfterKill := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push origin HEAD"})
+		if resAfterKill.OK == nil || !*resAfterKill.OK || termCalls.Load() != 1 {
+			t.Fatalf("git push nach Beenden der Background-Session hätte bestehen müssen: %+v", resAfterKill)
+		}
+
+		// Direkte TerminalBusyFunc-Anbindung (wie in cmd/s0lite/main.go) ebenfalls prüfen.
+		h.reviewExt.TerminalBusyFunc = func() bool { return true }
+		resBusyFunc := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push origin HEAD"})
+		if resBusyFunc.OK == nil || *resBusyFunc.OK || termCalls.Load() != 1 {
+			t.Fatalf("TerminalBusyFunc=true hätte git push blockieren müssen: %+v", resBusyFunc)
+		}
+		h.reviewExt.TerminalBusyFunc = func() bool { return false }
+		resIdleFunc := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push origin HEAD"})
+		if resIdleFunc.OK == nil || !*resIdleFunc.OK || termCalls.Load() != 2 {
+			t.Fatalf("TerminalBusyFunc=false hätte git push erlauben müssen: %+v", resIdleFunc)
 		}
 	})
 }

@@ -666,6 +666,47 @@ func TestManagerSessionCwdAndTerminalCwdHook(t *testing.T) {
 	if _, err := hooks.InvokeContext(context.Background(), "terminal.cwd", nil, 99); err == nil {
 		t.Fatal("terminal.cwd(99) mit PID=0 hätte einen Fehler liefern müssen")
 	}
+
+	// 6b. Ohne lesbares procfs (/proc/<pid>/cwd) oder bei gelöschtem Verzeichnis liefert SessionCwd fail-closed false.
+	badShell.mu.Lock()
+	badShell.pty = &PTY{PID: os.Getpid()}
+	badShell.mu.Unlock()
+
+	origReadProcCwdLink := readProcCwdLink
+	defer func() { readProcCwdLink = origReadProcCwdLink }()
+
+	readProcCwdLink = func(string) (string, error) {
+		return "", os.ErrNotExist
+	}
+	if cwdNoProc, okNoProc := mgr.SessionCwd(99); okNoProc || cwdNoProc != "" {
+		t.Fatalf("SessionCwd(99) ohne procfs = (%q, %v), erwartet (\"\", false)", cwdNoProc, okNoProc)
+	}
+	if _, err := hooks.InvokeContext(context.Background(), "terminal.cwd", nil, 99); err == nil {
+		t.Fatal("terminal.cwd(99) ohne procfs hätte einen Fehler liefern müssen")
+	}
+
+	readProcCwdLink = func(string) (string, error) {
+		return "/tmp/deleted-repo (deleted)", nil
+	}
+	if cwdDel, okDel := mgr.SessionCwd(99); okDel || cwdDel != "" {
+		t.Fatalf("SessionCwd(99) mit gelöschtem Ziel = (%q, %v), erwartet (\"\", false)", cwdDel, okDel)
+	}
+	readProcCwdLink = origReadProcCwdLink
+
+	// 6c. terminal.running meldet 0 im Leerlauf und >0 bei aktiver Session.
+	if runIdle, err := hooks.InvokeContext(context.Background(), "terminal.running", nil); err != nil || runIdle != 0 {
+		t.Fatalf("terminal.running im Leerlauf = (%#v, %v), erwartet (0, nil)", runIdle, err)
+	}
+	badShell.mu.Lock()
+	badShell.running = true
+	badShell.mu.Unlock()
+	if runBusy, err := hooks.InvokeContext(context.Background(), "terminal.running", nil); err != nil || runBusy != 1 {
+		t.Fatalf("terminal.running bei aktiver Session = (%#v, %v), erwartet (1, nil)", runBusy, err)
+	}
+	badShell.mu.Lock()
+	badShell.running = false
+	badShell.mu.Unlock()
+
 	mgr.mu.Lock()
 	delete(mgr.shells, 99)
 	mgr.mu.Unlock()
