@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1081,6 +1082,60 @@ func (m *Manager) Dir() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.dir
+}
+
+var readProcCwdLink = os.Readlink
+
+// SessionCwd ermittelt das aktuelle Arbeitsverzeichnis der gewählten Session
+// über /proc/<pid>/cwd laufender Shells bzw. Manager.Dir() / os.Getwd() vor Erststart oder nach Exit.
+// Voraussetzung für laufende Shells ist ein lesbares Linux-procfs (internal/terminal ist Linux-only,
+// //go:build linux). Ist /proc/<pid>/cwd nicht verfügbar oder unlesbar (z. B. ohne gemountetes procfs,
+// eingeschränkte Berechtigungen oder gelöschtes Zielverzeichnis), liefert SessionCwd fail-closed
+// ("", false), sodass der Review-Delivery-Guard im Modus enforce Delivery-Kommandos blockiert.
+func (m *Manager) SessionCwd(session int) (string, bool) {
+	if m == nil {
+		return "", false
+	}
+
+	m.mu.Lock()
+	sh := m.shells[session]
+	dir := strings.TrimSpace(m.dir)
+	m.mu.Unlock()
+
+	if sh != nil {
+		sh.mu.Lock()
+		pty := sh.pty
+		exited := sh.exited
+		retired := sh.retired
+		killed := sh.killed
+		sh.mu.Unlock()
+
+		if pty != nil && !exited && !retired && !killed {
+			if pty.PID <= 0 {
+				return "", false
+			}
+			cwd, err := readProcCwdLink(fmt.Sprintf("/proc/%d/cwd", pty.PID))
+			if err != nil {
+				return "", false
+			}
+			cwd = strings.TrimSpace(cwd)
+			if cwd == "" || strings.HasSuffix(cwd, " (deleted)") {
+				return "", false
+			}
+			return filepath.Clean(cwd), true
+		}
+	}
+
+	if dir != "" {
+		return filepath.Clean(dir), true
+	}
+	if wd, err := os.Getwd(); err == nil {
+		wd = strings.TrimSpace(wd)
+		if wd != "" {
+			return filepath.Clean(wd), true
+		}
+	}
+	return "", false
 }
 
 // SetMaxOutput setzt das Ausgabelimit in Zeichen (Default 20000).

@@ -27,6 +27,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/plugins/image"
 	"github.com/Sternrassler/s0lite/internal/plugins/kimi"
 	"github.com/Sternrassler/s0lite/internal/plugins/pipe"
+	"github.com/Sternrassler/s0lite/internal/plugins/review"
 	"github.com/Sternrassler/s0lite/internal/plugins/router"
 	"github.com/Sternrassler/s0lite/internal/plugins/tips"
 	"github.com/Sternrassler/s0lite/internal/plugins/transcript"
@@ -402,6 +403,9 @@ func executeWithSignalStop(
 	updateExt := update.NewExtension(initialCfg, kernel.Hooks, kernel, store, ag, inputExt, ui)
 	voiceExt := voice.NewExtension(initialCfg, kernel.Hooks, kernel, ag, inputExt, ui)
 	routerExt := router.NewExtension(initialCfg, kernel.Hooks, kernel, ag, toolsReg, inputExt, ui)
+	reviewExt := review.NewExtension(initialCfg, kernel.Hooks, kernel, store, ag, llmClient, toolsReg, inputExt, ui)
+	reviewExt.TerminalCwdFunc = mgr.SessionCwd
+	reviewExt.TerminalBusyFunc = func() bool { return mgr.RunningCount() > 0 }
 	cmdsExt.Header = headerExt
 
 	var cleanExit atomic.Bool
@@ -489,6 +493,8 @@ func executeWithSignalStop(
 			voiceExt.Config = kernel.Config
 			routerExt.Config = kernel.Config
 			routerExt.Sync()
+			reviewExt.Config = kernel.Config
+			reviewExt.Sync()
 			mgr.SetDir(kernel.Config.Cwd)
 		}
 		return nil
@@ -668,6 +674,7 @@ func executeWithSignalStop(
 	kernel.Plugins.RegisterBundled(codex.Plugin())
 	kernel.Plugins.RegisterBundled(kimi.Plugin())
 	kernel.Plugins.RegisterBundled(routerExt.Plugin())
+	kernel.Plugins.RegisterBundled(reviewExt.Plugin())
 
 	defer func() {
 		voiceExt.Stop()

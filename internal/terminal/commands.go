@@ -193,7 +193,39 @@ func onCompactSummary(mgr *Manager) core.AfterFunc {
 	}
 }
 
-// RegisterHooks registriert den chat.end-Cleanup-Hook sowie compact.summary für alle offenen Shells.
+func onTerminalCwd(mgr *Manager) core.AfterFunc {
+	return func(call *core.Call) error {
+		if call == nil || mgr == nil || call.HasResult() || call.Err != nil {
+			return nil
+		}
+		session := 0
+		if len(call.Args) > 0 && call.Args[0] != nil {
+			parsed, err := parseSessionArg(call.Args[0])
+			if err != nil {
+				return err
+			}
+			session = parsed
+		}
+		cwd, ok := mgr.SessionCwd(session)
+		if !ok || strings.TrimSpace(cwd) == "" {
+			return fmt.Errorf("Arbeitsverzeichnis für Session %d nicht ermittelbar", session)
+		}
+		call.SetResult(cwd)
+		return nil
+	}
+}
+
+func onTerminalRunning(mgr *Manager) core.AfterFunc {
+	return func(call *core.Call) error {
+		if call == nil || mgr == nil || call.HasResult() || call.Err != nil {
+			return nil
+		}
+		call.SetResult(mgr.RunningCount())
+		return nil
+	}
+}
+
+// RegisterHooks registriert den chat.end-Cleanup-Hook, compact.summary, terminal.cwd sowie terminal.running.
 func RegisterHooks(hooks *core.HookRegistry, mgr *Manager) {
 	if hooks == nil || mgr == nil {
 		return
@@ -203,6 +235,8 @@ func RegisterHooks(hooks *core.HookRegistry, mgr *Manager) {
 		return nil
 	})
 	hooks.After("compact.summary", 0, onCompactSummary(mgr))
+	hooks.After("terminal.cwd", 0, onTerminalCwd(mgr))
+	hooks.After("terminal.running", 0, onTerminalRunning(mgr))
 }
 
 // RegisterCommands registriert den Befehl /terminals (Alias /terminal, Option kill).
@@ -233,6 +267,8 @@ func Plugin(mgr *Manager, ui *core.UI) core.Plugin {
 					return nil
 				})
 				reg.After("compact.summary", 0, onCompactSummary(mgr))
+				reg.After("terminal.cwd", 0, onTerminalCwd(mgr))
+				reg.After("terminal.running", 0, onTerminalRunning(mgr))
 			}
 			reg.RegisterCommand(buildTerminalsCommand(mgr, ui))
 		},
