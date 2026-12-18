@@ -848,7 +848,11 @@ func TestRouterStatuslineInputAboveAndSlashCommands(t *testing.T) {
 			t.Fatalf("kompaktes Router-Statusline-Item fehlt: %q", above[0])
 		}
 		t.Setenv("COLUMNS", "32")
-		for _, l := range bottomLines(nil) {
+		narrow := bottomLines(nil)
+		if len(narrow) == 0 || !strings.Contains(strings.Join(narrow, "\n"), "⇄") {
+			t.Fatalf("erwartete Router-Item auch bei Breite 32, bekam %#v", narrow)
+		}
+		for _, l := range narrow {
 			if extensions.Cells(l) > 32 {
 				t.Fatalf("Statusline-Zeile überschreitet Terminalbreite 32: cells=%d line=%q", extensions.Cells(l), l)
 			}
