@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -993,5 +994,150 @@ func TestDeliveryGuardGhTargetAndRepoEnforcement(t *testing.T) {
 		if res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
 			t.Fatalf("erlaubtes gh-Kommando %q hätte bestehen müssen: %+v", cmd, res)
 		}
+	}
+}
+
+func TestDeliveryGuardUnknownGitSubcommandsAndDashedForms(t *testing.T) {
+	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	var termCalls atomic.Int32
+	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
+
+	// Externes git-customhelper im PATH sowie echtes git --exec-path prüfen.
+	binDir := t.TempDir()
+	writeTestFile(t, filepath.Join(binDir, "git-customhelper"), []byte("#!/bin/sh\nexit 0\n"), 0o755)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	execPath := queryGitExecPath(context.Background(), h.repoDir)
+	if execPath == "" {
+		t.Fatal("git --exec-path lieferte kein Verzeichnis")
+	}
+	if _, err := os.Stat(filepath.Join(execPath, "git-send-pack")); err == nil {
+		foundPath, ok := findGitSubcommandBinary(context.Background(), h.repoDir, "send-pack")
+		if !ok || !strings.HasPrefix(foundPath, execPath) {
+			t.Fatalf("findGitSubcommandBinary(send-pack) unerwartet: (%q, %v), execPath=%q", foundPath, ok, execPath)
+		}
+	}
+
+	blockedCases := []struct {
+		name string
+		cmd  string
+		want string
+	}{
+		{name: "git send-pack", cmd: "git send-pack https://example.com/repo.git HEAD:refs/heads/main", want: "send-pack"},
+		{name: "git http-push", cmd: "git http-push https://example.com/repo.git HEAD", want: "http-push"},
+		{name: "git subtree push", cmd: "git subtree push --prefix=sub origin main", want: "subtree"},
+		{name: "git svn dcommit", cmd: "git svn dcommit", want: "svn"},
+		{name: "git p4 submit", cmd: "git p4 submit", want: "p4"},
+		{name: "git receive-pack", cmd: "git receive-pack /tmp/repo.git", want: "receive-pack"},
+		{name: "unknown git subcommand without alias", cmd: "git unbekannt", want: "unbekanntes Git-Subkommando"},
+		{name: "external git helper in PATH", cmd: "git customhelper", want: "externes Git-Subkommando"},
+		{name: "dashed git-send-pack", cmd: "git-send-pack https://example.com/repo.git HEAD:refs/heads/main", want: "send-pack"},
+		{name: "exec-path git-send-pack", cmd: "/usr/lib/git-core/git-send-pack https://example.com/repo.git HEAD:refs/heads/main", want: "send-pack"},
+		{name: "dashed git-subtree", cmd: "git-subtree push --prefix=sub origin main", want: "subtree"},
+		{name: "dashed git-unknown", cmd: "git-unbekannt", want: "unbekanntes Git-Subkommando"},
+		{name: "dashed git-push --all", cmd: "/usr/lib/git-core/git-push --all", want: "--all"},
+		{name: "xargs git send-pack", cmd: "echo HEAD | xargs git send-pack https://example.com/repo.git", want: "git send-pack"},
+		{name: "xargs dashed git-push", cmd: "echo HEAD | xargs /usr/lib/git-core/git-push origin", want: "xargs git-push"},
+	}
+
+	for _, tc := range blockedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := termCalls.Load()
+			res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": tc.cmd})
+			if res.OK == nil || *res.OK || termCalls.Load() != before {
+				t.Fatalf("%s (%q) hätte blockiert werden müssen: %+v", tc.name, tc.cmd, res)
+			}
+			if !strings.Contains(res.Text, tc.want) {
+				t.Fatalf("%s (%q) Fehlermeldung %q enthält nicht %q", tc.name, tc.cmd, res.Text, tc.want)
+			}
+		})
+	}
+
+	// Dashed git-push auf geprüftem HEAD sowie dashed git-status bleiben erlaubt.
+	for _, cmd := range []string{
+		"/usr/lib/git-core/git-push origin HEAD",
+		"git-status",
+	} {
+		before := termCalls.Load()
+		res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": cmd})
+		if res.OK == nil || !*res.OK || termCalls.Load() != before+1 {
+			t.Fatalf("erlaubtes dashed Kommando %q hätte bestehen müssen: %+v", cmd, res)
+		}
+	}
+
+	// Dashed /usr/lib/git-core/git-push auf unreviewtem Commit wird fail-closed blockiert.
+	writeTestFile(t, filepath.Join(h.repoDir, "unreviewed_dashed.go"), []byte("package main\n"), 0o644)
+	runTestGit(t, h.repoDir, "add", "unreviewed_dashed.go")
+	runTestGit(t, h.repoDir, "commit", "-m", "unreviewed dashed")
+
+	before := termCalls.Load()
+	resUnrev := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "/usr/lib/git-core/git-push origin HEAD"})
+	if resUnrev.OK == nil || *resUnrev.OK || termCalls.Load() != before {
+		t.Fatalf("/usr/lib/git-core/git-push auf unreviewtem Commit hätte blockiert werden müssen: %+v", resUnrev)
+	}
+}
+
+func TestDeliveryGuardHomeAndXdgConfigProtection(t *testing.T) {
+	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	var termCalls atomic.Int32
+	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
+
+	evilHome := t.TempDir()
+	evilXdg := filepath.Join(evilHome, "xdg")
+	evilCfg := "[alias]\n\tship = push --all\n[push]\n\tdefault = matching\n"
+	writeTestFile(t, filepath.Join(evilHome, ".gitconfig"), []byte(evilCfg), 0o644)
+	writeTestFile(t, filepath.Join(evilXdg, "git", "config"), []byte(evilCfg), 0o644)
+
+	blockedCases := []struct {
+		name string
+		cmd  string
+		want string
+	}{
+		{name: "inline HOME git push", cmd: "HOME=" + evilHome + " git push", want: "HOME"},
+		{name: "inline HOME git alias", cmd: "HOME=" + evilHome + " git ship origin main", want: "HOME"},
+		{name: "inline XDG_CONFIG_HOME git push", cmd: "XDG_CONFIG_HOME=" + evilXdg + " git push", want: "XDG_CONFIG_HOME"},
+		{name: "inline XDG_CONFIG_HOME git alias", cmd: "XDG_CONFIG_HOME=" + evilXdg + " git ship origin main", want: "XDG_CONFIG_HOME"},
+		{name: "env HOME git push", cmd: "env HOME=" + evilHome + " git push origin HEAD", want: "HOME"},
+		{name: "env XDG_CONFIG_HOME git push", cmd: "env XDG_CONFIG_HOME=" + evilXdg + " git push origin HEAD", want: "XDG_CONFIG_HOME"},
+		{name: "env -u HOME git push", cmd: "env -u HOME git push origin HEAD", want: "HOME"},
+		{name: "env -i git push", cmd: "env -i git push origin HEAD", want: "HOME"},
+		{name: "inline HOME dashed git-push", cmd: "HOME=" + evilHome + " git-push origin HEAD", want: "HOME"},
+		{name: "inline HOME gh pr create", cmd: "HOME=" + evilHome + " gh pr create --title PR", want: "HOME"},
+		{name: "inline HOME bash -c", cmd: `HOME=` + evilHome + ` bash -c "echo ok"`, want: "HOME"},
+		{name: "inline HOME xargs git push", cmd: "HOME=" + evilHome + " xargs git push", want: "HOME"},
+		{name: "bare HOME assign", cmd: "HOME=" + evilHome, want: "HOME"},
+		{name: "bare XDG_CONFIG_HOME assign", cmd: "XDG_CONFIG_HOME=" + evilXdg, want: "XDG_CONFIG_HOME"},
+		{name: "bare HOME append assign", cmd: "HOME+=/sub", want: "HOME"},
+		{name: "export HOME", cmd: "export HOME=" + evilHome, want: "HOME"},
+		{name: "export XDG_CONFIG_HOME", cmd: "export XDG_CONFIG_HOME=" + evilXdg, want: "XDG_CONFIG_HOME"},
+		{name: "export -n HOME", cmd: "export -n HOME", want: "HOME"},
+		{name: "declare -x HOME", cmd: "declare -x HOME=" + evilHome, want: "HOME"},
+		{name: "declare HOME", cmd: "declare HOME=" + evilHome, want: "HOME"},
+		{name: "declare -x XDG_CONFIG_HOME", cmd: "declare -x XDG_CONFIG_HOME=" + evilXdg, want: "XDG_CONFIG_HOME"},
+		{name: "declare -n ref=HOME", cmd: "declare -n ref=HOME", want: "Nameref"},
+		{name: "unset HOME", cmd: "unset HOME", want: "HOME"},
+		{name: "unset XDG_CONFIG_HOME", cmd: "unset XDG_CONFIG_HOME", want: "XDG_CONFIG_HOME"},
+	}
+
+	for _, tc := range blockedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			before := termCalls.Load()
+			res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": tc.cmd})
+			if res.OK == nil || *res.OK || termCalls.Load() != before {
+				t.Fatalf("%s (%q) hätte blockiert werden müssen: %+v", tc.name, tc.cmd, res)
+			}
+			if !strings.Contains(res.Text, tc.want) {
+				t.Fatalf("%s (%q) Fehlermeldung %q enthält nicht %q", tc.name, tc.cmd, res.Text, tc.want)
+			}
+		})
+	}
+
+	// Unveränderte Umgebung erlaubt weiterhin git push origin HEAD nach Verify.
+	before := termCalls.Load()
+	resOK := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push origin HEAD"})
+	if resOK.OK == nil || !*resOK.OK || termCalls.Load() != before+1 {
+		t.Fatalf("git push origin HEAD ohne HOME-Manipulation hätte bestehen müssen: %+v", resOK)
 	}
 }

@@ -378,13 +378,48 @@ func queryGitConfigValue(ctx context.Context, dir string, args ...string) (strin
 	return vals[len(vals)-1], true, nil
 }
 
+func queryGitExecPath(ctx context.Context, dir string) string {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cmd := exec.CommandContext(ctx, "git", "--exec-path")
+	if strings.TrimSpace(dir) != "" {
+		cmd.Dir = dir
+	}
+	cmd.Env = gitConfigQueryEnv()
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func findGitSubcommandBinary(ctx context.Context, dir, sub string) (string, bool) {
+	binName := "git-" + sub
+	if execPath := queryGitExecPath(ctx, dir); execPath != "" {
+		for _, execDir := range filepath.SplitList(execPath) {
+			if strings.TrimSpace(execDir) == "" {
+				continue
+			}
+			candidate := filepath.Join(execDir, binName)
+			if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+				return candidate, true
+			}
+		}
+	}
+	if p, lookErr := exec.LookPath(binName); lookErr == nil {
+		return p, true
+	}
+	return "", false
+}
+
 func resolveConfiguredGitAlias(ctx context.Context, effectiveCwd string, intent *deliveryIntent) (*deliveryIntent, bool, []string, string) {
 	sub := strings.TrimSpace(intent.GitSubcommand)
 	if sub == "" {
 		return nil, false, nil, "leeres git-Subkommando ist im Modus enforce blockiert"
 	}
-	if sub == "send-email" {
-		return nil, false, nil, "git send-email ist im Modus enforce blockiert"
+	if isBlockedGitDeliverySubcommand(sub) {
+		return nil, false, nil, fmt.Sprintf("git %s ist im Modus enforce blockiert", sub)
 	}
 
 	aliasVal, found, err := queryGitConfigValue(ctx, effectiveCwd, "--get", "alias."+sub)
@@ -392,10 +427,10 @@ func resolveConfiguredGitAlias(ctx context.Context, effectiveCwd string, intent 
 		return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s konnte nicht geprüft werden: %v", sub, err)
 	}
 	if !found {
-		if _, lookErr := exec.LookPath("git-" + sub); lookErr == nil {
-			return nil, false, nil, fmt.Sprintf("externes Git-Subkommando %q (git-%s) ist im Modus enforce blockiert", sub, sub)
+		if binPath, ok := findGitSubcommandBinary(ctx, effectiveCwd, sub); ok {
+			return nil, false, nil, fmt.Sprintf("externes Git-Subkommando %q (%s) ist im Modus enforce blockiert", "git "+sub, binPath)
 		}
-		return nil, false, nil, ""
+		return nil, false, nil, fmt.Sprintf("unbekanntes Git-Subkommando %q ohne aufgelösten Alias ist im Modus enforce blockiert", sub)
 	}
 
 	trimmedAlias := strings.TrimSpace(aliasVal)
@@ -416,7 +451,7 @@ func resolveConfiguredGitAlias(ctx context.Context, effectiveCwd string, intent 
 	expandedArgs = append(expandedArgs, aliasStmts[0].words...)
 	expandedArgs = append(expandedArgs, intent.GitSubArgs...)
 
-	res := analyzeGitCommand(intent.GitAssigns, nil, expandedArgs)
+	res := analyzeGitCommand(intent.GitAssigns, nil, expandedArgs, false)
 	if res.reason != "" {
 		return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s blockiert: %s", sub, res.reason)
 	}
@@ -681,15 +716,15 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 
 		switch cmdBase {
 		case "eval":
-			if reason := checkEvalInvocation(unwrapped[1:]); reason != "" {
+			if reason := checkEvalInvocation(assigns, unwrapped[1:]); reason != "" {
 				return nil, reason
 			}
 		case "bash", "sh", "dash", "zsh", "ksh", "ash":
-			if reason := checkSubShellInvocation(cmdBase, unwrapped[1:], st); reason != "" {
+			if reason := checkSubShellInvocation(cmdBase, assigns, unwrapped[1:], st); reason != "" {
 				return nil, reason
 			}
 		case "xargs":
-			if reason := checkXargsInvocation(unwrapped[1:]); reason != "" {
+			if reason := checkXargsInvocation(assigns, unwrapped[1:]); reason != "" {
 				return nil, reason
 			}
 		case "function":
@@ -708,6 +743,10 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 			}
 		case "declare", "typeset", "readonly", "local":
 			if reason := checkDeclareInvocation(cmdBase, unwrapped[1:]); reason != "" {
+				return nil, reason
+			}
+		case "unset":
+			if reason := checkUnsetInvocation(unwrapped[1:]); reason != "" {
 				return nil, reason
 			}
 		case "set":
@@ -735,22 +774,29 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 			}
 		}
 
-		switch cmdBase {
-		case "git":
-			gitRes := analyzeGitCommand(assigns, envDirs, unwrapped[1:])
+		if dashedSub, isDashedGit := gitDashSubcommand(cmdBase); isDashedGit || cmdBase == "git" {
+			gitArgs := unwrapped[1:]
+			if isDashedGit {
+				gitArgs = prependShellWord(dashedSub, gitArgs)
+			}
+			gitRes := analyzeGitCommand(assigns, envDirs, gitArgs, isDashedGit)
 			if gitRes.reason != "" {
 				return nil, gitRes.reason
 			}
 			if gitRes.isDelivery {
 				deliveryCount++
 				deliveryIdx = len(analyzed)
+				label := "git push"
+				if isDashedGit {
+					label = "git-push"
+				}
 				analyzed = append(analyzed, analyzedStmt{
 					stmt:                st,
 					isDelivery:          true,
 					isGitPush:           true,
 					implicitPushRefspec: gitRes.implicitPushRefspec,
 					pushRemote:          gitRes.pushRemote,
-					deliveryLabel:       "git push",
+					deliveryLabel:       label,
 					targetRef:           gitRes.targetRef,
 					dirChanges:          gitRes.dirChanges,
 				})
@@ -772,7 +818,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 				})
 				continue
 			}
-		case "gh":
+		} else if cmdBase == "gh" {
 			isDeliv, label, ref, reason := analyzeGhCommand(assigns, envDirs, unwrapped[1:])
 			if reason != "" {
 				return nil, reason
@@ -930,13 +976,24 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 					break
 				}
 				switch {
-				case val == "-i" || val == "--ignore-environment" || val == "-0" || val == "--null" || val == "-v" || val == "--debug":
+				case val == "-i" || val == "--ignore-environment":
+					assigns = append(assigns, envAssign{name: "HOME"}, envAssign{name: "XDG_CONFIG_HOME"})
+					i++
+				case val == "-0" || val == "--null" || val == "-v" || val == "--debug":
 					i++
 				case val == "-u" || val == "--unset" || val == "-C" || val == "--chdir" || val == "-S" || val == "--split-string":
 					if i+1 >= len(words) {
 						return assigns, nil, dirChanges, false, fmt.Sprintf("env-Option %q ohne Wert", val)
 					}
 					next := words[i+1]
+					if val == "-u" || val == "--unset" {
+						if next.isDynamic() {
+							return assigns, nil, dirChanges, false, "dynamisches env -u ist im Modus enforce blockiert"
+						}
+						if name := strings.TrimSpace(next.value); name != "" {
+							assigns = append(assigns, envAssign{name: name})
+						}
+					}
 					if val == "-C" || val == "--chdir" {
 						if errMsg := validateLiteralDirWord(next, "env -C"); errMsg != "" {
 							return assigns, nil, dirChanges, false, errMsg
@@ -955,6 +1012,14 @@ func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWo
 					}
 					i += 2
 				case strings.HasPrefix(val, "--unset="):
+					if name := strings.TrimSpace(strings.TrimPrefix(val, "--unset=")); name != "" {
+						assigns = append(assigns, envAssign{name: name})
+					}
+					i++
+				case strings.HasPrefix(val, "-u") && len(val) > 2:
+					if name := strings.TrimSpace(val[2:]); name != "" {
+						assigns = append(assigns, envAssign{name: name})
+					}
 					i++
 				case strings.HasPrefix(val, "--chdir="):
 					dir := strings.TrimPrefix(val, "--chdir=")
@@ -1455,7 +1520,10 @@ func isLegacyNiceAdjustment(val string) bool {
 	return true
 }
 
-func checkEvalInvocation(args []shellWord) string {
+func checkEvalInvocation(assigns []envAssign, args []shellWord) string {
+	if reason := checkGitConfigOverrideAssigns(assigns, "eval"); reason != "" {
+		return reason
+	}
 	parts := make([]string, 0, len(args))
 	for _, a := range args {
 		if a.isDynamic() {
@@ -1478,7 +1546,10 @@ func checkEvalInvocation(args []shellWord) string {
 	return ""
 }
 
-func checkSubShellInvocation(shellName string, args []shellWord, st shellStmt) string {
+func checkSubShellInvocation(shellName string, assigns []envAssign, args []shellWord, st shellStmt) string {
+	if reason := checkGitConfigOverrideAssigns(assigns, shellName); reason != "" {
+		return reason
+	}
 	for _, body := range st.heredocBodies {
 		if subIntent, reason := analyzeShellScript(body, true); reason != "" {
 			return reason
@@ -1533,7 +1604,10 @@ func checkSubShellInvocation(shellName string, args []shellWord, st shellStmt) s
 	return ""
 }
 
-func checkXargsInvocation(args []shellWord) string {
+func checkXargsInvocation(assigns []envAssign, args []shellWord) string {
+	if reason := checkGitConfigOverrideAssigns(assigns, "xargs"); reason != "" {
+		return reason
+	}
 	i := 0
 	for i < len(args) {
 		w := args[i]
@@ -1562,10 +1636,13 @@ func checkXargsInvocation(args []shellWord) string {
 		}
 	}
 	if i < len(args) {
-		assigns, unwrapped, envDirs, queryOnly, unwrapErr := unwrapCommandPrefix(args[i:])
+		innerAssigns, unwrapped, envDirs, queryOnly, unwrapErr := unwrapCommandPrefix(args[i:])
 		if unwrapErr != "" {
 			return unwrapErr
 		}
+		allAssigns := make([]envAssign, 0, len(assigns)+len(innerAssigns))
+		allAssigns = append(allAssigns, assigns...)
+		allAssigns = append(allAssigns, innerAssigns...)
 		if !queryOnly && len(unwrapped) > 0 {
 			if unwrapped[0].isDynamic() {
 				return "dynamisches Kommando bei xargs ist im Modus enforce blockiert"
@@ -1574,20 +1651,26 @@ func checkXargsInvocation(args []shellWord) string {
 			if isShellExecutorName(base) {
 				return fmt.Sprintf("xargs mit Shell-Ausführung (%s) ist im Modus enforce blockiert", base)
 			}
-			switch base {
-			case "git":
-				gitRes := analyzeGitCommand(assigns, envDirs, unwrapped[1:])
+			if dashedSub, isDashedGit := gitDashSubcommand(base); isDashedGit || base == "git" {
+				gitArgs := unwrapped[1:]
+				if isDashedGit {
+					gitArgs = prependShellWord(dashedSub, gitArgs)
+				}
+				gitRes := analyzeGitCommand(allAssigns, envDirs, gitArgs, isDashedGit)
 				if gitRes.reason != "" {
 					return gitRes.reason
 				}
 				if gitRes.isDelivery {
+					if isDashedGit {
+						return fmt.Sprintf("Delivery-Konstrukt über xargs %s ist im Modus enforce blockiert", base)
+					}
 					return "Delivery-Konstrukt über xargs git push ist im Modus enforce blockiert"
 				}
 				if gitRes.pendingAlias {
 					return fmt.Sprintf("Delivery- oder Alias-Konstrukt über xargs git %s ist im Modus enforce blockiert", gitRes.gitSubcommand)
 				}
-			case "gh":
-				isDeliv, label, _, reason := analyzeGhCommand(assigns, envDirs, unwrapped[1:])
+			} else if base == "gh" {
+				isDeliv, label, _, reason := analyzeGhCommand(allAssigns, envDirs, unwrapped[1:])
 				if reason != "" {
 					return reason
 				}
@@ -1606,8 +1689,18 @@ func checkXargsInvocation(args []shellWord) string {
 		if isShellExecutorName(base) {
 			return fmt.Sprintf("xargs mit Shell-Ausführung (%s) ist im Modus enforce blockiert", base)
 		}
-		if base == "git" && j+1 < len(args) && !args[j+1].isDynamic() && args[j+1].value == "push" {
-			return "Delivery-Konstrukt über xargs git push ist im Modus enforce blockiert"
+		if dashedSub, isDashedGit := gitDashSubcommand(base); isDashedGit {
+			if dashedSub == "push" || isBlockedGitDeliverySubcommand(dashedSub) || !isKnownNonDeliveryGitBuiltin(dashedSub) {
+				return fmt.Sprintf("Delivery-Konstrukt über xargs %s ist im Modus enforce blockiert", base)
+			}
+		}
+		if base == "git" && j+1 < len(args) && !args[j+1].isDynamic() {
+			if args[j+1].value == "push" {
+				return "Delivery-Konstrukt über xargs git push ist im Modus enforce blockiert"
+			}
+			if isBlockedGitDeliverySubcommand(args[j+1].value) {
+				return fmt.Sprintf("Delivery-Konstrukt über xargs git %s ist im Modus enforce blockiert", args[j+1].value)
+			}
 		}
 		if base == "gh" && j+2 < len(args) && !args[j+1].isDynamic() && !args[j+2].isDynamic() {
 			if (args[j+1].value == "pr" && (args[j+2].value == "create" || args[j+2].value == "merge")) ||
@@ -1627,7 +1720,8 @@ func isProtectedShellEnvVar(name string) bool {
 		return true
 	}
 	switch name {
-	case "PATH", "CDPATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "IFS",
+	case "HOME", "XDG_CONFIG_HOME",
+		"PATH", "CDPATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "IFS",
 		"SHELLOPTS", "BASHOPTS", "LD_PRELOAD", "LD_LIBRARY_PATH",
 		"GH_REPO", "GH_CONFIG_DIR", "GH_HOST":
 		return true
@@ -1678,7 +1772,6 @@ func checkTrapInvocation(args []shellWord) string {
 
 func checkExportInvocation(args []shellWord) string {
 	afterEnd := false
-	unexport := false
 	for _, a := range args {
 		if !afterEnd && !a.isDynamic() && a.value == "--" {
 			afterEnd = true
@@ -1687,15 +1780,6 @@ func checkExportInvocation(args []shellWord) string {
 		if !afterEnd && !a.isDynamic() && strings.HasPrefix(a.value, "-") && a.value != "-" {
 			if strings.ContainsRune(a.value[1:], 'f') {
 				return "Exportieren von Shell-Funktionen (export -f) ist im Modus enforce blockiert"
-			}
-			if a.value == "-n" {
-				unexport = true
-			}
-			continue
-		}
-		if unexport {
-			if a.isDynamic() {
-				return "dynamischer export-Aufruf ist im Modus enforce blockiert"
 			}
 			continue
 		}
@@ -1767,6 +1851,33 @@ func checkDeclareInvocation(cmdName string, args []shellWord) string {
 		}
 		if hasNameref && hasEq && isProtectedShellEnvVar(strings.TrimSpace(rhs)) {
 			return fmt.Sprintf("Nameref-Bindung an geschützte Variable %s über %s -n ist im Modus enforce blockiert", strings.TrimSpace(rhs), cmdName)
+		}
+	}
+	return ""
+}
+
+func checkUnsetInvocation(args []shellWord) string {
+	afterEnd := false
+	funcOnly := false
+	for _, a := range args {
+		if !afterEnd && !a.isDynamic() && a.value == "--" {
+			afterEnd = true
+			continue
+		}
+		if !afterEnd && !a.isDynamic() && strings.HasPrefix(a.value, "-") && a.value != "-" {
+			if strings.ContainsRune(a.value[1:], 'f') {
+				funcOnly = true
+			}
+			continue
+		}
+		if funcOnly {
+			continue
+		}
+		if a.isDynamic() {
+			return "dynamischer unset-Aufruf ist im Modus enforce blockiert"
+		}
+		if name := strings.TrimSpace(a.value); isProtectedShellEnvVar(name) {
+			return fmt.Sprintf("Aufheben der geschützten Variable %s über unset ist im Modus enforce blockiert", name)
 		}
 	}
 	return ""
@@ -1849,8 +1960,47 @@ func isGitConfigOverrideEnv(name string) bool {
 		return true
 	}
 	switch name {
-	case "GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM",
+	case "HOME", "XDG_CONFIG_HOME",
+		"GIT_CONFIG", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM",
 		"GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_EXEC_PATH":
+		return true
+	default:
+		return false
+	}
+}
+
+func checkGitConfigOverrideAssigns(assigns []envAssign, cmdLabel string) string {
+	for _, a := range assigns {
+		if isGitConfigOverrideEnv(a.name) {
+			return fmt.Sprintf("Umgebungsvariable %s bei %s ist im Modus enforce blockiert", a.name, cmdLabel)
+		}
+		if a.dynamic && (a.name == "PATH" || strings.HasPrefix(a.name, "GIT_")) {
+			return fmt.Sprintf("dynamische Zuweisung an %s ist im Modus enforce blockiert", a.name)
+		}
+	}
+	return ""
+}
+
+func gitDashSubcommand(cmdBase string) (string, bool) {
+	if strings.HasPrefix(cmdBase, "git-") && len(cmdBase) > len("git-") {
+		return strings.TrimPrefix(cmdBase, "git-"), true
+	}
+	return "", false
+}
+
+func prependShellWord(val string, rest []shellWord) []shellWord {
+	out := make([]shellWord, 0, len(rest)+1)
+	out = append(out, shellWord{value: val})
+	out = append(out, rest...)
+	return out
+}
+
+func isBlockedGitDeliverySubcommand(sub string) bool {
+	switch sub {
+	case "send-email", "send-pack", "http-push", "subtree", "svn", "p4",
+		"receive-pack", "upload-pack", "upload-archive",
+		"imap-send", "request-pull", "cvsexportcommit", "cvsimport",
+		"archimport", "quiltimport":
 		return true
 	default:
 		return false
@@ -1930,19 +2080,13 @@ func inspectGitInlineConfigOpt(rawKV string) (immediateErr string, deliveryErr s
 	return "", ""
 }
 
-func analyzeGitCommand(assigns []envAssign, envDirs []string, args []shellWord) gitCommandAnalysis {
+func analyzeGitCommand(assigns []envAssign, envDirs []string, args []shellWord, dashed bool) gitCommandAnalysis {
 	var out gitCommandAnalysis
 	out.dirChanges = append(out.dirChanges, envDirs...)
 
-	for _, a := range assigns {
-		if isGitConfigOverrideEnv(a.name) {
-			out.reason = fmt.Sprintf("Umgebungsvariable %s bei git ist im Modus enforce blockiert", a.name)
-			return out
-		}
-		if a.dynamic && (a.name == "PATH" || strings.HasPrefix(a.name, "GIT_")) {
-			out.reason = fmt.Sprintf("dynamische Zuweisung an %s ist im Modus enforce blockiert", a.name)
-			return out
-		}
+	if reason := checkGitConfigOverrideAssigns(assigns, "git"); reason != "" {
+		out.reason = reason
+		return out
 	}
 
 	i := 0
@@ -2091,7 +2235,15 @@ func analyzeGitCommand(assigns []envAssign, envDirs []string, args []shellWord) 
 		return out
 
 	default:
+		if isBlockedGitDeliverySubcommand(sub.value) {
+			out.reason = fmt.Sprintf("git %s ist im Modus enforce blockiert", sub.value)
+			return out
+		}
 		if isKnownNonDeliveryGitBuiltin(sub.value) {
+			return out
+		}
+		if dashed {
+			out.reason = fmt.Sprintf("unbekanntes Git-Subkommando %q (git-%s) ist im Modus enforce blockiert", sub.value, sub.value)
 			return out
 		}
 		out.pendingAlias = true
@@ -3001,7 +3153,7 @@ func parseShellWord(src string, start int) (shellWord, int, error) {
 		default:
 			if ch == '=' && !eqChecked && !seenQuoted {
 				eqChecked = true
-				prefix := val.String()
+				prefix := strings.TrimSuffix(val.String(), "+")
 				if isValidShellVarName(prefix) {
 					w.isEnvAssign = true
 					w.envName = prefix
