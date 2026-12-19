@@ -52,7 +52,7 @@ func (s *Store) ApplyRetention() (int, error) {
 func (s *Store) onKernelStartRetention(_ *core.Call) error {
 	if _, err := s.ApplyRetention(); err != nil {
 		s.ui().Write(fmt.Sprintf("Warnung: Chat-Retention fehlgeschlagen: %v\n", err), core.WriteOptions{})
-		return err
+		return nil
 	}
 	return nil
 }
