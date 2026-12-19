@@ -35,6 +35,7 @@ go build -o ~/.s0lite/bin/s0lite ./cmd/s0lite
 1. Provider-Key per Env/`.env` setzen oder im Chat via `/provider` anmelden (OAuth/Device-Code für `codex` / `kimi`).
 2. Wichtige Alltagsbefehle: `/model`, `/reasoning`, `/compact`, `/new`, `/review`, `/router`, `/help`.
 3. Statuszeile unten zeigt Kontext-Füllgrad (`⊞ 82K (41%)`), Cache-Anteil (`⟲ 64M (93%)`), Kosten (`¤ <session>/<review>`) und Provider-Limits.
+4. **Laufzeit-Tipp:** `s0lite` läuft ohne Python, aber ein vorhandenes `python3` auf dem Zielsystem spart bei Datenverarbeitung und komplexen Datei-Edits Tokens und Roundtrips (siehe [Benutzerhandbuch](docs/user-guide.md#1-installation--start)).
 
 ---
 
