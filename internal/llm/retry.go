@@ -211,7 +211,19 @@ func (c *Client) isolatedRetry(ctx context.Context, req Request, fn func(context
 			return Response{}, err
 		}
 
-		wait := c.applyRetryJitter(isolatedRetryWait(attempt), 0)
+		wait := isolatedRetryWait(attempt)
+		minWait := time.Duration(0)
+		if httpErr != nil && httpErr.RetryAfter > 0 && attempt >= 1 {
+			retryAfter := httpErr.RetryAfter
+			if maxWait := maxWaitDuration(); maxWait > 0 && retryAfter > maxWait {
+				retryAfter = maxWait
+			}
+			minWait = retryAfter
+			if retryAfter > wait {
+				wait = retryAfter
+			}
+		}
+		wait = c.applyRetryJitter(wait, minWait)
 		paceRes, paceErr := c.hooks().InvokeContext(ctx, "llm.pace", func(_ context.Context, _ *core.Call) (any, error) {
 			return true, nil
 		}, attempt+1, wait, err)
@@ -226,6 +238,9 @@ func (c *Client) isolatedRetry(ctx context.Context, req Request, fn func(context
 		}
 		if customWait, ok := paceRes.(time.Duration); ok && customWait >= 0 {
 			wait = customWait
+			if minWait > 0 && wait < minWait {
+				wait = minWait
+			}
 		}
 
 		_, waitErr := c.hooks().InvokeContext(ctx, "llm.waiting", func(_ context.Context, _ *core.Call) (any, error) {

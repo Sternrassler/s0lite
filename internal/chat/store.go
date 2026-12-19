@@ -876,7 +876,9 @@ func (s *Store) stopWorkers(releaseLock bool) bool {
 	if releaseLock {
 		s.opMu.Lock()
 		s.mu.Lock()
-		s.releaseActiveLockLocked()
+		if s.ended {
+			s.releaseActiveLockLocked()
+		}
 		s.mu.Unlock()
 		s.opMu.Unlock()
 	}
