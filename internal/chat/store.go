@@ -261,6 +261,7 @@ func (s *Store) resetLocked(id string, isolated bool) {
 	s.chatCtx = ctx
 	s.chatCancel = cancel
 	s.ended = false
+	s.lifecycleGen++
 	s.meta = map[string]any{
 		"id":      id,
 		"created": s.now().UTC().Format(time.RFC3339Nano),
@@ -1352,6 +1353,7 @@ func (s *Store) Resume(ctx context.Context, id string) error {
 			s.chatCtx = chatCtx
 			s.chatCancel = chatCancel
 			s.ended = false
+			s.lifecycleGen++
 			s.mu.Unlock()
 
 			if s.Config != nil {
