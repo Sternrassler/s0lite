@@ -316,6 +316,9 @@ func (e *Extension) runCommand(ctx context.Context, args string) (int, error) {
 		if !ok {
 			return 1, fmt.Errorf("mcp: unbekannter Server %q", fields[1])
 		}
+		if srv.ProjectLocal && !srv.Trusted {
+			return 1, mcpclient.ErrUntrustedServer
+		}
 		if srv.OAuth == nil {
 			return 1, fmt.Errorf("mcp: Server %q hat keine OAuth-Konfiguration", fields[1])
 		}
@@ -332,6 +335,9 @@ func (e *Extension) runCommand(ctx context.Context, args string) (int, error) {
 		srv, ok := e.MCP.GetConfig(fields[1])
 		if !ok {
 			return 1, fmt.Errorf("mcp: unbekannter Server %q", fields[1])
+		}
+		if srv.ProjectLocal && !srv.Trusted {
+			return 1, mcpclient.ErrUntrustedServer
 		}
 		if srv.OAuth == nil {
 			return 1, fmt.Errorf("mcp: Server %q hat keine OAuth-Konfiguration", fields[1])

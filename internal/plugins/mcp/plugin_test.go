@@ -189,11 +189,14 @@ func TestExtensionTerminalHookAndCommand(t *testing.T) {
 
 	var foundURL, foundTok bool
 	for _, entry := range spawnCfg.Env {
-		if entry == EnvBridgeURL+"="+ext.Bridge.BaseURL() {
+		if entry == "S0LITE_BRIDGE_URL="+ext.Bridge.BaseURL() {
 			foundURL = true
 		}
-		if entry == EnvBridgeToken+"="+ext.Bridge.Token() {
+		if entry == "S0LITE_BRIDGE_TOKEN="+ext.Bridge.Token() {
 			foundTok = true
+		}
+		if strings.Contains(entry, "GOOGLE_OAUTH") || strings.Contains(entry, "secret-oauth") {
+			t.Fatalf("unexpected OAuth secret in SpawnConfig.Env: %s", entry)
 		}
 	}
 	if !foundURL || !foundTok {
@@ -206,5 +209,22 @@ func TestExtensionTerminalHookAndCommand(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "MCP-Bridge:") {
 		t.Fatalf("unexpected /mcp status output: %q", stdout.String())
+	}
+
+	if err := ext.MCP.Register(mcpclient.ServerConfig{
+		Name:         "untrusted-oauth",
+		Transport:    mcpclient.TransportHTTP,
+		URL:          "https://example.test/mcp",
+		OAuth:        &auth.OAuthConfig{ProviderID: "untrusted-oauth"},
+		ProjectLocal: true,
+		Trusted:      false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := cmds.Run(context.Background(), "/mcp login untrusted-oauth"); code == 0 || err == nil {
+		t.Fatalf("expected /mcp login on untrusted server to fail, got code=%d err=%v", code, err)
+	}
+	if code, err := cmds.Run(context.Background(), "/mcp logout untrusted-oauth"); code == 0 || err == nil {
+		t.Fatalf("expected /mcp logout on untrusted server to fail, got code=%d err=%v", code, err)
 	}
 }

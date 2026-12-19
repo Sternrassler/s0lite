@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/Sternrassler/s0lite/assets"
 	"github.com/Sternrassler/s0lite/internal/agent"
@@ -460,7 +461,11 @@ func executeWithSignalStop(
 		_, stderr := ui.Writers()
 		fmt.Fprintf(stderr, "Warnung: MCP-Bridge konnte nicht gestartet werden: %v\n", err)
 	}
-	defer func() { _ = mcpExt.Close(context.Background()) }()
+	defer func() {
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer closeCancel()
+		_ = mcpExt.Close(closeCtx)
+	}()
 	cmdsExt.Header = headerExt
 
 	var cleanExit atomic.Bool
