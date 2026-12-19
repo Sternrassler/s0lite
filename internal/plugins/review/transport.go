@@ -311,6 +311,7 @@ func (t *NativeTransport) RunReview(ctx context.Context, req ReviewerRequest) (R
 		{Role: "user", Content: sanUserPrompt.Text},
 	}
 
+	var formatRetried bool
 	for {
 		if err := ctx.Err(); err != nil {
 			result.Verdict = VerdictGestoppt
@@ -356,7 +357,7 @@ func (t *NativeTransport) RunReview(ctx context.Context, req ReviewerRequest) (R
 		// Im letzten erlaubten Schritt oder ohne verbleibendes Tool-Budget werden keine Tools mehr angeboten,
 		// damit der Reviewer sauber sein finales JSON-Urteil ausgibt.
 		delete(builtReq.Body, "tools")
-		if finalStep {
+		if finalStep || formatRetried {
 			builtReq.Tools = nil
 		} else {
 			builtReq.Tools = ReviewToolDefs()
@@ -443,6 +444,18 @@ func (t *NativeTransport) RunReview(ctx context.Context, req ReviewerRequest) (R
 
 		parsed, parseErr := ParseReviewerOutput(sanResp.Text)
 		if parseErr != nil {
+			if !formatRetried && budget.RemainingSteps() > 0 {
+				formatRetried = true
+				messages = append(messages,
+					llm.Message{Role: "assistant", Content: sanResp.Text},
+					llm.Message{
+						Role: "user",
+						Content: "Hinweis: Deine letzte Antwort enthielt kein gültiges JSON-Urteil (" + parseErr.Error() + "). " +
+							"Gib jetzt ausschließlich das strukturierte JSON-Urteil im geforderten Schema (`{\"verdict\":\"erfuellt|offen|gestoppt\",\"summary\":\"...\",\"findings\":[],\"gaps\":[],\"signals\":{...}}`) ohne weiteren Fließtext aus.",
+					},
+				)
+				continue
+			}
 			result.Verdict = VerdictGestoppt
 			result.Summary = sanResp.Text
 			result.Gaps = appendUniqueString(result.Gaps, fmt.Sprintf("fehlendes oder ungültiges Review-Urteil: %s", parseErr.Error()))
