@@ -1447,6 +1447,9 @@ func (s *Store) Cleanup(days int) (int, error) {
 	if days < 0 {
 		days = 0
 	}
+	if days > 36500 {
+		days = 36500
+	}
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 
@@ -1481,10 +1484,16 @@ func (s *Store) Cleanup(days int) (int, error) {
 		}
 		lockF, ok, lockErr := tryAcquireExclusiveLock(dir)
 		if lockErr != nil {
+			if !preLockModTime.IsZero() {
+				_ = os.Chtimes(dir, preLockModTime, preLockModTime)
+			}
 			errs = append(errs, lockErr)
 			continue
 		}
 		if !ok {
+			if !preLockModTime.IsZero() {
+				_ = os.Chtimes(dir, preLockModTime, preLockModTime)
+			}
 			continue
 		}
 		if !isChatStillOld(id, dir, s.now().AddDate(0, 0, -days), preLockModTime) {
