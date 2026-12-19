@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -178,9 +179,10 @@ func TestExtensionTerminalHookAndCommand(t *testing.T) {
 	ext.Bridge = NewBridgeServer(ext.MCP)
 
 	const injectedOAuthSecret = "oauth-secret-must-not-leak-to-terminal"
+	const injectedRefreshSecret = "refresh-must-not-leak"
 	if err := ext.Auth.Store.Save(context.Background(), "stitch", auth.TokenSet{
 		AccessToken:  injectedOAuthSecret,
-		RefreshToken: "refresh-must-not-leak",
+		RefreshToken: injectedRefreshSecret,
 		ExpiresAt:    time.Now().Add(1 * time.Hour),
 	}); err != nil {
 		t.Fatal(err)
@@ -217,7 +219,7 @@ func TestExtensionTerminalHookAndCommand(t *testing.T) {
 		if entry == "S0LITE_BRIDGE_TOKEN="+ext.Bridge.Token() {
 			foundTok = true
 		}
-		if strings.Contains(entry, injectedOAuthSecret) || strings.Contains(entry, "refresh-must-not-leak") {
+		if strings.Contains(entry, injectedOAuthSecret) || strings.Contains(entry, injectedRefreshSecret) {
 			t.Fatalf("OAuth secret leaked into SpawnConfig.Env: %s", entry)
 		}
 	}
@@ -229,10 +231,14 @@ func TestExtensionTerminalHookAndCommand(t *testing.T) {
 	termMgr := terminal.NewManager(hooks, ui)
 	defer termMgr.CloseAll()
 	termRes := termMgr.Call(context.Background(), map[string]any{
-		"command": `printf 'URL=%s
-TOK=%s
-LEAK=%s
-' "$S0LITE_BRIDGE_URL" "$S0LITE_BRIDGE_TOKEN" "$(env | grep -c 'oauth-secret-must-not-leak-to-terminal' || true)"`,
+		"command": fmt.Sprintf(
+			`printf 'URL=%%s
+TOK=%%s
+LEAK=%%s
+' "$S0LITE_BRIDGE_URL" "$S0LITE_BRIDGE_TOKEN" "$(env | grep -Ec '%s|%s' || true)"`,
+			injectedOAuthSecret,
+			injectedRefreshSecret,
+		),
 	})
 	if termRes.OK == nil || !*termRes.OK {
 		t.Fatalf("terminal.Manager.Call failed: %s", termRes.Output)
