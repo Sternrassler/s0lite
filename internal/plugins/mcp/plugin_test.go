@@ -225,6 +225,28 @@ func TestExtensionTerminalHookAndCommand(t *testing.T) {
 		t.Fatalf("expected bridge env vars in SpawnConfig.Env, got %v", spawnCfg.Env)
 	}
 
+	// Echter Terminal-Kindprozess via terminal.Manager: prüft reale Prozess-Umgebung.
+	termMgr := terminal.NewManager(hooks, ui)
+	defer termMgr.CloseAll()
+	termRes := termMgr.Call(context.Background(), map[string]any{
+		"command": `printf 'URL=%s
+TOK=%s
+LEAK=%s
+' "$S0LITE_BRIDGE_URL" "$S0LITE_BRIDGE_TOKEN" "$(env | grep -c 'oauth-secret-must-not-leak-to-terminal' || true)"`,
+	})
+	if termRes.OK == nil || !*termRes.OK {
+		t.Fatalf("terminal.Manager.Call failed: %s", termRes.Output)
+	}
+	if !strings.Contains(termRes.Output, "URL="+ext.Bridge.BaseURL()) {
+		t.Fatalf("expected S0LITE_BRIDGE_URL in child process env, got: %s", termRes.Output)
+	}
+	if !strings.Contains(termRes.Output, "TOK="+ext.Bridge.Token()) {
+		t.Fatalf("expected S0LITE_BRIDGE_TOKEN in child process env, got: %s", termRes.Output)
+	}
+	if !strings.Contains(termRes.Output, "LEAK=0") {
+		t.Fatalf("OAuth secret leaked into child process env: %s", termRes.Output)
+	}
+
 	code, err := cmds.Run(context.Background(), "/mcp status")
 	if err != nil || code != 0 {
 		t.Fatalf("/mcp status failed: code=%d err=%v", code, err)
