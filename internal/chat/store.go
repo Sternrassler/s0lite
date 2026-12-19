@@ -79,10 +79,11 @@ type Store struct {
 	scrollback []ScrollbackEvent
 	inputs     []string
 
-	chatCtx    context.Context
-	chatCancel context.CancelFunc
-	workWG     sync.WaitGroup
-	ended      bool
+	chatCtx      context.Context
+	chatCancel   context.CancelFunc
+	workWG       sync.WaitGroup
+	ended        bool
+	lifecycleGen uint64
 }
 
 // NewStore erzeugt einen neuen Chat-Store mit verzögerter Persistierung bis zur ersten validen Nachricht.
@@ -834,10 +835,15 @@ func (s *Store) Start(work func(ctx context.Context)) {
 	}
 	s.mu.Lock()
 	if s.ended || s.chatCtx == nil {
+		if s.persisted && !s.acquireActiveLockLocked(filepath.Join(ChatsDir(), s.id)) {
+			s.mu.Unlock()
+			return
+		}
 		ctx, cancel := context.WithCancel(context.Background())
 		s.chatCtx = ctx
 		s.chatCancel = cancel
 		s.ended = false
+		s.lifecycleGen++
 	}
 	ctx := s.chatCtx
 	s.workWG.Add(1)
@@ -866,6 +872,7 @@ func (s *Store) stopWorkers(releaseLock bool) bool {
 		return false
 	}
 	s.ended = true
+	gen := s.lifecycleGen
 	cancel := s.chatCancel
 	s.mu.Unlock()
 
@@ -876,7 +883,7 @@ func (s *Store) stopWorkers(releaseLock bool) bool {
 	if releaseLock {
 		s.opMu.Lock()
 		s.mu.Lock()
-		if s.ended {
+		if s.ended && s.lifecycleGen == gen {
 			s.releaseActiveLockLocked()
 		}
 		s.mu.Unlock()
@@ -903,6 +910,7 @@ func (s *Store) restoreChatLifecycle() bool {
 			return false
 		}
 		s.ended = false
+		s.lifecycleGen++
 		reopened = true
 	}
 	s.mu.Unlock()

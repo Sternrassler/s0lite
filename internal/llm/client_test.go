@@ -1862,3 +1862,37 @@ func TestStreamSSEIdleTimeoutMultiReadGenerations(t *testing.T) {
 		t.Fatalf("got %#v, want %#v", got, want)
 	}
 }
+
+func TestIsolatedRetryRespectsRetryAfterAndPaceFloor(t *testing.T) {
+	hooks := core.NewHookRegistry()
+	hooks.Before("llm.pace", 0, func(c *core.Call) error {
+		c.Result = 1 * time.Second
+		return nil
+	})
+	client := NewClient(nil, hooks, nil)
+	client.RetryJitter = 0.2
+	client.jitterRand = func() float64 { return 0.0 }
+
+	var slept []time.Duration
+	client.Sleep = func(_ context.Context, d time.Duration) error {
+		slept = append(slept, d)
+		return nil
+	}
+
+	attempts := 0
+	_, err := client.isolatedRetry(context.Background(), Request{MaxRetries: 3}, func(_ context.Context) (Response, error) {
+		attempts++
+		switch attempts {
+		case 1, 2:
+			return Response{}, &HTTPError{StatusCode: 503, RetryAfter: 55 * time.Second}
+		default:
+			return Response{Message: Message{Role: "assistant", Content: "ok"}}, nil
+		}
+	})
+	if err != nil {
+		t.Fatalf("isolatedRetry Fehler: %v", err)
+	}
+	if len(slept) != 2 || slept[0] != 1*time.Second || slept[1] < 55*time.Second {
+		t.Fatalf("unerwartete Wartezeiten: %v (erwartet [1s, >=55s])", slept)
+	}
+}
