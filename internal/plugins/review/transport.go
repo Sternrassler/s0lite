@@ -384,7 +384,7 @@ func (t *NativeTransport) RunReview(ctx context.Context, req ReviewerRequest) (R
 		builder := llm.NewReviewRequestBuilder(req.Candidate.Provider, req.Candidate.Model).
 			WithMessages(reqMessages).
 			WithTriggerBody(req.Candidate.Body).
-			WithReasoning(req.Candidate.Reasoning).
+			WithReasoning(effectiveReviewReasoning(req)).
 			WithHeaders(req.Headers).
 			WithMaxRetries(req.MaxRetries)
 
@@ -875,4 +875,15 @@ func renderSingleReviewerMarkdown(res *ReviewerResult) string {
 		}
 	}
 	return SanitizeAndScan(b.String()).Text
+}
+
+func effectiveReviewReasoning(req ReviewerRequest) string {
+	r := strings.TrimSpace(req.Candidate.Reasoning)
+	if req.Round >= 2 && req.Stage < Stage3 {
+		switch strings.ToLower(r) {
+		case "high", "xhigh":
+			return "medium"
+		}
+	}
+	return r
 }
