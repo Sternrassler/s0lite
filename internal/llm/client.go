@@ -1337,9 +1337,15 @@ func StreamSSEWithIdleTimeout(ctx context.Context, body io.Reader, idleTimeout t
 	}
 
 	for {
-		line, readErr := readBoundedLine(reader, maxSSELineBytes)
-		if idleTimer != nil && len(line) > 0 {
+		if idleTimer != nil {
+			if timedOut.Load() {
+				return fmt.Errorf("%w: SSE-Stream-Idle-Timeout nach %s", ErrUnavailable, idleTimeout)
+			}
 			idleTimer.Reset(idleTimeout)
+		}
+		line, readErr := readBoundedLine(reader, maxSSELineBytes)
+		if idleTimer != nil {
+			idleTimer.Stop()
 		}
 		if len(line) > 0 {
 			trimmedLine := strings.TrimRight(line, "\r\n")

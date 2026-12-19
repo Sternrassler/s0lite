@@ -63,14 +63,14 @@ func (c *Client) Patient(ctx context.Context, fn func(context.Context) (Response
 		wait := WaitForAttempt(attempt, elapsed)
 		minWait := time.Duration(0)
 		var httpErr *HTTPError
-		if errors.As(err, &httpErr) && httpErr.RetryAfter > wait && attempt >= 1 {
+		if errors.As(err, &httpErr) && httpErr.RetryAfter > 0 && attempt >= 1 {
 			retryAfter := httpErr.RetryAfter
 			if maxWait := maxWaitDuration(); maxWait > 0 && retryAfter > maxWait {
 				retryAfter = maxWait
 			}
+			minWait = retryAfter
 			if retryAfter > wait {
 				wait = retryAfter
-				minWait = retryAfter
 			}
 		}
 		wait = c.applyRetryJitter(wait, minWait)

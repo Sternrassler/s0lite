@@ -999,3 +999,33 @@ func TestStoreCleanupContinuesOnPartialErrorAndWarnsOnStart(t *testing.T) {
 		t.Fatalf("Erwartete Retention-Warnung im UI-Output, erhalten: %q", outBuf.String())
 	}
 }
+
+func TestStoreCleanupSkipsMetadataLessUnlockedDir(t *testing.T) {
+	cfg, hooks, cmds, ui, _, _ := setupChatTestEnv(t)
+	active := NewStore(cfg, hooks, cmds, ui)
+	defer active.End()
+
+	emptyID := "20200101-000000-empty000"
+	emptyDir := filepath.Join(ChatsDir(), emptyID)
+	if err := os.MkdirAll(emptyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(emptyDir, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	deleted, err := active.Cleanup(0)
+	if err != nil {
+		t.Fatalf("Cleanup Fehler: %v", err)
+	}
+	if deleted != 0 {
+		t.Fatalf("Cleanup gelöscht = %d, erwartet 0", deleted)
+	}
+	if _, statErr := os.Stat(emptyDir); statErr != nil {
+		t.Fatalf("Metadaten-loses Verzeichnis darf nicht ohne Exklusivsperre gelöscht werden: %v", statErr)
+	}
+	if _, lockErr := os.Stat(filepath.Join(emptyDir, ".active.lock")); !errors.Is(lockErr, os.ErrNotExist) {
+		t.Fatalf(".active.lock darf in metadaten-losem Verzeichnis nicht angelegt werden (err=%v)", lockErr)
+	}
+}

@@ -1777,3 +1777,60 @@ func TestApplyRetryJitterAndConfig(t *testing.T) {
 		t.Fatalf("jitter disabled: got %v, want 10s", gotOff)
 	}
 }
+
+func TestStreamSSEIdleTimeoutIgnoresSlowOnEvent(t *testing.T) {
+	pr, pw := io.Pipe()
+	go func() {
+		_, _ = pw.Write([]byte("data: a\n\n"))
+		_, _ = pw.Write([]byte("data: [DONE]\n\n"))
+		_ = pw.Close()
+	}()
+
+	var got []string
+	err := StreamSSEWithIdleTimeout(context.Background(), pr, 30*time.Millisecond, func(_, data string) error {
+		got = append(got, data)
+		if data == "a" {
+			time.Sleep(60 * time.Millisecond)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("unerwarteter Idle-Timeout während langsamer Event-Verarbeitung: %v", err)
+	}
+	if !slices.Equal(got, []string{"a", "[DONE]"}) {
+		t.Fatalf("unerwartete Events: %#v", got)
+	}
+}
+
+func TestPatientRetryJitterRespectsRetryAfterBelowSchedule(t *testing.T) {
+	hooks := core.NewHookRegistry()
+	client := NewClient(nil, hooks, nil)
+	client.RetryJitter = 0.2
+	client.jitterRand = func() float64 { return 0.0 }
+
+	fakeNow := time.Unix(1_700_000_000, 0)
+	var slept []time.Duration
+	client.Now = func() time.Time { return fakeNow }
+	client.Sleep = func(_ context.Context, d time.Duration) error {
+		slept = append(slept, d)
+		fakeNow = fakeNow.Add(d)
+		return nil
+	}
+
+	attempts := 0
+	_, err := client.Patient(context.Background(), func(_ context.Context) (Response, error) {
+		attempts++
+		switch attempts {
+		case 1, 2:
+			return Response{}, &HTTPError{StatusCode: 429, RetryAfter: 55 * time.Second}
+		default:
+			return Response{Message: Message{Role: "assistant", Content: "ok"}}, nil
+		}
+	})
+	if err != nil {
+		t.Fatalf("Patient Fehler: %v", err)
+	}
+	if len(slept) != 1 || slept[0] < 55*time.Second {
+		t.Fatalf("Wartezeit unterschritt Retry-After (55s): %v", slept)
+	}
+}

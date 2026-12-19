@@ -127,7 +127,7 @@ func tryAcquireExclusiveLock(dir string) (*os.File, bool, error) {
 	f, err := os.OpenFile(lockPath, flags, 0o600)
 	if err != nil {
 		if (flags&os.O_CREATE) == 0 && errors.Is(err, os.ErrNotExist) {
-			return nil, true, nil
+			return nil, false, nil
 		}
 		return nil, false, err
 	}
