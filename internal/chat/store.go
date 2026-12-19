@@ -1466,7 +1466,8 @@ func (s *Store) Cleanup(days int) (int, error) {
 
 	oldIDs, err := s.Old(days)
 	if err != nil {
-		return 0, err
+		errs = append(errs, err)
+		return 0, errors.Join(errs...)
 	}
 
 	base := ChatsDir()
@@ -1485,14 +1486,18 @@ func (s *Store) Cleanup(days int) (int, error) {
 		lockF, ok, lockErr := tryAcquireExclusiveLock(dir)
 		if lockErr != nil {
 			if !preLockModTime.IsZero() {
-				_ = os.Chtimes(dir, preLockModTime, preLockModTime)
+				if chtErr := os.Chtimes(dir, preLockModTime, preLockModTime); chtErr != nil {
+					errs = append(errs, chtErr)
+				}
 			}
 			errs = append(errs, lockErr)
 			continue
 		}
 		if !ok {
 			if !preLockModTime.IsZero() {
-				_ = os.Chtimes(dir, preLockModTime, preLockModTime)
+				if chtErr := os.Chtimes(dir, preLockModTime, preLockModTime); chtErr != nil {
+					errs = append(errs, chtErr)
+				}
 			}
 			continue
 		}
@@ -1508,7 +1513,9 @@ func (s *Store) Cleanup(days int) (int, error) {
 		} else if errors.Is(err, os.ErrNotExist) {
 			err = nil
 		} else if !preLockModTime.IsZero() {
-			_ = os.Chtimes(dir, preLockModTime, preLockModTime)
+			if chtErr := os.Chtimes(dir, preLockModTime, preLockModTime); chtErr != nil {
+				errs = append(errs, chtErr)
+			}
 		}
 		_ = syscall.Flock(int(lockF.Fd()), syscall.LOCK_UN)
 		_ = lockF.Close()
