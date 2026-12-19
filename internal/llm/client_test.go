@@ -351,6 +351,7 @@ func TestFetchEnvResolutionAuthHookAndModels(t *testing.T) {
 func TestPatientRetryWaitsScheduleAndErrors(t *testing.T) {
 	hooks := core.NewHookRegistry()
 	client := NewClient(nil, hooks, nil)
+	client.RetryJitter = -1
 
 	fakeNow := time.Unix(1_700_000_000, 0)
 	var slept []time.Duration
@@ -1701,5 +1702,78 @@ func TestDefaultHTTPClientHasResponseHeaderTimeout(t *testing.T) {
 	}
 	if tr.TLSHandshakeTimeout <= 0 || tr.TLSHandshakeTimeout > 15*time.Second {
 		t.Fatalf("TLSHandshakeTimeout = %s, erwartet (0s, 15s]", tr.TLSHandshakeTimeout)
+	}
+}
+
+func TestStreamSSEWithIdleTimeout(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+
+	go func() {
+		defer pw.Close()
+		_, _ = io.WriteString(pw, "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n")
+		time.Sleep(150 * time.Millisecond)
+	}()
+
+	var events []string
+	err := StreamSSEWithIdleTimeout(context.Background(), pr, 40*time.Millisecond, func(_, data string) error {
+		events = append(events, data)
+		return nil
+	})
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("erwartet ErrUnavailable bei SSE-Idle-Timeout, erhalten: %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("erwartet 1 Event vor Timeout, erhalten: %d", len(events))
+	}
+}
+
+func TestStreamSSEIdleTimeoutResetOnKeepAlive(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+
+	go func() {
+		defer pw.Close()
+		for range 3 {
+			time.Sleep(25 * time.Millisecond)
+			_, _ = io.WriteString(pw, ": keep-alive\n")
+		}
+		_, _ = io.WriteString(pw, "data: [DONE]\n\n")
+	}()
+
+	var done bool
+	err := StreamSSEWithIdleTimeout(context.Background(), pr, 60*time.Millisecond, func(_, data string) error {
+		if data == "[DONE]" {
+			done = true
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("unerwarteter Fehler trotz Keep-Alive: %v", err)
+	}
+	if !done {
+		t.Fatal("[DONE] Event wurde nicht empfangen")
+	}
+}
+
+func TestApplyRetryJitterAndConfig(t *testing.T) {
+	c := NewClient(nil, nil, nil)
+	c.RetryJitter = 0.2
+	c.jitterRand = func() float64 { return 0.0 }
+	if got := c.applyRetryJitter(10*time.Second, 0); got != 8*time.Second {
+		t.Fatalf("jitter r=0: got %v, want 8s", got)
+	}
+	c.jitterRand = func() float64 { return 0.999999 }
+	gotHigh := c.applyRetryJitter(10*time.Second, 0)
+	if gotHigh < 11990*time.Millisecond || gotHigh > 12*time.Second {
+		t.Fatalf("jitter r~1: got %v, want ~12s", gotHigh)
+	}
+	c.jitterRand = func() float64 { return 0.0 }
+	if gotMin := c.applyRetryJitter(10*time.Second, 10*time.Second); gotMin != 10*time.Second {
+		t.Fatalf("jitter minWait: got %v, want 10s", gotMin)
+	}
+	c.RetryJitter = -1
+	if gotOff := c.applyRetryJitter(10*time.Second, 0); gotOff != 10*time.Second {
+		t.Fatalf("jitter disabled: got %v, want 10s", gotOff)
 	}
 }

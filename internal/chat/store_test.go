@@ -910,6 +910,17 @@ func TestStoreApplyRetentionCleansOldChatsOnKernelStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldStore.End()
+	recentStore.End()
+
+	// Unterbrochene Löschung (.deleting-*) ebenfalls bereitstellen.
+	deletingDir := filepath.Join(ChatsDir(), ".deleting-leftover")
+	if err := os.MkdirAll(deletingDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(deletingDir, "messages.jsonl"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	activeStore := NewStore(cfg, hooks, cmds, ui)
 	activeStore.Now = func() time.Time { return now }
 	activeStore.Register(hooks, cmds)
@@ -923,5 +934,68 @@ func TestStoreApplyRetentionCleansOldChatsOnKernelStart(t *testing.T) {
 	}
 	if _, err := os.Stat(recentDir); err != nil {
 		t.Fatalf("Frischer Chat (%s) darf nicht gelöscht werden (stat err=%v)", recentDir, err)
+	}
+	if _, err := os.Stat(deletingDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Verbliebenes .deleting-Verzeichnis (%s) hätte bereinigt werden müssen (stat err=%v)", deletingDir, err)
+	}
+}
+
+func TestStoreCleanupContinuesOnPartialErrorAndWarnsOnStart(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root umgeht Verzeichnis-Schreibschutz")
+	}
+	cfg, hooks, cmds, ui, outBuf, _ := setupChatTestEnv(t)
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+	oldStore := NewStore(cfg, hooks, cmds, ui)
+	oldStore.Now = func() time.Time { return now.Add(-15 * 24 * time.Hour) }
+	if err := oldStore.AppendMessage(llm.Message{Role: "user", Content: "alt"}); err != nil {
+		t.Fatal(err)
+	}
+	oldDir := oldStore.Dir()
+	oldTime := now.Add(-15 * 24 * time.Hour)
+	for _, fn := range []string{"meta.json", "messages.jsonl", "scrollback.jsonl", "inputs.json"} {
+		_ = os.Chtimes(filepath.Join(oldDir, fn), oldTime, oldTime)
+	}
+	_ = os.Chtimes(oldDir, oldTime, oldTime)
+	oldStore.End()
+
+	// Nicht löschbares .deleting-Verzeichnis simulieren.
+	stuckDir := filepath.Join(ChatsDir(), ".deleting-stuck")
+	stuckSub := filepath.Join(stuckDir, "sub")
+	if err := os.MkdirAll(stuckSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stuckSub, "file"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stuckSub, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stuckDir, 0o500); err != nil {
+		_ = os.Chmod(stuckSub, 0o700)
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = os.Chmod(stuckDir, 0o700)
+		_ = os.Chmod(stuckSub, 0o700)
+		_ = os.RemoveAll(stuckDir)
+	}()
+
+	if err := cfg.Save(map[string]any{"chat": map[string]any{"retention_days": 7}}, false); err != nil {
+		t.Fatal(err)
+	}
+	activeStore := NewStore(cfg, hooks, cmds, ui)
+	activeStore.Now = func() time.Time { return now }
+	activeStore.Register(hooks, cmds)
+
+	if _, err := hooks.InvokeContext(context.Background(), "kernel.start", nil); err != nil {
+		t.Fatalf("kernel.start darf bei Retention-Teilfehler nicht fehlschlagen: %v", err)
+	}
+	if _, err := os.Stat(oldDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Alter Chat (%s) hätte trotz Teilfehler gelöscht werden müssen (stat err=%v)", oldDir, err)
+	}
+	if !strings.Contains(outBuf.String(), "Warnung: Chat-Retention fehlgeschlagen") {
+		t.Fatalf("Erwartete Retention-Warnung im UI-Output, erhalten: %q", outBuf.String())
 	}
 }

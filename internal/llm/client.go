@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -54,6 +55,10 @@ var (
 	DefaultMaxRetryDuration = 6 * time.Hour
 	// DefaultResponseHeaderTimeout verhindert endloses Hängen vor den HTTP-Antwort-Headern (NFR-B3).
 	DefaultResponseHeaderTimeout = 90 * time.Second
+	// DefaultSSEIdleTimeout begrenzt Pausen zwischen zwei SSE-Zeilen ohne Keep-Alive (NFR-B3).
+	DefaultSSEIdleTimeout = 90 * time.Second
+	// DefaultRetryJitter streut Retry-Wartezeiten um ±20 % gegen Thundering-Herd-Effekte (NFR-B3).
+	DefaultRetryJitter = 0.2
 )
 
 // WaitTier beschreibt eine Zeitstufe des gestuften Retry-Plans WAITS.
@@ -279,6 +284,9 @@ type Client struct {
 	Sleep            func(context.Context, time.Duration) error
 	MaxRetryAttempts int           // 0 = DefaultMaxRetryAttempts, <0 = unbegrenzt
 	MaxRetryDuration time.Duration // 0 = DefaultMaxRetryDuration, <0 = unbegrenzt
+	SSEIdleTimeout   time.Duration // 0 = DefaultSSEIdleTimeout / Config, <0 = deaktiviert
+	RetryJitter      float64       // 0 = DefaultRetryJitter / Config, <0 = deaktiviert
+	jitterRand       func() float64
 
 	mu           sync.RWMutex
 	withoutTools map[string]bool
@@ -1270,10 +1278,33 @@ func hasNonSpaceRune(s string) bool {
 }
 
 // StreamSSE liest einen Server-Sent-Events-Stream unter Einhaltung der Zeilen- und
-// Stream-Größenlimits und ruft onEvent für jedes abgeschlossene Event auf.
+// Stream-Größenlimits sowie des Standard-Idle-Timeouts und ruft onEvent für jedes Event auf.
 func StreamSSE(ctx context.Context, body io.Reader, onEvent func(event, data string) error) error {
+	return StreamSSEWithIdleTimeout(ctx, body, DefaultSSEIdleTimeout, onEvent)
+}
+
+// StreamSSE liest einen Server-Sent-Events-Stream mit dem auf dem Client konfigurierten
+// SSE-Idle-Timeout (Client.SSEIdleTimeout bzw. Config "llm.sse_idle_timeout_seconds").
+func (c *Client) StreamSSE(ctx context.Context, body io.Reader, onEvent func(event, data string) error) error {
+	return StreamSSEWithIdleTimeout(ctx, body, c.sseIdleTimeout(), onEvent)
+}
+
+// StreamSSEWithIdleTimeout liest einen Server-Sent-Events-Stream unter Einhaltung der Zeilen-,
+// Stream-Größen- und Idle-Timeout-Limits (idleTimeout <= 0 deaktiviert das Idle-Timeout).
+func StreamSSEWithIdleTimeout(ctx context.Context, body io.Reader, idleTimeout time.Duration, onEvent func(event, data string) error) error {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	var timedOut atomic.Bool
+	var idleTimer *time.Timer
+	if idleTimeout > 0 {
+		if closer, ok := body.(io.Closer); ok {
+			idleTimer = time.AfterFunc(idleTimeout, func() {
+				timedOut.Store(true)
+				_ = closer.Close()
+			})
+			defer idleTimer.Stop()
+		}
 	}
 	var bodyReader io.Reader = body
 	if maxSSEStreamBytes > 0 {
@@ -1307,6 +1338,9 @@ func StreamSSE(ctx context.Context, body io.Reader, onEvent func(event, data str
 
 	for {
 		line, readErr := readBoundedLine(reader, maxSSELineBytes)
+		if idleTimer != nil && len(line) > 0 {
+			idleTimer.Reset(idleTimeout)
+		}
 		if len(line) > 0 {
 			trimmedLine := strings.TrimRight(line, "\r\n")
 			switch {
@@ -1341,6 +1375,9 @@ func StreamSSE(ctx context.Context, body io.Reader, onEvent func(event, data str
 		}
 
 		if readErr != nil {
+			if timedOut.Load() {
+				return fmt.Errorf("%w: SSE-Stream-Idle-Timeout nach %s", ErrUnavailable, idleTimeout)
+			}
 			if errors.Is(readErr, ErrResponseTooLarge) {
 				return readErr
 			}
@@ -1542,7 +1579,7 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 		return nil
 	}
 
-	if err := StreamSSE(ctx, resp.Body, func(_, data string) error {
+	if err := DefaultClient.StreamSSE(ctx, resp.Body, func(_, data string) error {
 		return processPayload(data)
 	}); err != nil {
 		if errors.Is(err, ErrResponseTooLarge) || errors.Is(err, ErrStreamLost) || errors.Is(err, context.Canceled) || ctx.Err() != nil {

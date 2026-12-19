@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"math/rand/v2"
 	"net/http"
 	"time"
 
@@ -59,6 +61,7 @@ func (c *Client) Patient(ctx context.Context, fn func(context.Context) (Response
 
 		elapsed := c.now().Sub(start)
 		wait := WaitForAttempt(attempt, elapsed)
+		minWait := time.Duration(0)
 		var httpErr *HTTPError
 		if errors.As(err, &httpErr) && httpErr.RetryAfter > wait && attempt >= 1 {
 			retryAfter := httpErr.RetryAfter
@@ -67,8 +70,10 @@ func (c *Client) Patient(ctx context.Context, fn func(context.Context) (Response
 			}
 			if retryAfter > wait {
 				wait = retryAfter
+				minWait = retryAfter
 			}
 		}
+		wait = c.applyRetryJitter(wait, minWait)
 
 		paceRes, paceErr := c.hooks().InvokeContext(ctx, "llm.pace", func(_ context.Context, _ *core.Call) (any, error) {
 			return true, nil
@@ -201,7 +206,7 @@ func (c *Client) isolatedRetry(ctx context.Context, req Request, fn func(context
 			return Response{}, err
 		}
 
-		wait := isolatedRetryWait(attempt)
+		wait := c.applyRetryJitter(isolatedRetryWait(attempt), 0)
 		paceRes, paceErr := c.hooks().InvokeContext(ctx, "llm.pace", func(_ context.Context, _ *core.Call) (any, error) {
 			return true, nil
 		}, attempt+1, wait, err)
@@ -247,4 +252,103 @@ func mapRetryBudgetErr(parentCtx, retryCtx context.Context, hasBudget bool, err 
 		return fmt.Errorf("%w: %v", ErrRetryBudgetExceeded, err)
 	}
 	return err
+}
+
+func (c *Client) sseIdleTimeout() time.Duration {
+	if c != nil {
+		if c.SSEIdleTimeout < 0 {
+			return 0
+		}
+		if c.SSEIdleTimeout > 0 {
+			return c.SSEIdleTimeout
+		}
+		if cfg := c.config(); cfg != nil {
+			for _, path := range [][]string{{"llm", "sse_idle_timeout_seconds"}, {"sse_idle_timeout_seconds"}} {
+				if raw, ok := cfg.Get(path...); ok && raw != nil {
+					if secs, valid := configFloat64(raw); valid {
+						if secs <= 0 {
+							return 0
+						}
+						return time.Duration(secs * float64(time.Second))
+					}
+				}
+			}
+		}
+	}
+	return DefaultSSEIdleTimeout
+}
+
+func (c *Client) retryJitter() float64 {
+	if c != nil {
+		if c.RetryJitter < 0 {
+			return 0
+		}
+		if c.RetryJitter > 0 {
+			if c.RetryJitter > 1 {
+				return 1
+			}
+			return c.RetryJitter
+		}
+		if cfg := c.config(); cfg != nil {
+			for _, path := range [][]string{{"llm", "retry_jitter"}, {"retry_jitter"}} {
+				if raw, ok := cfg.Get(path...); ok && raw != nil {
+					if v, valid := configFloat64(raw); valid {
+						if v <= 0 {
+							return 0
+						}
+						if v > 1 {
+							return 1
+						}
+						return v
+					}
+				}
+			}
+		}
+	}
+	return DefaultRetryJitter
+}
+
+func (c *Client) applyRetryJitter(wait, minWait time.Duration) time.Duration {
+	if wait <= 0 {
+		return 0
+	}
+	jitter := c.retryJitter()
+	if jitter <= 0 {
+		return wait
+	}
+	randFn := rand.Float64
+	if c != nil && c.jitterRand != nil {
+		randFn = c.jitterRand
+	}
+	r := randFn()
+	if r < 0 {
+		r = 0
+	} else if r >= 1 {
+		r = math.Nextafter(1, 0)
+	}
+	factor := 1.0 + (2.0*r-1.0)*jitter
+	jittered := time.Duration(float64(wait) * factor)
+	if jittered < minWait {
+		jittered = minWait
+	}
+	if maxWait := maxWaitDuration(); maxWait > 0 && jittered > maxWait {
+		jittered = maxWait
+	}
+	return jittered
+}
+
+func configFloat64(raw any) (float64, bool) {
+	switch v := raw.(type) {
+	case float64:
+		return v, !math.IsNaN(v) && !math.IsInf(v, 0)
+	case float32:
+		f := float64(v)
+		return f, !math.IsNaN(f) && !math.IsInf(f, 0)
+	case int:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	default:
+		return 0, false
+	}
 }
