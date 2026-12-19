@@ -1093,6 +1093,13 @@ func (s *Store) acquireReady(ctx context.Context) (func(), error) {
 // ListChats listet alle gespeicherten Chats absteigend nach Aktualität auf.
 func (s *Store) ListChats() ([]ChatSummary, error) {
 	base := ChatsDir()
+	if entries, readErr := os.ReadDir(base); readErr == nil {
+		for _, entry := range entries {
+			if entry.IsDir() && strings.HasPrefix(entry.Name(), ".deleting-") {
+				_ = os.RemoveAll(filepath.Join(base, entry.Name()))
+			}
+		}
+	}
 	entries, err := os.ReadDir(base)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -1477,13 +1484,11 @@ func (s *Store) Cleanup(days int) (int, error) {
 			_ = lockF.Close()
 			continue
 		}
-		trashDir := filepath.Join(base, fmt.Sprintf(".deleting-%s-%d", id, time.Now().UnixNano()))
+		trashDir := filepath.Join(base, fmt.Sprintf(".deleting-%x", time.Now().UnixNano()))
 		err := os.Rename(dir, trashDir)
 		if err == nil {
 			err = os.RemoveAll(trashDir)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			err = os.RemoveAll(dir)
-		} else {
+		} else if errors.Is(err, os.ErrNotExist) {
 			err = nil
 		}
 		_ = syscall.Flock(int(lockF.Fd()), syscall.LOCK_UN)
