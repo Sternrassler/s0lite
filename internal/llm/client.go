@@ -1298,25 +1298,20 @@ func StreamSSEWithIdleTimeout(ctx context.Context, body io.Reader, idleTimeout t
 	var timedOut atomic.Bool
 	var timerMu sync.Mutex
 	var timerArmed bool
+	var timerGen uint64
 	var idleTimer *time.Timer
+	var idleCloser io.Closer
 	if idleTimeout > 0 {
 		if closer, ok := body.(io.Closer); ok {
-			idleTimer = time.AfterFunc(idleTimeout, func() {
-				timerMu.Lock()
-				armed := timerArmed
-				if armed {
-					timerArmed = false
-					timedOut.Store(true)
-				}
-				timerMu.Unlock()
-				if armed {
-					_ = closer.Close()
-				}
-			})
+			idleCloser = closer
 			defer func() {
 				timerMu.Lock()
 				timerArmed = false
-				idleTimer.Stop()
+				timerGen++
+				if idleTimer != nil {
+					idleTimer.Stop()
+					idleTimer = nil
+				}
 				timerMu.Unlock()
 			}()
 		}
@@ -1352,21 +1347,38 @@ func StreamSSEWithIdleTimeout(ctx context.Context, body io.Reader, idleTimeout t
 	}
 
 	for {
-		if idleTimer != nil {
+		if idleCloser != nil {
 			timerMu.Lock()
 			if timedOut.Load() {
 				timerMu.Unlock()
 				return fmt.Errorf("%w: SSE-Stream-Idle-Timeout nach %s", ErrUnavailable, idleTimeout)
 			}
+			timerGen++
+			myGen := timerGen
 			timerArmed = true
-			idleTimer.Reset(idleTimeout)
+			idleTimer = time.AfterFunc(idleTimeout, func() {
+				timerMu.Lock()
+				fire := timerArmed && timerGen == myGen
+				if fire {
+					timerArmed = false
+					timedOut.Store(true)
+				}
+				timerMu.Unlock()
+				if fire {
+					_ = idleCloser.Close()
+				}
+			})
 			timerMu.Unlock()
 		}
 		line, readErr := readBoundedLine(reader, maxSSELineBytes)
-		if idleTimer != nil {
+		if idleCloser != nil {
 			timerMu.Lock()
 			timerArmed = false
-			idleTimer.Stop()
+			timerGen++
+			if idleTimer != nil {
+				idleTimer.Stop()
+				idleTimer = nil
+			}
 			timerMu.Unlock()
 		}
 		if len(line) > 0 {
