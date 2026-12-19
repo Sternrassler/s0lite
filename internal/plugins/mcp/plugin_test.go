@@ -278,3 +278,24 @@ LEAK=%%s
 		t.Fatalf("expected ErrUntrustedServer on /mcp logout, got code=%d err=%v", code, err)
 	}
 }
+
+func TestExtensionLoadConfigsStitchPreset(t *testing.T) {
+	t.Setenv(EnvStitchMCPURL, "https://stitch.googleapis.com/mcp")
+	t.Setenv(EnvStitchClientID, "stitch-client-123")
+	t.Setenv(EnvStitchClientSecret, "stitch-secret-456")
+
+	ext := NewExtension(nil, core.NewHookRegistry(), core.NewCommandRegistry(), nil)
+	if err := ext.LoadConfigs(); err != nil {
+		t.Fatalf("LoadConfigs failed: %v", err)
+	}
+	srv, ok := ext.MCP.GetConfig("stitch")
+	if !ok {
+		t.Fatal("expected stitch server to be registered from env")
+	}
+	if srv.Transport != mcpclient.TransportHTTP || srv.URL != "https://stitch.googleapis.com/mcp" {
+		t.Fatalf("unexpected stitch server config: %+v", srv)
+	}
+	if srv.OAuth == nil || srv.OAuth.ClientID != "stitch-client-123" || srv.OAuth.ProviderID != "stitch" {
+		t.Fatalf("unexpected stitch OAuth config: %+v", srv.OAuth)
+	}
+}
