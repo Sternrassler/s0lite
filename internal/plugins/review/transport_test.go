@@ -707,5 +707,8 @@ func TestNativeTransportFormatRetryAndToolRejection(t *testing.T) {
 		if stepNum.Load() != 2 {
 			t.Fatalf("es darf kein 3. Modellschritt ausgeführt werden, steps=%d", stepNum.Load())
 		}
+		if res.BudgetUsage.ToolCalls != 0 {
+			t.Fatalf("Tool-Dispatch darf im Format-Retry nicht stattfinden, toolCalls=%d", res.BudgetUsage.ToolCalls)
+		}
 	})
 }
