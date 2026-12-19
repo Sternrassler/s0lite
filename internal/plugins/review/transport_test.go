@@ -2,8 +2,10 @@ package review
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -935,7 +937,13 @@ func TestNativeTransportIncrementalDeltaDiffOnReReview(t *testing.T) {
 	if strings.Contains(capturedPrompt, "budgetUsage") {
 		t.Fatalf("erwartete kompaktes previousRecord ohne budgetUsage im Prompt")
 	}
-	if !strings.Contains(res.PreparedPatch, "delta-only-change") || res.DiffSHA256 == "" {
-		t.Fatalf("PreparedPatch/DiffSHA256 muss weiterhin den vollen Scope abbilden")
+	if strings.Contains(capturedPrompt, "diff --git a/README.md") {
+		t.Fatalf("erwartete, dass README.md-Diff aus Runde 1 nicht im Delta-Prompt steht")
+	}
+	if !strings.Contains(res.PreparedPatch, "README.md") || !strings.Contains(res.PreparedPatch, "delta-only-change") {
+		t.Fatalf("PreparedPatch muss weiterhin den vollen Scope (README.md + delta-only-change) abbilden")
+	}
+	if want := fmt.Sprintf("%x", sha256.Sum256([]byte(res.PreparedPatch))); res.DiffSHA256 != want {
+		t.Fatalf("DiffSHA256 stimmt nicht mit PreparedPatch überein: %s", res.DiffSHA256)
 	}
 }

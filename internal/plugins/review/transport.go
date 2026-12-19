@@ -305,6 +305,7 @@ func (t *NativeTransport) RunReview(ctx context.Context, req ReviewerRequest) (R
 	var deltaBaseSHA string
 	var deltaDiff *PreparedDiff
 	if req.Round >= 2 && mode == SnapshotModeCommit && prevRec != nil &&
+		prevRec.Verdict != VerdictGestoppt && !prevRec.CoverageDeficit &&
 		prevRec.BaseSHA == baseSHA && prevRec.HeadSHA != "" && prevRec.HeadSHA != headSHA {
 		if EnsureAncestor(ctx, repoDir, prevRec.HeadSHA, headSHA) == nil {
 			if deltaCov, deltaErr := CollectCommitCoverage(ctx, repoDir, prevRec.HeadSHA, headSHA); deltaErr == nil {
@@ -318,7 +319,7 @@ func (t *NativeTransport) RunReview(ctx context.Context, req ReviewerRequest) (R
 					Manifest:         deltaCov.Manifest,
 					Patch:            deltaCov.Patch,
 					FailOnDisallowed: req.FailOnDisallowedDiff,
-				}); dpErr == nil {
+				}); dpErr == nil && !dp.CoverageDeficit {
 					deltaDiff = &dp
 					deltaBaseSHA = prevRec.HeadSHA
 					if dp.Redacted {
