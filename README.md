@@ -3,7 +3,7 @@
 Schlanker, erweiterbarer Terminal-Agent für LLM-gestützte Softwareentwicklung — als Single-Binary in Go (`go1.26+`, ohne externe Modulabhängigkeiten). `s0lite` ist eine Go-Adaption von [a0lite](https://github.com/Sternrassler/a0lite):
 
 - **Anders:** Portierung von TypeScript/Node.js auf ein Zero-Dependency-Single-Binary in Go (`go1.26+`, nur Standardbibliothek).
-- **Ergänzt:** Flüchtiges Auto-Model-Tiering (`s0lite/router`), integriertes Code-Review-Gate (`s0lite/review`), Projekt-Trust (`/trust`) mit `os.Root`-Symlink-Schutz, Secret-Redaction, Provider-Usage/Limits-Anzeige (`<session>/<review>`) sowie Voice-Diktat (`s0lite/voice`).
+- **Ergänzt:** Flüchtiges Auto-Model-Tiering (`s0lite/router`), integriertes Code-Review-Gate (`s0lite/review`), Projekt-Trust (`/trust`) mit `os.Root`-Symlink-Schutz, Secret-Redaction, Provider-Usage/Limits-Anzeige (`<session>/<review>`), Spill-to-File-Auslagerung großer Terminal-Ausgaben sowie Voice-Diktat (`s0lite/voice`).
 - **Entfernt:** Node.js-/npm-Laufzeit und externe Modulabhängigkeiten.
 
 ---
