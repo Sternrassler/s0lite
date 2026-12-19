@@ -1498,6 +1498,8 @@ func (s *Store) Cleanup(days int) (int, error) {
 			err = os.RemoveAll(trashDir)
 		} else if errors.Is(err, os.ErrNotExist) {
 			err = nil
+		} else if !preLockModTime.IsZero() {
+			_ = os.Chtimes(dir, preLockModTime, preLockModTime)
 		}
 		_ = syscall.Flock(int(lockF.Fd()), syscall.LOCK_UN)
 		_ = lockF.Close()
