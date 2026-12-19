@@ -174,6 +174,13 @@ func (e *Extension) LoadConfigs() error {
 			e.writeLine(fmt.Sprintf("Warnung: untrusted %s ignoriert: %v", localPath, err))
 		} else {
 			for _, srv := range list {
+				if err := srv.Validate(); err != nil {
+					if trusted {
+						return err
+					}
+					e.writeLine(fmt.Sprintf("Warnung: ungültiger untrusted MCP-Eintrag ignoriert: %v", err))
+					continue
+				}
 				addCfg(srv, trusted)
 			}
 		}

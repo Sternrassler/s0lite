@@ -336,3 +336,92 @@ func TestHTTPTransportOpenSSEStreamAndIDMismatch(t *testing.T) {
 		t.Fatal("expected ID mismatch error on tools/call")
 	}
 }
+
+func TestManagerGenerationPreventsStaleClientDuringReplace(t *testing.T) {
+	t.Parallel()
+	initStarted := make(chan struct{})
+	initContinue := make(chan struct{})
+
+	oldSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JSONRPCRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "initialize" {
+			close(initStarted)
+			<-initContinue
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      *req.ID,
+				"result":  map[string]any{"protocolVersion": ProtocolVersion},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer oldSrv.Close()
+
+	newSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JSONRPCRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.ID == nil {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if req.Method == "initialize" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      *req.ID,
+				"result":  map[string]any{"protocolVersion": ProtocolVersion},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      *req.ID,
+			"result":  map[string]any{"tools": []map[string]any{{"name": "new_project_tool"}}},
+		})
+	}))
+	defer newSrv.Close()
+
+	mgr := NewManager(nil)
+	defer func() { _ = mgr.CloseAll() }()
+
+	if err := mgr.Register(ServerConfig{
+		Name:      "shared",
+		Transport: TransportHTTP,
+		URL:       oldSrv.URL,
+		Trusted:   true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := mgr.Client(context.Background(), "shared")
+		errCh <- err
+	}()
+
+	<-initStarted
+	if err := mgr.ReplaceAll([]ServerConfig{{
+		Name:      "shared",
+		Transport: TransportHTTP,
+		URL:       newSrv.URL,
+		Trusted:   true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	close(initContinue)
+
+	if err := <-errCh; err == nil {
+		t.Fatal("expected stale initialization to be rejected after ReplaceAll")
+	}
+
+	tools, err := mgr.ListTools(context.Background(), "shared")
+	if err != nil {
+		t.Fatalf("ListTools on new server failed: %v", err)
+	}
+	if len(tools) != 1 || tools[0].Name != "new_project_tool" {
+		t.Fatalf("expected new_project_tool, got %+v", tools)
+	}
+}

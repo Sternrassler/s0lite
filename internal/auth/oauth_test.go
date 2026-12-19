@@ -185,11 +185,12 @@ func TestManagerStartLoopbackLoginPKCE(t *testing.T) {
 	defer cancel()
 
 	cfg := OAuthConfig{
-		ProviderID: "stitch",
-		AuthURL:    "https://auth.example.test/authorize",
-		TokenURL:   tokenSrv.URL,
-		ClientID:   "client-stitch",
-		Scopes:     []string{"openid", "profile"},
+		ProviderID:      "stitch",
+		AuthURL:         "https://auth.example.test/authorize",
+		TokenURL:        tokenSrv.URL,
+		ClientID:        "client-stitch",
+		Scopes:          []string{"openid", "profile"},
+		ExtraAuthParams: map[string]string{"access_type": "offline"},
 	}
 
 	tok, err := mgr.StartLoopbackLogin(ctx, cfg, func(authURL string) error {
@@ -199,6 +200,9 @@ func TestManagerStartLoopbackLoginPKCE(t *testing.T) {
 		}
 		q := u.Query()
 		capturedChallenge = q.Get("code_challenge")
+		if q.Get("access_type") != "offline" {
+			return errors.New("missing access_type=offline")
+		}
 		redirectURI := q.Get("redirect_uri")
 		state := q.Get("state")
 

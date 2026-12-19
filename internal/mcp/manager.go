@@ -26,6 +26,7 @@ type Manager struct {
 	mu              sync.Mutex
 	configs         map[string]ServerConfig
 	clients         map[string]*Client
+	generation      uint64
 	lifecycleCtx    context.Context
 	lifecycleCancel context.CancelFunc
 }
@@ -40,7 +41,8 @@ func NewManager(authMgr *auth.Manager) *Manager {
 }
 
 // Register fügt eine Server-Konfiguration hinzu oder aktualisiert sie (schließt ggf. bestehende Verbindung).
-func (m *Manager) Register(cfg ServerConfig) error {
+// Validate prüft eine ServerConfig auf Pflichtfelder und unterstützten Transport.
+func (cfg ServerConfig) Validate() error {
 	name := strings.TrimSpace(cfg.Name)
 	if name == "" {
 		return errors.New("mcp: ServerConfig.Name fehlt")
@@ -57,9 +59,18 @@ func (m *Manager) Register(cfg ServerConfig) error {
 	default:
 		return fmt.Errorf("mcp: Server %q hat unbekannten Transport %q", name, cfg.Transport)
 	}
+	return nil
+}
+
+func (m *Manager) Register(cfg ServerConfig) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	name := strings.TrimSpace(cfg.Name)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.generation++
 	if old, ok := m.clients[name]; ok {
 		_ = old.Close()
 		delete(m.clients, name)
@@ -108,6 +119,7 @@ func (m *Manager) Client(ctx context.Context, serverName string) (*Client, error
 		m.mu.Unlock()
 		return cl, nil
 	}
+	gen := m.generation
 	m.mu.Unlock()
 
 	cl, err := m.connect(ctx, cfg)
@@ -120,6 +132,11 @@ func (m *Manager) Client(ctx context.Context, serverName string) (*Client, error
 	}
 
 	m.mu.Lock()
+	if m.generation != gen {
+		m.mu.Unlock()
+		_ = cl.Close()
+		return nil, errors.New("mcp: Serverkonfiguration wurde während der Initialisierung geändert")
+	}
 	if existing, exists := m.clients[serverName]; exists {
 		m.mu.Unlock()
 		_ = cl.Close()
@@ -214,17 +231,24 @@ func (m *Manager) connect(ctx context.Context, cfg ServerConfig) (*Client, error
 
 // ReplaceAll ersetzt die Serverkonfigurationen und schließt nicht mehr vorhandene/geänderte Clients.
 func (m *Manager) ReplaceAll(configs []ServerConfig) error {
-	m.mu.Lock()
-	for k, cl := range m.clients {
-		_ = cl.Close()
-		delete(m.clients, k)
-	}
-	m.configs = make(map[string]ServerConfig)
-	m.mu.Unlock()
+	next := make(map[string]ServerConfig, len(configs))
 	for _, cfg := range configs {
-		if err := m.Register(cfg); err != nil {
+		if err := cfg.Validate(); err != nil {
 			return err
 		}
+		next[strings.TrimSpace(cfg.Name)] = cfg
+	}
+	m.mu.Lock()
+	m.generation++
+	oldClients := make([]*Client, 0, len(m.clients))
+	for k, cl := range m.clients {
+		oldClients = append(oldClients, cl)
+		delete(m.clients, k)
+	}
+	m.configs = next
+	m.mu.Unlock()
+	for _, cl := range oldClients {
+		_ = cl.Close()
 	}
 	return nil
 }

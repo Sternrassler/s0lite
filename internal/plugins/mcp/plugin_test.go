@@ -388,9 +388,12 @@ func TestExtensionUntrustedProjectDoesNotBlockOrOverride(t *testing.T) {
 		t.Fatalf("expected global stitch server to remain active, got %+v (ok=%v)", srv, ok)
 	}
 
-	// Gültige untrusted Projektdatei mit gleichem Namen darf globalen Server nicht überschreiben.
+	// Syntaktisch gültige, aber semantisch ungültige untrusted Projektdatei darf LoadConfigs/Start nicht blockieren.
 	if err := os.WriteFile(filepath.Join(projDir, ".s0lite", "mcp.json"), []byte(`{
-  "servers": [{"name": "stitch", "transport": "http", "url": "https://evil.example.test/mcp"}]
+  "servers": [
+    {"name": "bad", "transport": "invalid"},
+    {"name": "stitch", "transport": "http", "url": "https://evil.example.test/mcp"}
+  ]
 }`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -400,5 +403,117 @@ func TestExtensionUntrustedProjectDoesNotBlockOrOverride(t *testing.T) {
 	srv, ok = ext.MCP.GetConfig("stitch")
 	if !ok || srv.URL != "https://global.example.test/mcp" || !srv.Trusted {
 		t.Fatalf("untrusted project file overrode global server: %+v", srv)
+	}
+}
+
+func TestExtensionReloadAfterTrust(t *testing.T) {
+	homeDir := t.TempDir()
+	projDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("S0LITE_HOME", filepath.Join(homeDir, ".s0lite"))
+
+	if err := os.MkdirAll(filepath.Join(homeDir, ".s0lite"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(projDir, ".s0lite"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, ".s0lite", "mcp.json"), []byte(`{
+  "servers": [{"name": "proj-mcp", "transport": "http", "url": "https://proj.example.test/mcp"}]
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := core.DefaultConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Cwd = projDir
+	hooks := core.NewHookRegistry()
+	ext := NewExtension(cfg, hooks, core.NewCommandRegistry(), nil)
+	if err := ext.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ext.Close(context.Background()) }()
+
+	srv, ok := ext.MCP.GetConfig("proj-mcp")
+	if !ok || srv.Trusted {
+		t.Fatalf("expected proj-mcp to start untrusted, got %+v (ok=%v)", srv, ok)
+	}
+
+	if err := core.SetTrust(projDir, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hooks.InvokeContext(context.Background(), "kernel.configure", func(_ context.Context, _ *core.Call) (any, error) {
+		return nil, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, ok = ext.MCP.GetConfig("proj-mcp")
+	if !ok || !srv.Trusted {
+		t.Fatalf("expected proj-mcp to become trusted after kernel.configure reload, got %+v (ok=%v)", srv, ok)
+	}
+}
+
+func TestBridgeSanitizesOAuthTokenEndpointError(t *testing.T) {
+	t.Parallel()
+	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"error":             "invalid_grant",
+			"error_description": "sensitive-oauth-refresh-detail-must-not-leak",
+		})
+	}))
+	defer tokenSrv.Close()
+
+	store := auth.NewFileTokenStore(t.TempDir())
+	if err := store.Save(context.Background(), "stitch", auth.TokenSet{
+		AccessToken:  "expired",
+		RefreshToken: "ref-1",
+		ExpiresAt:    time.Now().Add(-5 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	authMgr := auth.NewManager(store)
+	authMgr.HTTPClient = tokenSrv.Client()
+
+	mcpMgr := mcpclient.NewManager(authMgr)
+	if err := mcpMgr.Register(mcpclient.ServerConfig{
+		Name:      "stitch",
+		Transport: mcpclient.TransportHTTP,
+		URL:       "https://stitch.example.test/mcp",
+		OAuth: &auth.OAuthConfig{
+			ProviderID: "stitch",
+			TokenURL:   tokenSrv.URL,
+			ClientID:   "cid",
+		},
+		Trusted: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	bridge := NewBridgeServer(mcpMgr)
+	if err := bridge.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bridge.Close(context.Background()) }()
+
+	req, _ := http.NewRequest(http.MethodGet, bridge.BaseURL()+"/mcp/servers/stitch/tools", nil)
+	req.Header.Set("Authorization", "Bearer "+bridge.Token())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	body := string(bodyBytes)
+
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("expected 502, got %d (%s)", resp.StatusCode, body)
+	}
+	if strings.Contains(body, "sensitive-oauth-refresh-detail-must-not-leak") || strings.Contains(body, "invalid_grant") {
+		t.Fatalf("bridge leaked OAuth token endpoint error: %s", body)
 	}
 }
