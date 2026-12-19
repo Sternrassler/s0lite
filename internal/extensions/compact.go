@@ -377,7 +377,13 @@ func (c *CompactExtension) Size() int {
 
 // StatusItem liefert den formatierten Statusline-Eintrag "⊞ <size>".
 func (c *CompactExtension) StatusItem() string {
-	return fmt.Sprintf("⊞ %s", core.Number(c.Size()))
+	size := c.Size()
+	_, limit := c.Limits()
+	if limit > 0 {
+		pct := (size*100 + limit/2) / limit
+		return fmt.Sprintf("⊞ %s (%d%%)", core.Number(size), pct)
+	}
+	return fmt.Sprintf("⊞ %s", core.Number(size))
 }
 
 func extractUsageFromCountCall(call *core.Call) (llm.Usage, bool) {

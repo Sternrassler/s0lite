@@ -183,7 +183,7 @@ func TestCompactSizeTrackingResetsAndStatusline(t *testing.T) {
 	if got := ext.Size(); got != 100 {
 		t.Fatalf("Size vor agent.count = %d, erwartet 100", got)
 	}
-	if got := ext.StatusItem(); got != "⊞ 100" {
+	if got := ext.StatusItem(); got != "⊞ 100 (0%)" {
 		t.Fatalf("StatusItem nach Keep = %q, erwartet \"⊞ 100\"", got)
 	}
 
@@ -192,7 +192,7 @@ func TestCompactSizeTrackingResetsAndStatusline(t *testing.T) {
 	if _, err := hooks.Invoke("statusline", nil, statusMap); err != nil {
 		t.Fatal(err)
 	}
-	if statusMap["context"] != "⊞ 100" {
+	if statusMap["context"] != "⊞ 100 (0%)" {
 		t.Fatalf("statusMap[\"context\"] = %q, erwartet \"⊞ 100\"", statusMap["context"])
 	}
 
@@ -213,7 +213,7 @@ func TestCompactSizeTrackingResetsAndStatusline(t *testing.T) {
 	if got := ext.Size(); got != 1200 {
 		t.Fatalf("Size nach Delta-Keep = %d, erwartet 1200", got)
 	}
-	if got := ext.StatusItem(); got != "⊞ 1.2K" {
+	if got := ext.StatusItem(); got != "⊞ 1.2K (1%)" {
 		t.Fatalf("StatusItem nach Delta-Keep = %q, erwartet \"⊞ 1.2K\"", got)
 	}
 

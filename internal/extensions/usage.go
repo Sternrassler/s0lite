@@ -590,6 +590,10 @@ func (u *UsageExtension) onStatuslineItems(call *core.Call) error {
 	if cacheWrite > 0 {
 		cacheText += "+" + core.Number(cacheWrite)
 	}
+	if inTok > 0 {
+		pct := (cacheRead*100 + inTok/2) / inTok
+		cacheText += fmt.Sprintf(" (%d%%)", pct)
+	}
 
 	limitsText := formatRateLimitsItem(u.currentRateLimits())
 

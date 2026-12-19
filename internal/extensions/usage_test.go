@@ -118,8 +118,8 @@ func TestUsageInitialItemsAndCostFormatting(t *testing.T) {
 	if it, _ := findItemByTitle(items, "output"); it.Text != "↑ 100" {
 		t.Fatalf("output = %q, erwartet %q", it.Text, "↑ 100")
 	}
-	if it, _ := findItemByTitle(items, "token_cache"); it.Text != "⟲ 500+100" {
-		t.Fatalf("token_cache = %q, erwartet %q", it.Text, "⟲ 500+100")
+	if it, _ := findItemByTitle(items, "token_cache"); it.Text != "⟲ 500+100 (50%)" {
+		t.Fatalf("token_cache = %q, erwartet %q", it.Text, "⟲ 500+100 (50%)")
 	}
 	if it, _ := findItemByTitle(items, "cost"); it.Text != "¤ < 0,01 $" {
 		t.Fatalf("cost = %q, erwartet %q", it.Text, "¤ < 0,01 $")
@@ -342,8 +342,8 @@ func TestUsagePersistenceAcrossResumeAndChatNew(t *testing.T) {
 	if it, _ := findItemByTitle(items, "output"); it.Text != "↑ 500" {
 		t.Fatalf("restauriertes output = %q, erwartet %q", it.Text, "↑ 500")
 	}
-	if it, _ := findItemByTitle(items, "token_cache"); it.Text != "⟲ 400+100" {
-		t.Fatalf("restauriertes token_cache = %q, erwartet %q", it.Text, "⟲ 400+100")
+	if it, _ := findItemByTitle(items, "token_cache"); it.Text != "⟲ 400+100 (20%)" {
+		t.Fatalf("restauriertes token_cache = %q, erwartet %q", it.Text, "⟲ 400+100 (20%)")
 	}
 
 	// /clear bzw. Store.Clear setzt Zähler und persistierte usage zurück.
