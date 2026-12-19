@@ -117,8 +117,9 @@ func isSecretMetaKey(key string) bool {
 	if norm == "key" || strings.HasSuffix(norm, "_key") {
 		return true
 	}
-	for _, marker := range []string{"secret", "token", "password", "passwd", "pwd", "passphrase", "apikey", "accesskey", "auth", "credential", "bearer"} {
-		if strings.Contains(norm, marker) {
+	for _, tok := range strings.Split(norm, "_") {
+		switch tok {
+		case "secret", "token", "password", "passwd", "pwd", "passphrase", "apikey", "accesskey", "auth", "credential", "credentials", "bearer":
 			return true
 		}
 	}

@@ -127,3 +127,9 @@ func isChatStillOld(id, dir string, cutoff time.Time) bool {
 	}
 	return !lastActive.IsZero() && lastActive.Before(cutoff)
 }
+
+func (s *Store) hasActiveLock() bool {
+	s.lockMu.Lock()
+	defer s.lockMu.Unlock()
+	return s.lockFile != nil
+}

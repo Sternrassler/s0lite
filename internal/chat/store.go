@@ -607,8 +607,13 @@ func (s *Store) AppendMessage(msgs ...llm.Message) error {
 	}
 
 	s.mu.RLock()
-	dir := filepath.Join(ChatsDir(), s.id)
+	id := s.id
+	persisted := s.persisted
+	dir := filepath.Join(ChatsDir(), id)
 	s.mu.RUnlock()
+	if persisted && !s.hasActiveLock() {
+		return fmt.Errorf("chat %q hat keine aktivsperre", id)
+	}
 
 	toPersist := cloned
 	if s.shouldRedactSecrets() {
