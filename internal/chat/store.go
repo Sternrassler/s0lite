@@ -958,7 +958,7 @@ func (s *Store) ClearContext(ctx context.Context) error {
 		release, err := s.acquireReady(callCtx)
 		if err != nil {
 			if shouldEmitEnd {
-				s.Reopen()
+				s.restoreChatLifecycle()
 			}
 			return err
 		}
@@ -1272,6 +1272,11 @@ func (s *Store) Resume(ctx context.Context, id string) error {
 			inputs, err := readInputsFile(filepath.Join(targetDir, "inputs.json"))
 			if err != nil {
 				return err
+			}
+			lockStat, lockStatErr := targetLock.Stat()
+			pathStat, pathStatErr := os.Stat(filepath.Join(targetDir, ".active.lock"))
+			if lockStatErr != nil || pathStatErr != nil || !os.SameFile(lockStat, pathStat) {
+				return fmt.Errorf("Chat %q wird gerade bereinigt", trimmed)
 			}
 
 			isolated := false
