@@ -71,6 +71,13 @@ func acquireActiveLockFile(dir string) (*os.File, bool) {
 		_ = f.Close()
 		return nil, false
 	}
+	fInfo, fErr := f.Stat()
+	pInfo, pErr := os.Stat(lockPath)
+	if fErr != nil || pErr != nil || !os.SameFile(fInfo, pInfo) {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+		return nil, false
+	}
 	return f, true
 }
 

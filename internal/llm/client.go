@@ -1296,14 +1296,29 @@ func StreamSSEWithIdleTimeout(ctx context.Context, body io.Reader, idleTimeout t
 		ctx = context.Background()
 	}
 	var timedOut atomic.Bool
+	var timerMu sync.Mutex
+	var timerArmed bool
 	var idleTimer *time.Timer
 	if idleTimeout > 0 {
 		if closer, ok := body.(io.Closer); ok {
 			idleTimer = time.AfterFunc(idleTimeout, func() {
-				timedOut.Store(true)
-				_ = closer.Close()
+				timerMu.Lock()
+				armed := timerArmed
+				if armed {
+					timerArmed = false
+					timedOut.Store(true)
+				}
+				timerMu.Unlock()
+				if armed {
+					_ = closer.Close()
+				}
 			})
-			defer idleTimer.Stop()
+			defer func() {
+				timerMu.Lock()
+				timerArmed = false
+				idleTimer.Stop()
+				timerMu.Unlock()
+			}()
 		}
 	}
 	var bodyReader io.Reader = body
@@ -1338,14 +1353,21 @@ func StreamSSEWithIdleTimeout(ctx context.Context, body io.Reader, idleTimeout t
 
 	for {
 		if idleTimer != nil {
+			timerMu.Lock()
 			if timedOut.Load() {
+				timerMu.Unlock()
 				return fmt.Errorf("%w: SSE-Stream-Idle-Timeout nach %s", ErrUnavailable, idleTimeout)
 			}
+			timerArmed = true
 			idleTimer.Reset(idleTimeout)
+			timerMu.Unlock()
 		}
 		line, readErr := readBoundedLine(reader, maxSSELineBytes)
 		if idleTimer != nil {
+			timerMu.Lock()
+			timerArmed = false
 			idleTimer.Stop()
+			timerMu.Unlock()
 		}
 		if len(line) > 0 {
 			trimmedLine := strings.TrimRight(line, "\r\n")

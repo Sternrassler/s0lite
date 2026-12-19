@@ -86,6 +86,9 @@ func (c *Client) Patient(ctx context.Context, fn func(context.Context) (Response
 		}
 		if customWait, ok := paceRes.(time.Duration); ok && customWait >= 0 {
 			wait = customWait
+			if minWait > 0 && wait < minWait {
+				wait = minWait
+			}
 		}
 
 		if attempt >= 1 {
