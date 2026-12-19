@@ -854,12 +854,12 @@ func (s *Store) End() {
 	if s == nil {
 		return
 	}
-	if s.stopWorkers() {
+	if s.stopWorkers(true) {
 		s.emitEndHook()
 	}
 }
 
-func (s *Store) stopWorkers() bool {
+func (s *Store) stopWorkers(releaseLock bool) bool {
 	s.mu.Lock()
 	if s.ended {
 		s.mu.Unlock()
@@ -873,11 +873,13 @@ func (s *Store) stopWorkers() bool {
 		cancel()
 	}
 	s.workWG.Wait()
-	s.opMu.Lock()
-	s.mu.Lock()
-	s.releaseActiveLockLocked()
-	s.mu.Unlock()
-	s.opMu.Unlock()
+	if releaseLock {
+		s.opMu.Lock()
+		s.mu.Lock()
+		s.releaseActiveLockLocked()
+		s.mu.Unlock()
+		s.opMu.Unlock()
+	}
 	return true
 }
 
@@ -951,7 +953,7 @@ func (s *Store) ClearContext(ctx context.Context) error {
 		if err := s.checkReady(callCtx); err != nil {
 			return err
 		}
-		shouldEmitEnd := s.stopWorkers()
+		shouldEmitEnd := s.stopWorkers(false)
 
 		release, err := s.acquireReady(callCtx)
 		if err != nil {
@@ -968,6 +970,7 @@ func (s *Store) ClearContext(ctx context.Context) error {
 
 		s.opMu.Lock()
 		s.mu.Lock()
+		s.releaseActiveLockLocked()
 		wasIsolated := s.isolated
 		s.resetLocked("", wasIsolated)
 		s.mu.Unlock()
@@ -1229,6 +1232,15 @@ func (s *Store) Resume(ctx context.Context, id string) error {
 				}
 			}()
 
+			if _, err := os.Stat(targetDir); err != nil {
+				return fmt.Errorf("Chat %q nicht gefunden", trimmed)
+			}
+			_, metaErr = os.Stat(metaPath)
+			_, msgErr = os.Stat(msgPath)
+			if metaErr != nil && msgErr != nil {
+				return fmt.Errorf("Chat %q enthält keine gespeicherten Daten", trimmed)
+			}
+
 			meta := map[string]any{
 				"id": trimmed,
 			}
@@ -1272,7 +1284,7 @@ func (s *Store) Resume(ctx context.Context, id string) error {
 				}
 			}
 
-			shouldEmitEnd := s.stopWorkers()
+			shouldEmitEnd := s.stopWorkers(false)
 
 			release, err := s.acquireReady(switchCtx)
 			if err != nil {
