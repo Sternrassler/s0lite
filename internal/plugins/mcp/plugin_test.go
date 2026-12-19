@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -172,6 +173,27 @@ func TestExtensionTerminalHookAndCommand(t *testing.T) {
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, nil)
 
 	ext := NewExtension(nil, hooks, cmds, ui)
+	ext.Auth = auth.NewManager(auth.NewFileTokenStore(t.TempDir()))
+	ext.MCP = mcpclient.NewManager(ext.Auth)
+	ext.Bridge = NewBridgeServer(ext.MCP)
+
+	const injectedOAuthSecret = "oauth-secret-must-not-leak-to-terminal"
+	if err := ext.Auth.Store.Save(context.Background(), "stitch", auth.TokenSet{
+		AccessToken:  injectedOAuthSecret,
+		RefreshToken: "refresh-must-not-leak",
+		ExpiresAt:    time.Now().Add(1 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ext.MCP.Register(mcpclient.ServerConfig{
+		Name:      "stitch",
+		Transport: mcpclient.TransportHTTP,
+		URL:       "https://stitch.example.test/mcp",
+		OAuth:     &auth.OAuthConfig{ProviderID: "stitch"},
+		Trusted:   true,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := ext.Bridge.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -195,8 +217,8 @@ func TestExtensionTerminalHookAndCommand(t *testing.T) {
 		if entry == "S0LITE_BRIDGE_TOKEN="+ext.Bridge.Token() {
 			foundTok = true
 		}
-		if strings.Contains(entry, "GOOGLE_OAUTH") || strings.Contains(entry, "secret-oauth") {
-			t.Fatalf("unexpected OAuth secret in SpawnConfig.Env: %s", entry)
+		if strings.Contains(entry, injectedOAuthSecret) || strings.Contains(entry, "refresh-must-not-leak") {
+			t.Fatalf("OAuth secret leaked into SpawnConfig.Env: %s", entry)
 		}
 	}
 	if !foundURL || !foundTok {
@@ -221,10 +243,10 @@ func TestExtensionTerminalHookAndCommand(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if code, err := cmds.Run(context.Background(), "/mcp login untrusted-oauth"); code == 0 || err == nil {
-		t.Fatalf("expected /mcp login on untrusted server to fail, got code=%d err=%v", code, err)
+	if code, err := cmds.Run(context.Background(), "/mcp login untrusted-oauth"); code == 0 || !errors.Is(err, mcpclient.ErrUntrustedServer) {
+		t.Fatalf("expected ErrUntrustedServer on /mcp login, got code=%d err=%v", code, err)
 	}
-	if code, err := cmds.Run(context.Background(), "/mcp logout untrusted-oauth"); code == 0 || err == nil {
-		t.Fatalf("expected /mcp logout on untrusted server to fail, got code=%d err=%v", code, err)
+	if code, err := cmds.Run(context.Background(), "/mcp logout untrusted-oauth"); code == 0 || !errors.Is(err, mcpclient.ErrUntrustedServer) {
+		t.Fatalf("expected ErrUntrustedServer on /mcp logout, got code=%d err=%v", code, err)
 	}
 }
