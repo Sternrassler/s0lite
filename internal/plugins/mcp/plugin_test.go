@@ -295,7 +295,7 @@ func TestExtensionLoadConfigsStitchPreset(t *testing.T) {
 	if srv.Transport != mcpclient.TransportHTTP || srv.URL != "https://stitch.googleapis.com/mcp" {
 		t.Fatalf("unexpected stitch server config: %+v", srv)
 	}
-	if srv.OAuth == nil || srv.OAuth.ClientID != "stitch-client-123" || srv.OAuth.ProviderID != "stitch" {
+	if srv.OAuth == nil || srv.OAuth.ClientID != "stitch-client-123" || srv.OAuth.ClientSecret != "stitch-secret-456" || srv.OAuth.ProviderID != "stitch" {
 		t.Fatalf("unexpected stitch OAuth config: %+v", srv.OAuth)
 	}
 }
