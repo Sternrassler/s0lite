@@ -1855,3 +1855,41 @@ func TestVoiceSanitizeNoteDisplayWidth(t *testing.T) {
 		t.Fatalf("ASCII-Hinweis überschreitet Display-Breite: got %d, max %d", cols, maxNoteCols)
 	}
 }
+
+func TestVoiceHTTPClientHasTimeoutAndBlocksHTTPSDowngrade(t *testing.T) {
+	ext := &Extension{}
+	c := ext.httpClient()
+	if c == nil {
+		t.Fatal("httpClient() lieferte nil")
+	}
+	if c.Timeout <= 0 {
+		t.Fatalf("httpClient().Timeout = %s, erwartet > 0", c.Timeout)
+	}
+	if c.CheckRedirect == nil {
+		t.Fatal("httpClient().CheckRedirect ist nil")
+	}
+
+	httpsReq, err := http.NewRequest(http.MethodGet, "https://api.example.com/transcribe", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpReq, err := http.NewRequest(http.MethodGet, "http://api.example.com/transcribe", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpsTarget, err := http.NewRequest(http.MethodGet, "https://cdn.example.com/transcribe", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.CheckRedirect(httpReq, []*http.Request{httpsReq}); err == nil {
+		t.Fatal("HTTPS->HTTP Weiterleitung hätte abgelehnt werden müssen")
+	}
+	if err := c.CheckRedirect(httpsTarget, []*http.Request{httpsReq}); err != nil {
+		t.Fatalf("HTTPS->HTTPS Weiterleitung unerwartet abgelehnt: %v", err)
+	}
+	fiveHops := []*http.Request{httpsReq, httpsReq, httpsReq, httpsReq, httpsReq}
+	if err := c.CheckRedirect(httpsTarget, fiveHops); err == nil {
+		t.Fatal("Redirect-Limit (5 Hops) hätte greifen müssen")
+	}
+}

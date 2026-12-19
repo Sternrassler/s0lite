@@ -16,16 +16,27 @@ import (
 )
 
 // CUTS ist die maximale Anzahl aufeinanderfolgender Wiederholungen bei llm.ErrStreamLost.
-const CUTS = 3
+const (
+	CUTS = 3
+	// DefaultMaxSteps begrenzt die maximale Anzahl Loop-Iterationen pro Turn (NFR-B3).
+	DefaultMaxSteps = 200
+	// DefaultMaxParallelTools begrenzt die maximale Anzahl gleichzeitiger Tool-Goroutinen (NFR-B3).
+	DefaultMaxParallelTools = 16
+)
+
+// ErrMaxStepsExceeded signalisiert das Erreichen der maximalen Schrittzahl im Agent-Loop.
+var ErrMaxStepsExceeded = errors.New("Maximale Agent-Schrittzahl erreicht")
 
 // Agent steuert den vollständigen Turn- und Tool-Ausführungszyklus ohne eigene UI-Logik.
 type Agent struct {
-	Store    *chat.Store
-	Client   *llm.Client
-	Tools    *tools.Registry
-	Hooks    *core.HookRegistry
-	Commands *core.CommandRegistry
-	Config   *core.Config
+	Store            *chat.Store
+	Client           *llm.Client
+	Tools            *tools.Registry
+	Hooks            *core.HookRegistry
+	Commands         *core.CommandRegistry
+	Config           *core.Config
+	MaxSteps         int // 0 = DefaultMaxSteps, <0 = unbegrenzt
+	MaxParallelTools int // 0 = DefaultMaxParallelTools, <0 = unbegrenzt
 
 	turnSem chan struct{}
 
@@ -686,10 +697,34 @@ func (a *Agent) repairDanglingToolCalls(ctx context.Context, msgs []llm.Message)
 	return nil
 }
 
+func (a *Agent) maxSteps() int {
+	if a == nil || a.MaxSteps == 0 {
+		return DefaultMaxSteps
+	}
+	if a.MaxSteps < 0 {
+		return 0
+	}
+	return a.MaxSteps
+}
+
+func (a *Agent) maxParallelTools() int {
+	if a == nil || a.MaxParallelTools == 0 {
+		return DefaultMaxParallelTools
+	}
+	if a.MaxParallelTools < 0 {
+		return 0
+	}
+	return a.MaxParallelTools
+}
+
 func (a *Agent) runLoop(ctx context.Context) error {
-	for {
+	maxSteps := a.maxSteps()
+	for step := 0; ; step++ {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if maxSteps > 0 && step >= maxSteps {
+			return fmt.Errorf("%w (%d)", ErrMaxStepsExceeded, maxSteps)
 		}
 		a.State(ctx, "thinking")
 
@@ -764,11 +799,27 @@ func (a *Agent) runLoop(ctx context.Context) error {
 				_, _ = hooks.InvokeContext(ctx, "tools.group", nil, len(calls))
 			}
 			results := make([]tools.Result, len(calls))
+			maxPar := a.maxParallelTools()
+			var sem chan struct{}
+			if maxPar > 0 && len(calls) > maxPar {
+				sem = make(chan struct{}, maxPar)
+			}
 			var wg sync.WaitGroup
 			for i, tc := range calls {
+				if sem != nil {
+					select {
+					case sem <- struct{}{}:
+					case <-ctx.Done():
+						results[i] = tools.Result{Text: tools.InterruptedMessage}
+						continue
+					}
+				}
 				wg.Add(1)
 				go func(idx int, call llm.ToolCall) {
 					defer wg.Done()
+					if sem != nil {
+						defer func() { <-sem }()
+					}
 					results[idx] = a.tools().Run(ctx, call)
 				}(i, tc)
 			}

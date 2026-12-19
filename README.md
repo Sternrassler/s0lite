@@ -21,7 +21,8 @@ internal/
   usage/                    Exakte USD-Preisberechnung (28-stellige Dezimalarithmetik) & Formatierung
   tools/                    Tool-Registry, Parallel-Dispatch und Step-Tracking
   terminal/                 Linux-PTY-Manager (Sessions, Timeouts, Background-Handling, /terminals)
-  chat/                     Chat-Persistenz (<HOME>/chats/<id>/), Scrollback, History, /clear, /resume, /redraw
+  redact/                   Gemeinsame Secret-Redaktion ([REDACTED]) für Review-Artefakte und Chat-Persistenz
+  chat/                     Chat-Persistenz (<HOME>/chats/<id>/), Secret-Redaktion, Retention, Scrollback, History, /clear, /resume, /redraw
   agent/                    Agent-Loop (Turn, Continue), System-Prompt-Sections, Opening & Renew
   extensions/               Eingebaute Extensions (Input-Box/Dialoge, Progress, Statusline, Markdown, Paste,
                             Model/Params/Reasoning/Cache, Compact/Context, Usage, Branch, Header/Info, Trust,
@@ -175,7 +176,8 @@ Einzelbefehle können auch direkt beim Start übergeben werden, z. B. `s0lite in
      - Persönlich pro Ordner: `<HOME>/config/<pfad>/.s0lite/`
   4. `LocalDir` bei `--isolated` (`<HOME>/chats/<id>/`)
 - **Schreibziel:** Konfigurationsänderungen über Befehle schreiben atomar unter `flock` in `Closest()/config.json` (`LocalDir` → nächster persönlicher Ordner → `<HOME>/config/.s0lite`). Projektlokale `.s0lite/`-Ordner werden niemals automatisch beschrieben.
-- **`.env`-Dateien:** Werden über dieselbe vertraute Root-Hierarchie geladen und ergänzen fehlende Umgebungsvariablen ohne bereits beim Start gesetzte Variablen (`StartedEnv`) zu überschreiben. Sicherheitskritische Variablen (`HOME`, `S0LITE*`, `LD_*`, `DYLD_*` sowie in Projekt-`.env` u. a. `PATH`, `SHELL`, Proxy-, Zertifikats- und Git-/Laufzeitvariablen) werden blockiert.
+- **`.env`-Dateien:** Werden über dieselbe vertraute Root-Hierarchie geladen und ergänzen fehlende Umgebungsvariablen ohne bereits beim Start gesetzte Variablen (`StartedEnv`) zu überschreiben. Sicherheitskritische Variablen (`HOME`, `S0LITE*`, `LD_*`, `DYLD_*` sowie in Projekt-`.env` u. a. `PATH`, `SHELL`, Proxy-, Zertifikats- und Git-/Laufzeitvariablen) werden blockiert. Über `.env` oder `SetEnv` injizierte Variablen werden beim Starten von PTY-Kind-Shells (`SpawnPTY`) per `core.SanitizedChildEnv` wieder herausgefiltert, damit Provider-Secrets nicht an Shell-Tools abfließen.
+- **Chat-Persistenz & Datenschutz (`chat` in `config.json`):** `chat.redact_secrets` (`bool`, Default `true`) redigiert erkannte API-Keys, Tokens, JWTs, PEM-Schlüssel und Secret-Zuweisungen vor dem Schreiben von `messages.jsonl`, `scrollback.jsonl`, `inputs.json` und `meta.json` zu `[REDACTED]`. `chat.retention_days` (`int`, optional, `> 0`) bereinigt beim Start (`kernel.start`) automatisch ältere inaktive Chat-Ordner.
 - **Kontext & Skills:** `AGENTS.md` (über `context`) und `skills/<name>/SKILL.md` (über `skills`) werden entlang derselben Trust-gesicherten Hierarchie erkannt; Änderungen während einer Session werden von `agent.Renew` nachgeladen, ohne den ursprünglichen System-Prompt zu mutieren.
 - **Self-Update (`s0lite/update`):**
   - Konfigurationsschlüssel `"update"`: `"on"` (Default für installierte Release-Binaries) oder `"off"`.

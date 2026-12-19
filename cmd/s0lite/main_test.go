@@ -2036,7 +2036,7 @@ func TestExecuteBranchAndUsagePluginsStatuslineIntegration(t *testing.T) {
 	}
 
 	var above []string
-	if _, err := hooks.Invoke("input.above", nil, nil, &above); err != nil {
+	if _, err := hooks.Invoke("ui.bottom_lines", nil, nil, &above); err != nil {
 		t.Fatalf("input.above Fehler: %v", err)
 	}
 	rendered := strings.Join(above, " ")
@@ -2370,4 +2370,10 @@ func TestExecuteReviewPluginRegistrationHelpStatuslineAndDeliveryGuard(t *testin
 	if !strings.Contains(stdout.String(), "Push durch Guard blockiert") {
 		t.Fatalf("Modellantwort fehlt nach Guard-Blockade: %q", stdout.String())
 	}
+}
+
+func TestMain(m *testing.M) {
+	_ = os.Unsetenv("S0LITE_SESSION")
+	_ = os.Unsetenv("S0LITE_REVIEW_MODE")
+	os.Exit(m.Run())
 }

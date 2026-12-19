@@ -887,3 +887,87 @@ func TestAgentDrainsAttachmentDuringActiveToolTurn(t *testing.T) {
 		t.Fatalf("Attachment aus laufendem Tool-Turn wurde nicht vor Runde 2 gedraint: %+v", secondReqMsgs)
 	}
 }
+
+func TestAgentRunLoopStopsAtMaxSteps(t *testing.T) {
+	var apiCalls atomic.Int32
+	ag, _, toolsReg, _, _ := setupLoopTestAgent(t, func(_ context.Context, _ *llm.Client, _ llm.Request) (llm.Response, error) {
+		n := apiCalls.Add(1)
+		return llm.Response{
+			Message: llm.Message{
+				Role: "assistant",
+				ToolCalls: []llm.ToolCall{
+					{ID: fmt.Sprintf("c%d", n), Type: "function", Function: llm.ToolCallFunction{Name: "noop", Arguments: `{}`}},
+				},
+			},
+		}, nil
+	})
+	ag.MaxSteps = 3
+
+	toolsReg.Register(tools.Tool{
+		Name: "noop",
+		Run: func(context.Context, map[string]any) (tools.Result, error) {
+			return tools.Result{Text: "ok", OK: tools.BoolPtr(true)}, nil
+		},
+	})
+
+	err := ag.Turn(context.Background(), "endlosschleife")
+	if !errors.Is(err, ErrMaxStepsExceeded) {
+		t.Fatalf("erwartet ErrMaxStepsExceeded, bekam: %v", err)
+	}
+	if got := apiCalls.Load(); got != 3 {
+		t.Fatalf("API-Aufrufe = %d, erwartet 3", got)
+	}
+}
+
+func TestAgentRunLoopBoundsParallelTools(t *testing.T) {
+	var round atomic.Int32
+	ag, _, toolsReg, _, _ := setupLoopTestAgent(t, func(_ context.Context, _ *llm.Client, _ llm.Request) (llm.Response, error) {
+		if round.Add(1) == 1 {
+			calls := make([]llm.ToolCall, 6)
+			for i := range calls {
+				calls[i] = llm.ToolCall{
+					ID:       fmt.Sprintf("par_%d", i),
+					Type:     "function",
+					Function: llm.ToolCallFunction{Name: "work", Arguments: `{}`},
+				}
+			}
+			return llm.Response{
+				Message: llm.Message{Role: "assistant", ToolCalls: calls},
+			}, nil
+		}
+		return llm.Response{
+			Message: llm.Message{Role: "assistant", Content: "fertig"},
+		}, nil
+	})
+	ag.MaxParallelTools = 2
+
+	var active atomic.Int32
+	var maxActive atomic.Int32
+	var executed atomic.Int32
+	toolsReg.Register(tools.Tool{
+		Name: "work",
+		Run: func(context.Context, map[string]any) (tools.Result, error) {
+			cur := active.Add(1)
+			for {
+				prev := maxActive.Load()
+				if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			time.Sleep(15 * time.Millisecond)
+			active.Add(-1)
+			executed.Add(1)
+			return tools.Result{Text: "done", OK: tools.BoolPtr(true)}, nil
+		},
+	})
+
+	if err := ag.Turn(context.Background(), "parallel"); err != nil {
+		t.Fatalf("Turn unerwarteter Fehler: %v", err)
+	}
+	if got := executed.Load(); got != 6 {
+		t.Fatalf("ausgeführte Tools = %d, erwartet 6", got)
+	}
+	if got := maxActive.Load(); got > 2 {
+		t.Fatalf("max. parallele Tools = %d, erlaubt max. 2", got)
+	}
+}

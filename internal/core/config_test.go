@@ -1094,3 +1094,61 @@ func TestConfigConcurrentSaveAndForgetNoLostMemoryUpdates(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizedChildEnvStripsManagedEnvAndRestoresOrig(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("S0LITE_TEST_PREEXISTING", "orig-value")
+	_ = os.Unsetenv("S0LITE_TEST_DOTENV_SECRET")
+	_ = os.Unsetenv("S0LITE_TEST_SETENV_SECRET")
+	t.Cleanup(func() {
+		_ = os.Unsetenv("S0LITE_TEST_DOTENV_SECRET")
+		_ = os.Unsetenv("S0LITE_TEST_SETENV_SECRET")
+	})
+
+	globalRoot := filepath.Join(home, "config", ".s0lite")
+	if err := os.MkdirAll(globalRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalRoot, ".env"), []byte("S0LITE_TEST_DOTENV_SECRET=secret-from-dotenv\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := NewConfig(base, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ApplyEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetEnv("S0LITE_TEST_SETENV_SECRET", "secret-from-setenv"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetEnv("S0LITE_TEST_PREEXISTING", "overridden-in-setenv"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Im s0lite-Prozess selbst bleiben die Variablen für LLM-Clients erreichbar.
+	if os.Getenv("S0LITE_TEST_DOTENV_SECRET") != "secret-from-dotenv" {
+		t.Fatalf("Prozess-Env hat .env-Secret verloren")
+	}
+
+	childEnv := SanitizedChildEnv(os.Environ())
+	childMap := make(map[string]string, len(childEnv))
+	for _, e := range childEnv {
+		if k, v, ok := strings.Cut(e, "="); ok {
+			childMap[k] = v
+		}
+	}
+	if _, leaked := childMap["S0LITE_TEST_DOTENV_SECRET"]; leaked {
+		t.Fatalf("S0LITE_TEST_DOTENV_SECRET darf nicht in SanitizedChildEnv enthalten sein")
+	}
+	if _, leaked := childMap["S0LITE_TEST_SETENV_SECRET"]; leaked {
+		t.Fatalf("S0LITE_TEST_SETENV_SECRET darf nicht in SanitizedChildEnv enthalten sein")
+	}
+	if got := childMap["S0LITE_TEST_PREEXISTING"]; got != "orig-value" {
+		t.Fatalf("S0LITE_TEST_PREEXISTING = %q, erwartet ursprünglichen Wert %q", got, "orig-value")
+	}
+}

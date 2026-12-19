@@ -172,7 +172,7 @@ func SpawnPTY(ctx context.Context, hooks *core.HookRegistry, dir string) (*PTY, 
 		Command: "bash",
 		Args:    []string{"--noprofile", "--norc", "--noediting"},
 		Dir:     workDir,
-		Env: mergeEnv(os.Environ(), map[string]string{
+		Env: mergeEnv(core.SanitizedChildEnv(nil), map[string]string{
 			"PS1":       marker + "$?]",
 			"PS2":       "",
 			"HISTFILE":  "/dev/null",

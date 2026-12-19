@@ -583,6 +583,8 @@ func TestCleanupChatOldHookFiltersActiveAndResumeHookAbortsBeforeMutation(t *tes
 	}
 	deletableID := storeB.ID()
 	deletableDir := storeB.Dir()
+	storeA.End()
+	storeB.End()
 
 	// Beide Chats auf 20 Tage alt zurückdatieren.
 	oldTime := now.Add(-20 * 24 * time.Hour)
@@ -778,5 +780,148 @@ func TestChatChangeHookBlocksClearContextAndResumeBeforeMutation(t *testing.T) {
 	wantOps := []string{"clear", "clear", "clear", "resume", "resume"}
 	if !slices.Equal(seenOps, wantOps) {
 		t.Fatalf("seenOps = %v, erwartet %v", seenOps, wantOps)
+	}
+}
+
+func TestStoreRedactsSecretsBeforeDiskPersistence(t *testing.T) {
+	cfg, hooks, cmds, ui, _, _ := setupChatTestEnv(t)
+	store := NewStore(cfg, hooks, cmds, ui)
+
+	const (
+		openAISecret    = "sk-proj-secret1234567890abcdef"
+		anthropicSecret = "sk-ant-api03-supersecret987654"
+		ghSecret        = "ghp_1234567890abcdef1234567890abcdef"
+	)
+
+	if err := store.Update("title", "Debug mit "+openAISecret); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update("custom_note", "api_key="+anthropicSecret); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddInput("nutze token=" + ghSecret); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendScrollback("out", "Authorization: Bearer "+anthropicSecret); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AppendMessage(
+		llm.Message{
+			Role:    "user",
+			Content: "Mein Key ist " + openAISecret,
+			Extras:  map[string]any{"note": "api_key=" + anthropicSecret},
+		},
+		llm.Message{
+			Role: "assistant",
+			ToolCalls: []llm.ToolCall{
+				{
+					ID:   "call_1",
+					Type: "function",
+					Function: llm.ToolCallFunction{
+						Name:      "terminal",
+						Arguments: `{"cmd":"echo ` + ghSecret + `"}`,
+					},
+				},
+			},
+		},
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := store.Dir()
+	for _, fname := range []string{"meta.json", "messages.jsonl", "scrollback.jsonl", "inputs.json"} {
+		raw, err := os.ReadFile(filepath.Join(dir, fname))
+		if err != nil {
+			t.Fatalf("ReadFile(%s) Fehler: %v", fname, err)
+		}
+		text := string(raw)
+		for _, secret := range []string{openAISecret, anthropicSecret, ghSecret} {
+			if strings.Contains(text, secret) {
+				t.Fatalf("%s enthält unredigiertes Secret %q:\n%s", fname, secret, text)
+			}
+		}
+		if !strings.Contains(text, "[REDACTED]") {
+			t.Fatalf("%s enthält keinen [REDACTED]-Platzhalter:\n%s", fname, text)
+		}
+	}
+
+	// Auch nach Restart dürfen keine Secrets auf Disk landen.
+	if err := store.Restart([]llm.Message{
+		{Role: "user", Content: "restart " + openAISecret},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	restartedRaw, err := os.ReadFile(filepath.Join(dir, "messages.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(restartedRaw), openAISecret) || !strings.Contains(string(restartedRaw), "[REDACTED]") {
+		t.Fatalf("Restart hat Secret nicht redigiert: %s", restartedRaw)
+	}
+
+	// Opt-out via chat.redact_secrets=false funktioniert explizit.
+	if err := cfg.Save(map[string]any{"chat": map[string]any{"redact_secrets": false}}, false); err != nil {
+		t.Fatal(err)
+	}
+	storeNoRedact := NewStore(cfg, hooks, cmds, ui)
+	if err := storeNoRedact.AppendMessage(llm.Message{Role: "user", Content: openAISecret}); err != nil {
+		t.Fatal(err)
+	}
+	rawOptOut, err := os.ReadFile(filepath.Join(storeNoRedact.Dir(), "messages.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawOptOut), openAISecret) {
+		t.Fatalf("Opt-out chat.redact_secrets=false wurde nicht respektiert: %s", rawOptOut)
+	}
+}
+
+func TestStoreApplyRetentionCleansOldChatsOnKernelStart(t *testing.T) {
+	cfg, hooks, cmds, ui, _, _ := setupChatTestEnv(t)
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+	// Alten Chat (15 Tage alt) und frischen Chat (2 Tage alt) anlegen.
+	oldStore := NewStore(cfg, hooks, cmds, ui)
+	oldStore.Now = func() time.Time { return now.Add(-15 * 24 * time.Hour) }
+	if err := oldStore.AppendMessage(llm.Message{Role: "user", Content: "alt"}); err != nil {
+		t.Fatal(err)
+	}
+	oldDir := oldStore.Dir()
+	oldTime := now.Add(-15 * 24 * time.Hour)
+	for _, fn := range []string{"meta.json", "messages.jsonl", "scrollback.jsonl", "inputs.json"} {
+		_ = os.Chtimes(filepath.Join(oldDir, fn), oldTime, oldTime)
+	}
+	_ = os.Chtimes(oldDir, oldTime, oldTime)
+
+	recentStore := NewStore(cfg, hooks, cmds, ui)
+	recentStore.Now = func() time.Time { return now.Add(-2 * 24 * time.Hour) }
+	if err := recentStore.AppendMessage(llm.Message{Role: "user", Content: "frisch"}); err != nil {
+		t.Fatal(err)
+	}
+	recentDir := recentStore.Dir()
+	recentTime := now.Add(-2 * 24 * time.Hour)
+	for _, fn := range []string{"meta.json", "messages.jsonl", "scrollback.jsonl", "inputs.json"} {
+		_ = os.Chtimes(filepath.Join(recentDir, fn), recentTime, recentTime)
+	}
+	_ = os.Chtimes(recentDir, recentTime, recentTime)
+
+	// Retention konfigurieren und über kernel.start auslösen.
+	if err := cfg.Save(map[string]any{"chat": map[string]any{"retention_days": 7}}, false); err != nil {
+		t.Fatal(err)
+	}
+	oldStore.End()
+	activeStore := NewStore(cfg, hooks, cmds, ui)
+	activeStore.Now = func() time.Time { return now }
+	activeStore.Register(hooks, cmds)
+
+	if _, err := hooks.InvokeContext(context.Background(), "kernel.start", nil); err != nil {
+		t.Fatalf("kernel.start Hook Fehler: %v", err)
+	}
+
+	if _, err := os.Stat(oldDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Alter Chat (%s) hätte per Retention gelöscht werden müssen (stat err=%v)", oldDir, err)
+	}
+	if _, err := os.Stat(recentDir); err != nil {
+		t.Fatalf("Frischer Chat (%s) darf nicht gelöscht werden (stat err=%v)", recentDir, err)
 	}
 }

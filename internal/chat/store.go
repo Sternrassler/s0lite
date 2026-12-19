@@ -16,11 +16,13 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/redact"
 )
 
 const (
@@ -60,12 +62,17 @@ type Store struct {
 	// ChooseChatFunc ermöglicht eine interaktive Chat-Auswahl (#7), falls kein Hook gesetzt ist.
 	ChooseChatFunc func(ctx context.Context, chats []ChatSummary) (string, error)
 
+	// DisableSecretRedaction deaktiviert die automatische Secret-Redaktion vor der Chat-Persistenz (NFR-B5).
+	DisableSecretRedaction bool
+
 	switchMu sync.Mutex
 	opMu     sync.Mutex
 	mu       sync.RWMutex
 
 	id         string
 	isolated   bool
+	lockMu     sync.Mutex
+	lockFile   *os.File
 	persisted  bool
 	meta       map[string]any
 	messages   []llm.Message
@@ -239,6 +246,7 @@ func (s *Store) currentCwdLocked() string {
 }
 
 func (s *Store) resetLocked(id string, isolated bool) {
+	s.releaseActiveLockLocked()
 	if id == "" {
 		id = mustGenerateID()
 	}
@@ -327,6 +335,9 @@ func (s *Store) ensureIsolatedFiles() error {
 	dir := s.Dir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
+	}
+	if !s.acquireActiveLockLocked(dir) {
+		return fmt.Errorf("chat-verzeichnis %q ist gesperrt", dir)
 	}
 
 	cfgPath := filepath.Join(dir, "config.json")
@@ -472,6 +483,9 @@ func (s *Store) Update(key string, val any) error {
 	if !persisted {
 		return nil
 	}
+	if s.shouldRedactSecrets() {
+		metaCopy = redactMeta(metaCopy)
+	}
 	return writeMetaFile(filepath.Join(dir, "meta.json"), metaCopy)
 }
 
@@ -532,6 +546,15 @@ func (s *Store) persistLocked() error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	if !s.acquireActiveLockLocked(dir) {
+		return fmt.Errorf("chat-verzeichnis %q ist gesperrt", dir)
+	}
+	if s.shouldRedactSecrets() {
+		metaCopy = redactMeta(metaCopy)
+		msgs = redactMessages(msgs)
+		sb = redactScrollback(sb)
+		inputs = redactInputs(inputs)
+	}
 	if err := writeMetaFile(filepath.Join(dir, "meta.json"), metaCopy); err != nil {
 		return err
 	}
@@ -587,7 +610,11 @@ func (s *Store) AppendMessage(msgs ...llm.Message) error {
 	dir := filepath.Join(ChatsDir(), s.id)
 	s.mu.RUnlock()
 
-	if err := appendJSONLMessages(filepath.Join(dir, "messages.jsonl"), cloned); err != nil {
+	toPersist := cloned
+	if s.shouldRedactSecrets() {
+		toPersist = redactMessages(cloned)
+	}
+	if err := appendJSONLMessages(filepath.Join(dir, "messages.jsonl"), toPersist); err != nil {
 		return err
 	}
 	s.mu.Lock()
@@ -613,7 +640,11 @@ func (s *Store) Restart(msgs []llm.Message) error {
 		}
 	}
 
-	encoded, err := encodeJSONLMessages(msgs)
+	toPersist := msgs
+	if s.shouldRedactSecrets() {
+		toPersist = redactMessages(msgs)
+	}
+	encoded, err := encodeJSONLMessages(toPersist)
 	if err != nil {
 		return err
 	}
@@ -723,6 +754,9 @@ func (s *Store) AppendScrollback(kind, text string) error {
 	if !persisted {
 		return nil
 	}
+	if s.shouldRedactSecrets() {
+		ev.Text = redact.Text(ev.Text)
+	}
 	return appendJSONLLine(filepath.Join(dir, "scrollback.jsonl"), ev)
 }
 
@@ -754,6 +788,9 @@ func (s *Store) AddInput(text string) error {
 
 	if !persisted {
 		return nil
+	}
+	if s.shouldRedactSecrets() {
+		inputsCopy = redactInputs(inputsCopy)
 	}
 	return writeInputsFile(filepath.Join(dir, "inputs.json"), inputsCopy)
 }
@@ -816,6 +853,9 @@ func (s *Store) stopWorkers() bool {
 		cancel()
 	}
 	s.workWG.Wait()
+	s.mu.Lock()
+	s.releaseActiveLockLocked()
+	s.mu.Unlock()
 	return true
 }
 
@@ -832,6 +872,10 @@ func (s *Store) restoreChatLifecycle() bool {
 		ctx, cancel := context.WithCancel(context.Background())
 		s.chatCtx = ctx
 		s.chatCancel = cancel
+		if s.persisted && !s.acquireActiveLockLocked(filepath.Join(ChatsDir(), s.id)) {
+			s.mu.Unlock()
+			return false
+		}
 		s.ended = false
 		reopened = true
 	}
@@ -890,7 +934,7 @@ func (s *Store) ClearContext(ctx context.Context) error {
 		release, err := s.acquireReady(callCtx)
 		if err != nil {
 			if shouldEmitEnd {
-				s.restoreChatLifecycle()
+				s.Reopen()
 			}
 			return err
 		}
@@ -1213,6 +1257,24 @@ func (s *Store) Resume(ctx context.Context, id string) error {
 			s.opMu.Lock()
 			s.mu.Lock()
 			chatCtx, chatCancel := context.WithCancel(context.Background())
+			s.lockMu.Lock()
+			prevLock := s.lockFile
+			s.lockFile = nil
+			s.lockMu.Unlock()
+			if !s.acquireActiveLockLocked(filepath.Join(ChatsDir(), trimmed)) {
+				s.lockMu.Lock()
+				s.lockFile = prevLock
+				s.lockMu.Unlock()
+				chatCancel()
+				s.mu.Unlock()
+				s.Reopen()
+				s.opMu.Unlock()
+				return fmt.Errorf("chat %q ist gesperrt", trimmed)
+			}
+			if prevLock != nil {
+				_ = syscall.Flock(int(prevLock.Fd()), syscall.LOCK_UN)
+				_ = prevLock.Close()
+			}
 			s.id = trimmed
 			s.isolated = isolated
 			s.persisted = true
@@ -1271,6 +1333,8 @@ func (s *Store) Resume(ctx context.Context, id string) error {
 func (s *Store) Old(days int) ([]string, error) {
 	if days < 0 {
 		days = 0
+	} else if days > 36500 {
+		days = 36500
 	}
 	collect := func() ([]string, error) {
 		base := ChatsDir()
@@ -1283,13 +1347,16 @@ func (s *Store) Old(days int) ([]string, error) {
 		}
 
 		activeID := s.ID()
-		cutoff := s.now().Add(-time.Duration(days) * 24 * time.Hour)
+		cutoff := s.now().AddDate(0, 0, -days)
 		var oldIDs []string
 		for _, entry := range entries {
 			if !entry.IsDir() || entry.Name() == activeID || !isValidChatID(entry.Name()) {
 				continue
 			}
 			dir := filepath.Join(base, entry.Name())
+			if isChatLocked(dir) {
+				continue
+			}
 			sum, ok := readChatSummary(entry.Name(), dir)
 			var lastActive time.Time
 			if ok && !sum.Updated.IsZero() {
@@ -1340,7 +1407,19 @@ func (s *Store) Cleanup(days int) (int, error) {
 			continue
 		}
 		dir := filepath.Join(base, id)
-		if err := os.RemoveAll(dir); err != nil {
+		lockF, ok := tryAcquireExclusiveLock(dir)
+		if !ok {
+			continue
+		}
+		if !isChatStillOld(id, dir, s.now().AddDate(0, 0, -days)) {
+			_ = syscall.Flock(int(lockF.Fd()), syscall.LOCK_UN)
+			_ = lockF.Close()
+			continue
+		}
+		err := os.RemoveAll(dir)
+		_ = syscall.Flock(int(lockF.Fd()), syscall.LOCK_UN)
+		_ = lockF.Close()
+		if err != nil {
 			return deleted, err
 		}
 		deleted++
@@ -1521,6 +1600,7 @@ func (s *Store) RegisterHooks(hooks *core.HookRegistry) {
 		return
 	}
 	hooks.After("commands.cleanup", 0, s.onCleanupHook)
+	hooks.After("kernel.start", 0, s.onKernelStartRetention)
 }
 
 // RegisterCommands registriert /clear (/new), /redraw und /resume.
@@ -1548,6 +1628,7 @@ func (s *Store) Plugin() core.Plugin {
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
 			reg.After("commands.cleanup", 0, s.onCleanupHook)
+			reg.After("kernel.start", 0, s.onKernelStartRetention)
 			reg.RegisterCommand(s.clearCommand())
 			reg.RegisterCommand(s.redrawCommand())
 			reg.RegisterCommand(s.resumeCommand())
@@ -1905,4 +1986,29 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	}
 	cleanup = false
 	return nil
+}
+
+func (s *Store) shouldRedactSecrets() bool {
+	if s == nil {
+		return true
+	}
+	if s.DisableSecretRedaction {
+		return false
+	}
+	if s.Config != nil {
+		if raw, ok := s.Config.Get("chat", "redact_secrets"); ok {
+			switch v := raw.(type) {
+			case bool:
+				return v
+			case string:
+				switch strings.ToLower(strings.TrimSpace(v)) {
+				case "false", "0", "off", "no":
+					return false
+				case "true", "1", "on", "yes":
+					return true
+				}
+			}
+		}
+	}
+	return true
 }

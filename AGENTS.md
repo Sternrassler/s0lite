@@ -4,19 +4,53 @@ Vor substantieller Arbeit `~/vscode/brain/INDEX.md` und den Bootstrap-Kern
 des dort verlinkten Workflow-Harness lesen (`workflow-harness.md#bootstrap-kern`
 bis `Detailrouting`), danach nur ausgelöste Detailmodule. Deutsch kommunizieren.
 Projekt-Einstieg: [`README.md`](README.md).
+Tech-Stack: Golang (`go1.26+`), Single-Binary, keine externen Modulabhängigkeiten.
 
 <!-- nfr-template:v1 begin -->
 <a id="nichtfunktionale-anforderungen"></a>
-## Nichtfunktionale Anforderungen & Leitplanken
+## Nichtfunktionale Anforderungen
 
-Diese Leitplanken gelten verbindlich für neue und geänderte Arbeit im Projektscope:
+Diese Anforderungen gelten für neue und geänderte Arbeit im Projektscope.
+Strengere lokale Regeln bleiben verbindlich. Die Aufnahme dieses Abschnitts
+ist kein Nachweis, dass der Bestand die Anforderungen bereits erfüllt.
 
-- **Tech-Stack & Architektur:** Golang (`go1.26+`), Single-Binary, minimale Abhängigkeiten.
-- **Kommunikation & Sprache:** Deutsch. Alle Dokumentationen, Commit-Nachrichten und Ausgaben erfolgen auf Deutsch.
-- **Informationssicherheit & Secrets:** Keine Secrets, API-Tokens oder Zugangsdaten in Git, Logs oder Reviews.
-- **Wartbarkeit & Tests:** Reale, reproduzierbare Tests (`go test ./...`) und Verifikationsnachweise sind Pflicht.
-- **Datenschutz & Datensparsamkeit:** Nur zweckgebundene Daten verarbeiten. Synthetische Testdaten bevorzugen; Logs und Telemetrie minimieren.
+- **Clean Code — Stufe Weiß:** Das gesamte
+  [Clean-Code-Developer-Wertesystem](https://clean-code-developer.de/die-grade/weisser-grad/)
+  (Bezugsstand 04.10.2026) als kontinuierliche Praxis anwenden: verständliche Namen, kleine kohärente
+  Einheiten, klare Zuständigkeiten, explizite Verträge, KISS/DRY/SOLID mit
+  Augenmaß, passende Tests, Refactoring und regelmäßige Reflexion.
+  Keine unnötigen Abstraktionen; Weiß ist keine Zertifizierung oder Bewertung.
+- **Wartbarkeit:** Änderungen lokal begrenzen, Schnittstellen und Abhängigkeiten
+  nachvollziehbar halten. Entscheidungen und Betriebswissen im Repo pflegen;
+  Doku bei Änderungen nachziehen. Reproduzierbare Builds und passende
+  Format-, Analyse- und Regressionchecks für vorhandene Software verwenden.
+- **Ausfallsicherheit:** Ungültige Eingaben und Ausfälle explizit behandeln;
+  keine stillen Ersatzwerte oder Erfolgsmeldungen. Externe Aufrufe begrenzen
+  (Timeouts, endliche Retries; Wiederholung nur bei sicherer Semantik).
+  Teilfehler eingrenzen, Datenintegrität schützen und Fehler beobachtbar machen.
+  Für persistente Nutzerdaten und betriebene Dienste Wiederherstellung,
+  Backup/Restore und gegebenenfalls Rollback passend zum Risiko festlegen und prüfen.
+- **Informationssicherheit:** Eingaben an Vertrauensgrenzen validieren,
+  minimale Rechte und sichere Voreinstellungen verwenden. Secrets aus Git,
+  Logs und Ausgaben fernhalten. Abhängigkeiten und betroffene Angriffsflächen
+  prüfen; neue Sicherheitsbefunde bewerten und vor Auslieferung beheben oder
+  eine begründete, ausdrücklich akzeptierte Ausnahme im Repo dokumentieren.
+- **Datenschutz:** Nur zweckgebundene, erforderliche Daten verarbeiten und
+  speichern. Datenflüsse, Zugriffe, Aufbewahrung und Löschung im Projekt
+  festhalten, soweit personenbezogene Daten betroffen sind. Synthetische
+  Testdaten bevorzugen; Logs und Telemetrie minimieren. Reale personenbezogene
+  oder vertrauliche Daten nur innerhalb der konkret geltenden Anbieter-,
+  Vertrags- und Freigabegrenzen an externe Dienste oder KI übergeben.
+
+**Nachweis bei Änderungen:** Betroffene Qualitätsbereiche benennen und
+passende Prüfungen mit beobachtetem Ergebnis dokumentieren. Bei Laufzeitwirkung
+relevante Fehler-/Wiederanlaufpfade, bei Sicherheits- oder Datenschutzwirkung
+Vertrauensgrenzen beziehungsweise Datenflüsse mitprüfen. Nicht anwendbare
+Kriterien begründen; fehlende Prüfungen und verbleibende Risiken offen nennen.
+Keine pauschale Konformitätsbehauptung ohne Nachweis.
+Nachweise datensparsam führen: Test/Version, Status und knappe Ergebnisse
+bevorzugen; keine Secrets, realen personenbezogenen Daten, vertraulichen
+Payloads oder vollständigen Logs aufnehmen. Notwendige Ausschnitte redigieren
+oder synthetische Werte verwenden; geschützte Artefakte nur innerhalb ihrer
+Zugriffs- und Aufbewahrungsgrenzen referenzieren.
 <!-- nfr-template:v1 end -->
-
-## Bekannte Test-Hinweise
-- Läuft `go test ./cmd/s0lite/...` aus einer aktiven `s0lite`-Session, schlagen CLI-Tests wegen der geerbten Umgebungsvariable `S0LITE_SESSION` fehl; für saubere lokale Testläufe `env -u S0LITE_SESSION go test ./...` verwenden.

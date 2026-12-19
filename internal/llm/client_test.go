@@ -1636,3 +1636,70 @@ type authReadyTestRoundTripFunc func(*http.Request) (*http.Response, error)
 func (f authReadyTestRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
+
+func TestPatientStopsAtMaxRetryAttempts(t *testing.T) {
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	client := NewClient(nil, core.NewHookRegistry(), nil)
+	client.MaxRetryAttempts = 3
+	client.Now = func() time.Time { return now }
+	client.Sleep = func(_ context.Context, d time.Duration) error {
+		now = now.Add(d)
+		return nil
+	}
+
+	var calls int
+	_, err := client.Patient(context.Background(), func(context.Context) (Response, error) {
+		calls++
+		return Response{}, ErrUnavailable
+	})
+	if !errors.Is(err, ErrRetryBudgetExceeded) {
+		t.Fatalf("erwartet ErrRetryBudgetExceeded, bekam: %v", err)
+	}
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("erwartet gekapseltes ErrUnavailable, bekam: %v", err)
+	}
+	if calls != 3 {
+		t.Fatalf("Anzahl Versuche = %d, erwartet 3", calls)
+	}
+}
+
+func TestPatientStopsAtMaxRetryDuration(t *testing.T) {
+	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	start := now
+	client := NewClient(nil, core.NewHookRegistry(), nil)
+	client.MaxRetryAttempts = 100
+	client.MaxRetryDuration = 90 * time.Second
+	client.Now = func() time.Time { return now }
+	client.Sleep = func(_ context.Context, d time.Duration) error {
+		now = now.Add(d)
+		return nil
+	}
+
+	var calls int
+	_, err := client.Patient(context.Background(), func(context.Context) (Response, error) {
+		calls++
+		return Response{}, ErrUnavailable
+	})
+	if !errors.Is(err, ErrRetryBudgetExceeded) {
+		t.Fatalf("erwartet ErrRetryBudgetExceeded, bekam: %v", err)
+	}
+	if calls != 3 {
+		t.Fatalf("Anzahl Versuche = %d, erwartet 3 (0s, +60s, Abbruch vor +60s)", calls)
+	}
+	if elapsed := now.Sub(start); elapsed > 90*time.Second {
+		t.Fatalf("verstrichene Zeit %s überschreitet MaxRetryDuration 90s", elapsed)
+	}
+}
+
+func TestDefaultHTTPClientHasResponseHeaderTimeout(t *testing.T) {
+	tr, ok := defaultHTTPClient.Transport.(*http.Transport)
+	if !ok || tr == nil {
+		t.Fatalf("defaultHTTPClient.Transport = %T, erwartet *http.Transport", defaultHTTPClient.Transport)
+	}
+	if tr.ResponseHeaderTimeout != DefaultResponseHeaderTimeout {
+		t.Fatalf("ResponseHeaderTimeout = %s, erwartet %s", tr.ResponseHeaderTimeout, DefaultResponseHeaderTimeout)
+	}
+	if tr.TLSHandshakeTimeout <= 0 || tr.TLSHandshakeTimeout > 15*time.Second {
+		t.Fatalf("TLSHandshakeTimeout = %s, erwartet (0s, 15s]", tr.TLSHandshakeTimeout)
+	}
+}

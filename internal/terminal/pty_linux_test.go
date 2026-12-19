@@ -227,3 +227,59 @@ func TestSpawnPTYHookCanOverrideCommand(t *testing.T) {
 		t.Fatalf("Marker-Datei Inhalt = %q, erwartet \"hook-ran\"", string(data))
 	}
 }
+
+func TestSpawnPTYIsolatesConfigManagedEnvSecrets(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("S0LITE_PTY_KEEP_VAR", "keep-visible")
+	_ = os.Unsetenv("S0LITE_PTY_SECRET_API_KEY")
+	t.Cleanup(func() {
+		_ = os.Unsetenv("S0LITE_PTY_SECRET_API_KEY")
+	})
+
+	globalRoot := filepath.Join(home, "config", ".s0lite")
+	if err := os.MkdirAll(globalRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalRoot, ".env"), []byte("S0LITE_PTY_SECRET_API_KEY=sk-secret-must-not-leak-to-pty\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := core.NewConfig(base, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ApplyEnv(); err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("S0LITE_PTY_SECRET_API_KEY") == "" {
+		t.Fatal("S0LITE_PTY_SECRET_API_KEY sollte im Host-Prozess gesetzt sein")
+	}
+
+	p, err := SpawnPTY(context.Background(), core.NewHookRegistry(), base)
+	if err != nil {
+		t.Fatalf("SpawnPTY fehlgeschlagen: %v", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	chunks := startPTYChunkReader(p.Master)
+	_, initCode := readUntilMarker(t, chunks, p.MarkerRe, 5*time.Second)
+	if initCode != "0" {
+		t.Fatalf("Initialer Exit-Code = %q, erwartet 0", initCode)
+	}
+	if _, err := io.WriteString(p.Master, `printf "SECRET=%s KEEP=%s\n" "${S0LITE_PTY_SECRET_API_KEY:-}" "${S0LITE_PTY_KEEP_VAR:-}"`+"\n"); err != nil {
+		t.Fatalf("Schreiben in PTY fehlgeschlagen: %v", err)
+	}
+	out, code := readUntilMarker(t, chunks, p.MarkerRe, 5*time.Second)
+	if code != "0" {
+		t.Fatalf("PTY Exit-Code = %q, erwartet 0; out=%q", code, out)
+	}
+	if strings.Contains(out, "sk-secret-must-not-leak-to-pty") {
+		t.Fatalf("Secret aus .env wurde an PTY-Shell geleakt: %q", out)
+	}
+	if !strings.Contains(out, "SECRET= KEEP=keep-visible") {
+		t.Fatalf("Unerwartete PTY-Ausgabe: %q", out)
+	}
+}

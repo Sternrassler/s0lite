@@ -916,3 +916,86 @@ func TestBackgroundCheckSkippedWhenDevOffOrNonAsking(t *testing.T) {
 		t.Fatalf("Positivfall: erwartete genau 1 Manifest-Hit, bekam %d", hits.Load())
 	}
 }
+
+type failRoundTripper struct {
+	t *testing.T
+}
+
+func (f failRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	f.t.Fatalf("unerwarteter HTTP-Aufruf an %s", req.URL.String())
+	return nil, errors.New("unexpected network call")
+}
+
+func TestInstallReleaseRejectsNonLoopbackHTTPAssetURL(t *testing.T) {
+	base, _, cfg, hooks, _, ui, _, _ := setupUpdateTestEnv(t)
+	binPath := filepath.Join(base, "bin", "s0lite")
+	if err := os.MkdirAll(filepath.Dir(binPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binPath, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ext := NewExtension(cfg, hooks, nil, nil, nil, nil, ui)
+	ext.ExecutableFunc = func() (string, error) { return binPath, nil }
+	ext.HTTPClient = &http.Client{Transport: failRoundTripper{t: t}}
+
+	rel := Release{
+		Version:   "v9.9.9",
+		AssetName: "s0lite_linux_amd64",
+		AssetURL:  "http://downloads.example.com/s0lite_linux_amd64",
+		SHA256:    sha256HexBytes([]byte("new-binary")),
+	}
+	err := ext.installRelease(context.Background(), rel)
+	if err == nil {
+		t.Fatal("unsichere Remote-HTTP-Asset-URL hätte abgelehnt werden müssen")
+	}
+	if !strings.Contains(err.Error(), "HTTPS") {
+		t.Fatalf("Fehlermeldung sollte HTTPS erwähnen, bekam: %v", err)
+	}
+
+	for _, host := range []string{"127.0.0.1", "::1", "localhost"} {
+		if !isLoopbackAssetHost(host) {
+			t.Fatalf("isLoopbackAssetHost(%q) = false, erwartet true", host)
+		}
+	}
+	for _, host := range []string{"example.com", "192.168.1.10", ""} {
+		if isLoopbackAssetHost(host) {
+			t.Fatalf("isLoopbackAssetHost(%q) = true, erwartet false", host)
+		}
+	}
+}
+
+func TestInstallReleaseBlocksLoopbackRedirectToRemoteHTTP(t *testing.T) {
+	base, _, cfg, hooks, _, ui, _, _ := setupUpdateTestEnv(t)
+	binPath := filepath.Join(base, "bin", "s0lite")
+	if err := os.MkdirAll(filepath.Dir(binPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binPath, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://downloads.example.com/s0lite_linux_amd64", http.StatusFound)
+	}))
+	defer srv.Close()
+
+	ext := NewExtension(cfg, hooks, nil, nil, nil, nil, ui)
+	ext.ExecutableFunc = func() (string, error) { return binPath, nil }
+	ext.HTTPClient = srv.Client()
+
+	rel := Release{
+		Version:   "v9.9.9",
+		AssetName: "s0lite_linux_amd64",
+		AssetURL:  srv.URL + "/asset",
+		SHA256:    sha256HexBytes([]byte("new-binary")),
+	}
+	err := ext.installRelease(context.Background(), rel)
+	if err == nil {
+		t.Fatal("Redirect von Loopback-HTTP auf externe HTTP-URL hätte abgelehnt werden müssen")
+	}
+	if !strings.Contains(err.Error(), "HTTPS") {
+		t.Fatalf("Fehlermeldung sollte HTTPS erwähnen, bekam: %v", err)
+	}
+}

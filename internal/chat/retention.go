@@ -1,0 +1,129 @@
+package chat
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/Sternrassler/s0lite/internal/core"
+)
+
+func (s *Store) retentionDays() int {
+	if s == nil || s.Config == nil {
+		return 0
+	}
+	raw, ok := s.Config.Get("chat", "retention_days")
+	if !ok || raw == nil {
+		return 0
+	}
+	switch v := raw.(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			return int(n)
+		}
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+			return n
+		}
+	}
+	return 0
+}
+
+// ApplyRetention bereinigt alte Chats gemäß chat.retention_days (> 0) in config.json (NFR-B5).
+func (s *Store) ApplyRetention() (int, error) {
+	days := s.retentionDays()
+	if days <= 0 {
+		return 0, nil
+	}
+	return s.Cleanup(days)
+}
+
+func (s *Store) onKernelStartRetention(_ *core.Call) error {
+	if _, err := s.ApplyRetention(); err != nil {
+		s.ui().Write(fmt.Sprintf("Warnung: Chat-Retention fehlgeschlagen: %v\n", err), core.WriteOptions{})
+		return err
+	}
+	return nil
+}
+
+func (s *Store) acquireActiveLockLocked(dir string) bool {
+	s.lockMu.Lock()
+	defer s.lockMu.Unlock()
+	if dir == "" {
+		return true
+	}
+	if s.lockFile != nil {
+		return true
+	}
+	lockPath := filepath.Join(dir, ".active.lock")
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return false
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		return false
+	}
+	s.lockFile = f
+	return true
+}
+
+func (s *Store) releaseActiveLockLocked() {
+	s.lockMu.Lock()
+	defer s.lockMu.Unlock()
+	if s.lockFile != nil {
+		_ = syscall.Flock(int(s.lockFile.Fd()), syscall.LOCK_UN)
+		_ = s.lockFile.Close()
+		s.lockFile = nil
+	}
+}
+
+func isChatLocked(dir string) bool {
+	lockPath := filepath.Join(dir, ".active.lock")
+	f, err := os.Open(lockPath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err != nil {
+		return true
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
+}
+
+func tryAcquireExclusiveLock(dir string) (*os.File, bool) {
+	lockPath := filepath.Join(dir, ".active.lock")
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, false
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		return nil, false
+	}
+	return f, true
+}
+
+func isChatStillOld(id, dir string, cutoff time.Time) bool {
+	sum, ok := readChatSummary(id, dir)
+	var lastActive time.Time
+	if ok && !sum.Updated.IsZero() {
+		lastActive = sum.Updated
+	} else if info, err := os.Stat(dir); err == nil {
+		lastActive = info.ModTime()
+	}
+	return !lastActive.IsZero() && lastActive.Before(cutoff)
+}

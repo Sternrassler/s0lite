@@ -1,0 +1,714 @@
+package extensions
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"io"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/Sternrassler/s0lite/internal/chat"
+	"github.com/Sternrassler/s0lite/internal/core"
+)
+
+func sameReader(a, b io.Reader) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb || !ta.Comparable() {
+		return false
+	}
+	return a == b
+}
+
+func newStdinPump(r io.Reader) *stdinPump {
+	p := &stdinPump{
+		r:     r,
+		reqCh: make(chan struct{}, 1),
+		resCh: make(chan readChunk, 1),
+	}
+	go func() {
+		defer close(p.resCh)
+		if r == nil {
+			return
+		}
+		buf := make([]byte, 256)
+		for range p.reqCh {
+			n, err := r.Read(buf)
+			var cp []byte
+			if n > 0 {
+				cp = make([]byte, n)
+				copy(cp, buf[:n])
+			}
+			p.resCh <- readChunk{data: cp, err: err}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return p
+}
+
+func (p *stdinPump) requestRead() {
+	p.mu.Lock()
+	if !p.inFlight && !p.closed {
+		p.inFlight = true
+		p.reqCh <- struct{}{}
+	}
+	p.mu.Unlock()
+}
+
+func (p *stdinPump) markReceived(err error) {
+	p.mu.Lock()
+	p.inFlight = false
+	if err != nil {
+		p.closed = true
+	}
+	p.mu.Unlock()
+}
+
+func (p *stdinPump) isClosed() bool {
+	p.mu.Lock()
+	c := p.closed
+	p.mu.Unlock()
+	return c
+}
+
+func (p *stdinPump) hasLeftover() bool {
+	p.mu.Lock()
+	has := len(p.leftover) > 0
+	p.mu.Unlock()
+	return has
+}
+
+func (p *stdinPump) takeLeftover() []byte {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.leftover) == 0 {
+		return nil
+	}
+	out := p.leftover
+	p.leftover = nil
+	return out
+}
+
+func (p *stdinPump) putLeftover(data []byte) {
+	if len(data) == 0 {
+		return
+	}
+	p.mu.Lock()
+	p.leftover = append(append([]byte(nil), data...), p.leftover...)
+	p.mu.Unlock()
+}
+
+func (i *InputExtension) getPump(r io.Reader) *stdinPump {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.pump != nil && (!i.pump.isClosed() || i.pump.hasLeftover()) && sameReader(i.pump.r, r) {
+		return i.pump
+	}
+	i.pump = newStdinPump(r)
+	return i.pump
+}
+
+// Run führt einen universellen interaktiven Dialog für box aus.
+func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if box == nil {
+		return "", nil
+	}
+	box.ensureInit()
+	box.syncPendingChoices()
+	if choices, _ := box.Snapshot(); len(choices) > 0 && box.menuIdx == 0 {
+		for idx, ch := range choices {
+			if ch.Current {
+				box.menuIdx = idx
+				break
+			}
+		}
+	}
+
+	u := i.ui()
+	scr := i.Screen()
+	if box.Session {
+		scr.DiscardTrace()
+	}
+
+	var restoreFn func()
+	if f, ok := u.StdinFile(); ok && u.StdinIsTTY() {
+		enableFn := enableRawMode
+		if i.rawModeEnable != nil {
+			enableFn = i.rawModeEnable
+		}
+		restoreTermFn := restoreTermios
+		if i.rawModeRestore != nil {
+			restoreTermFn = i.rawModeRestore
+		}
+		i.mu.Lock()
+		if i.rawModeDepth > 0 {
+			i.rawModeDepth++
+			i.mu.Unlock()
+			restoreFn = func() {
+				i.mu.Lock()
+				if i.rawModeDepth > 0 {
+					i.rawModeDepth--
+				}
+				i.mu.Unlock()
+			}
+		} else {
+			i.mu.Unlock()
+			if st, err := enableFn(f.Fd()); err == nil {
+				i.mu.Lock()
+				i.rawModeDepth++
+				i.mu.Unlock()
+				if !isDumbTerm() {
+					scr.WriteRaw(termRawEnableSeq)
+				}
+				restoreFn = func() {
+					i.mu.Lock()
+					shouldRestore := false
+					if i.rawModeDepth > 0 {
+						i.rawModeDepth--
+						shouldRestore = i.rawModeDepth == 0
+					}
+					i.mu.Unlock()
+					if shouldRestore {
+						if !isDumbTerm() {
+							scr.WriteRaw(termRawDisableSeq)
+						}
+						_ = restoreTermFn(f.Fd(), st)
+					}
+				}
+			}
+		}
+	}
+	if restoreFn != nil {
+		defer restoreFn()
+	}
+
+	cols, rows := u.Size()
+	i.mu.Lock()
+	prevActiveBox := i.activeBox
+	i.activeBox = box
+	i.lastCols = cols
+	i.lastRows = rows
+	i.mu.Unlock()
+	defer func() {
+		i.mu.Lock()
+		if i.activeBox == box {
+			i.activeBox = prevActiveBox
+		}
+		i.mu.Unlock()
+	}()
+
+	stopWinch := i.startResizeWatcher(ctx, func() int {
+		return scr.DrawnLines()
+	})
+	defer stopWinch()
+
+	if u != nil {
+		u.RefreshBottomBar(box)
+	}
+	drawCurrent := func() {
+		if u != nil && u.RefreshBottomBar(box) && scr.DrawnLines() > 0 {
+			scr.Clear()
+		}
+		c, r := u.Size()
+		scr.Draw(i.renderAllLines(box, c, r), false)
+		if u != nil {
+			u.RedrawBottomBar()
+		}
+	}
+	drawCurrent()
+
+	pump := i.getPump(u.Stdin)
+
+	var pending []byte
+	var escTimer *time.Timer
+	var escC <-chan time.Time
+	defer func() {
+		if escTimer != nil {
+			escTimer.Stop()
+		}
+	}()
+
+	handleEvents := func(events []KeyEvent) (bool, string, error) {
+		c, _ := u.Size()
+		queue := events
+		for len(queue) > 0 {
+			ev := queue[0]
+			var remBytes []byte
+			for _, remEv := range queue[1:] {
+				remBytes = append(remBytes, remEv.Raw...)
+			}
+			remBytes = append(remBytes, pending...)
+			pending = nil
+			queue = nil
+			pump.putLeftover(remBytes)
+
+			done, res, err := i.ProcessKey(ctx, box, ev, c)
+			if done {
+				if err != nil {
+					scr.Clear()
+					if u != nil {
+						u.InvalidateBottomBar()
+						u.RefreshBottomBar(box)
+					}
+					if !box.Session && errors.Is(err, ErrDialogCancelled) {
+						scr.DiscardTrace()
+					}
+					return true, "", err
+				}
+				if box.Session {
+					finalLines := i.renderBoxLines(box, c, true)
+					if strings.HasPrefix(strings.TrimSpace(res), "/") {
+						scr.Clear()
+						scr.SetTrace(finalLines)
+					} else {
+						scr.Draw(finalLines, true)
+					}
+				} else {
+					scr.Clear()
+				}
+				if u != nil {
+					u.InvalidateBottomBar()
+					u.RefreshBottomBar(box)
+				}
+				return true, res, nil
+			}
+
+			if leftover := pump.takeLeftover(); len(leftover) > 0 {
+				nextEvents, n := ParseKeys(leftover, false)
+				pending = leftover[n:]
+				queue = nextEvents
+			}
+		}
+		drawCurrent()
+		return false, "", nil
+	}
+
+	if leftover := pump.takeLeftover(); len(leftover) > 0 {
+		pending = append(pending, leftover...)
+		events, n := ParseKeys(pending, false)
+		pending = pending[n:]
+		if len(events) > 0 {
+			if done, res, err := handleEvents(events); done {
+				return res, err
+			}
+		}
+		if len(pending) > 0 {
+			escTimer = time.NewTimer(30 * time.Millisecond)
+			escC = escTimer.C
+		}
+	}
+
+	pump.requestRead()
+
+	for {
+		select {
+		case <-ctx.Done():
+			pump.putLeftover(pending)
+			scr.Clear()
+			if !box.Session {
+				scr.DiscardTrace()
+			}
+			return "", ctx.Err()
+
+		case <-i.refreshCh:
+			drawCurrent()
+
+		case <-box.refreshCh:
+			drawCurrent()
+
+		case <-escC:
+			escTimer = nil
+			escC = nil
+			if len(pending) > 0 {
+				events, n := ParseKeys(pending, true)
+				pending = pending[n:]
+				if len(events) > 0 {
+					if done, res, err := handleEvents(events); done {
+						return res, err
+					}
+				}
+				if len(pending) > 0 {
+					escTimer = time.NewTimer(30 * time.Millisecond)
+					escC = escTimer.C
+				}
+				pump.requestRead()
+			}
+
+		case chunk, ok := <-pump.resCh:
+			if escTimer != nil {
+				escTimer.Stop()
+				escTimer = nil
+				escC = nil
+			}
+			if !ok {
+				pump.markReceived(io.EOF)
+				if len(pending) > 0 {
+					events, _ := ParseKeys(pending, true)
+					pending = nil
+					if done, res, err := handleEvents(events); done {
+						return res, err
+					}
+				}
+				scr.Clear()
+				return "", io.EOF
+			}
+			pump.markReceived(chunk.err)
+			if len(chunk.data) > 0 {
+				pending = append(pending, chunk.data...)
+				events, n := ParseKeys(pending, false)
+				pending = pending[n:]
+				if len(events) > 0 {
+					if done, res, err := handleEvents(events); done {
+						return res, err
+					}
+				}
+				if len(pending) > 0 {
+					escTimer = time.NewTimer(30 * time.Millisecond)
+					escC = escTimer.C
+				}
+			}
+			if chunk.err != nil {
+				if len(pending) > 0 {
+					events, _ := ParseKeys(pending, true)
+					pending = nil
+					if done, res, err := handleEvents(events); done {
+						return res, err
+					}
+				}
+				scr.Clear()
+				return "", chunk.err
+			}
+			pump.requestRead()
+		}
+	}
+}
+
+// Read übernimmt UI.Read im TTY-Modus als interaktive Session-Box
+// und fällt bei Non-TTY-Stdin oder Non-TTY-Stdout automatisch auf den Plain-Line-Reader zurück.
+func (i *InputExtension) Read(ctx context.Context) (string, error) {
+	u := i.ui()
+	if u == nil {
+		return "", io.EOF
+	}
+	if !u.TTY() || !u.StdinIsTTY() {
+		return u.ReadLine(ctx)
+	}
+	box := NewBox()
+	box.Session = true
+	i.mu.Lock()
+	if i.hasPrefill {
+		box.Text = i.prefillText
+		box.Pos = utf8.RuneCountInString(box.Text)
+		i.prefillText = ""
+		i.hasPrefill = false
+	}
+	i.mu.Unlock()
+	return i.Run(ctx, box)
+}
+
+func (i *InputExtension) install() {
+	if i == nil {
+		return
+	}
+	u := i.ui()
+	if u == nil {
+		return
+	}
+	u.SetMarked(true)
+	u.SetReadFunc(i.Read)
+	u.SetInputActiveFunc(func() bool {
+		return u.TTY() && u.StdinIsTTY()
+	})
+
+	i.installMu.Lock()
+	defer i.installMu.Unlock()
+
+	i.mu.Lock()
+	alreadyInstalled := i.installed
+	i.mu.Unlock()
+	if alreadyInstalled || !u.TTY() || !u.StdinIsTTY() {
+		return
+	}
+
+	var origStdout, origStderr io.Writer
+	var scr *Screen
+	u.WrapWriters(func(stdout, stderr io.Writer) (io.Writer, io.Writer) {
+		origStdout = stdout
+		origStderr = stderr
+		scr = NewScreen(stdout)
+		scr.onRedraw = i.Refresh
+		scr.onLayout = i.layoutForScreen
+		var newStderr io.Writer
+		if stderr != nil {
+			newStderr = &stderrTraceWriter{screen: scr, errOut: stderr}
+		}
+		return scr, newStderr
+	})
+
+	i.mu.Lock()
+	i.origStdout = origStdout
+	i.origStderr = origStderr
+	i.screen = scr
+	i.installed = true
+	i.mu.Unlock()
+}
+
+func (i *InputExtension) uninstall() {
+	if i == nil {
+		return
+	}
+	i.installMu.Lock()
+	defer i.installMu.Unlock()
+
+	i.mu.Lock()
+	winchStop := i.winchStop
+	i.winchStop = nil
+	scr := i.screen
+	wasInstalled := i.installed
+	origStdout := i.origStdout
+	origStderr := i.origStderr
+	if wasInstalled {
+		i.origStdout = nil
+		i.origStderr = nil
+		i.installed = false
+	}
+	i.mu.Unlock()
+
+	if winchStop != nil {
+		winchStop()
+	}
+	if scr != nil {
+		scr.DiscardTrace()
+		scr.Clear()
+	}
+	u := i.ui()
+	if u != nil {
+		u.SetInputActiveFunc(nil)
+		if wasInstalled {
+			u.SwapWriters(origStdout, origStderr)
+		}
+	}
+}
+
+func (i *InputExtension) onKernelStart(_ *core.Call) error {
+	i.install()
+	return nil
+}
+
+func (i *InputExtension) wrapKernelSession(_ *core.Call, next func() error) error {
+	defer i.uninstall()
+	return next()
+}
+
+func (i *InputExtension) onAsking(call *core.Call) error {
+	if call == nil {
+		return nil
+	}
+	if isAskingSuppressed(call.Context) {
+		call.Result = false
+		return nil
+	}
+	call.Result = i.Asking()
+	return nil
+}
+
+func (i *InputExtension) onRun(call *core.Call) error {
+	if call == nil || call.HasResult() {
+		return nil
+	}
+	if len(call.Args) == 0 {
+		return nil
+	}
+	box, ok := call.Args[0].(*Box)
+	if !ok || box == nil {
+		return nil
+	}
+	ctx := call.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	res, err := i.Run(ctx, box)
+	call.SetResult(res)
+	return err
+}
+
+func (i *InputExtension) onChatChoose(call *core.Call) error {
+	if call == nil || !i.Asking() {
+		return nil
+	}
+	var chats []chat.ChatSummary
+	if len(call.Args) > 0 {
+		if list, ok := call.Args[0].([]chat.ChatSummary); ok {
+			chats = list
+		}
+	}
+	if len(chats) == 0 {
+		return nil
+	}
+	slices.SortFunc(chats, func(a, b chat.ChatSummary) int {
+		if c := cmp.Compare(b.Updated.UnixNano(), a.Updated.UnixNano()); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	now := time.Now()
+	if i.Store != nil && i.Store.Now != nil {
+		now = i.Store.Now()
+	}
+	choices := make([]Choice, len(chats))
+	for idx, c := range chats {
+		lbl := strings.TrimSpace(c.Title)
+		if lbl == "" {
+			lbl = strings.TrimSpace(c.LastInput)
+		}
+		if lbl == "" {
+			lbl = c.Cwd
+		}
+		lbl = core.SanitizeTerminalText(strings.ReplaceAll(lbl, "\n", " "))
+		choices[idx] = Choice{
+			Value:       c.ID,
+			Label:       sanitizeSingleLine(c.ID),
+			Description: chat.Age(now.Sub(c.Updated)) + "  " + lbl,
+		}
+	}
+	box := NewBox()
+	box.Label = "Resume chat"
+	box.Choices = choices
+
+	ctx := call.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	chosen, err := i.Run(ctx, box)
+	if err != nil {
+		if errors.Is(err, ErrDialogCancelled) {
+			if len(call.Args) > 1 {
+				if ab, ok := call.Args[1].(*bool); ok && ab != nil {
+					*ab = true
+				}
+			}
+			call.SetResult("")
+			return nil
+		}
+		return err
+	}
+	call.SetResult(chosen)
+	return nil
+}
+
+// RegisterHooks registriert die Hooks der InputExtension.
+func (i *InputExtension) RegisterHooks(hooks *core.HookRegistry) {
+	if hooks == nil {
+		return
+	}
+	hooks.After("kernel.start", -1, i.onKernelStart)
+	hooks.Wrap("kernel.session", -1, i.wrapKernelSession)
+	hooks.After("input.asking", 0, i.onAsking)
+	hooks.Before("input.run", 0, i.onRun)
+	hooks.Before("chat.choose", 0, i.onChatChoose)
+}
+
+// Register registriert Hooks der InputExtension.
+func (i *InputExtension) Register(hooks *core.HookRegistry, _ *core.CommandRegistry) {
+	i.RegisterHooks(hooks)
+}
+
+// Plugin liefert das gebündelte input-Plugin für die PluginRegistry.
+func (i *InputExtension) Plugin() core.Plugin {
+	return core.Plugin{
+		Name: "input",
+		Meta: core.PluginMeta{
+			Description: "Interaktive Scrollback-only Terminal-UI, Dialoge, History und Completions",
+		},
+		InitWith: func(reg *core.PluginRegistrar) {
+			reg.After("kernel.start", -1, i.onKernelStart)
+			reg.Wrap("kernel.session", -1, i.wrapKernelSession)
+			reg.After("input.asking", 0, i.onAsking)
+			reg.Before("input.run", 0, i.onRun)
+			reg.Before("chat.choose", 0, i.onChatChoose)
+		},
+	}
+}
+
+// Dialog-Hilfsfunktionen für andere Extensions (funktionieren sowohl mit InputExtension
+// als auch über gemockte input.asking / input.run Hooks).
+
+type suppressAskingContextKey struct{}
+
+// WithAskingSuppressed markiert ctx so, dass interaktive Rückfragen (input.asking) deaktiviert sind.
+func WithAskingSuppressed(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, suppressAskingContextKey{}, true)
+}
+
+func isAskingSuppressed(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(suppressAskingContextKey{}).(bool)
+	return v
+}
+
+func asking(ctx context.Context, hooks *core.HookRegistry, ui *core.UI) bool {
+	if isAskingSuppressed(ctx) {
+		return false
+	}
+	if hooks == nil {
+		return ui != nil && ui.TTY() && ui.StdinIsTTY()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	res, err := hooks.InvokeContext(ctx, "input.asking", func(_ context.Context, _ *core.Call) (any, error) {
+		return false, nil
+	}, ui)
+	if err != nil {
+		return false
+	}
+	b, _ := res.(bool)
+	return b
+}
+
+func runDialog(ctx context.Context, hooks *core.HookRegistry, ui *core.UI, box *Box) (string, bool, error) {
+	if hooks == nil || box == nil {
+		return "", false, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	box.ensureInit()
+	res, err := hooks.InvokeContext(ctx, "input.run", func(_ context.Context, _ *core.Call) (any, error) {
+		return "", ErrDialogCancelled
+	}, box, ui)
+	if err != nil {
+		if errors.Is(err, ErrDialogCancelled) || errors.Is(err, io.EOF) {
+			return "", true, nil
+		}
+		return "", false, err
+	}
+	s, _ := res.(string)
+	return s, false, nil
+}
+
+// Asking prüft über den Hook "input.asking", ob interaktive Dialoge möglich sind.
+func Asking(ctx context.Context, hooks *core.HookRegistry, ui *core.UI) bool {
+	return asking(ctx, hooks, ui)
+}
+
+// RunDialog führt box über den Hook "input.run" aus und liefert (Ergebnis, Abgebrochen, Fehler).
+func RunDialog(ctx context.Context, hooks *core.HookRegistry, ui *core.UI, box *Box) (string, bool, error) {
+	return runDialog(ctx, hooks, ui, box)
+}

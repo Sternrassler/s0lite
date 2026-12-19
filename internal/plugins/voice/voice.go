@@ -213,7 +213,22 @@ func (e *Extension) httpClient() *http.Client {
 	if e != nil && e.HTTPClient != nil {
 		return e.HTTPClient
 	}
-	return &http.Client{}
+	timeout := e.finalTimeout() + 5*time.Second
+	if timeout <= 0 {
+		timeout = defaultFinalTimeout + 5*time.Second
+	}
+	return &http.Client{
+		Timeout: timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("zu viele HTTP-Weiterleitungen")
+			}
+			if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+				return errors.New("Weiterleitung von HTTPS auf unsicheres Protokoll abgelehnt")
+			}
+			return nil
+		},
+	}
 }
 
 func (e *Extension) pollTimeout() time.Duration {

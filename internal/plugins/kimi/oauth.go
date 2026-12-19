@@ -713,7 +713,12 @@ func (a *Adapter) requestDeviceCodeWithBase(ctx context.Context, cfg *core.Confi
 		form.Set("scope", strings.Join(scopes, " "))
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, func() string { if u := strings.TrimSpace(a.DeviceURL); u != "" { return u }; return baseURL + DefaultDeviceAuthPath }(), strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, func() string {
+		if u := strings.TrimSpace(a.DeviceURL); u != "" {
+			return u
+		}
+		return baseURL + DefaultDeviceAuthPath
+	}(), strings.NewReader(form.Encode()))
 	if err != nil {
 		return deviceCodeGrant{}, err
 	}
@@ -794,7 +799,12 @@ func (a *Adapter) pollDeviceTokenWithBase(ctx context.Context, cfg *core.Config,
 	form.Set("device_code", deviceCode)
 	form.Set("client_id", clientID)
 	encodedForm := form.Encode()
-	tokenEndpoint := func() string { if u := strings.TrimSpace(a.TokenURL); u != "" { return u }; return baseURL + DefaultTokenPath }()
+	tokenEndpoint := func() string {
+		if u := strings.TrimSpace(a.TokenURL); u != "" {
+			return u
+		}
+		return baseURL + DefaultTokenPath
+	}()
 
 	for {
 		if err := a.sleep(ctx, interval); err != nil {
@@ -1110,7 +1120,9 @@ func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *c
 
 	httpClient := a.authHTTPClient()
 	baseURL := strings.TrimSpace(targetAuthBaseURL)
-	if baseURL == "" {
+	if a != nil && strings.TrimSpace(a.AuthBaseURL) != "" {
+		baseURL = strings.TrimRight(strings.TrimSpace(a.AuthBaseURL), "/")
+	} else if baseURL == "" {
 		baseURL = a.authBaseURL()
 	}
 	grant, err := a.requestDeviceCodeWithBase(ctx, cfg, httpClient, baseURL)

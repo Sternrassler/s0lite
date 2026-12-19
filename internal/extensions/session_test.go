@@ -468,6 +468,7 @@ func TestSessionConcurrentResumeClaimStaleCleanupAndChatOldProtection(t *testing
 	cleanSess := NewSessionExtension(cleanCfg, cleanHooks, cleanCmds, nil, cleanStore, nil, nil)
 	cleanSess.Register(cleanHooks, cleanCmds)
 
+	inactiveStore.End()
 	deleted, err := cleanStore.Cleanup(7)
 	if err != nil {
 		t.Fatalf("Cleanup Fehler: %v", err)

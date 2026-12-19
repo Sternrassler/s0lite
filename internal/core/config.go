@@ -100,6 +100,41 @@ func cloneStringMap(src map[string]string) map[string]string {
 	return out
 }
 
+// SanitizedChildEnv entfernt alle über Config (.env / SetEnv) in den Prozess injizierten
+// Umgebungsvariablen aus base, damit Provider-Secrets und OAuth-Tokens nicht an
+// Kind-Shells (z. B. PTY) vererbt werden (NFR-B4 / QS-1).
+// War eine Variable vor dem Boot (StartedEnv) bereits gesetzt und wurde nur per SetEnv
+// überschrieben, wird der ursprüngliche Wert wiederhergestellt.
+func SanitizedChildEnv(base []string) []string {
+	startedEnvMu.Lock()
+	defer startedEnvMu.Unlock()
+	if base == nil {
+		base = os.Environ()
+	}
+
+	if len(managedEnv) == 0 {
+		return append([]string(nil), base...)
+	}
+	out := make([]string, 0, len(base))
+	for _, entry := range base {
+		eq := strings.IndexByte(entry, '=')
+		if eq <= 0 {
+			out = append(out, entry)
+			continue
+		}
+		key := entry[:eq]
+		val := entry[eq+1:]
+		if managed, ok := managedEnv[key]; ok && managed.currentVal == val {
+			if managed.hadOrig {
+				out = append(out, key+"="+managed.origVal)
+			}
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 // NewConfig lädt die hierarchische Konfiguration für cwd und optional localDir.
 func NewConfig(cwd, localDir string) (*Config, error) {
 	return NewConfigWithHooks(cwd, localDir, nil)

@@ -39,11 +39,21 @@ var ErrCrossHostRedirect = errors.New("HTTP-Weiterleitung auf anderen Host oder 
 // ErrResponseTooLarge kennzeichnet eine SSE-Zeile oder Antwort oberhalb der zulässigen Größenlimits.
 var ErrResponseTooLarge = errors.New("LLM-Antwort überschreitet zulässige Maximalgröße")
 
+// ErrRetryBudgetExceeded signalisiert, dass die maximale Anzahl oder Gesamtdauer von Retries erreicht wurde.
+var ErrRetryBudgetExceeded = errors.New("LLM-Retry-Budget erschöpft")
+
 var (
 	maxSSELineBytes        = 4 * 1024 * 1024
 	maxSSEStreamBytes      = 64 * 1024 * 1024
 	maxResponseBufferBytes = 32 * 1024 * 1024
 	maxToolCallIndex       = 1024
+
+	// DefaultMaxRetryAttempts begrenzt Patient()-Wiederholungen standardmäßig (NFR-B3).
+	DefaultMaxRetryAttempts = 32
+	// DefaultMaxRetryDuration begrenzt die Gesamtdauer von Patient()-Wiederholungen standardmäßig (NFR-B3).
+	DefaultMaxRetryDuration = 6 * time.Hour
+	// DefaultResponseHeaderTimeout verhindert endloses Hängen vor den HTTP-Antwort-Headern (NFR-B3).
+	DefaultResponseHeaderTimeout = 90 * time.Second
 )
 
 // WaitTier beschreibt eine Zeitstufe des gestuften Retry-Plans WAITS.
@@ -261,12 +271,14 @@ var APIs = map[string]APIFunc{
 
 // Client kapselt HTTP-Aufrufe, API-Dispatch, Retry-Strategie und Session-Fallback-Zustand.
 type Client struct {
-	HTTPClient *http.Client
-	Hooks      *core.HookRegistry
-	Config     *core.Config
-	APIs       map[string]APIFunc
-	Now        func() time.Time
-	Sleep      func(context.Context, time.Duration) error
+	HTTPClient       *http.Client
+	Hooks            *core.HookRegistry
+	Config           *core.Config
+	APIs             map[string]APIFunc
+	Now              func() time.Time
+	Sleep            func(context.Context, time.Duration) error
+	MaxRetryAttempts int           // 0 = DefaultMaxRetryAttempts, <0 = unbegrenzt
+	MaxRetryDuration time.Duration // 0 = DefaultMaxRetryDuration, <0 = unbegrenzt
 
 	mu           sync.RWMutex
 	withoutTools map[string]bool
@@ -322,7 +334,24 @@ func checkSafeRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
+func newDefaultHTTPTransport() *http.Transport {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		cloned := base.Clone()
+		cloned.ResponseHeaderTimeout = DefaultResponseHeaderTimeout
+		if cloned.TLSHandshakeTimeout == 0 || cloned.TLSHandshakeTimeout > 15*time.Second {
+			cloned.TLSHandshakeTimeout = 15 * time.Second
+		}
+		return cloned
+	}
+	return &http.Transport{
+		ResponseHeaderTimeout: DefaultResponseHeaderTimeout,
+		TLSHandshakeTimeout:   15 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
+	}
+}
+
 var defaultHTTPClient = &http.Client{
+	Transport:     newDefaultHTTPTransport(),
 	CheckRedirect: checkSafeRedirect,
 }
 
@@ -979,75 +1008,6 @@ func Models(ctx context.Context, provider Provider) ([]string, error) {
 
 // Patient umschließt einen LLM-Aufruf mit der gestuften Retry-Schleife WAITS
 // bei ErrUnavailable, abbrechbar über ctx sowie die Hooks llm.pace und llm.waiting.
-func (c *Client) Patient(ctx context.Context, fn func(context.Context) (Response, error)) (Response, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	start := c.now()
-	for attempt := 0; ; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return Response{}, err
-		}
-
-		res, err := fn(ctx)
-		if err == nil {
-			return res, nil
-		}
-		if ctx.Err() != nil {
-			return Response{}, ctx.Err()
-		}
-		if errors.Is(err, ErrStreamLost) || !IsUnavailable(err) {
-			return Response{}, err
-		}
-
-		elapsed := c.now().Sub(start)
-		wait := WaitForAttempt(attempt, elapsed)
-		var httpErr *HTTPError
-		if errors.As(err, &httpErr) && httpErr.RetryAfter > wait && attempt >= 1 {
-			retryAfter := httpErr.RetryAfter
-			if maxWait := maxWaitDuration(); maxWait > 0 && retryAfter > maxWait {
-				retryAfter = maxWait
-			}
-			if retryAfter > wait {
-				wait = retryAfter
-			}
-		}
-
-		paceRes, paceErr := c.hooks().InvokeContext(ctx, "llm.pace", func(_ context.Context, _ *core.Call) (any, error) {
-			return true, nil
-		}, attempt+1, wait, err)
-		if paceErr != nil {
-			return Response{}, paceErr
-		}
-		if cont, ok := paceRes.(bool); ok && !cont {
-			return Response{}, err
-		}
-		if customWait, ok := paceRes.(time.Duration); ok && customWait >= 0 {
-			wait = customWait
-		}
-
-		if attempt >= 1 {
-			_, waitErr := c.hooks().InvokeContext(ctx, "llm.waiting", func(_ context.Context, _ *core.Call) (any, error) {
-				return nil, nil
-			}, wait, err, attempt+1)
-			if waitErr != nil {
-				return Response{}, waitErr
-			}
-		}
-
-		if wait > 0 {
-			if sleepErr := c.sleep(ctx, wait); sleepErr != nil {
-				return Response{}, sleepErr
-			}
-		}
-	}
-}
-
-// Patient verwendet DefaultClient.Patient.
-func Patient(ctx context.Context, fn func(context.Context) (Response, error)) (Response, error) {
-	return DefaultClient.Patient(ctx, fn)
-}
-
 func buildChatPayload(req Request) map[string]any {
 	payload := make(map[string]any)
 	for k, v := range req.Body {
@@ -1746,135 +1706,6 @@ func (c *Client) applyCurrentHook(ctx context.Context, req Request) (Request, er
 		}
 	}
 	return req, nil
-}
-
-func effectiveMaxRetries(maxRetries int) int {
-	if maxRetries < 0 {
-		return 0
-	}
-	if maxRetries == 0 {
-		return 1
-	}
-	return maxRetries
-}
-
-func isTooManyRequestsError(err error) bool {
-	var httpErr *HTTPError
-	return errors.As(err, &httpErr) && httpErr != nil && httpErr.StatusCode == http.StatusTooManyRequests
-}
-
-func cloneHTTPErrorWithCode(httpErr *HTTPError) *HTTPError {
-	if httpErr == nil {
-		return nil
-	}
-	cp := *httpErr
-	cp.Code = cp.SanitizedCode()
-	return &cp
-}
-
-func isolatedRetryWait(attempt int) time.Duration {
-	if attempt <= 0 {
-		return 0
-	}
-	shift := attempt - 1
-	if shift > 6 {
-		shift = 6
-	}
-	wait := 100 * time.Millisecond << uint(shift)
-	if wait > 5*time.Second {
-		return 5 * time.Second
-	}
-	return wait
-}
-
-func resolveIsolatedContextError(ctxErr, callErr error, lastHTTPError *HTTPError) (error, bool) {
-	if errors.Is(ctxErr, context.Canceled) || errors.Is(callErr, context.Canceled) {
-		return context.Canceled, true
-	}
-	if errors.Is(ctxErr, context.DeadlineExceeded) || errors.Is(callErr, context.DeadlineExceeded) {
-		if lastHTTPError != nil {
-			return lastHTTPError, true
-		}
-		if ctxErr != nil {
-			return ctxErr, true
-		}
-		return callErr, true
-	}
-	return nil, false
-}
-
-func (c *Client) isolatedRetry(ctx context.Context, req Request, fn func(context.Context) (Response, error)) (Response, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	maxRetries := effectiveMaxRetries(req.MaxRetries)
-	var lastHTTPError *HTTPError
-
-	for attempt := 0; ; attempt++ {
-		if resolved, done := resolveIsolatedContextError(ctx.Err(), nil, lastHTTPError); done {
-			return Response{}, resolved
-		}
-
-		res, err := fn(ctx)
-		if err == nil {
-			return res, nil
-		}
-
-		var httpErr *HTTPError
-		if errors.As(err, &httpErr) && httpErr != nil {
-			sanitized := cloneHTTPErrorWithCode(httpErr)
-			lastHTTPError = sanitized
-			if directHTTP, ok := err.(*HTTPError); ok && directHTTP != nil {
-				err = sanitized
-			}
-		}
-
-		if resolved, done := resolveIsolatedContextError(ctx.Err(), err, lastHTTPError); done {
-			return Response{}, resolved
-		}
-		if isTooManyRequestsError(err) || errors.Is(err, ErrStreamLost) || !IsUnavailable(err) {
-			return Response{}, err
-		}
-		if attempt >= maxRetries {
-			return Response{}, err
-		}
-
-		wait := isolatedRetryWait(attempt)
-		paceRes, paceErr := c.hooks().InvokeContext(ctx, "llm.pace", func(_ context.Context, _ *core.Call) (any, error) {
-			return true, nil
-		}, attempt+1, wait, err)
-		if paceErr != nil {
-			if resolved, done := resolveIsolatedContextError(ctx.Err(), paceErr, lastHTTPError); done {
-				return Response{}, resolved
-			}
-			return Response{}, paceErr
-		}
-		if cont, ok := paceRes.(bool); ok && !cont {
-			return Response{}, err
-		}
-		if customWait, ok := paceRes.(time.Duration); ok && customWait >= 0 {
-			wait = customWait
-		}
-
-		_, waitErr := c.hooks().InvokeContext(ctx, "llm.waiting", func(_ context.Context, _ *core.Call) (any, error) {
-			return nil, nil
-		}, wait, err, attempt+1)
-		if waitErr != nil {
-			if resolved, done := resolveIsolatedContextError(ctx.Err(), waitErr, lastHTTPError); done {
-				return Response{}, resolved
-			}
-			return Response{}, waitErr
-		}
-
-		if wait > 0 {
-			if sleepErr := c.sleep(ctx, wait); sleepErr != nil {
-				if resolved, done := resolveIsolatedContextError(ctx.Err(), sleepErr, lastHTTPError); done {
-					return Response{}, resolved
-				}
-				return Response{}, sleepErr
-			}
-		}
-	}
 }
 
 func (c *Client) invokeAPI(ctx context.Context, apiFn APIFunc, req Request) (Response, error) {

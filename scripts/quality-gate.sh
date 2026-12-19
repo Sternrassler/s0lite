@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+MODE="${1:---fast}"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+echo "==> [Gate: $MODE] gofmt prüfen"
+UNFORMATTED="$(gofmt -l .)"
+if [[ -n "$UNFORMATTED" ]]; then
+  echo "Unformatierte Go-Dateien gefunden:"
+  echo "$UNFORMATTED"
+  exit 1
+fi
+
+echo "==> [Gate: $MODE] Zero-Dependency-Prüfung (go.mod)"
+if grep -qE '^require\b' go.mod; then
+  echo "Unerwarteter externer require-Block in go.mod gefunden"
+  exit 1
+fi
+
+echo "==> [Gate: $MODE] go vet ./..."
+go vet ./...
+
+case "$MODE" in
+  --fast)
+    echo "==> [Gate: --fast] go test ./..."
+    go test ./...
+    ;;
+  --merge)
+    echo "==> [Gate: --merge] go test -race ./..."
+    go test -race ./...
+    if command -v govulncheck >/dev/null 2>&1; then
+      echo "==> [Gate: --merge] govulncheck ./..."
+      govulncheck ./...
+    else
+      echo "Hinweis: govulncheck nicht installiert (übersprungen im lokalen --merge-Lauf)."
+    fi
+    ;;
+  --release)
+    echo "==> [Gate: --release] go test -race -count=1 ./..."
+    go test -race -count=1 ./...
+    echo "==> [Gate: --release] Build-Check"
+    go build -o /tmp/s0lite-release-check ./cmd/s0lite
+    rm -f /tmp/s0lite-release-check
+    if command -v govulncheck >/dev/null 2>&1; then
+      echo "==> [Gate: --release] govulncheck ./..."
+      govulncheck ./...
+    else
+      echo "FEHLER: govulncheck ist für --release erforderlich."
+      exit 1
+    fi
+    ;;
+  *)
+    echo "Verwendung: $0 [--fast|--merge|--release]" >&2
+    exit 2
+    ;;
+esac
+
+echo "==> [Gate: $MODE] BESTANDEN"
