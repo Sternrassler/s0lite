@@ -18,6 +18,7 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/extensions"
 	mcpclient "github.com/Sternrassler/s0lite/internal/mcp"
 	"github.com/Sternrassler/s0lite/internal/terminal"
 )
@@ -620,5 +621,191 @@ func TestBridgeEnsureFreshPicksUpSetTrust(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("proj-mcp missing from /mcp/servers response: %+v", payload.Servers)
+	}
+}
+
+func TestBridgeAndCommandFailClosedOnReloadError(t *testing.T) {
+	homeDir := t.TempDir()
+	projDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("S0LITE_HOME", filepath.Join(homeDir, ".s0lite"))
+
+	if err := os.MkdirAll(filepath.Join(homeDir, ".s0lite"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(projDir, ".s0lite"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.SetTrust(projDir, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, ".s0lite", "mcp.json"), []byte(`{
+  "servers": [{"name": "proj-mcp", "transport": "http", "url": "https://proj.example.test/mcp"}]
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := core.DefaultConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Cwd = projDir
+	cmds := core.NewCommandRegistry()
+	var stdout, stderr bytes.Buffer
+	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, nil)
+	ext := NewExtension(cfg, core.NewHookRegistry(), cmds, ui)
+	if err := ext.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ext.Close(context.Background()) }()
+
+	// Trust entziehen UND globale mcp.json ungültig machen -> Reload schlägt fehl.
+	if err := core.SetTrust(projDir, false); err != nil {
+		t.Fatal(err)
+	}
+	globalPath := filepath.Join(homeDir, ".s0lite", "mcp.json")
+	if err := os.WriteFile(globalPath, []byte(`{invalid-json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Bridge /mcp/servers/{name}/tools muss fail-closed 503 liefern statt alten trusted Server auszuführen.
+	reqTools, _ := http.NewRequest(http.MethodGet, ext.Bridge.BaseURL()+"/mcp/servers/proj-mcp/tools", nil)
+	reqTools.Header.Set("Authorization", "Bearer "+ext.Bridge.Token())
+	respTools, err := http.DefaultClient.Do(reqTools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respTools.Body.Close()
+	if respTools.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 on failed reload in /tools, got %d", respTools.StatusCode)
+	}
+
+	// 2. Bridge /mcp/servers muss ebenfalls fail-closed 503 liefern.
+	reqList, _ := http.NewRequest(http.MethodGet, ext.Bridge.BaseURL()+"/mcp/servers", nil)
+	reqList.Header.Set("Authorization", "Bearer "+ext.Bridge.Token())
+	respList, err := http.DefaultClient.Do(reqList)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respList.Body.Close()
+	if respList.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 on failed reload in /mcp/servers, got %d", respList.StatusCode)
+	}
+
+	// 3. /mcp servers Command muss Fehler liefern statt veralteten Zustand anzuzeigen.
+	code, cmdErr := cmds.Run(context.Background(), "/mcp servers")
+	if cmdErr == nil || code == 0 {
+		t.Fatalf("expected /mcp servers to fail closed on reload error, got code=%d err=%v", code, cmdErr)
+	}
+
+	// 4. Globale mcp.json reparieren -> da lastTrusted nicht vorab überschrieben wurde,
+	// lädt der nächste Request erneut und sieht proj-mcp als untrusted.
+	if err := os.WriteFile(globalPath, []byte(`{"servers": []}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reqRetry, _ := http.NewRequest(http.MethodGet, ext.Bridge.BaseURL()+"/mcp/servers", nil)
+	reqRetry.Header.Set("Authorization", "Bearer "+ext.Bridge.Token())
+	respRetry, err := http.DefaultClient.Do(reqRetry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = respRetry.Body.Close() }()
+	if respRetry.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 after fixing global mcp.json, got %d", respRetry.StatusCode)
+	}
+	var payload struct {
+		Servers []struct {
+			Name    string `json:"name"`
+			Trusted bool   `json:"trusted"`
+		} `json:"servers"`
+	}
+	if err := json.NewDecoder(respRetry.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range payload.Servers {
+		if s.Name == "proj-mcp" && s.Trusted {
+			t.Fatalf("expected proj-mcp to be untrusted after retry, got %+v", s)
+		}
+	}
+}
+
+func TestTrustCommandAndMCPCommandRefresh(t *testing.T) {
+	homeDir := t.TempDir()
+	projDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("S0LITE_HOME", filepath.Join(homeDir, ".s0lite"))
+
+	if err := os.MkdirAll(filepath.Join(homeDir, ".s0lite"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(projDir, ".s0lite"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, ".s0lite", "mcp.json"), []byte(`{
+  "servers": [{"name": "proj-mcp", "transport": "http", "url": "https://proj.example.test/mcp"}]
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := core.DefaultConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Cwd = projDir
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	var stdout, stderr bytes.Buffer
+	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, nil)
+
+	trustExt := extensions.NewTrustExtension(cfg, hooks, cmds, nil, nil, nil, ui)
+	trustExt.ReloadFunc = func(context.Context) error { return nil }
+	trustExt.RegisterCommands(cmds)
+
+	ext := NewExtension(cfg, hooks, cmds, ui)
+	if err := ext.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ext.Close(context.Background()) }()
+
+	// 1. Echtes /trust-Kommando ausführen (ohne kernel.configure-Reload).
+	if code, err := cmds.Run(context.Background(), "/trust"); err != nil || code != 0 {
+		t.Fatalf("/trust failed: code=%d err=%v", code, err)
+	}
+
+	// 2. /mcp servers muss den Trust-Wechsel über ensureFresh() unmittelbar sehen.
+	stdout.Reset()
+	if code, err := cmds.Run(context.Background(), "/mcp servers"); err != nil || code != 0 {
+		t.Fatalf("/mcp servers failed: code=%d err=%v", code, err)
+	}
+	if !strings.Contains(stdout.String(), "proj-mcp") || !strings.Contains(stdout.String(), "trusted)") {
+		t.Fatalf("expected /mcp servers to show proj-mcp [trusted], got: %s", stdout.String())
+	}
+
+	// 3. Echtes /trust off ausführen.
+	if code, err := cmds.Run(context.Background(), "/trust off"); err != nil || code != 0 {
+		t.Fatalf("/trust off failed: code=%d err=%v", code, err)
+	}
+
+	// 4. Bridge /mcp/servers muss den Trust-Entzug ebenfalls unmittelbar sehen.
+	req, _ := http.NewRequest(http.MethodGet, ext.Bridge.BaseURL()+"/mcp/servers", nil)
+	req.Header.Set("Authorization", "Bearer "+ext.Bridge.Token())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var payload struct {
+		Servers []struct {
+			Name    string `json:"name"`
+			Trusted bool   `json:"trusted"`
+		} `json:"servers"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range payload.Servers {
+		if s.Name == "proj-mcp" && s.Trusted {
+			t.Fatalf("expected proj-mcp to be untrusted after /trust off, got %+v", s)
+		}
 	}
 }

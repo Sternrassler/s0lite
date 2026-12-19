@@ -168,7 +168,10 @@ func (b *BridgeServer) handleListServers(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if b.EnsureFresh != nil {
-		_ = b.EnsureFresh()
+		if err := b.EnsureFresh(); err != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "mcp configuration reload failed")
+			return
+		}
 	}
 	if b.Manager == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"servers": []any{}})
@@ -210,7 +213,10 @@ func (b *BridgeServer) handleServerAction(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if b.EnsureFresh != nil {
-		_ = b.EnsureFresh()
+		if err := b.EnsureFresh(); err != nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "mcp configuration reload failed")
+			return
+		}
 	}
 
 	switch action {

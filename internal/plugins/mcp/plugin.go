@@ -44,6 +44,7 @@ type Extension struct {
 	Bridge        *BridgeServer
 	BrowserOpener func(url string) error
 
+	loadMu      sync.Mutex
 	cfgMu       sync.Mutex
 	lastCwd     string
 	lastTrusted bool
@@ -131,6 +132,12 @@ func (e *Extension) LoadConfigs() error {
 	if e == nil || e.MCP == nil {
 		return nil
 	}
+	e.loadMu.Lock()
+	defer e.loadMu.Unlock()
+	return e.loadConfigsLocked()
+}
+
+func (e *Extension) loadConfigsLocked() error {
 
 	byName := make(map[string]mcpclient.ServerConfig)
 	var order []string
@@ -161,23 +168,12 @@ func (e *Extension) LoadConfigs() error {
 		}
 	}
 
-	cwd := ""
-	if e.Config != nil {
-		cwd = strings.TrimSpace(e.Config.Cwd)
-	}
-	if cwd == "" {
-		if wd, err := os.Getwd(); err == nil {
-			cwd = wd
-		}
-	}
+	cwd := e.effectiveCwd()
+	trusted := false
 	if cwd != "" {
 		localPath := filepath.Join(cwd, ".s0lite", "mcp.json")
 		trustedPtr, trustErr := core.Trust(cwd)
-		trusted := trustErr == nil && trustedPtr != nil && *trustedPtr
-		e.cfgMu.Lock()
-		e.lastCwd = cwd
-		e.lastTrusted = trusted
-		e.cfgMu.Unlock()
+		trusted = trustErr == nil && trustedPtr != nil && *trustedPtr
 		list, err := readMCPFile(localPath, true, trusted)
 		if err != nil {
 			if trusted {
@@ -234,7 +230,14 @@ func (e *Extension) LoadConfigs() error {
 	for _, name := range order {
 		finalList = append(finalList, byName[name])
 	}
-	return e.MCP.ReplaceAll(finalList)
+	if err := e.MCP.ReplaceAll(finalList); err != nil {
+		return err
+	}
+	e.cfgMu.Lock()
+	e.lastCwd = cwd
+	e.lastTrusted = trusted
+	e.cfgMu.Unlock()
+	return nil
 }
 
 func (e *Extension) envValue(key string) string {
@@ -320,9 +323,12 @@ func (e *Extension) registerCommands() {
 }
 
 func (e *Extension) ensureFresh() error {
-	if e == nil {
+	if e == nil || e.MCP == nil {
 		return nil
 	}
+	e.loadMu.Lock()
+	defer e.loadMu.Unlock()
+
 	cwd := e.effectiveCwd()
 	trusted := false
 	if cwd != "" {
@@ -333,7 +339,7 @@ func (e *Extension) ensureFresh() error {
 	changed := cwd != e.lastCwd || trusted != e.lastTrusted
 	e.cfgMu.Unlock()
 	if changed {
-		return e.LoadConfigs()
+		return e.loadConfigsLocked()
 	}
 	return nil
 }
@@ -352,7 +358,9 @@ func (e *Extension) effectiveCwd() string {
 }
 
 func (e *Extension) runCommand(ctx context.Context, args string) (int, error) {
-	_ = e.ensureFresh()
+	if err := e.ensureFresh(); err != nil {
+		return 1, err
+	}
 	fields := strings.Fields(strings.TrimSpace(args))
 	sub := "status"
 	if len(fields) > 0 {
