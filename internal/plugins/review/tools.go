@@ -999,6 +999,7 @@ type ReviewToolExecutorConfig struct {
 // Durchsetzung von allowedReads[], harten Ausschlüssen und allen Budgets aus.
 type ReviewToolExecutor struct {
 	cfg           Config
+	seenReads     map[string]struct{}
 	policy        ReadPolicy
 	budget        *BudgetTracker
 	mode          string
@@ -1055,6 +1056,7 @@ func NewReviewToolExecutor(cfg ReviewToolExecutorConfig) (*ReviewToolExecutor, e
 
 	return &ReviewToolExecutor{
 		cfg:           cfg.Config,
+		seenReads:     make(map[string]struct{}),
 		policy:        cfg.Policy,
 		budget:        budget,
 		mode:          mode,
@@ -1188,6 +1190,10 @@ func (e *ReviewToolExecutor) execReadFile(ctx context.Context, rawArgs string) (
 	if args.StartLine > 0 && args.EndLine > 0 && args.EndLine < args.StartLine {
 		return "", errors.New("end_line darf nicht kleiner als start_line sein")
 	}
+	readKey := fmt.Sprintf("%s|%s|%d|%d", normPath, strings.TrimSpace(args.Ref), args.StartLine, args.EndLine)
+	if _, seen := e.seenReads[readKey]; seen {
+		return fmt.Sprintf("[Bereits in diesem Review gelesen: %s (ref=%q, start_line=%d, end_line=%d) – siehe vorherige Tool-Ausgabe]", normPath, strings.TrimSpace(args.Ref), args.StartLine, args.EndLine), nil
+	}
 
 	if err := e.budget.ConsumeFileScan(); err != nil {
 		return "", err
@@ -1220,9 +1226,17 @@ func (e *ReviewToolExecutor) execReadFile(ctx context.Context, rawArgs string) (
 		return fmt.Sprintf("[Binärdatei %s (%d Bytes) – Inhalt nicht als Text darstellbar]", normPath, len(data)), nil
 	}
 
+	e.seenReads[readKey] = struct{}{}
 	text := string(data)
 	if args.StartLine > 0 || args.EndLine > 0 {
 		text = sliceLines(text, args.StartLine, args.EndLine)
+	} else {
+		lines := strings.Split(text, "\n")
+		const defaultReadMaxLines = 200
+		if len(lines) > defaultReadMaxLines {
+			text = strings.Join(lines[:defaultReadMaxLines], "\n") +
+				fmt.Sprintf("\n\n[Ausgabe auf Zeilen 1-%d von %d gekürzt; für weitere Bereiche start_line/end_line angeben]", defaultReadMaxLines, len(lines))
+		}
 	}
 	return text, nil
 }

@@ -249,7 +249,19 @@ func (t *NativeTransport) RunReview(ctx context.Context, req ReviewerRequest) (R
 	if err != nil {
 		return result, err
 	}
-	budget := NewBudgetTracker(req.Config)
+	budgetCfg := req.Config
+	if req.Round >= 2 {
+		if budgetCfg.MaxStepsPerReview == 0 || budgetCfg.MaxStepsPerReview > 6 {
+			budgetCfg.MaxStepsPerReview = 6
+		}
+		if budgetCfg.MaxToolCallsTotal == 0 || budgetCfg.MaxToolCallsTotal > 8 {
+			budgetCfg.MaxToolCallsTotal = 8
+		}
+		if budgetCfg.MaxReadBytesTotal == 0 || budgetCfg.MaxReadBytesTotal > 512*1024 {
+			budgetCfg.MaxReadBytesTotal = 512 * 1024
+		}
+	}
+	budget := NewBudgetTracker(budgetCfg)
 
 	preparedDiff, err := PrepareDiffForReview(ctx, DiffPrepareInput{
 		Config:           req.Config,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -524,4 +525,67 @@ func TestToolBudgetsAndOutputSanitizationTriggerCoverageDeficit(t *testing.T) {
 			t.Fatalf("erwartete maxDiffBytes-Kürzung mit coverageDeficit=true: %s", string(b))
 		}
 	})
+}
+
+func TestReviewReadFileDefaultCapAndDeduplication(t *testing.T) {
+	repoDir := t.TempDir()
+	if _, err := runGit(context.Background(), repoDir, "init"); err != nil {
+		t.Fatalf("git init: %v", err)
+	}
+	var lines []string
+	for i := 1; i <= 250; i++ {
+		lines = append(lines, fmt.Sprintf("zeile-%d", i))
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "big.txt"), []byte(strings.Join(lines, "\n")), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	snap, err := CreateWorkingTreeSnapshot(context.Background(), repoDir, nil)
+	if err != nil {
+		t.Fatalf("CreateWorkingTreeSnapshot: %v", err)
+	}
+	cfg := DefaultConfig()
+	policy, err := NewReadPolicy(cfg, snap.Manifest, nil)
+	if err != nil {
+		t.Fatalf("NewReadPolicy: %v", err)
+	}
+	exec, err := NewReviewToolExecutor(ReviewToolExecutorConfig{
+		Config:       cfg,
+		Policy:       policy,
+		Budget:       NewBudgetTracker(cfg),
+		SnapshotMode: SnapshotModeWorkingTree,
+		RepoDir:      repoDir,
+		Snapshot:     snap,
+	})
+	if err != nil {
+		t.Fatalf("NewReviewToolExecutor: %v", err)
+	}
+
+	out1, err := exec.Execute(context.Background(), "review_read_file", `{"path":"big.txt"}`)
+	if err != nil {
+		t.Fatalf("Execute 1: %v", err)
+	}
+	if !strings.Contains(out1, "zeile-200") || strings.Contains(out1, "zeile-201") {
+		t.Fatalf("erwartete Default-Cap bei 200 Zeilen, bekam:\n%s", out1)
+	}
+	if !strings.Contains(out1, "Ausgabe auf Zeilen 1-200 von 250 gekürzt") {
+		t.Fatalf("erwartete Kürzungshinweis, bekam:\n%s", out1)
+	}
+
+	// Identischer Read muss dedupliziert werden.
+	out2, err := exec.Execute(context.Background(), "review_read_file", `{"path":"big.txt"}`)
+	if err != nil {
+		t.Fatalf("Execute 2: %v", err)
+	}
+	if !strings.Contains(out2, "Bereits in diesem Review gelesen: big.txt") {
+		t.Fatalf("erwartete Deduplizierungshinweis, bekam:\n%s", out2)
+	}
+
+	// Expliziter Bereich darf über Zeile 200 hinaus lesen.
+	out3, err := exec.Execute(context.Background(), "review_read_file", `{"path":"big.txt","start_line":201,"end_line":250}`)
+	if err != nil {
+		t.Fatalf("Execute 3: %v", err)
+	}
+	if !strings.Contains(out3, "zeile-250") || strings.Contains(out3, "zeile-200") {
+		t.Fatalf("erwartete Zeilen 201-250, bekam:\n%s", out3)
+	}
 }
