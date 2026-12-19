@@ -1450,11 +1450,12 @@ func (s *Store) Cleanup(days int) (int, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 
+	var errs []error
 	if entries, readErr := os.ReadDir(ChatsDir()); readErr == nil {
 		for _, entry := range entries {
 			if entry.IsDir() && strings.HasPrefix(entry.Name(), ".deleting-") {
 				if err := os.RemoveAll(filepath.Join(ChatsDir(), entry.Name())); err != nil {
-					return 0, err
+					errs = append(errs, err)
 				}
 			}
 		}
@@ -1497,12 +1498,13 @@ func (s *Store) Cleanup(days int) (int, error) {
 		_ = syscall.Flock(int(lockF.Fd()), syscall.LOCK_UN)
 		_ = lockF.Close()
 		if err != nil {
-			return deleted, err
+			errs = append(errs, err)
+			continue
 		}
 		deleted++
 	}
 
-	return deleted, nil
+	return deleted, errors.Join(errs...)
 }
 
 func (s *Store) chooseChat(ctx context.Context, chats []ChatSummary) (string, bool, error) {
