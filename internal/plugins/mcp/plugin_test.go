@@ -523,3 +523,102 @@ func TestBridgeSanitizesOAuthTokenEndpointError(t *testing.T) {
 		t.Fatalf("expected OAuth token endpoint to be called once, got %d", tokenHits.Load())
 	}
 }
+
+func TestExtensionTrustedEmptyNameReturnsError(t *testing.T) {
+	homeDir := t.TempDir()
+	projDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("S0LITE_HOME", filepath.Join(homeDir, ".s0lite"))
+
+	if err := os.MkdirAll(filepath.Join(homeDir, ".s0lite"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(projDir, ".s0lite"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.SetTrust(projDir, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, ".s0lite", "mcp.json"), []byte(`{
+  "servers": [{"name": " ", "transport": "http", "url": "https://proj.example.test/mcp"}]
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := core.DefaultConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Cwd = projDir
+	ext := NewExtension(cfg, core.NewHookRegistry(), core.NewCommandRegistry(), nil)
+	if err := ext.LoadConfigs(); err == nil {
+		t.Fatal("expected error for empty ServerConfig.Name in trusted mcp.json")
+	}
+}
+
+func TestBridgeEnsureFreshPicksUpSetTrust(t *testing.T) {
+	homeDir := t.TempDir()
+	projDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("S0LITE_HOME", filepath.Join(homeDir, ".s0lite"))
+
+	if err := os.MkdirAll(filepath.Join(homeDir, ".s0lite"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(projDir, ".s0lite"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, ".s0lite", "mcp.json"), []byte(`{
+  "servers": [{"name": "proj-mcp", "transport": "http", "url": "https://proj.example.test/mcp"}]
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := core.DefaultConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Cwd = projDir
+	ext := NewExtension(cfg, core.NewHookRegistry(), core.NewCommandRegistry(), nil)
+	if err := ext.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ext.Close(context.Background()) }()
+
+	if err := core.SetTrust(projDir, true); err != nil {
+		t.Fatal(err)
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, ext.Bridge.BaseURL()+"/mcp/servers", nil)
+	req.Header.Set("Authorization", "Bearer "+ext.Bridge.Token())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from bridge, got %d", resp.StatusCode)
+	}
+
+	var payload struct {
+		Servers []struct {
+			Name    string `json:"name"`
+			Trusted bool   `json:"trusted"`
+		} `json:"servers"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, s := range payload.Servers {
+		if s.Name == "proj-mcp" {
+			found = true
+			if !s.Trusted {
+				t.Fatalf("expected proj-mcp to be trusted via BridgeServer.EnsureFresh, got %+v", s)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("proj-mcp missing from /mcp/servers response: %+v", payload.Servers)
+	}
+}

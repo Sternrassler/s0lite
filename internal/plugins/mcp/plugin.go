@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
@@ -42,6 +43,10 @@ type Extension struct {
 	MCP           *mcpclient.Manager
 	Bridge        *BridgeServer
 	BrowserOpener func(url string) error
+
+	cfgMu       sync.Mutex
+	lastCwd     string
+	lastTrusted bool
 }
 
 type mcpFileConfig struct {
@@ -79,6 +84,7 @@ func NewExtension(cfg *core.Config, hooks *core.HookRegistry, cmds *core.Command
 			return defaultOpenBrowser(url)
 		},
 	}
+	ext.Bridge.EnsureFresh = ext.ensureFresh
 	ext.registerHooks()
 	ext.registerCommands()
 	return ext
@@ -128,17 +134,18 @@ func (e *Extension) LoadConfigs() error {
 
 	byName := make(map[string]mcpclient.ServerConfig)
 	var order []string
-	addCfg := func(srv mcpclient.ServerConfig, allowOverride bool) {
+	addCfg := func(srv mcpclient.ServerConfig, allowOverride bool) error {
 		name := strings.TrimSpace(srv.Name)
 		if name == "" {
-			return
+			return errors.New("mcp: ServerConfig.Name fehlt")
 		}
 		if _, exists := byName[name]; !exists {
 			order = append(order, name)
 		} else if !allowOverride {
-			return
+			return nil
 		}
 		byName[name] = srv
+		return nil
 	}
 
 	if home := core.Home(); strings.TrimSpace(home) != "" {
@@ -148,7 +155,9 @@ func (e *Extension) LoadConfigs() error {
 			return err
 		}
 		for _, srv := range list {
-			addCfg(srv, true)
+			if err := addCfg(srv, true); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -165,6 +174,10 @@ func (e *Extension) LoadConfigs() error {
 		localPath := filepath.Join(cwd, ".s0lite", "mcp.json")
 		trustedPtr, trustErr := core.Trust(cwd)
 		trusted := trustErr == nil && trustedPtr != nil && *trustedPtr
+		e.cfgMu.Lock()
+		e.lastCwd = cwd
+		e.lastTrusted = trusted
+		e.cfgMu.Unlock()
 		list, err := readMCPFile(localPath, true, trusted)
 		if err != nil {
 			if trusted {
@@ -180,7 +193,12 @@ func (e *Extension) LoadConfigs() error {
 						continue
 					}
 				}
-				addCfg(srv, trusted)
+				if err := addCfg(srv, trusted); err != nil {
+					if trusted {
+						return err
+					}
+					continue
+				}
 			}
 		}
 	}
@@ -201,13 +219,15 @@ func (e *Extension) LoadConfigs() error {
 				},
 			}
 		}
-		addCfg(mcpclient.ServerConfig{
+		if err := addCfg(mcpclient.ServerConfig{
 			Name:      "stitch",
 			Transport: mcpclient.TransportHTTP,
 			URL:       stitchURL,
 			OAuth:     oauthCfg,
 			Trusted:   true,
-		}, true)
+		}, true); err != nil {
+			return err
+		}
 	}
 
 	finalList := make([]mcpclient.ServerConfig, 0, len(order))
@@ -299,7 +319,40 @@ func (e *Extension) registerCommands() {
 	})
 }
 
+func (e *Extension) ensureFresh() error {
+	if e == nil {
+		return nil
+	}
+	cwd := e.effectiveCwd()
+	trusted := false
+	if cwd != "" {
+		trustedPtr, trustErr := core.Trust(cwd)
+		trusted = trustErr == nil && trustedPtr != nil && *trustedPtr
+	}
+	e.cfgMu.Lock()
+	changed := cwd != e.lastCwd || trusted != e.lastTrusted
+	e.cfgMu.Unlock()
+	if changed {
+		return e.LoadConfigs()
+	}
+	return nil
+}
+
+func (e *Extension) effectiveCwd() string {
+	cwd := ""
+	if e.Config != nil {
+		cwd = strings.TrimSpace(e.Config.Cwd)
+	}
+	if cwd == "" {
+		if wd, err := os.Getwd(); err == nil {
+			cwd = wd
+		}
+	}
+	return cwd
+}
+
 func (e *Extension) runCommand(ctx context.Context, args string) (int, error) {
+	_ = e.ensureFresh()
 	fields := strings.Fields(strings.TrimSpace(args))
 	sub := "status"
 	if len(fields) > 0 {

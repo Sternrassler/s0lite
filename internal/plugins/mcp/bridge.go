@@ -23,7 +23,8 @@ const maxBridgeRequestBytes = 2 << 20 // 2 MiB
 
 // BridgeServer stellt eine lokale, token-geschützte Loopback-HTTP-API für den Code-Mode bereit.
 type BridgeServer struct {
-	Manager *mcpclient.Manager
+	Manager     *mcpclient.Manager
+	EnsureFresh func() error
 
 	mu      sync.Mutex
 	srv     *http.Server
@@ -166,6 +167,9 @@ func (b *BridgeServer) handleListServers(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	if b.EnsureFresh != nil {
+		_ = b.EnsureFresh()
+	}
 	if b.Manager == nil {
 		writeJSON(w, http.StatusOK, map[string]any{"servers": []any{}})
 		return
@@ -204,6 +208,9 @@ func (b *BridgeServer) handleServerAction(w http.ResponseWriter, r *http.Request
 	if b.Manager == nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "mcp manager unavailable")
 		return
+	}
+	if b.EnsureFresh != nil {
+		_ = b.EnsureFresh()
 	}
 
 	switch action {
