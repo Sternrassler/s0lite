@@ -1035,6 +1035,7 @@ type Manager struct {
 	maxOutput int
 
 	spillThreshold int
+	closed         bool
 	spillDir       string
 	spillSeq       uint64
 	spillDirFn     func() (string, error)
@@ -1188,6 +1189,11 @@ func (m *Manager) DrainEnded() []BackgroundCompletion {
 	out := make([]BackgroundCompletion, len(m.ended))
 	copy(out, m.ended)
 	m.ended = nil
+	m.mu.Unlock()
+	for i := range out {
+		out[i].Output = m.maybeSpillOutput(out[i].Output)
+	}
+	m.mu.Lock()
 	return out
 }
 
@@ -1519,6 +1525,7 @@ func (m *Manager) Kill(session int) bool {
 // CloseAll schließt alle offenen Shells, räumt Skriptdateien auf und entfernt sie aus dem Manager.
 func (m *Manager) CloseAll() {
 	m.mu.Lock()
+	m.closed = true
 	shells := make([]*Shell, 0, len(m.shells))
 	for id, sh := range m.shells {
 		shells = append(shells, sh)

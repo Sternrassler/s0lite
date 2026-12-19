@@ -3,6 +3,7 @@
 package terminal
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -60,6 +61,9 @@ func (m *Manager) captureMaxOutput() int {
 }
 
 func (m *Manager) ensureSpillDirLocked() (string, error) {
+	if m.closed {
+		return "", errors.New("terminal manager closed")
+	}
 	if m.spillDir != "" {
 		return m.spillDir, nil
 	}

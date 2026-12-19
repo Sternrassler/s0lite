@@ -121,3 +121,40 @@ func TestExecute_SpillsLargeCommandOutput(t *testing.T) {
 		t.Fatalf("expected START and FINISH in preview, got:\n%s", res.Output)
 	}
 }
+
+func TestDrainEnded_SpillsLargeBackgroundOutput(t *testing.T) {
+	mgr := NewManager(nil, nil)
+	defer mgr.CloseAll()
+	mgr.SetSpillThreshold(500)
+
+	large := "BG-HEAD\n" + strings.Repeat("bg-line-0123456789\n", 100) + "BG-TAIL"
+	mgr.pushEnded(BackgroundCompletion{
+		Session: 1,
+		Output:  large,
+	})
+
+	items := mgr.DrainEnded()
+	if len(items) != 1 {
+		t.Fatalf("expected 1 ended item, got %d", len(items))
+	}
+	if !strings.HasPrefix(items[0].Output, "[Output spilled to file: ") {
+		t.Fatalf("expected spilled background output, got: %q", items[0].Output[:min(len(items[0].Output), 120)])
+	}
+	if !strings.Contains(items[0].Output, "BG-HEAD") || !strings.Contains(items[0].Output, "BG-TAIL") {
+		t.Fatalf("expected BG-HEAD and BG-TAIL in background preview")
+	}
+}
+
+func TestSpillOutput_AfterCloseAllDoesNotCreateSpillDir(t *testing.T) {
+	mgr := NewManager(nil, nil)
+	mgr.CloseAll()
+
+	large := strings.Repeat("x", DefaultSpillThresholdChars+500)
+	got := mgr.maybeSpillOutput(large)
+	if !strings.HasPrefix(got, "[spill failed: terminal manager closed]") {
+		t.Fatalf("expected closed manager fallback, got: %q", got[:min(len(got), 120)])
+	}
+	if mgr.spillDir != "" {
+		t.Fatalf("expected no spillDir created after CloseAll, got %q", mgr.spillDir)
+	}
+}
