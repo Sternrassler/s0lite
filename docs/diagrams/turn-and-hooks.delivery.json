@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "d4de107c-01e3-4853-a56e-38981092d20a",
+  "status": "current",
+  "command": "deliver",
+  "type": "sequence",
+  "input": "/home/ix/vscode/Agents/s0lite/.archify/sequence-turn-and-hooks-20261219-112700/candidate.json",
+  "output": "/home/ix/vscode/Agents/s0lite/docs/diagrams/turn-and-hooks.html",
+  "specification": {
+    "sha256": "58c105c5576b5e7c1a691667984983b728eb258b4ea4c96fff164c7abeeb2ef6",
+    "bytes": 3307
+  },
+  "artifact": {
+    "sha256": "dd7dc74b188ed849901cf808ee948a6a68b3d17ca4434e9289dc85e69dd6725b",
+    "bytes": 944335
+  }
+}

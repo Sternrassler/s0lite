@@ -1,0 +1,126 @@
+# s0lite Benutzerhandbuch
+
+`s0lite` ist ein schlanker, erweiterbarer Terminal-Agent für LLM-gestützte Softwareentwicklung. Dieses Handbuch deckt Installation, Erstkonfiguration, die wichtigsten Befehle im Alltag, die Statuszeile und typische Fehlerbilder ab.
+
+---
+
+## 1. Installation & Start
+
+Voraussetzung für den Build aus den Quellen ist **Go 1.26+** (keine externen Modulabhängigkeiten).
+
+```bash
+# Für Self-Update-Erkennung (Kind() == "binary") nach ~/.s0lite/bin bauen:
+mkdir -p ~/.s0lite/bin
+go build -o ~/.s0lite/bin/s0lite ./cmd/s0lite
+
+# Oder direkt in $GOBIN installieren:
+go install ./cmd/s0lite
+```
+
+- Liegt das Binary unter `~/.s0lite/bin` (bzw. `$S0LITE_HOME/bin`) oder außerhalb eines Git-/Go-Checkouts, ist das automatische Update-Checking (`s0lite/update`) aktiv.
+- In einem lokalen Dev-Checkout (`.git` oder `go.mod` im Pfad aufwärts) bleibt Self-Update deaktiviert.
+
+### Häufige Startoptionen
+
+```text
+s0lite [Startoptionen] [Befehl [Argumente...]]
+```
+
+| Option / Aufruf | Wirkung |
+|---|---|
+| `s0lite` | Startet eine interaktive Session im aktuellen Verzeichnis |
+| `s0lite --isolated` | Startet einen isolierten Chat mit eigener lokaler `config.json` und `.env` |
+| `s0lite --session=<id>` | Sendet Befehle per Unix-Domain-Socket-IPC an eine laufende Session |
+| `s0lite resume <id> [cmd]` | Setzt einen gespeicherten Chat fort |
+| `s0lite -v` / `--version` | Zeigt die Version an |
+| `s0lite -h` / `--help` | Zeigt Startoptionen und alle registrierten Befehle |
+
+Einzelbefehle funktionieren auch nicht-interaktiv, z. B. `s0lite info`, `s0lite update check`, `s0lite pipe --check`, `s0lite acp` oder `s0lite message "Hallo"`.
+
+---
+
+## 2. Provider einrichten
+
+`s0lite` unterstützt mehrere Provider parallel (`anthropic`, `codex`, `gemini`, `kimi` sowie OpenAI-kompatible Endpunkte):
+
+- **API-Keys:** Über Umgebungsvariablen oder `.env` in `~/.s0lite/config/.s0lite/.env` setzen.
+- **OAuth / Device-Code:** Für `codex` (OpenAI Codex Subscription) und `kimi` (Kimi Subscription) stehen interaktive Login-Flows über `/provider` bzw. beim ersten Aufruf bereit.
+- **Wechseln zur Laufzeit:**
+  - `/provider [<name>]` — Provider anzeigen oder wechseln
+  - `/model [<id>]` — Modell anzeigen oder wechseln
+  - `/reasoning [<level>]` — Reasoning-Tiefe setzen (`default`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`)
+
+---
+
+## 3. Die wichtigsten Slash-Commands im Alltag
+
+`s0lite` bringt über 30 Slash-Commands mit. Im Alltag reichen meist diese Gruppen:
+
+### Täglicher Kern
+
+| Befehl | Aliase | Zweck |
+|---|---|---|
+| `/clear` | `/new` | Neuen leeren Chat starten (setzt auch Session- & Review-Kosten zurück) |
+| `/resume [<id>]` | — | Gespeicherte Chats auflisten oder fortsetzen |
+| `/compact [<keep>]` | — | Verlauf kompaktieren, wenn das Kontextfenster voll wird |
+| `/model [<id>]` | — | Aktives Modell wechseln |
+| `/reasoning [<lvl>]` | `/thinking`, `/effort` | Reasoning-Stufe anpassen |
+| `/pause` / `/stop` | — | Laufenden Turn pausieren bzw. sofort abbrechen |
+| `/continue [<grund>]` | — | Konversation ohne neue Nutzernachricht fortsetzen |
+| `/cwd [<pfad>]` | — | Arbeitsverzeichnis wechseln inkl. Config-/Terminal-Reload |
+| `/info` | — | System-, Modell-, Config-, Plugin- und Skill-Diagnose anzeigen |
+| `/help [<cmd>]` | `/h`, `/?` | Befehlsübersicht oder Detailhilfe |
+| `/exit` | `/quit` | Sitzung sauber beenden |
+
+### Workflow-spezifische Befehle
+
+| Befehl | Zweck |
+|---|---|
+| `/router [<subcmd>]` | Flüchtiges Auto-Model-Tiering steuern (`status`, `auto`, `hint`, `off`, `set <tier>`, `reset`, `statusline on\|off`) |
+| `/review [<subcmd>]` | Code-Review-Gate steuern (`status`, `mode assist\|enforce\|off`, `cascade`, `run`, `verify`, `approve`) |
+| `/goal [<args>]` | Gesprächsziele verfolgen (`<text>`, `pause`, `resume`, `finish`, `fail`, `clear`) |
+| `/trust [off]` | Projektlokalem `.s0lite/`-Ordner ab CWD aufwärts vertrauen oder Vertrauen entziehen |
+| `/plugins [<subcmd>]` | Plugins verwalten (`list`, `on`, `off`, `check`, `install`, `update`, `remove`) |
+| `/update [check\|-y\|on\|off]` | Updates mit SHA-256-Prüfung suchen/installieren |
+
+### Weitere / Nischen-Befehle
+
+- **Kontext & Verlauf:** `/context`, `/title`, `/redraw`, `/transcript`, `/cleanup [<days>]`
+- **Steuerung & Tools:** `/message [--queue] <t>`, `/params [<k>=<v>]`, `/wait <min>`, `/terminals [kill ...]`, `/image <pfad>`
+- **Anzeige & Automatisierung:** `/verbosity`, `/statusline`, `/tips`, `/sessions`, `/acp`, `/pipe`, `/init [shared]`, `/reload`
+
+---
+
+## 4. Statuszeile lesen
+
+Am unteren Rand der interaktiven Session zeigt die Statuszeile laufend Kontext, Nutzung und Limits:
+
+| Element | Bedeutung | Beispiel |
+|---|---|---|
+| `cwd` / `branch` | Arbeitsverzeichnis & aktueller Git-Branch | `s0lite (main)` |
+| `context` | Belegte Kontext-Tokens & Füllgrad in `%` | `⊞ 82K (41%)` |
+| `input` / `output` | Gesendete & empfangene Session-Tokens | `↓ 120K ↑ 8.4K` |
+| `token_cache` | Cache-Reads (und Cache-Anteil an Input+Cache) | `⟲ 64M (93%)` |
+| `cost` | Session-Kosten; sobald Reviews laufen getrennt als `<session>/<review>` | `¤ 20,29 $/< 0,01 $` |
+| `limits` | Verbrauchte Provider-Kontingente | `⏱ 5h:23% Wk:49%` |
+
+Reihenfolge und Sichtbarkeit lassen sich über `/statusline` sowie `status.order` / `status.off` in `config.json` anpassen (siehe [Konfigurationsreferenz](configuration.md)).
+
+---
+
+## 5. Voice-Diktat (`s0lite/voice`)
+
+Im interaktiven Prompt (außerhalb von `KeysOnly`-Dialogen und laufenden Turns):
+
+- **`F5` (Leerlauf):** Sichert aktuellen Entwurf, startet PCM-Aufnahme (`16000 Hz`, Mono) und transkribiert fortlaufend in die Eingabebox.
+- **`F5` oder `Enter` (Aufnahme aktiv):** Beendet die Aufnahme sauber, finalisiert mit `beam=3` und übernimmt den Text ohne sofortiges Absenden (`400 ms`-Enter-Guard).
+- **`Esc` oder `Ctrl+C`:** Bricht Aufnahme/Transkription ab und stellt den vorherigen Entwurf wieder her.
+
+---
+
+## 6. Typische Probleme & Lösungen
+
+- **Kostenanzeige zeigt `unbekannt` (z. B. `20,19 $/unbekannt`):** Das verwendete Modell fehlt in der Preistabelle. Lösung: Alias oder Preiseintrag unter `pricing` in `config.json` ergänzen (siehe [Konfigurationsreferenz](configuration.md)) oder in `assets/prices.json` nachtragen.
+- **Projektlokale `.s0lite/`-Config oder `AGENTS.md` wird ignoriert:** Der Projektordner ist noch nicht freigegeben. Mit `/trust` im Projektverzeichnis freigeben.
+- **`git push` / `gh pr` wird im `terminal`-Tool blockiert:** `s0lite/review` läuft im `enforce`-Modus und erwartet ein bestandenes `review_verify` auf dem aktuellen `HEAD`. Mit `/review status` prüfen oder `/review mode assist` wechseln.
+- **Self-Update meldet nichts im Dev-Checkout:** Gewollt — sobald `.git` oder `go.mod` über dem Binary liegt, deaktiviert `s0lite/update` Updates automatisch.

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "4010c45c-bab4-4fd0-8955-a8747669ec34",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "/home/ix/vscode/Agents/s0lite/.archify/architecture-s0lite-20261219-111500/candidate.json",
+  "output": "/home/ix/vscode/Agents/s0lite/docs/diagrams/architecture.html",
+  "specification": {
+    "sha256": "31d9bdf7dc9a0dab9eabdddd64586dab488686972fcb02580b9ca7077bb37d91",
+    "bytes": 6100
+  },
+  "artifact": {
+    "sha256": "adde08e9df13a6f0ca436653e482541b86458d75cdd70474782a1975a55ef854",
+    "bytes": 966478
+  }
+}
