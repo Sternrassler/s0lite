@@ -80,6 +80,9 @@ type ScopeReport struct {
 	UserApprovalValid      bool            `json:"userApprovalValid"`
 	SecondReviewerRequired bool            `json:"secondReviewerRequired"`
 	RequiredSignals        []string        `json:"requiredSignals,omitempty"`
+	SuggestedRange         string          `json:"suggestedRange,omitempty"`
+	DiffBytes              int             `json:"diffBytes,omitempty"`
+	ScopeWarnings          []string        `json:"scopeWarnings,omitempty"`
 	MissingEvidence        []string        `json:"missingEvidence,omitempty"`
 	Reasons                []string        `json:"reasons,omitempty"`
 	Violations             []string        `json:"violations,omitempty"`
@@ -986,6 +989,7 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 		snapSHA      string
 		manifest     []ManifestEntry
 		bundles      []Bundle
+		diffBytes    int
 	)
 
 	if strings.TrimSpace(input.BaseRef) != "" {
@@ -1004,6 +1008,7 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 		baseSHA = cov.BaseSHA
 		headSHA = cov.HeadSHA
 		manifest = cov.Manifest
+		diffBytes = len(cov.Patch)
 		bundles = cov.Bundles
 	} else {
 		snap, snapErr := CreateWorkingTreeSnapshotWithOptions(ctx, repoRoot, rc.SnapshotOptions())
@@ -1107,7 +1112,25 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 		}
 	}
 
+	var suggestedRange string
+	e.mu.Lock()
+	lastV := e.lastVerify.report
+	e.mu.Unlock()
+	if lastV.Passed && lastV.TaskID == taskID && IsValidSHA40(lastV.CurrentHeadSHA) && lastV.CurrentHeadSHA != headSHA {
+		suggestedRange = lastV.CurrentHeadSHA[:7] + "..HEAD"
+	}
+	var scopeWarnings []string
+	if diffBytes > 48*1024 {
+		scopeWarnings = append(scopeWarnings, fmt.Sprintf("Diff ist größer als 48 KiB (%d Bytes) – Review in kleinere Commit-Schritte aufteilen, um Token/Quota zu sparen.", diffBytes))
+	}
+	if len(manifest) > 8 {
+		scopeWarnings = append(scopeWarnings, fmt.Sprintf("Scope umfasst mehr als 8 Dateien (%d) – Review in kleinere Commit-Schritte aufteilen.", len(manifest)))
+	}
+
 	rep := ScopeReport{
+		SuggestedRange:         suggestedRange,
+		DiffBytes:              diffBytes,
+		ScopeWarnings:          scopeWarnings,
 		Mode:                   rc.Mode,
 		ModeSource:             modeSource,
 		SnapshotMode:           snapshotMode,
