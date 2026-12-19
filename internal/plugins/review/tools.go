@@ -1222,11 +1222,10 @@ func (e *ReviewToolExecutor) execReadFile(ctx context.Context, rawArgs string) (
 		return "", fmt.Errorf("unbekannter snapshotMode %q", e.mode)
 	}
 
+	e.seenReads[readKey] = struct{}{}
 	if isBinaryContent(data) {
 		return fmt.Sprintf("[Binärdatei %s (%d Bytes) – Inhalt nicht als Text darstellbar]", normPath, len(data)), nil
 	}
-
-	e.seenReads[readKey] = struct{}{}
 	text := string(data)
 	if args.StartLine > 0 || args.EndLine > 0 {
 		text = sliceLines(text, args.StartLine, args.EndLine)
