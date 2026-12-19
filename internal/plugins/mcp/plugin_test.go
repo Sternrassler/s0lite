@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -458,7 +459,9 @@ func TestExtensionReloadAfterTrust(t *testing.T) {
 
 func TestBridgeSanitizesOAuthTokenEndpointError(t *testing.T) {
 	t.Parallel()
+	var tokenHits atomic.Int32
 	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tokenHits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -515,5 +518,8 @@ func TestBridgeSanitizesOAuthTokenEndpointError(t *testing.T) {
 	}
 	if strings.Contains(body, "sensitive-oauth-refresh-detail-must-not-leak") || strings.Contains(body, "invalid_grant") {
 		t.Fatalf("bridge leaked OAuth token endpoint error: %s", body)
+	}
+	if tokenHits.Load() != 1 {
+		t.Fatalf("expected OAuth token endpoint to be called once, got %d", tokenHits.Load())
 	}
 }
