@@ -42,6 +42,7 @@ go build -o ~/.s0lite/bin/s0lite ./cmd/s0lite
 | [Konfigurationsreferenz](docs/configuration.md) | `~/.s0lite` & `.s0lite`, Trust-Hierarchie, `.env`-Sicherheit, `router`, `review`, `pricing`, `update`, `voice` |
 | [Systemarchitektur](docs/architecture.md) | Paketgrenzen, Hook-Bus, Turn-Lifecycle, `CompleteIsolated`, Review-Gate & Sicherheitsgrenzen |
 | [Entwicklerhandbuch](docs/development.md) | Build, `./scripts/quality-gate.sh`, Extension-/Plugin-Entwicklung, Pflege von `assets/` |
+| [Voice-Server](docs/voice-server.md) | Lokalen Transkriptions-Server (`faster-whisper`) als `systemd --user`-Dienst einrichten |
 | [NFR-Profil](docs/nfr/profil-und-szenarien.md) | Verbindliche Qualitätsziele, Risikoszenarien und Nachweisanforderungen |
 
 ### Interaktive Diagramme (`docs/diagrams/`)

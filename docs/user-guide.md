@@ -110,6 +110,8 @@ Reihenfolge und Sichtbarkeit lassen sich über `/statusline` sowie `status.order
 
 ## 5. Voice-Diktat (`s0lite/voice`)
 
+Voraussetzung ist ein lokaler Transkriptions-Server (Einrichtung im Hintergrund: [docs/voice-server.md](voice-server.md)).
+
 Im interaktiven Prompt (außerhalb von `KeysOnly`-Dialogen und laufenden Turns):
 
 - **`F5` (Leerlauf):** Sichert aktuellen Entwurf, startet PCM-Aufnahme (`16000 Hz`, Mono) und transkribiert fortlaufend in die Eingabebox.
