@@ -1,0 +1,210 @@
+package mcpplugin
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Sternrassler/s0lite/internal/auth"
+	"github.com/Sternrassler/s0lite/internal/core"
+	mcpclient "github.com/Sternrassler/s0lite/internal/mcp"
+	"github.com/Sternrassler/s0lite/internal/terminal"
+)
+
+func TestBridgeServerAuthAndStitchCall(t *testing.T) {
+	t.Parallel()
+	const realOAuthToken = "real-google-oauth-secret"
+	var seenAuthz string
+
+	mcpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuthz = r.Header.Get("Authorization")
+		var req mcpclient.JSONRPCRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if req.ID == nil {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      *req.ID,
+				"result":  map[string]any{"protocolVersion": mcpclient.ProtocolVersion},
+			})
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      *req.ID,
+				"result": map[string]any{
+					"tools": []map[string]any{{"name": "stitch_generate"}},
+				},
+			})
+		case "tools/call":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      *req.ID,
+				"result": map[string]any{
+					"content": []map[string]any{{"type": "text", "text": "layout-ready"}},
+				},
+			})
+		}
+	}))
+	defer mcpSrv.Close()
+
+	store := auth.NewFileTokenStore(t.TempDir())
+	ctx := context.Background()
+	if err := store.Save(ctx, "stitch", auth.TokenSet{
+		AccessToken: realOAuthToken,
+		ExpiresAt:   time.Now().Add(1 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	authMgr := auth.NewManager(store)
+	mcpMgr := mcpclient.NewManager(authMgr)
+	mcpMgr.HTTPClient = mcpSrv.Client()
+
+	if err := mcpMgr.Register(mcpclient.ServerConfig{
+		Name:      "stitch",
+		Transport: mcpclient.TransportHTTP,
+		URL:       mcpSrv.URL,
+		OAuth:     &auth.OAuthConfig{ProviderID: "stitch"},
+		Trusted:   true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := mcpMgr.Register(mcpclient.ServerConfig{
+		Name:         "untrusted-local",
+		Transport:    mcpclient.TransportStdio,
+		Command:      "echo",
+		ProjectLocal: true,
+		Trusted:      false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	bridge := NewBridgeServer(mcpMgr)
+	if err := bridge.Start(); err != nil {
+		t.Fatalf("bridge.Start: %v", err)
+	}
+	defer func() { _ = bridge.Close(context.Background()) }()
+
+	// 1. Ohne Token -> 401
+	resp, err := http.Get(bridge.BaseURL() + "/mcp/servers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %d", resp.StatusCode)
+	}
+
+	// 2. Session-Token != echtes OAuth-Token
+	if bridge.Token() == realOAuthToken || bridge.Token() == "" {
+		t.Fatal("bridge token must be ephemeral and distinct from OAuth token")
+	}
+
+	// 3. Tools abrufen mit Bridge-Token
+	req, _ := http.NewRequest(http.MethodGet, bridge.BaseURL()+"/mcp/servers/stitch/tools", nil)
+	req.Header.Set("Authorization", "Bearer "+bridge.Token())
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on /tools, got %d", resp.StatusCode)
+	}
+	if seenAuthz != "Bearer "+realOAuthToken {
+		t.Fatalf("expected proxy to inject OAuth token, got %q", seenAuthz)
+	}
+
+	// 4. Tool-Call über Bridge
+	callReq, _ := http.NewRequest(
+		http.MethodPost,
+		bridge.BaseURL()+"/mcp/servers/stitch/call",
+		strings.NewReader(`{"tool":"stitch_generate","arguments":{"screen":"home"}}`),
+	)
+	callReq.Header.Set("Authorization", "Bearer "+bridge.Token())
+	callReq.Header.Set("Content-Type", "application/json")
+	callResp, err := http.DefaultClient.Do(callReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = callResp.Body.Close() }()
+	if callResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on /call, got %d", callResp.StatusCode)
+	}
+	var callOut mcpclient.CallResult
+	if err := json.NewDecoder(callResp.Body).Decode(&callOut); err != nil {
+		t.Fatal(err)
+	}
+	if len(callOut.Content) != 1 || callOut.Content[0].Text != "layout-ready" {
+		t.Fatalf("unexpected callOut: %+v", callOut)
+	}
+
+	// 5. Untrusted projektlokaler Server -> 403
+	untrustedReq, _ := http.NewRequest(http.MethodGet, bridge.BaseURL()+"/mcp/servers/untrusted-local/tools", nil)
+	untrustedReq.Header.Set("Authorization", "Bearer "+bridge.Token())
+	untrustedResp, err := http.DefaultClient.Do(untrustedReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = untrustedResp.Body.Close()
+	if untrustedResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for untrusted server, got %d", untrustedResp.StatusCode)
+	}
+}
+
+func TestExtensionTerminalHookAndCommand(t *testing.T) {
+	t.Parallel()
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	var stdout, stderr bytes.Buffer
+	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, nil)
+
+	ext := NewExtension(nil, hooks, cmds, ui)
+	if err := ext.Bridge.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ext.Close(context.Background()) }()
+
+	spawnCfg := &terminal.SpawnConfig{
+		Command: "/bin/sh",
+		Env:     []string{"PATH=/usr/bin:/bin"},
+	}
+	if _, err := hooks.InvokeContext(context.Background(), "terminal.spawn", func(_ context.Context, _ *core.Call) (any, error) {
+		return nil, nil
+	}, spawnCfg); err != nil {
+		t.Fatalf("hooks.InvokeContext(terminal.spawn): %v", err)
+	}
+
+	var foundURL, foundTok bool
+	for _, entry := range spawnCfg.Env {
+		if entry == EnvBridgeURL+"="+ext.Bridge.BaseURL() {
+			foundURL = true
+		}
+		if entry == EnvBridgeToken+"="+ext.Bridge.Token() {
+			foundTok = true
+		}
+	}
+	if !foundURL || !foundTok {
+		t.Fatalf("expected bridge env vars in SpawnConfig.Env, got %v", spawnCfg.Env)
+	}
+
+	code, err := cmds.Run(context.Background(), "/mcp status")
+	if err != nil || code != 0 {
+		t.Fatalf("/mcp status failed: code=%d err=%v", code, err)
+	}
+	if !strings.Contains(stdout.String(), "MCP-Bridge:") {
+		t.Fatalf("unexpected /mcp status output: %q", stdout.String())
+	}
+}

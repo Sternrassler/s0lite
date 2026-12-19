@@ -26,6 +26,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/plugins/heal"
 	"github.com/Sternrassler/s0lite/internal/plugins/image"
 	"github.com/Sternrassler/s0lite/internal/plugins/kimi"
+	mcpplugin "github.com/Sternrassler/s0lite/internal/plugins/mcp"
 	"github.com/Sternrassler/s0lite/internal/plugins/pipe"
 	"github.com/Sternrassler/s0lite/internal/plugins/review"
 	"github.com/Sternrassler/s0lite/internal/plugins/router"
@@ -454,6 +455,12 @@ func executeWithSignalStop(
 	reviewExt := review.NewExtension(initialCfg, kernel.Hooks, kernel, store, ag, llmClient, toolsReg, inputExt, ui)
 	reviewExt.TerminalCwdFunc = mgr.SessionCwd
 	reviewExt.TerminalBusyFunc = func() bool { return mgr.RunningCount() > 0 }
+	mcpExt := mcpplugin.NewExtension(initialCfg, kernel.Hooks, kernel.Commands, ui)
+	if err := mcpExt.Start(); err != nil {
+		_, stderr := ui.Writers()
+		fmt.Fprintf(stderr, "Warnung: MCP-Bridge konnte nicht gestartet werden: %v\n", err)
+	}
+	defer func() { _ = mcpExt.Close(context.Background()) }()
 	cmdsExt.Header = headerExt
 
 	var cleanExit atomic.Bool

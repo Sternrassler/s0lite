@@ -1,0 +1,374 @@
+package mcpplugin
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/Sternrassler/s0lite/internal/auth"
+	"github.com/Sternrassler/s0lite/internal/core"
+	mcpclient "github.com/Sternrassler/s0lite/internal/mcp"
+	"github.com/Sternrassler/s0lite/internal/terminal"
+)
+
+const (
+	// PluginName ist der kanonische Plugin-Name für die MCP-/Code-Mode-Integration.
+	PluginName = "s0lite/mcp"
+	// EnvBridgeURL ist die Env-Variable für die lokale Loopback-Bridge-URL im Terminal.
+	EnvBridgeURL = "S0LITE_BRIDGE_URL"
+	// EnvBridgeToken ist die Env-Variable für das flüchtige Session-Token im Terminal.
+	EnvBridgeToken = "S0LITE_BRIDGE_TOKEN"
+	// EnvStitchMCPURL aktiviert optional den Google-Stitch-MCP-Endpunkt per Env.
+	EnvStitchMCPURL = "S0LITE_STITCH_MCP_URL"
+	// EnvStitchClientID ist die optionale Google-OAuth-Client-ID für den Stitch-MCP.
+	EnvStitchClientID = "S0LITE_STITCH_CLIENT_ID"
+	// EnvStitchClientSecret ist das optionale Google-OAuth-Client-Secret für den Stitch-MCP.
+	EnvStitchClientSecret = "S0LITE_STITCH_CLIENT_SECRET"
+)
+
+// Extension verbindet auth.Manager, mcp.Manager, BridgeServer und s0lite-Hooks.
+type Extension struct {
+	Config        *core.Config
+	Hooks         *core.HookRegistry
+	Commands      *core.CommandRegistry
+	UI            *core.UI
+	Auth          *auth.Manager
+	MCP           *mcpclient.Manager
+	Bridge        *BridgeServer
+	BrowserOpener func(url string) error
+}
+
+type mcpFileConfig struct {
+	Servers []mcpclient.ServerConfig `json:"servers"`
+}
+
+// NewExtension erzeugt eine konfigurierte s0lite/mcp-Extension.
+func NewExtension(cfg *core.Config, hooks *core.HookRegistry, cmds *core.CommandRegistry, ui *core.UI) *Extension {
+	if hooks == nil {
+		hooks = core.Hooks
+	}
+	if cmds == nil {
+		cmds = core.Commands
+	}
+	baseDir := core.Home()
+	if strings.TrimSpace(baseDir) == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			baseDir = filepath.Join(home, ".s0lite")
+		}
+	}
+	store := auth.NewFileTokenStore(baseDir)
+	authMgr := auth.NewManager(store)
+	mcpMgr := mcpclient.NewManager(authMgr)
+	bridge := NewBridgeServer(mcpMgr)
+
+	ext := &Extension{
+		Config:   cfg,
+		Hooks:    hooks,
+		Commands: cmds,
+		UI:       ui,
+		Auth:     authMgr,
+		MCP:      mcpMgr,
+		Bridge:   bridge,
+		BrowserOpener: func(url string) error {
+			return defaultOpenBrowser(url)
+		},
+	}
+	ext.registerHooks()
+	ext.registerCommands()
+	return ext
+}
+
+// Start lädt konfigurierte MCP-Server und startet den Code-Mode-Loopback-Proxy.
+func (e *Extension) Start() error {
+	if e == nil {
+		return nil
+	}
+	if err := e.LoadConfigs(); err != nil {
+		return err
+	}
+	if e.Bridge != nil {
+		if err := e.Bridge.Start(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Close beendet den Loopback-Proxy und alle aktiven MCP-Verbindungen.
+func (e *Extension) Close(ctx context.Context) error {
+	if e == nil {
+		return nil
+	}
+	var firstErr error
+	if e.Bridge != nil {
+		if err := e.Bridge.Close(ctx); err != nil {
+			firstErr = err
+		}
+	}
+	if e.MCP != nil {
+		if err := e.MCP.CloseAll(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+// LoadConfigs lädt MCP-Server aus ~/.s0lite/mcp.json, <cwd>/.s0lite/mcp.json (mit Trust-Prüfung)
+// sowie optional aus S0LITE_STITCH_MCP_URL.
+func (e *Extension) LoadConfigs() error {
+	if e == nil || e.MCP == nil {
+		return nil
+	}
+
+	if home := core.Home(); strings.TrimSpace(home) != "" {
+		globalPath := filepath.Join(home, "mcp.json")
+		if err := e.loadFile(globalPath, false, true); err != nil {
+			return err
+		}
+	}
+
+	cwd := ""
+	if e.Config != nil {
+		cwd = strings.TrimSpace(e.Config.Cwd)
+	}
+	if cwd == "" {
+		if wd, err := os.Getwd(); err == nil {
+			cwd = wd
+		}
+	}
+	if cwd != "" {
+		localPath := filepath.Join(cwd, ".s0lite", "mcp.json")
+		trustedPtr, trustErr := core.Trust(cwd)
+		trusted := trustErr == nil && trustedPtr != nil && *trustedPtr
+		if err := e.loadFile(localPath, true, trusted); err != nil {
+			return err
+		}
+	}
+
+	if stitchURL := e.envValue(EnvStitchMCPURL); stitchURL != "" {
+		var oauthCfg *auth.OAuthConfig
+		if clientID := e.envValue(EnvStitchClientID); clientID != "" {
+			oauthCfg = &auth.OAuthConfig{
+				ProviderID:   "stitch",
+				AuthURL:      "https://accounts.google.com/o/oauth2/v2/auth",
+				TokenURL:     "https://oauth2.googleapis.com/token",
+				ClientID:     clientID,
+				ClientSecret: e.envValue(EnvStitchClientSecret),
+				Scopes:       []string{"openid", "email", "https://www.googleapis.com/auth/cloud-platform"},
+			}
+		}
+		if err := e.MCP.Register(mcpclient.ServerConfig{
+			Name:      "stitch",
+			Transport: mcpclient.TransportHTTP,
+			URL:       stitchURL,
+			OAuth:     oauthCfg,
+			Trusted:   true,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Extension) envValue(key string) string {
+	if e.Config != nil {
+		if m := e.Config.Env(); m != nil {
+			if v := strings.TrimSpace(m[key]); v != "" {
+				return v
+			}
+		}
+	}
+	return strings.TrimSpace(os.Getenv(key))
+}
+
+func (e *Extension) loadFile(path string, projectLocal, trusted bool) error {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("mcp: %s konnte nicht gelesen werden: %w", path, err)
+	}
+	var parsed mcpFileConfig
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return fmt.Errorf("mcp: %s ungültig: %w", path, err)
+	}
+	for _, srv := range parsed.Servers {
+		srv.ProjectLocal = projectLocal
+		srv.Trusted = trusted
+		if err := e.MCP.Register(srv); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Extension) registerHooks() {
+	if e.Hooks == nil {
+		return
+	}
+	e.Hooks.Before("terminal.spawn", 0, func(call *core.Call) error {
+		if call == nil || len(call.Args) == 0 || e.Bridge == nil {
+			return nil
+		}
+		cfg, ok := call.Args[0].(*terminal.SpawnConfig)
+		if !ok || cfg == nil {
+			return nil
+		}
+		url := e.Bridge.BaseURL()
+		tok := e.Bridge.Token()
+		if url == "" || tok == "" {
+			return nil
+		}
+		cfg.Env = setEnvVar(cfg.Env, EnvBridgeURL, url)
+		cfg.Env = setEnvVar(cfg.Env, EnvBridgeToken, tok)
+		return nil
+	})
+}
+
+func setEnvVar(env []string, key, val string) []string {
+	prefix := key + "="
+	for i, entry := range env {
+		if strings.HasPrefix(entry, prefix) {
+			env[i] = prefix + val
+			return env
+		}
+	}
+	return append(env, prefix+val)
+}
+
+func (e *Extension) registerCommands() {
+	if e.Commands == nil {
+		return
+	}
+	e.Commands.Register(core.Command{
+		Name:        "mcp",
+		Description: "MCP-Server und OAuth-Status verwalten (servers|tools <server>|login <server>|logout <server>|status)",
+		Run: func(ctx context.Context, args string) (int, error) {
+			return e.runCommand(ctx, args)
+		},
+	})
+}
+
+func (e *Extension) runCommand(ctx context.Context, args string) (int, error) {
+	fields := strings.Fields(strings.TrimSpace(args))
+	sub := "status"
+	if len(fields) > 0 {
+		sub = fields[0]
+	}
+
+	switch sub {
+	case "status":
+		url := ""
+		if e.Bridge != nil {
+			url = e.Bridge.BaseURL()
+		}
+		servers := 0
+		if e.MCP != nil {
+			servers = len(e.MCP.ListServers())
+		}
+		e.writeLine(fmt.Sprintf("MCP-Bridge: %s | Server: %d", nonEmptyOr(url, "inaktiv"), servers))
+		return 0, nil
+
+	case "servers":
+		if e.MCP == nil {
+			e.writeLine("Keine MCP-Server konfiguriert.")
+			return 0, nil
+		}
+		list := e.MCP.ListServers()
+		if len(list) == 0 {
+			e.writeLine("Keine MCP-Server konfiguriert.")
+			return 0, nil
+		}
+		for _, s := range list {
+			trustLabel := "trusted"
+			if s.ProjectLocal && !s.Trusted {
+				trustLabel = "untrusted (/trust erforderlich)"
+			}
+			e.writeLine(fmt.Sprintf("- %s (%s, %s)", s.Name, s.Transport, trustLabel))
+		}
+		return 0, nil
+
+	case "tools":
+		if len(fields) < 2 {
+			return 1, errors.New("Verwendung: /mcp tools <server>")
+		}
+		tools, err := e.MCP.ListTools(ctx, fields[1])
+		if err != nil {
+			return 1, err
+		}
+		for _, t := range tools {
+			e.writeLine(fmt.Sprintf("- %s: %s", t.Name, t.Description))
+		}
+		return 0, nil
+
+	case "login":
+		if len(fields) < 2 {
+			return 1, errors.New("Verwendung: /mcp login <server>")
+		}
+		srv, ok := e.MCP.GetConfig(fields[1])
+		if !ok {
+			return 1, fmt.Errorf("mcp: unbekannter Server %q", fields[1])
+		}
+		if srv.OAuth == nil {
+			return 1, fmt.Errorf("mcp: Server %q hat keine OAuth-Konfiguration", fields[1])
+		}
+		if _, err := e.Auth.StartLoopbackLogin(ctx, *srv.OAuth, e.BrowserOpener); err != nil {
+			return 1, err
+		}
+		e.writeLine(fmt.Sprintf("OAuth-Anmeldung für %s erfolgreich.", fields[1]))
+		return 0, nil
+
+	case "logout":
+		if len(fields) < 2 {
+			return 1, errors.New("Verwendung: /mcp logout <server>")
+		}
+		srv, ok := e.MCP.GetConfig(fields[1])
+		if !ok {
+			return 1, fmt.Errorf("mcp: unbekannter Server %q", fields[1])
+		}
+		if srv.OAuth == nil {
+			return 1, fmt.Errorf("mcp: Server %q hat keine OAuth-Konfiguration", fields[1])
+		}
+		if err := e.Auth.Store.Delete(ctx, srv.OAuth.ProviderID); err != nil {
+			return 1, err
+		}
+		e.writeLine(fmt.Sprintf("OAuth-Tokens für %s gelöscht.", fields[1]))
+		return 0, nil
+
+	default:
+		return 1, fmt.Errorf("unbekannter /mcp-Unterbefehl %q (erlaubt: status, servers, tools, login, logout)", sub)
+	}
+}
+
+func (e *Extension) writeLine(msg string) {
+	if e.UI != nil {
+		e.UI.Write(msg+"\n", core.WriteOptions{})
+	}
+}
+
+func nonEmptyOr(s, fallback string) string {
+	if strings.TrimSpace(s) == "" {
+		return fallback
+	}
+	return s
+}
+
+func defaultOpenBrowser(targetURL string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", targetURL)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", targetURL)
+	default:
+		cmd = exec.Command("xdg-open", targetURL)
+	}
+	return cmd.Start()
+}
