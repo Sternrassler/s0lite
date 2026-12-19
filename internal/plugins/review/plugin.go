@@ -1026,8 +1026,14 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 		headSHA = snap.HeadSHA
 		snapSHA = snap.SnapshotSHA256
 		manifest = snap.Manifest
-		for _, sf := range snap.Files {
-			diffBytes += len(sf.Content)
+		if headSHA != "" {
+			if rawDiff, dErr := runGit(ctx, repoRoot, append(CanonicalDiffArgs(), headSHA)...); dErr == nil {
+				diffBytes = len(rawDiff)
+			}
+		} else {
+			for _, sf := range snap.Files {
+				diffBytes += len(sf.Content)
+			}
 		}
 		bundles = snap.Bundles
 	}
