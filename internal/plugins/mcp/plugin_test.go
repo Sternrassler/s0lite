@@ -722,10 +722,17 @@ func TestBridgeAndCommandFailClosedOnReloadError(t *testing.T) {
 	if err := json.NewDecoder(respRetry.Body).Decode(&payload); err != nil {
 		t.Fatal(err)
 	}
+	foundRetry := false
 	for _, s := range payload.Servers {
-		if s.Name == "proj-mcp" && s.Trusted {
-			t.Fatalf("expected proj-mcp to be untrusted after retry, got %+v", s)
+		if s.Name == "proj-mcp" {
+			foundRetry = true
+			if s.Trusted {
+				t.Fatalf("expected proj-mcp to be untrusted after retry, got %+v", s)
+			}
 		}
+	}
+	if !foundRetry {
+		t.Fatalf("proj-mcp missing after retry: %+v", payload.Servers)
 	}
 }
 
@@ -794,6 +801,9 @@ func TestTrustCommandAndMCPCommandRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 from bridge after /trust off, got %d", resp.StatusCode)
+	}
 	var payload struct {
 		Servers []struct {
 			Name    string `json:"name"`
@@ -803,9 +813,89 @@ func TestTrustCommandAndMCPCommandRefresh(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		t.Fatal(err)
 	}
+	found := false
 	for _, s := range payload.Servers {
-		if s.Name == "proj-mcp" && s.Trusted {
-			t.Fatalf("expected proj-mcp to be untrusted after /trust off, got %+v", s)
+		if s.Name == "proj-mcp" {
+			found = true
+			if s.Trusted {
+				t.Fatalf("expected proj-mcp to be untrusted after /trust off, got %+v", s)
+			}
 		}
+	}
+	if !found {
+		t.Fatalf("proj-mcp missing from /mcp/servers after /trust off: %+v", payload.Servers)
+	}
+}
+
+func TestTrustCommandProductiveConfigureReloadAndFailClosed(t *testing.T) {
+	homeDir := t.TempDir()
+	projDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("S0LITE_HOME", filepath.Join(homeDir, ".s0lite"))
+
+	if err := os.MkdirAll(filepath.Join(homeDir, ".s0lite"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(projDir, ".s0lite"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projDir, ".s0lite", "mcp.json"), []byte(`{
+  "servers": [{"name": "proj-mcp", "transport": "http", "url": "https://proj.example.test/mcp"}]
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := core.DefaultConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Cwd = projDir
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	var stdout, stderr bytes.Buffer
+	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, nil)
+
+	kernel := core.NewKernel(cfg, hooks, cmds, core.NewPluginRegistry(), ui)
+	trustExt := extensions.NewTrustExtension(cfg, hooks, cmds, kernel, nil, nil, ui)
+	trustExt.ReloadFunc = func(context.Context) error { return kernel.Configure(nil) }
+	trustExt.RegisterCommands(cmds)
+
+	ext := NewExtension(cfg, hooks, cmds, ui)
+	if err := ext.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ext.Close(context.Background()) }()
+
+	// 1. /trust löst produktiven kernel.configure-Reload aus -> proj-mcp wird trusted.
+	if code, err := cmds.Run(context.Background(), "/trust"); err != nil || code != 0 {
+		t.Fatalf("/trust failed: code=%d err=%v", code, err)
+	}
+	srv, ok := ext.MCP.GetConfig("proj-mcp")
+	if !ok || !srv.Trusted {
+		t.Fatalf("expected proj-mcp to be trusted after /trust -> kernel.Configure, got %+v (ok=%v)", srv, ok)
+	}
+
+	// 2. Globale mcp.json korrumpieren und /trust off ausführen -> kernel.Configure schlägt fehl.
+	globalPath := filepath.Join(homeDir, ".s0lite", "mcp.json")
+	if err := os.WriteFile(globalPath, []byte(`{invalid-json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, err := cmds.Run(context.Background(), "/trust off"); err == nil || code == 0 {
+		t.Fatalf("expected /trust off with invalid global mcp.json to fail kernel.Configure, got code=%d err=%v", code, err)
+	}
+
+	// 3. Bridge und /mcp bleiben fail-closed (503 / error), statt alten trusted Server auszuliefern.
+	req, _ := http.NewRequest(http.MethodGet, ext.Bridge.BaseURL()+"/mcp/servers", nil)
+	req.Header.Set("Authorization", "Bearer "+ext.Bridge.Token())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 after failed /trust off reload, got %d", resp.StatusCode)
+	}
+	if code, err := cmds.Run(context.Background(), "/mcp servers"); err == nil || code == 0 {
+		t.Fatalf("expected /mcp servers to fail closed after failed /trust off reload, got code=%d err=%v", code, err)
 	}
 }
