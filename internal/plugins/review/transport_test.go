@@ -759,7 +759,7 @@ func TestNativeTransportSelfCheckPromptAndJSONMode(t *testing.T) {
 		CommitCoverage: cov,
 		RepoRoot:       repoDir,
 		SelfCheck: &SelfCheck{
-			Command:   "./scripts/quality-gate.sh --fast",
+			Command:   "./scripts/quality-gate.sh --fast --token sk-1234567890abcdef1234567890",
 			ExitCode:  0,
 			Timestamp: time.Date(2026, 12, 19, 8, 30, 0, 0, time.UTC),
 		},
@@ -770,12 +770,70 @@ func TestNativeTransportSelfCheckPromptAndJSONMode(t *testing.T) {
 	if res.Verdict != VerdictErfuellt {
 		t.Fatalf("erwartete Verdict=erfuellt, bekam: %s", res.Verdict)
 	}
+	if !res.RedactedInputs {
+		t.Fatalf("erwartete RedactedInputs=true bei Secret im selfCheck.Command")
+	}
 	rawMsgs0, _ := json.Marshal(requests[0]["messages"])
-	if !strings.Contains(string(rawMsgs0), "Verifikationsnachweis (selfCheck)") || !strings.Contains(string(rawMsgs0), "./scripts/quality-gate.sh --fast") {
-		t.Fatalf("selfCheck fehlt im Prompt: %s", string(rawMsgs0))
+	msgsStr := string(rawMsgs0)
+	if !strings.Contains(msgsStr, "Verifikationsnachweis (selfCheck)") ||
+		!strings.Contains(msgsStr, "./scripts/quality-gate.sh --fast") ||
+		!strings.Contains(msgsStr, "ExitCode: 0") ||
+		!strings.Contains(msgsStr, "2026-12-19T08:30:00Z") {
+		t.Fatalf("selfCheck-Felder fehlen im Prompt: %s", msgsStr)
+	}
+	if strings.Contains(msgsStr, "sk-1234567890abcdef1234567890") {
+		t.Fatalf("Secret im selfCheck.Command wurde nicht redigiert: %s", msgsStr)
+	}
+	if _, hasRF := requests[0]["response_format"]; hasRF {
+		t.Fatalf("erwartete kein response_format im ersten Request mit Tools, bekam: %#v", requests[0]["response_format"])
 	}
 	rf, ok := requests[1]["response_format"].(map[string]any)
 	if !ok || rf["type"] != "json_object" {
 		t.Fatalf("erwartete response_format={type:json_object} im Format-Retry, bekam: %#v", requests[1]["response_format"])
+	}
+
+	// Nicht-Chat-Completions-Provider (z. B. responses) darf kein response_format erhalten.
+	respHooks := core.NewHookRegistry()
+	var respBodies []map[string]any
+	var respCall int
+	respHooks.Before("llm.api", 0, func(call *core.Call) error {
+		if len(call.Args) >= 2 {
+			if req, ok := call.Args[1].(llm.Request); ok {
+				respBodies = append(respBodies, req.Body)
+			}
+		}
+		respCall++
+		if respCall == 1 {
+			call.SetResult(llm.Response{Message: llm.Message{Role: "assistant", Content: "Prosa ohne JSON."}})
+			return nil
+		}
+		call.SetResult(llm.Response{Message: llm.Message{Role: "assistant", Content: `{"verdict":"erfuellt","summary":"ok","findings":[],"gaps":[]}`}})
+		return nil
+	})
+	respTransport := NewNativeTransport(llm.NewClient(nil, respHooks, srv.Client()))
+	resResp, err := respTransport.RunReview(context.Background(), ReviewerRequest{
+		Config: cfg,
+		Candidate: CascadeCandidate{
+			Name:     "rev-responses",
+			Provider: llm.Provider{Name: "openai-resp", API: "responses", URL: srv.URL, HasKey: true},
+			Model:    "gpt-5.4",
+		},
+		Stage:          Stage2,
+		Round:          1,
+		SnapshotMode:   SnapshotModeCommit,
+		CommitCoverage: cov,
+		RepoRoot:       repoDir,
+	})
+	if err != nil {
+		t.Fatalf("unerwarteter Fehler (responses): %v", err)
+	}
+	if resResp.Verdict != VerdictErfuellt {
+		t.Fatalf("erwartete Verdict=erfuellt (responses), bekam: %s", resResp.Verdict)
+	}
+	if len(respBodies) < 2 {
+		t.Fatalf("erwartete mindestens 2 Requests (responses), bekam: %d", len(respBodies))
+	}
+	if _, hasRF := respBodies[1]["response_format"]; hasRF {
+		t.Fatalf("erwartete kein response_format fuer responses, bekam: %#v", respBodies[1]["response_format"])
 	}
 }

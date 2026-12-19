@@ -697,7 +697,7 @@ func buildReviewUserPrompt(
 	}
 	if req.SelfCheck != nil && strings.TrimSpace(req.SelfCheck.Command) != "" {
 		b.WriteString("\n## Verifikationsnachweis (selfCheck)\n")
-		fmt.Fprintf(&b, "- Command: %s\n- ExitCode: %d\n", SanitizeAndScan(req.SelfCheck.Command).Text, req.SelfCheck.ExitCode)
+		fmt.Fprintf(&b, "- Command: %s\n- ExitCode: %d\n", req.SelfCheck.Command, req.SelfCheck.ExitCode)
 		if !req.SelfCheck.Timestamp.IsZero() {
 			fmt.Fprintf(&b, "- Timestamp: %s\n", req.SelfCheck.Timestamp.UTC().Format(time.RFC3339))
 		}
