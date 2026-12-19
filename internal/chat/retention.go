@@ -128,11 +128,13 @@ func tryAcquireExclusiveLock(dir string) (*os.File, bool) {
 	return f, true
 }
 
-func isChatStillOld(id, dir string, cutoff time.Time) bool {
+func isChatStillOld(id, dir string, cutoff, preLockModTime time.Time) bool {
 	sum, ok := readChatSummary(id, dir)
 	var lastActive time.Time
 	if ok && !sum.Updated.IsZero() {
 		lastActive = sum.Updated
+	} else if !preLockModTime.IsZero() {
+		lastActive = preLockModTime
 	} else if info, err := os.Stat(dir); err == nil {
 		lastActive = info.ModTime()
 	}

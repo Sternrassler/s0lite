@@ -1310,6 +1310,17 @@ func (s *Store) Resume(ctx context.Context, id string) error {
 			}
 
 			s.opMu.Lock()
+			lockStatAfter, lockStatAfterErr := targetLock.Stat()
+			pathStatAfter, pathStatAfterErr := os.Stat(filepath.Join(targetDir, ".active.lock"))
+			_, metaPostErr := os.Stat(metaPath)
+			_, msgPostErr := os.Stat(msgPath)
+			if lockStatAfterErr != nil || pathStatAfterErr != nil || !os.SameFile(lockStatAfter, pathStatAfter) || (metaPostErr != nil && msgPostErr != nil) {
+				s.opMu.Unlock()
+				if shouldEmitEnd {
+					s.restoreChatLifecycle()
+				}
+				return fmt.Errorf("Chat %q wurde während des Ladens gelöscht", trimmed)
+			}
 			s.mu.Lock()
 			chatCtx, chatCancel := context.WithCancel(context.Background())
 			s.lockMu.Lock()
@@ -1453,11 +1464,15 @@ func (s *Store) Cleanup(days int) (int, error) {
 			continue
 		}
 		dir := filepath.Join(base, id)
+		var preLockModTime time.Time
+		if info, statErr := os.Stat(dir); statErr == nil {
+			preLockModTime = info.ModTime()
+		}
 		lockF, ok := tryAcquireExclusiveLock(dir)
 		if !ok {
 			continue
 		}
-		if !isChatStillOld(id, dir, s.now().AddDate(0, 0, -days)) {
+		if !isChatStillOld(id, dir, s.now().AddDate(0, 0, -days), preLockModTime) {
 			_ = syscall.Flock(int(lockF.Fd()), syscall.LOCK_UN)
 			_ = lockF.Close()
 			continue
