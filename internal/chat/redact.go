@@ -114,7 +114,8 @@ func isSecretMetaKey(key string) bool {
 	if norm == "" {
 		return false
 	}
-	if norm == "key" || strings.HasSuffix(norm, "_key") {
+	switch norm {
+	case "key", "api_key", "access_key", "private_key", "signing_key", "encryption_key", "master_key", "secret_key", "client_key", "session_key", "auth_key":
 		return true
 	}
 	for _, tok := range strings.Split(norm, "_") {

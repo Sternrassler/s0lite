@@ -839,7 +839,10 @@ func (s *Store) End() {
 	if s == nil {
 		return
 	}
-	if s.stopWorkers() {
+	s.opMu.Lock()
+	stopped := s.stopWorkers()
+	s.opMu.Unlock()
+	if stopped {
 		s.emitEndHook()
 	}
 }
