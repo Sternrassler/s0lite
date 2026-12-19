@@ -118,6 +118,11 @@ func isSecretMetaKey(key string) bool {
 	case "key", "api_key", "access_key", "private_key", "signing_key", "encryption_key", "master_key", "secret_key", "client_key", "session_key", "auth_key":
 		return true
 	}
+	for _, suffix := range []string{"_api_key", "_access_key", "_private_key", "_signing_key", "_encryption_key", "_master_key", "_secret_key", "_client_key", "_session_key", "_auth_key"} {
+		if strings.HasSuffix(norm, suffix) {
+			return true
+		}
+	}
 	for _, tok := range strings.Split(norm, "_") {
 		switch tok {
 		case "secret", "token", "password", "passwd", "pwd", "passphrase", "apikey", "accesskey", "auth", "credential", "credentials", "bearer":
