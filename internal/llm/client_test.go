@@ -1834,3 +1834,31 @@ func TestPatientRetryJitterRespectsRetryAfterBelowSchedule(t *testing.T) {
 		t.Fatalf("Wartezeit unterschritt Retry-After (55s): %v", slept)
 	}
 }
+
+func TestStreamSSEIdleTimeoutMultiReadGenerations(t *testing.T) {
+	pr, pw := io.Pipe()
+	go func() {
+		for i := 0; i < 5; i++ {
+			time.Sleep(5 * time.Millisecond)
+			_, _ = fmt.Fprintf(pw, "data: ev%d\n\n", i)
+		}
+		_, _ = pw.Write([]byte("data: [DONE]\n\n"))
+		_ = pw.Close()
+	}()
+
+	var got []string
+	err := StreamSSEWithIdleTimeout(context.Background(), pr, 25*time.Millisecond, func(_, data string) error {
+		got = append(got, data)
+		if data != "[DONE]" {
+			time.Sleep(30 * time.Millisecond)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("unerwarteter Idle-Timeout bei mehreren Read-Generationen: %v", err)
+	}
+	want := []string{"ev0", "ev1", "ev2", "ev3", "ev4", "[DONE]"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %#v, want %#v", got, want)
+	}
+}
