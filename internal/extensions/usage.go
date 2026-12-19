@@ -35,17 +35,20 @@ type UsageExtension struct {
 	Store  *chat.Store
 	Now    func() time.Time
 
-	mu               sync.Mutex
-	inputTokens      int64
-	outputTokens     int64
-	cacheReadTokens  int64
-	cacheWriteTokens int64
-	costUSD          usage.Decimal
-	hasCost          bool
-	uncostedCalls    int
-	limits           *llm.RateLimits
-	priceTable       *usage.PriceTable
-	priceTableLoaded bool
+	mu                  sync.Mutex
+	inputTokens         int64
+	outputTokens        int64
+	cacheReadTokens     int64
+	cacheWriteTokens    int64
+	costUSD             usage.Decimal
+	hasCost             bool
+	uncostedCalls       int
+	reviewCostUSD       usage.Decimal
+	hasReviewCost       bool
+	reviewUncostedCalls int
+	limits              *llm.RateLimits
+	priceTable          *usage.PriceTable
+	priceTableLoaded    bool
 }
 
 // NewUsageExtension erzeugt eine konfigurierte UsageExtension.
@@ -384,6 +387,9 @@ func (u *UsageExtension) resetCountersLocked() {
 	u.costUSD = usage.Decimal{}
 	u.hasCost = false
 	u.uncostedCalls = 0
+	u.reviewCostUSD = usage.Decimal{}
+	u.hasReviewCost = false
+	u.reviewUncostedCalls = 0
 }
 
 func (u *UsageExtension) onChatReset(call *core.Call) error {
@@ -584,6 +590,9 @@ func (u *UsageExtension) onStatuslineItems(call *core.Call) error {
 	cacheRead := u.cacheReadTokens
 	cacheWrite := u.cacheWriteTokens
 	costText := formatCostText(u.hasCost, u.costUSD, u.uncostedCalls)
+	if u.hasReviewCost || u.reviewUncostedCalls > 0 {
+		costText += "/" + formatCostText(u.hasReviewCost, u.reviewCostUSD, u.reviewUncostedCalls)
+	}
 	u.mu.Unlock()
 
 	cacheText := "⟲ " + core.Number(cacheRead)
@@ -611,6 +620,7 @@ func (u *UsageExtension) RegisterHooks(hooks *core.HookRegistry) {
 		return
 	}
 	hooks.After("llm.complete", 10, u.onLLMComplete)
+	hooks.After("review.usage", 0, u.onReviewUsage)
 	hooks.After("chat.start", 0, u.onChatStart)
 	hooks.After("chat.new", 0, u.onChatReset)
 	hooks.After("chat.reset", 0, u.onChatReset)
@@ -626,10 +636,49 @@ func (u *UsageExtension) Plugin() core.Plugin {
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
 			reg.After("llm.complete", 10, u.onLLMComplete)
+			reg.After("review.usage", 0, u.onReviewUsage)
 			reg.After("chat.start", 0, u.onChatStart)
 			reg.After("chat.new", 0, u.onChatReset)
 			reg.After("chat.reset", 0, u.onChatReset)
 			reg.After("statusline.items", -3, u.onStatuslineItems)
 		},
 	}
+}
+
+func (u *UsageExtension) onReviewUsage(call *core.Call) error {
+	if call == nil || len(call.Args) < 3 {
+		return nil
+	}
+	model, _ := call.Args[1].(string)
+	tok, ok := call.Args[2].(llm.Usage)
+	if !ok || !hasAnyTokenUsage(tok) {
+		return nil
+	}
+	tbl := u.ensurePriceTable()
+	now := u.now()
+	onDate, _ := usage.NewDate(now.Year(), int(now.Month()), now.Day())
+	uncached := tok.PromptTokens - tok.CachedTokens - tok.CacheWriteTokens - tok.CacheWriteLongTokens
+	if uncached < 0 {
+		uncached = 0
+	}
+	costRes, costErr := usage.ComputeCost(usage.TokenUsage{
+		Model:           strings.TrimSpace(model),
+		InputUncached:   uncached,
+		CacheRead:       tok.CachedTokens,
+		CacheWriteShort: tok.CacheWriteTokens,
+		CacheWriteLong:  tok.CacheWriteLongTokens,
+		Output:          tok.CompletionTokens,
+		MaxRequestInput: tok.PromptTokens,
+		ReportedCostUSD: tok.ReportedCostUSD,
+	}, tbl, onDate)
+
+	u.mu.Lock()
+	if costErr == nil && costRes.USD != nil {
+		u.reviewCostUSD = u.reviewCostUSD.Add(costRes.USDDec)
+		u.hasReviewCost = true
+	} else {
+		u.reviewUncostedCalls++
+	}
+	u.mu.Unlock()
+	return nil
 }

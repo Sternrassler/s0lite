@@ -631,3 +631,47 @@ func TestUsageRateLimitsRejectsVariantSuffixMismatch(t *testing.T) {
 		t.Fatal("gpt-5.3-codex-spark darf nicht als kompatibel zu gpt-5.3-codex gelten")
 	}
 }
+
+func TestUsagePlugin_ReviewUsageStatusline(t *testing.T) {
+	reg := core.NewHookRegistry()
+	statuslineExt := NewStatuslineExtension(nil, reg, nil)
+	statuslineExt.RegisterHooks(reg)
+	ext := NewUsageExtension(nil, reg, nil)
+	ext.RegisterHooks(reg)
+
+	sessionCost := 0.12
+	if _, err := reg.InvokeContext(context.Background(), "llm.complete", nil, &llm.Response{
+		Provider: "custom-provider",
+		Model:    "custom-model",
+		Usage: llm.Usage{
+			PromptTokens:     1000,
+			CompletionTokens: 200,
+			TotalTokens:      1200,
+			ReportedCostUSD:  &sessionCost,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reviewCost := 0.03
+	if _, err := reg.InvokeContext(context.Background(), "review.usage", nil, "custom-provider", "custom-model", llm.Usage{
+		ReportedCostUSD: &reviewCost,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	it, ok := findItemByTitle(statuslineExt.Items(), "cost")
+	if !ok {
+		t.Fatal("statusline usage item missing")
+	}
+	if !strings.Contains(it.Text, "0,12 $/0,03 $") {
+		t.Fatalf("usage statusline = %q, want substring %q", it.Text, "0,12 $/0,03 $")
+	}
+
+	if _, err := reg.InvokeContext(context.Background(), "chat.reset", nil); err != nil {
+		t.Fatal(err)
+	}
+	if it, _ := findItemByTitle(statuslineExt.Items(), "cost"); strings.Contains(it.Text, "0,03") {
+		t.Fatalf("review cost should be reset after chat.reset, got %q", it.Text)
+	}
+}

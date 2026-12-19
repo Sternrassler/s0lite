@@ -1468,6 +1468,14 @@ func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, 
 		BudgetUsage:                   budgetUsage,
 	}
 
+	if hooks := e.hooks(); hooks != nil {
+		for _, rev := range reviewers {
+			if rev.Usage.PromptTokens > 0 || rev.Usage.CompletionTokens > 0 || rev.Usage.TotalTokens > 0 || rev.Usage.CachedTokens > 0 || rev.Usage.CacheWriteTokens > 0 || rev.Usage.CacheWriteLongTokens > 0 || rev.Usage.ReportedCostUSD != nil {
+				_, _ = hooks.InvokeContext(ctx, "review.usage", nil, rev.Provider, rev.Model, rev.Usage)
+			}
+		}
+	}
+
 	pubRes, err := PublishRun(PublishRunInput{
 		Config:    rc,
 		RepoRoot:  repoRoot,
