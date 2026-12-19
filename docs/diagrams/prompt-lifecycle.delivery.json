@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "a9df1373-e288-467c-990c-14ce04e7ae69",
+  "status": "current",
+  "command": "deliver",
+  "type": "workflow",
+  "input": "/home/ix/vscode/Agents/s0lite/.archify/workflow-prompt-lifecycle-20261219-115500/candidate.json",
+  "output": "/home/ix/vscode/Agents/s0lite/docs/diagrams/prompt-lifecycle.html",
+  "specification": {
+    "sha256": "ca2befba3beeb6eecd742c19eb2c2fcb473ac7b1d2dc12db542bc33c76894c13",
+    "bytes": 4814
+  },
+  "artifact": {
+    "sha256": "d11e7b8540bcb469b6bd2fcd97739d943c71e109c0b0191c9cbe75d9a9e6a0a6",
+    "bytes": 1213069
+  }
+}

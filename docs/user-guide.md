@@ -120,7 +120,19 @@ Im interaktiven Prompt (außerhalb von `KeysOnly`-Dialogen und laufenden Turns):
 
 ---
 
-## 6. Typische Probleme & Lösungen
+## 6. Eigene Prompts anpassen
+
+Alle eingebauten Prompts (`system.md`, `compaction.md`, `steer.md`, `goal.md` usw.) lassen sich ohne Rebuild überschreiben:
+
+- **Global:** `~/.s0lite/config/.s0lite/prompts/<name>.md`
+- **Projektlokal (nach `/trust`):** `<projekt>/.s0lite/prompts/<name>.md`
+- **Isolierte Session (`--isolated`):** `~/.s0lite/chats/<id>/prompts/<name>.md`
+
+Welcher Prompt in welcher Phase geladen wird, ist im [Prompt-Lifecycle der Architektur](architecture.md#6-prompt-lifecycle-assetsprompts) beschrieben.
+
+---
+
+## 7. Typische Probleme & Lösungen
 
 - **Kostenanzeige zeigt `unbekannt` (z. B. `20,19 $/unbekannt`):** Das verwendete Modell fehlt in der Preistabelle. Lösung: Alias oder Preiseintrag unter `pricing` in `config.json` ergänzen (siehe [Konfigurationsreferenz](configuration.md)) oder in `assets/prices.json` nachtragen.
 - **Projektlokale `.s0lite/`-Config oder `AGENTS.md` wird ignoriert:** Der Projektordner ist noch nicht freigegeben. Mit `/trust` im Projektverzeichnis freigeben.

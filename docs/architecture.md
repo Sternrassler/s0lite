@@ -77,3 +77,19 @@ Für interne Aufgaben wie die Review-Kaskade nutzt `s0lite` `llm.Client.Complete
 - **Projekt-Trust:** Projektlokale `.s0lite/`-Ordner (Config, `.env`, Extensions, Skills) werden nur geladen, wenn der Pfad explizit in `~/.s0lite/trust.json` per `/trust` freigegeben wurde.
 - **Symlink-Sicherheit:** Datei- und Git-Branch-Zugriffe nutzen `os.Root` bzw. kanonische Pfadprüfungen gegen Symlink-Escapes.
 - **Secret-Schutz:** `.env`-Injection wird in `SpawnPTY` durch `core.SanitizedChildEnv` wieder bereinigt; Chat-Logs werden vor dem Schreiben über `internal/redact` bereinigt.
+
+---
+
+## 6. Prompt-Lifecycle (`assets/prompts/`)
+
+![s0lite Prompt-Lifecycle & Override-Kette](diagrams/prompt-lifecycle.svg)
+
+> Interaktives Archify-Diagramm: [docs/diagrams/prompt-lifecycle.html](diagrams/prompt-lifecycle.html)
+
+Alle 13 Prompt-Templates liegen unter `assets/prompts/` (via `embed.FS`) und können über `core.Prompt` in der Reihenfolge `LocalDir → Config-Roots → Plugin-Ordner → embed.FS` überschrieben werden:
+
+| Phase | Templates | Auslöser / Quelle |
+|---|---|---|
+| **1. System-Prompt-Aufbau** (Session- & Turn-Start) | `system.md`, `cwd.md`, `context.md`, `image.md`, `skills.md`, `date.md`, `terminal.md`, `tools.md`, `goal.md` | `internal/agent/prompt.go` sowie die jeweiligen Extensions/Plugins (`goal.md` nur bei aktivem `/goal`, `tools.md` im Tool-Text-Modus). Änderungen an `AGENTS.md`/Skills lädt `agent.Renew` nach. |
+| **2. Laufender Turn** (Steering) | `steer.md` | `internal/extensions/steer.go`, sobald der Nutzer während eines laufenden Turns eingreift. |
+| **3. Compaction** (Kontext-Limit / `/compact`) | `compaction.md`, `compaction-summary.md`, `compaction-continue.md` | `internal/extensions/compact.go`: erst Zusammenfassungs-Instruktion (`compaction.md`), dann Summary-Wrapper (`compaction-summary.md`) und Fortsetzungs-Prompt (`compaction-continue.md`). |

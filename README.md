@@ -50,6 +50,7 @@ go build -o ~/.s0lite/bin/s0lite ./cmd/s0lite
 - **Systemarchitektur:** [architecture.html](docs/diagrams/architecture.html) ([SVG](docs/diagrams/architecture.svg))
 - **Turn-, Hook- & Tool-Lifecycle:** [turn-and-hooks.html](docs/diagrams/turn-and-hooks.html) ([SVG](docs/diagrams/turn-and-hooks.svg))
 - **Review-Gate & Delivery-Guard:** [review-gate.html](docs/diagrams/review-gate.html) ([SVG](docs/diagrams/review-gate.svg))
+- **Prompt-Lifecycle & Override-Kette:** [prompt-lifecycle.html](docs/diagrams/prompt-lifecycle.html) ([SVG](docs/diagrams/prompt-lifecycle.svg))
 
 ---
 
