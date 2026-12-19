@@ -156,3 +156,28 @@ journalctl --user -u s0lite-voice -f
    ```
 2. **In `s0lite` nutzen:** Standardmäßig ist `voice.url` bereits auf `http://127.0.0.1:8178/transcribe` eingestellt. Im Prompt `F5` drücken, sprechen, mit `F5` oder `Enter` abschließen.
 3. **Abweichende Einstellungen** (z. B. ALSA statt PulseAudio) in `~/.s0lite/config/.s0lite/config.json` oder über `S0LITE_VOICE_*` setzen (siehe [Konfigurationsreferenz](configuration.md#7-self-update--voice-diktat)).
+
+---
+
+## 6. System-Tray-Applet (Status, Start, Stop, Restart)
+
+Für die Desktop-Leiste liegt unter `scripts/s0lite-voice-applet.py` ein kleines GTK3-Tray-Applet (`XApp.StatusIcon` für Cinnamon/MATE/XFCE mit Fallback auf `AyatanaAppIndicator3`) bei (benötigt `python3-gi` sowie `gir1.2-xapp-1.0` oder `gir1.2-ayatanaappindicator3-0.1`):
+
+- Zeigt den Live-Status (`Aktiv` inkl. Port-Check auf `127.0.0.1:8178`, `Lädt…`, `Aus`, `Fehler`).
+- Bietet im Menü **Starten**, **Stoppen**, **Neu starten** sowie **Status & Logs anzeigen**.
+
+```bash
+# Direkt starten:
+python3 scripts/s0lite-voice-applet.py &
+```
+
+Optional für den automatischen Start beim Desktop-Login (`~/.config/autostart/s0lite-voice-applet.desktop`):
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=s0lite Voice Applet
+Exec=python3 /pfad/zu/s0lite/scripts/s0lite-voice-applet.py
+Terminal=false
+X-GNOME-Autostart-enabled=true
+```

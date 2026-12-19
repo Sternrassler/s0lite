@@ -110,7 +110,7 @@ Reihenfolge und Sichtbarkeit lassen sich über `/statusline` sowie `status.order
 
 ## 5. Voice-Diktat (`s0lite/voice`)
 
-Voraussetzung ist ein lokaler Transkriptions-Server (Einrichtung im Hintergrund: [docs/voice-server.md](voice-server.md)).
+Voraussetzung ist ein lokaler Transkriptions-Server (Einrichtung im Hintergrund: [docs/voice-server.md](voice-server.md); optionales Desktop-Hilfsmittel zur Statusanzeige und Steuerung: [System-Tray-Applet](voice-server.md#6-system-tray-applet-status-start-stop-restart) unter `scripts/s0lite-voice-applet.py`).
 
 Im interaktiven Prompt (außerhalb von `KeysOnly`-Dialogen und laufenden Turns):
 
