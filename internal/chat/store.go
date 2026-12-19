@@ -1278,6 +1278,11 @@ func (s *Store) Resume(ctx context.Context, id string) error {
 			if lockStatErr != nil || pathStatErr != nil || !os.SameFile(lockStat, pathStat) {
 				return fmt.Errorf("Chat %q wird gerade bereinigt", trimmed)
 			}
+			_, metaAfterErr := os.Stat(metaPath)
+			_, msgAfterErr := os.Stat(msgPath)
+			if metaAfterErr != nil && msgAfterErr != nil {
+				return fmt.Errorf("Chat %q wurde während des Ladens gelöscht", trimmed)
+			}
 
 			isolated := false
 			if rawCfg, err := os.ReadFile(filepath.Join(targetDir, "config.json")); err == nil && len(bytes.TrimSpace(rawCfg)) > 0 {
