@@ -1479,7 +1479,11 @@ func (s *Store) Cleanup(days int) (int, error) {
 		if info, statErr := os.Stat(dir); statErr == nil {
 			preLockModTime = info.ModTime()
 		}
-		lockF, ok := tryAcquireExclusiveLock(dir)
+		lockF, ok, lockErr := tryAcquireExclusiveLock(dir)
+		if lockErr != nil {
+			errs = append(errs, lockErr)
+			continue
+		}
 		if !ok {
 			continue
 		}

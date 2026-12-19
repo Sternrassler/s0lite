@@ -2,6 +2,7 @@ package chat
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -115,17 +116,20 @@ func isChatLocked(dir string) bool {
 	return false
 }
 
-func tryAcquireExclusiveLock(dir string) (*os.File, bool) {
+func tryAcquireExclusiveLock(dir string) (*os.File, bool, error) {
 	lockPath := filepath.Join(dir, ".active.lock")
 	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return nil, false
+		return nil, false, err
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
-		return nil, false
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			return nil, false, nil
+		}
+		return nil, false, err
 	}
-	return f, true
+	return f, true, nil
 }
 
 func isChatStillOld(id, dir string, cutoff, preLockModTime time.Time) bool {
