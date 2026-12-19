@@ -1477,7 +1477,15 @@ func (s *Store) Cleanup(days int) (int, error) {
 			_ = lockF.Close()
 			continue
 		}
-		err := os.RemoveAll(dir)
+		trashDir := filepath.Join(base, fmt.Sprintf(".deleting-%s-%d", id, time.Now().UnixNano()))
+		err := os.Rename(dir, trashDir)
+		if err == nil {
+			err = os.RemoveAll(trashDir)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			err = os.RemoveAll(dir)
+		} else {
+			err = nil
+		}
 		_ = syscall.Flock(int(lockF.Fd()), syscall.LOCK_UN)
 		_ = lockF.Close()
 		if err != nil {
