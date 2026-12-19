@@ -268,7 +268,7 @@
     {
       "id": "gpt-6-sol",
       "provider": "codex",
-      "aliases": [],
+      "aliases": ["gpt-6.2-sol"],
       "source_url": "https://openai.com/api/pricing/",
       "retrieved_at": "2026-11-20",
       "long_context_threshold": 272000,
