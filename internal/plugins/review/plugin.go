@@ -997,6 +997,7 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 		manifest     []ManifestEntry
 		bundles      []Bundle
 		diffBytes    int
+		diffSizeErr  error
 	)
 
 	if strings.TrimSpace(input.BaseRef) != "" {
@@ -1029,6 +1030,8 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 		if headSHA != "" {
 			if rawDiff, dErr := runGit(ctx, repoRoot, append(CanonicalDiffArgs(), headSHA)...); dErr == nil {
 				diffBytes = len(rawDiff)
+			} else {
+				diffSizeErr = dErr
 			}
 		} else {
 			for _, sf := range snap.Files {
@@ -1136,6 +1139,9 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 		suggestedRange = verifiedHead[:7] + "..HEAD"
 	}
 	var scopeWarnings []string
+	if diffSizeErr != nil {
+		scopeWarnings = append(scopeWarnings, fmt.Sprintf("Working-Tree-Diff-Größe konnte nicht ermittelt werden: %v", diffSizeErr))
+	}
 	if diffBytes > 48*1024 {
 		scopeWarnings = append(scopeWarnings, fmt.Sprintf("Diff ist größer als 48 KiB (%d Bytes) – Review in kleinere Commit-Schritte aufteilen, um Token/Quota zu sparen.", diffBytes))
 	}
