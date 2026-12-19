@@ -62,6 +62,8 @@ func (c *Client) Patient(ctx context.Context, fn func(context.Context) (Response
 		elapsed := c.now().Sub(start)
 		wait := WaitForAttempt(attempt, elapsed)
 		minWait := time.Duration(0)
+		// Bestehender Patient-Vertrag (TestPatientCapsRetryAfterAtMaxWait): attempt==0 bleibt Sofort-Retry (0s),
+		// ab attempt>=1 gilt Retry-After als Untergrenze bis maxWaitDuration() (900s).
 		var httpErr *HTTPError
 		if errors.As(err, &httpErr) && httpErr.RetryAfter > 0 && attempt >= 1 {
 			retryAfter := httpErr.RetryAfter
