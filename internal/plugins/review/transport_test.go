@@ -712,3 +712,70 @@ func TestNativeTransportFormatRetryAndToolRejection(t *testing.T) {
 		}
 	})
 }
+
+func TestNativeTransportSelfCheckPromptAndJSONMode(t *testing.T) {
+	repoDir, cov := setupCommitFixtureForTransport(t)
+	var stepNum atomic.Int32
+	var mu sync.Mutex
+	var requests []map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyRaw, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(bodyRaw, &payload); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		requests = append(requests, payload)
+		mu.Unlock()
+
+		if stepNum.Add(1) == 1 {
+			writeSSETextResponse(w, "Prosa ohne JSON.")
+			return
+		}
+		writeSSETextResponse(w, `{"verdict":"erfuellt","summary":"ok","findings":[],"gaps":[]}`)
+	}))
+	defer srv.Close()
+
+	cfg := DefaultConfig()
+	cfg.MaxStepsPerReview = 4
+	cfg.MaxToolCallsTotal = 4
+	transport := NewNativeTransport(llm.NewClient(nil, core.NewHookRegistry(), srv.Client()))
+	res, err := transport.RunReview(context.Background(), ReviewerRequest{
+		Config: cfg,
+		Candidate: CascadeCandidate{
+			Name:     "rev-json-mode",
+			Provider: llm.Provider{Name: "kimi", URL: srv.URL, HasKey: true},
+			Model:    "k3",
+		},
+		Stage:          Stage2,
+		Round:          1,
+		SnapshotMode:   SnapshotModeCommit,
+		CommitCoverage: cov,
+		RepoRoot:       repoDir,
+		SelfCheck: &SelfCheck{
+			Command:   "./scripts/quality-gate.sh --fast",
+			ExitCode:  0,
+			Timestamp: time.Date(2026, 12, 19, 8, 30, 0, 0, time.UTC),
+		},
+	})
+	if err != nil {
+		t.Fatalf("unerwarteter Fehler: %v", err)
+	}
+	if res.Verdict != VerdictErfuellt {
+		t.Fatalf("erwartete Verdict=erfuellt, bekam: %s", res.Verdict)
+	}
+	rawMsgs0, _ := json.Marshal(requests[0]["messages"])
+	if !strings.Contains(string(rawMsgs0), "Verifikationsnachweis (selfCheck)") || !strings.Contains(string(rawMsgs0), "./scripts/quality-gate.sh --fast") {
+		t.Fatalf("selfCheck fehlt im Prompt: %s", string(rawMsgs0))
+	}
+	rf, ok := requests[1]["response_format"].(map[string]any)
+	if !ok || rf["type"] != "json_object" {
+		t.Fatalf("erwartete response_format={type:json_object} im Format-Retry, bekam: %#v", requests[1]["response_format"])
+	}
+}

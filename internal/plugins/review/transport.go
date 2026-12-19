@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
@@ -99,6 +100,7 @@ type ReviewerRequest struct {
 	SuccessCriteria      []string
 	PreviousRunID        string
 	PreviousRecord       *ReviewRecord
+	SelfCheck            *SelfCheck
 	SnapshotMode         string
 	CommitCoverage       *CommitCoverage
 	WorkingTreeSnapshot  *WorkingTreeSnapshot
@@ -359,6 +361,13 @@ func (t *NativeTransport) RunReview(ctx context.Context, req ReviewerRequest) (R
 		delete(builtReq.Body, "tools")
 		if finalStep || formatRetried {
 			builtReq.Tools = nil
+			switch strings.ToLower(strings.TrimSpace(req.Candidate.Provider.EffectiveAPI())) {
+			case "anthropic", "codex", "responses", "openai-responses", "gemini":
+			default:
+				if builtReq.Body["response_format"] == nil {
+					builtReq.Body["response_format"] = map[string]any{"type": "json_object"}
+				}
+			}
 		} else {
 			builtReq.Tools = ReviewToolDefs()
 		}
@@ -684,6 +693,13 @@ func buildReviewUserPrompt(
 		b.WriteString("\n## Erfolgskriterien (success_criteria)\n")
 		for _, c := range criteria {
 			fmt.Fprintf(&b, "- %s\n", c)
+		}
+	}
+	if req.SelfCheck != nil && strings.TrimSpace(req.SelfCheck.Command) != "" {
+		b.WriteString("\n## Verifikationsnachweis (selfCheck)\n")
+		fmt.Fprintf(&b, "- Command: %s\n- ExitCode: %d\n", SanitizeAndScan(req.SelfCheck.Command).Text, req.SelfCheck.ExitCode)
+		if !req.SelfCheck.Timestamp.IsZero() {
+			fmt.Fprintf(&b, "- Timestamp: %s\n", req.SelfCheck.Timestamp.UTC().Format(time.RFC3339))
 		}
 	}
 	if prevRecordText != "" {
