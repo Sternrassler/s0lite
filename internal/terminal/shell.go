@@ -644,7 +644,7 @@ func (s *Shell) handleChunk(p *PTY, chunk []byte, markReady func()) {
 func (s *Shell) extractOutputBeforeMarkerLocked(fullClean string, markerIdx int, markerText string) string {
 	maxOut := MaxOutputChars
 	if s.manager != nil {
-		maxOut = s.manager.MaxOutput()
+		maxOut = s.manager.captureMaxOutput()
 	}
 	if s.deltaStart == 0 {
 		out := strings.TrimRight(fullClean[:markerIdx], "\n")
@@ -679,7 +679,7 @@ func (s *Shell) handleEOF(p *PTY, markReady func()) {
 	if s.running {
 		maxOut := MaxOutputChars
 		if s.manager != nil {
-			maxOut = s.manager.MaxOutput()
+			maxOut = s.manager.captureMaxOutput()
 		}
 		var out string
 		if s.deltaStart <= len(s.rawBuf) {
@@ -735,7 +735,7 @@ func (s *Shell) snapshotDeltaLocked() string {
 	raw := string(s.rawBuf[s.deltaStart:])
 	maxOut := MaxOutputChars
 	if s.manager != nil {
-		maxOut = s.manager.MaxOutput()
+		maxOut = s.manager.captureMaxOutput()
 	}
 	return limitOutput(Clean(raw), maxOut)
 }
@@ -766,7 +766,7 @@ func (s *Shell) consumeDeltaLocked() string {
 	s.deltaStart = end
 	maxOut := MaxOutputChars
 	if s.manager != nil {
-		maxOut = s.manager.MaxOutput()
+		maxOut = s.manager.captureMaxOutput()
 	}
 	return limitOutput(Clean(raw), maxOut)
 }
@@ -1034,6 +1034,11 @@ type Manager struct {
 	dir       string
 	maxOutput int
 
+	spillThreshold int
+	spillDir       string
+	spillSeq       uint64
+	spillDirFn     func() (string, error)
+
 	mu     sync.Mutex
 	shells map[int]*Shell
 	ended  []BackgroundCompletion
@@ -1048,11 +1053,12 @@ func NewManager(hooks *core.HookRegistry, ui *core.UI) *Manager {
 		ui = core.DefaultUI
 	}
 	return &Manager{
-		hooks:     hooks,
-		ui:        ui,
-		times:     DefaultTimes(),
-		maxOutput: MaxOutputChars,
-		shells:    make(map[int]*Shell),
+		hooks:          hooks,
+		ui:             ui,
+		times:          DefaultTimes(),
+		maxOutput:      MaxOutputChars,
+		spillThreshold: DefaultSpillThresholdChars,
+		shells:         make(map[int]*Shell),
 	}
 }
 
@@ -1207,6 +1213,12 @@ func (m *Manager) Call(ctx context.Context, args map[string]any) Result {
 
 // Execute führt ein Terminal-Request gegen die gewählte Session aus.
 func (m *Manager) Execute(ctx context.Context, req Request) Result {
+	res := m.executeRaw(ctx, req)
+	res.Output = m.maybeSpillOutput(res.Output)
+	return res
+}
+
+func (m *Manager) executeRaw(ctx context.Context, req Request) Result {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1517,4 +1529,5 @@ func (m *Manager) CloseAll() {
 	for _, sh := range shells {
 		sh.retire()
 	}
+	m.cleanupSpillDir()
 }

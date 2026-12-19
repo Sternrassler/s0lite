@@ -211,6 +211,53 @@ func loadTerminalToolDescription(cfg *core.Config) string {
 	return "persistent bash per session, starts in cwd"
 }
 
+func configureTerminalSpill(mgr *terminal.Manager, cfg *core.Config, ui *core.UI) {
+	if mgr == nil {
+		return
+	}
+	if raw := strings.TrimSpace(os.Getenv("S0LITE_TERMINAL_SPILL_CHARS")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			if ui != nil {
+				_, stderr := ui.Writers()
+				fmt.Fprintf(stderr, "Warnung: Ungültiger S0LITE_TERMINAL_SPILL_CHARS=%q: %v\n", raw, err)
+			}
+			return
+		}
+		if n <= 0 {
+			mgr.SetSpillThreshold(-1)
+		} else {
+			mgr.SetSpillThreshold(n)
+		}
+		return
+	}
+	if cfg == nil {
+		return
+	}
+	if val, ok := cfg.Get("terminal", "spillChars"); ok {
+		var n int
+		switch v := val.(type) {
+		case float64:
+			n = int(v)
+		case int:
+			n = v
+		case int64:
+			n = int(v)
+		default:
+			if ui != nil {
+				_, stderr := ui.Writers()
+				fmt.Fprintf(stderr, "Warnung: Ungültiger config-Wert terminal.spillChars=%v\n", val)
+			}
+			return
+		}
+		if n <= 0 {
+			mgr.SetSpillThreshold(-1)
+		} else {
+			mgr.SetSpillThreshold(n)
+		}
+	}
+}
+
 func registerTerminalTool(toolsReg *tools.Registry, mgr *terminal.Manager, kernel *core.Kernel) {
 	if toolsReg == nil || mgr == nil {
 		return
@@ -360,6 +407,7 @@ func executeWithSignalStop(
 	kernel := core.NewKernel(initialCfg, hooks, cmds, plugins, ui)
 	llmClient := llm.NewClient(initialCfg, kernel.Hooks, nil)
 	mgr := terminal.NewManager(kernel.Hooks, ui)
+	configureTerminalSpill(mgr, initialCfg, ui)
 	toolsReg := tools.NewRegistry(kernel.Hooks)
 	registerTerminalTool(toolsReg, mgr, kernel)
 

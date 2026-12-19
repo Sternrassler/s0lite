@@ -20,7 +20,7 @@
 | `internal/llm/` | Provider-unabhängiger LLM-Client, Streaming, `llm.current`/`llm.complete`, `CompleteIsolated` |
 | `internal/chat/` | JSONL-basierte Chat-Persistenz, Transcript-Store, Secret-Redaction |
 | `internal/tools/` | Eingebaute Werkzeuge (`read`, `edit`, `write`, `terminal`, `list`, `search`, …) |
-| `internal/terminal/` | PTY-Session-Verwaltung & `SanitizedChildEnv` |
+| `internal/terminal/` | PTY-Session-Verwaltung, Spill-to-File-Auslagerung großer Ausgaben & `SanitizedChildEnv` |
 | `internal/usage/` | Dezimal-Arithmetik, Kostenberechnung gegen `assets/prices.json` |
 | `internal/redact/` | Pattern-basierte Secret-Erkennung & Redaction |
 | `internal/extensions/` | 30 Kern-Extensions (Chat, Input, Usage, Statusline, Compact, Trust, Steer, …) |

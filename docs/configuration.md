@@ -87,3 +87,12 @@ Automatisches Regel-Routing (`Before("agent.turn")`), das LLM-Tool `switch_model
 ### Voice-Diktat (`s0lite/voice`)
 - **`voice`-Schlüssel in `config.json`:** `voice.enabled` (`true`), `voice.url` (`http://127.0.0.1:8178/transcribe`), `voice.language` (`de`), `voice.ffmpeg` (`/usr/bin/ffmpeg`), `voice.inputFormat` (`pulse`), `voice.device` (`default`), `voice.maxSeconds` (`120`), `voice.pollMs` (`650`).
 - **Umgebungsvariablen (überschreiben `config.json`):** `S0LITE_VOICE_URL`, `S0LITE_VOICE_LANGUAGE`, `S0LITE_VOICE_DEVICE`, `S0LITE_VOICE_ENABLED` (`true`/`false`/`1`/`0`/`on`/`off`).
+
+
+---
+
+## 8. Terminal & Spill-to-File
+
+- **`terminal.spillChars` / `S0LITE_TERMINAL_SPILL_CHARS`:** Schwellenwert in Zeichen (Default `4000`), ab dem große `terminal`-Ausgaben automatisch in eine Session-Tempdatei (`/tmp/s0lite-out-*/out-*.txt`) ausgelagert werden. Im LLM-Kontext erscheinen nur Dateipfad, Zeilen-/Zeichen-/Byte-Zahl sowie Anfang und Ende (je `1000` Zeichen); das Modell kann Details bei Bedarf gezielt per `grep`/`sed` nachlesen.
+- Werte `<= 0` deaktivieren Spill-to-File (Rückfall auf das `20000`-Zeichen-Limit).
+- Ausgelagerte Tempdateien werden beim Session-Ende (`chat.end`) automatisch gelöscht.

@@ -20,6 +20,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/terminal"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
@@ -2376,4 +2377,25 @@ func TestMain(m *testing.M) {
 	_ = os.Unsetenv("S0LITE_SESSION")
 	_ = os.Unsetenv("S0LITE_REVIEW_MODE")
 	os.Exit(m.Run())
+}
+
+func TestConfigureTerminalSpill(t *testing.T) {
+	mgr := terminal.NewManager(nil, nil)
+	defer mgr.CloseAll()
+
+	if got := mgr.SpillThreshold(); got != terminal.DefaultSpillThresholdChars {
+		t.Fatalf("default spillThreshold = %d, want %d", got, terminal.DefaultSpillThresholdChars)
+	}
+
+	t.Setenv("S0LITE_TERMINAL_SPILL_CHARS", "8000")
+	configureTerminalSpill(mgr, nil, nil)
+	if got := mgr.SpillThreshold(); got != 8000 {
+		t.Fatalf("env override spillThreshold = %d, want 8000", got)
+	}
+
+	t.Setenv("S0LITE_TERMINAL_SPILL_CHARS", "0")
+	configureTerminalSpill(mgr, nil, nil)
+	if got := mgr.SpillThreshold(); got >= 0 {
+		t.Fatalf("env 0 should disable spill, got %d", got)
+	}
 }

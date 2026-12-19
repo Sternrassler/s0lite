@@ -285,7 +285,8 @@ func TestShellContextCancelOutputLimitBackgroundAndChatEnd(t *testing.T) {
 		t.Fatalf("Ausgabe vor Abbruch fehlt: %q", cancelRes.Output)
 	}
 
-	// 2. 20000-Zeichen-Begrenzung unter Erhalt von Anfang und Ende.
+	// 2. 20000-Zeichen-Begrenzung unter Erhalt von Anfang und Ende (ohne Spill-to-File).
+	mgr.SetSpillThreshold(-1)
 	limitRes := mgr.Execute(context.Background(), Request{
 		Command: `printf 'START_MARK'; python3 -c 'print("x"*25000)' 2>/dev/null || printf '%025000d' 0 | tr 0 x; printf 'END_MARK'`,
 	})
@@ -301,6 +302,8 @@ func TestShellContextCancelOutputLimitBackgroundAndChatEnd(t *testing.T) {
 		start := max(0, n-20)
 		t.Fatalf("Start/Ende nicht erhalten (len=%d): prefix=%q suffix=%q", n, limitRes.Output[:end], limitRes.Output[start:])
 	}
+
+	mgr.SetSpillThreshold(0)
 
 	// 3. background=true: schneller Befehl innerhalb Grace liefert direkt Ergebnis.
 	fastBG := mgr.Call(context.Background(), map[string]any{

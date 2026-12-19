@@ -8,7 +8,7 @@
 
 Voraussetzung für den Build aus den Quellen ist **Go 1.26+** (keine externen Modulabhängigkeiten). Zur Laufzeit benötigt das fertige Binary nur eine Shell (`bash`).
 
-> **Empfehlung zur Token- und Kostensenkung (`python3`):** `s0lite` funktioniert auch auf Systemen ohne Python (das Modell weicht dann automatisch auf Standard-Shell-Tools wie `awk`, `sed`, `grep` oder `jq` aus). Ist `python3` auf dem Zielsystem vorhanden, kann der Agent Datenfilterung, JSON-Verarbeitung und komplexe/mehrzeilige Datei-Edits jedoch in einem einzigen Code-Block statt über mehrere fehleranfällige Shell-Versuche ausführen – das reduziert Roundtrips, senkt den Tokenverbrauch und vermeidet unnötige Rohdaten im Kontext.
+> **Empfehlung zur Token- und Kostensenkung (`python3`):** `s0lite` funktioniert auch auf Systemen ohne Python (das Modell weicht dann automatisch auf Standard-Shell-Tools wie `awk`, `sed`, `grep` oder `jq` aus). Ist `python3` auf dem Zielsystem vorhanden, kann der Agent Datenfilterung, JSON-Verarbeitung und komplexe/mehrzeilige Datei-Edits jedoch in einem einzigen Code-Block statt über mehrere fehleranfällige Shell-Versuche ausführen – das reduziert Roundtrips, senkt den Tokenverbrauch und vermeidet unnötige Rohdaten im Kontext. Große `terminal`-Ausgaben über `4000` Zeichen lagert `s0lite` zudem automatisch in eine Session-Tempdatei aus (Spill-to-File) und hält nur eine kompakte Vorschau + Dateipfad im Kontext; beim Session-Ende werden die Tempdateien automatisch bereinigt (konfigurierbar über `terminal.spillChars` / `S0LITE_TERMINAL_SPILL_CHARS`).
 
 ```bash
 # Für Self-Update-Erkennung (Kind() == "binary") nach ~/.s0lite/bin bauen:
