@@ -345,34 +345,57 @@ func FormatPreviousRecordForPrompt(rec *ReviewRecord) (string, SanitizeResult, e
 		return "", SanitizeResult{}, nil
 	}
 	sanitized, _ := sanitizeRecordCopy(rec)
+	type compactFinding struct {
+		Severity string `json:"severity"`
+		File     string `json:"file,omitempty"`
+		Line     int    `json:"line,omitempty"`
+		Title    string `json:"title"`
+		Detail   string `json:"detail,omitempty"`
+	}
+	type compactReviewer struct {
+		ReviewerID string           `json:"reviewerId,omitempty"`
+		Verdict    string           `json:"verdict"`
+		Findings   []compactFinding `json:"findings,omitempty"`
+		Gaps       []string         `json:"gaps,omitempty"`
+	}
+	compactReviewers := make([]compactReviewer, 0, len(sanitized.Reviewers))
+	for _, r := range sanitized.Reviewers {
+		if len(r.Findings) == 0 && len(r.Gaps) == 0 && r.Verdict == VerdictErfuellt {
+			continue
+		}
+		cf := make([]compactFinding, 0, len(r.Findings))
+		for _, f := range r.Findings {
+			cf = append(cf, compactFinding{
+				Severity: f.Severity,
+				File:     f.File,
+				Line:     f.Line,
+				Title:    f.Title,
+				Detail:   f.Detail,
+			})
+		}
+		compactReviewers = append(compactReviewers, compactReviewer{
+			ReviewerID: r.ReviewerID,
+			Verdict:    r.Verdict,
+			Findings:   cf,
+			Gaps:       slices.Clone(r.Gaps),
+		})
+	}
 	summary := struct {
-		RunID           string           `json:"runId"`
-		RepoID          string           `json:"repoId"`
-		TaskID          string           `json:"taskId"`
-		Round           int              `json:"round"`
-		Stage           Stage            `json:"stage"`
-		Verdict         string           `json:"verdict"`
-		RecordSHA256    string           `json:"recordSha256"`
-		ReviewedHead    string           `json:"reviewedHead,omitempty"`
-		Objective       string           `json:"objective,omitempty"`
-		SuccessCriteria []string         `json:"successCriteria,omitempty"`
-		Gaps            []string         `json:"gaps,omitempty"`
-		CoverageDeficit bool             `json:"coverageDeficit"`
-		Reviewers       []ReviewerResult `json:"reviewers,omitempty"`
+		RunID           string            `json:"runId"`
+		Round           int               `json:"round"`
+		Verdict         string            `json:"verdict"`
+		ReviewedHead    string            `json:"reviewedHead,omitempty"`
+		Gaps            []string          `json:"gaps,omitempty"`
+		CoverageDeficit bool              `json:"coverageDeficit,omitempty"`
+		Reviewers       []compactReviewer `json:"reviewers,omitempty"`
 	}{
 		RunID:           sanitized.RunID,
-		RepoID:          sanitized.RepoID,
-		TaskID:          sanitized.TaskID,
 		Round:           sanitized.Round,
-		Stage:           sanitized.Stage,
 		Verdict:         sanitized.Verdict,
-		RecordSHA256:    sanitized.RecordSHA256,
 		ReviewedHead:    sanitized.ReviewedHead,
-		Objective:       sanitized.Objective,
-		SuccessCriteria: slices.Clone(sanitized.SuccessCriteria),
 		Gaps:            slices.Clone(sanitized.Gaps),
 		CoverageDeficit: sanitized.CoverageDeficit,
-		Reviewers:       sanitized.Reviewers,
+		Reviewers:       compactReviewers,
 	}
 	raw, err := json.Marshal(summary)
 	if err != nil {

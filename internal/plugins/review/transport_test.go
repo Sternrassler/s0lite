@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -838,5 +839,103 @@ func TestNativeTransportSelfCheckPromptAndJSONMode(t *testing.T) {
 	}
 	if _, hasRF := respBodies[1]["response_format"]; hasRF {
 		t.Fatalf("erwartete kein response_format fuer responses, bekam: %#v", respBodies[1]["response_format"])
+	}
+}
+
+func TestNativeTransportIncrementalDeltaDiffOnReReview(t *testing.T) {
+	repoDir, baseCov := setupCommitFixtureForTransport(t)
+	prevHead := baseCov.HeadSHA
+
+	// Zweiten Commit (Re-Review-Fix) erzeugen
+	if err := os.WriteFile(filepath.Join(repoDir, "fix.txt"), []byte("delta-only-change\n"), 0o644); err != nil {
+		t.Fatalf("fix.txt schreiben fehlgeschlagen: %v", err)
+	}
+	if _, err := runGit(context.Background(), repoDir, "add", "fix.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(context.Background(), repoDir, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "fix in round 2"); err != nil {
+		t.Fatal(err)
+	}
+
+	fullCov, err := CollectCommitCoverage(context.Background(), repoDir, baseCov.BaseSHA, "HEAD")
+	if err != nil {
+		t.Fatalf("CollectCommitCoverage fehlgeschlagen: %v", err)
+	}
+
+	var capturedPrompt string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyRaw, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(bodyRaw, &payload)
+		if msgs, ok := payload["messages"].([]any); ok && len(msgs) >= 2 {
+			if m, ok := msgs[1].(map[string]any); ok {
+				capturedPrompt, _ = m["content"].(string)
+			}
+		}
+		writeSSETextResponse(w, `{"verdict":"erfuellt","summary":"ok","findings":[],"gaps":[]}`)
+	}))
+	defer srv.Close()
+
+	prevRec := &ReviewRecord{
+		SchemaVersion: RecordSchemaVersion,
+		RunID:         "run-prev-1",
+		RepoID:        "repo-1",
+		TaskID:        "task-1",
+		Round:         1,
+		Stage:         Stage2,
+		Verdict:       VerdictOffen,
+		BaseSHA:       baseCov.BaseSHA,
+		HeadSHA:       prevHead,
+		Reviewers: []ReviewerResult{
+			{
+				ReviewerID: "rev-1",
+				Verdict:    VerdictOffen,
+				Findings: []ReviewFinding{
+					{Severity: "medium", File: "fix.txt", Line: 1, Title: "Fehlt noch"},
+				},
+				BudgetUsage: BudgetUsage{Steps: 9, ToolCalls: 12, ReadBytes: 4096},
+			},
+		},
+	}
+	if prevRec.RecordSHA256, err = ComputeRecordSHA256(prevRec); err != nil {
+		t.Fatalf("ComputeRecordSHA256: %v", err)
+	}
+
+	cfg := DefaultConfig()
+	transport := NewNativeTransport(llm.NewClient(nil, core.NewHookRegistry(), srv.Client()))
+	res, err := transport.RunReview(context.Background(), ReviewerRequest{
+		Config: cfg,
+		Candidate: CascadeCandidate{
+			Name:     "rev-delta",
+			Provider: llm.Provider{Name: "kimi", URL: srv.URL, HasKey: true},
+			Model:    "k3",
+		},
+		Stage:          Stage2,
+		Round:          2,
+		RepoID:         "repo-1",
+		TaskID:         "task-1",
+		PreviousRunID:  "run-prev-1",
+		PreviousRecord: prevRec,
+		SnapshotMode:   SnapshotModeCommit,
+		CommitCoverage: fullCov,
+		RepoRoot:       repoDir,
+	})
+	if err != nil {
+		t.Fatalf("RunReview fehlgeschlagen: %v", err)
+	}
+	if res.Verdict != VerdictErfuellt {
+		t.Fatalf("erwartete Verdict=erfuellt, bekam: %s", res.Verdict)
+	}
+	if !strings.Contains(capturedPrompt, "Inkrementeller Diff (seit Vorrunde") {
+		t.Fatalf("erwartete Inkrementellen Diff im Prompt, bekam:\n%s", capturedPrompt)
+	}
+	if !strings.Contains(capturedPrompt, "delta-only-change") {
+		t.Fatalf("erwartete delta-only-change im Prompt, bekam:\n%s", capturedPrompt)
+	}
+	if strings.Contains(capturedPrompt, "budgetUsage") {
+		t.Fatalf("erwartete kompaktes previousRecord ohne budgetUsage im Prompt")
+	}
+	if !strings.Contains(res.PreparedPatch, "delta-only-change") || res.DiffSHA256 == "" {
+		t.Fatalf("PreparedPatch/DiffSHA256 muss weiterhin den vollen Scope abbilden")
 	}
 }

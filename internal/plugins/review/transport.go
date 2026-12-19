@@ -210,8 +210,8 @@ func (t *NativeTransport) RunReview(ctx context.Context, req ReviewerRequest) (R
 
 	// previousRecord vor Promptaufbau strikt verifiziert und bereinigt laden.
 	var prevRecordText string
+	var prevRec *ReviewRecord
 	if strings.TrimSpace(req.PreviousRunID) != "" {
-		var prevRec *ReviewRecord
 		if req.PreviousRecord != nil {
 			if req.PreviousRecord.RunID != req.PreviousRunID {
 				return result, fmt.Errorf("previousRecord.runId %q passt nicht zu previousRunId %q", req.PreviousRecord.RunID, req.PreviousRunID)
@@ -302,7 +302,34 @@ func (t *NativeTransport) RunReview(ctx context.Context, req ReviewerRequest) (R
 	}
 	sysPrompt = SanitizeAndScan(sysPrompt).Text
 
-	userPrompt := buildReviewUserPrompt(req, mode, sanObj.Text, sanCriteria, preparedDiff, prevRecordText, budget.Limits())
+	var deltaBaseSHA string
+	var deltaDiff *PreparedDiff
+	if req.Round >= 2 && mode == SnapshotModeCommit && prevRec != nil &&
+		prevRec.BaseSHA == baseSHA && prevRec.HeadSHA != "" && prevRec.HeadSHA != headSHA {
+		if EnsureAncestor(ctx, repoDir, prevRec.HeadSHA, headSHA) == nil {
+			if deltaCov, deltaErr := CollectCommitCoverage(ctx, repoDir, prevRec.HeadSHA, headSHA); deltaErr == nil {
+				if dp, dpErr := PrepareDiffForReview(ctx, DiffPrepareInput{
+					Config:           req.Config,
+					Policy:           policy,
+					SnapshotMode:     SnapshotModeCommit,
+					RepoDir:          repoDir,
+					BaseSHA:          prevRec.HeadSHA,
+					HeadSHA:          headSHA,
+					Manifest:         deltaCov.Manifest,
+					Patch:            deltaCov.Patch,
+					FailOnDisallowed: req.FailOnDisallowedDiff,
+				}); dpErr == nil {
+					deltaDiff = &dp
+					deltaBaseSHA = prevRec.HeadSHA
+					if dp.Redacted {
+						result.RedactedInputs = true
+					}
+				}
+			}
+		}
+	}
+
+	userPrompt := buildReviewUserPrompt(req, mode, sanObj.Text, sanCriteria, preparedDiff, deltaBaseSHA, deltaDiff, prevRecordText, budget.Limits())
 	sanUserPrompt := SanitizeAndScan(userPrompt)
 	if sanUserPrompt.Redacted {
 		result.RedactedInputs = true
@@ -666,6 +693,8 @@ func buildReviewUserPrompt(
 	objective string,
 	criteria []string,
 	diff PreparedDiff,
+	deltaBaseSHA string,
+	deltaDiff *PreparedDiff,
 	prevRecordText string,
 	limits BudgetLimits,
 ) string {
@@ -721,7 +750,24 @@ func buildReviewUserPrompt(
 			fmt.Fprintf(&b, "- %s\n", r)
 		}
 	}
-	if diff.Patch != "" {
+	if deltaDiff != nil {
+		shortPrev := deltaBaseSHA
+		if len(shortPrev) > 7 {
+			shortPrev = shortPrev[:7]
+		}
+		shortHead := ""
+		if req.CommitCoverage != nil {
+			shortHead = req.CommitCoverage.HeadSHA
+		}
+		if len(shortHead) > 7 {
+			shortHead = shortHead[:7]
+		}
+		if strings.TrimSpace(deltaDiff.Patch) != "" {
+			fmt.Fprintf(&b, "\n## Inkrementeller Diff (seit Vorrunde %s..%s)\n```diff\n%s\n```\n", shortPrev, shortHead, deltaDiff.Patch)
+		} else {
+			fmt.Fprintf(&b, "\n## Inkrementeller Diff (seit Vorrunde %s..%s)\nKeine weiteren Codeänderungen seit Vorrunde.\n", shortPrev, shortHead)
+		}
+	} else if diff.Patch != "" {
 		fmt.Fprintf(&b, "\n## Diff\n```diff\n%s\n```\n", diff.Patch)
 	}
 	return b.String()
