@@ -57,6 +57,22 @@ func (s *Store) onKernelStartRetention(_ *core.Call) error {
 	return nil
 }
 
+func acquireActiveLockFile(dir string) (*os.File, bool) {
+	if dir == "" {
+		return nil, true
+	}
+	lockPath := filepath.Join(dir, ".active.lock")
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, false
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		return nil, false
+	}
+	return f, true
+}
+
 func (s *Store) acquireActiveLockLocked(dir string) bool {
 	s.lockMu.Lock()
 	defer s.lockMu.Unlock()
@@ -66,13 +82,8 @@ func (s *Store) acquireActiveLockLocked(dir string) bool {
 	if s.lockFile != nil {
 		return true
 	}
-	lockPath := filepath.Join(dir, ".active.lock")
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return false
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
-		_ = f.Close()
+	f, ok := acquireActiveLockFile(dir)
+	if !ok {
 		return false
 	}
 	s.lockFile = f

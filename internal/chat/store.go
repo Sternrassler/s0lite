@@ -475,13 +475,17 @@ func (s *Store) Update(key string, val any) error {
 	} else {
 		s.meta[trimmed] = cloneAny(val)
 	}
+	id := s.id
 	persisted := s.persisted
-	dir := filepath.Join(ChatsDir(), s.id)
+	dir := filepath.Join(ChatsDir(), id)
 	metaCopy, _ := cloneAny(s.meta).(map[string]any)
 	s.mu.Unlock()
 
 	if !persisted {
 		return nil
+	}
+	if !s.hasActiveLock() {
+		return fmt.Errorf("chat %q hat keine aktivsperre", id)
 	}
 	if s.shouldRedactSecrets() {
 		metaCopy = redactMeta(metaCopy)
@@ -635,14 +639,17 @@ func (s *Store) Restart(msgs []llm.Message) error {
 	defer s.opMu.Unlock()
 
 	s.mu.RLock()
+	id := s.id
 	wasPersisted := s.persisted
-	dir := filepath.Join(ChatsDir(), s.id)
+	dir := filepath.Join(ChatsDir(), id)
 	s.mu.RUnlock()
 
 	if !wasPersisted {
 		if err := s.persistLocked(); err != nil {
 			return err
 		}
+	} else if !s.hasActiveLock() {
+		return fmt.Errorf("chat %q hat keine aktivsperre", id)
 	}
 
 	toPersist := msgs
@@ -751,13 +758,17 @@ func (s *Store) AppendScrollback(kind, text string) error {
 
 	ev := ScrollbackEvent{Kind: kind, Text: text}
 	s.mu.Lock()
+	id := s.id
 	persisted := s.persisted
-	dir := filepath.Join(ChatsDir(), s.id)
+	dir := filepath.Join(ChatsDir(), id)
 	s.scrollback = append(s.scrollback, ev)
 	s.mu.Unlock()
 
 	if !persisted {
 		return nil
+	}
+	if !s.hasActiveLock() {
+		return fmt.Errorf("chat %q hat keine aktivsperre", id)
 	}
 	if s.shouldRedactSecrets() {
 		ev.Text = redact.Text(ev.Text)
@@ -786,13 +797,17 @@ func (s *Store) AddInput(text string) error {
 	if len(s.inputs) > MaxInputs {
 		s.inputs = append([]string(nil), s.inputs[len(s.inputs)-MaxInputs:]...)
 	}
+	id := s.id
 	persisted := s.persisted
-	dir := filepath.Join(ChatsDir(), s.id)
+	dir := filepath.Join(ChatsDir(), id)
 	inputsCopy := append([]string(nil), s.inputs...)
 	s.mu.Unlock()
 
 	if !persisted {
 		return nil
+	}
+	if !s.hasActiveLock() {
+		return fmt.Errorf("chat %q hat keine aktivsperre", id)
 	}
 	if s.shouldRedactSecrets() {
 		inputsCopy = redactInputs(inputsCopy)
@@ -858,9 +873,11 @@ func (s *Store) stopWorkers() bool {
 		cancel()
 	}
 	s.workWG.Wait()
+	s.opMu.Lock()
 	s.mu.Lock()
 	s.releaseActiveLockLocked()
 	s.mu.Unlock()
+	s.opMu.Unlock()
 	return true
 }
 
@@ -1201,6 +1218,17 @@ func (s *Store) Resume(ctx context.Context, id string) error {
 		}
 
 		loadAndSwitch := func(switchCtx context.Context) error {
+			targetLock, ok := acquireActiveLockFile(targetDir)
+			if !ok {
+				return fmt.Errorf("chat %q ist gesperrt", trimmed)
+			}
+			defer func() {
+				if targetLock != nil {
+					_ = syscall.Flock(int(targetLock.Fd()), syscall.LOCK_UN)
+					_ = targetLock.Close()
+				}
+			}()
+
 			meta := map[string]any{
 				"id": trimmed,
 			}
@@ -1264,18 +1292,9 @@ func (s *Store) Resume(ctx context.Context, id string) error {
 			chatCtx, chatCancel := context.WithCancel(context.Background())
 			s.lockMu.Lock()
 			prevLock := s.lockFile
-			s.lockFile = nil
+			s.lockFile = targetLock
+			targetLock = nil
 			s.lockMu.Unlock()
-			if !s.acquireActiveLockLocked(filepath.Join(ChatsDir(), trimmed)) {
-				s.lockMu.Lock()
-				s.lockFile = prevLock
-				s.lockMu.Unlock()
-				chatCancel()
-				s.mu.Unlock()
-				s.opMu.Unlock()
-				s.Reopen()
-				return fmt.Errorf("chat %q ist gesperrt", trimmed)
-			}
 			if prevLock != nil {
 				_ = syscall.Flock(int(prevLock.Fd()), syscall.LOCK_UN)
 				_ = prevLock.Close()
