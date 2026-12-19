@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Sternrassler/s0lite/internal/auth"
 	mcpclient "github.com/Sternrassler/s0lite/internal/mcp"
 )
 
@@ -255,11 +256,13 @@ func (b *BridgeServer) handleServerAction(w http.ResponseWriter, r *http.Request
 func writeMCPError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, mcpclient.ErrUnknownServer):
-		writeJSONError(w, http.StatusNotFound, err.Error())
+		writeJSONError(w, http.StatusNotFound, "unknown mcp server")
 	case errors.Is(err, mcpclient.ErrUntrustedServer):
-		writeJSONError(w, http.StatusForbidden, err.Error())
+		writeJSONError(w, http.StatusForbidden, "untrusted mcp server (/trust required)")
+	case errors.Is(err, auth.ErrNotAuthenticated):
+		writeJSONError(w, http.StatusUnauthorized, "mcp server not authenticated (/mcp login required)")
 	default:
-		writeJSONError(w, http.StatusBadGateway, err.Error())
+		writeJSONError(w, http.StatusBadGateway, "upstream mcp call failed")
 	}
 }
 

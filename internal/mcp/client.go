@@ -485,33 +485,40 @@ func (h *HTTPTransport) doPost(ctx context.Context, rpcReq JSONRPCRequest) (JSON
 		h.sessMu.Unlock()
 	}
 
-	body, err := io.ReadAll(io.LimitReader(httpResp.Body, maxHTTPBodyBytes))
-	if err != nil {
-		return JSONRPCResponse{}, err
-	}
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(httpResp.Body, maxHTTPBodyBytes))
 		return JSONRPCResponse{}, fmt.Errorf("mcp: HTTP %d: %s", httpResp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	if rpcReq.ID == nil || len(bytes.TrimSpace(body)) == 0 {
+	if rpcReq.ID == nil {
 		return JSONRPCResponse{}, nil
 	}
 
 	ct := strings.ToLower(httpResp.Header.Get("Content-Type"))
 	if strings.Contains(ct, "text/event-stream") {
-		return parseSSEResponse(body, *rpcReq.ID)
+		return readSSEResponse(io.LimitReader(httpResp.Body, maxHTTPBodyBytes), *rpcReq.ID)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(httpResp.Body, maxHTTPBodyBytes))
+	if err != nil {
+		return JSONRPCResponse{}, err
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		return JSONRPCResponse{}, errors.New("mcp: leere JSON-RPC-Antwort auf Request mit ID")
 	}
 	var rpcResp JSONRPCResponse
 	if err := json.Unmarshal(body, &rpcResp); err != nil {
 		return JSONRPCResponse{}, fmt.Errorf("mcp: ungültige JSON-RPC-Antwort: %w", err)
 	}
+	if rpcResp.ID == nil || *rpcResp.ID != *rpcReq.ID {
+		return JSONRPCResponse{}, fmt.Errorf("mcp: JSON-RPC Antwort-ID stimmt nicht überein (erwartet %d)", *rpcReq.ID)
+	}
 	return rpcResp, nil
 }
 
-func parseSSEResponse(body []byte, wantID int64) (JSONRPCResponse, error) {
-	scanner := bufio.NewScanner(bytes.NewReader(body))
+func readSSEResponse(r io.Reader, wantID int64) (JSONRPCResponse, error) {
+	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 16*1024), maxHTTPBodyBytes)
 	var dataLines []string
-	var lastResp *JSONRPCResponse
 
 	flush := func() (*JSONRPCResponse, bool) {
 		if len(dataLines) == 0 {
@@ -526,12 +533,11 @@ func parseSSEResponse(body []byte, wantID int64) (JSONRPCResponse, error) {
 		if resp.ID != nil && *resp.ID == wantID {
 			return &resp, true
 		}
-		lastResp = &resp
 		return nil, false
 	}
 
 	for scanner.Scan() {
-		line := scanner.Text()
+		line := strings.TrimRight(scanner.Text(), "\r")
 		if line == "" {
 			if matched, ok := flush(); ok {
 				return *matched, nil
@@ -545,8 +551,8 @@ func parseSSEResponse(body []byte, wantID int64) (JSONRPCResponse, error) {
 	if matched, ok := flush(); ok {
 		return *matched, nil
 	}
-	if lastResp != nil {
-		return *lastResp, nil
+	if err := scanner.Err(); err != nil {
+		return JSONRPCResponse{}, fmt.Errorf("mcp: SSE-Lesefehler: %w", err)
 	}
-	return JSONRPCResponse{}, errors.New("mcp: keine JSON-RPC-Antwort im SSE-Stream gefunden")
+	return JSONRPCResponse{}, fmt.Errorf("mcp: keine passende JSON-RPC-Antwort (ID %d) im SSE-Stream", wantID)
 }

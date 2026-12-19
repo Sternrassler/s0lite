@@ -23,9 +23,11 @@ type Manager struct {
 	Auth       *auth.Manager
 	HTTPClient *http.Client
 
-	mu      sync.Mutex
-	configs map[string]ServerConfig
-	clients map[string]*Client
+	mu              sync.Mutex
+	configs         map[string]ServerConfig
+	clients         map[string]*Client
+	lifecycleCtx    context.Context
+	lifecycleCancel context.CancelFunc
 }
 
 // NewManager erstellt einen neuen MCP-Manager.
@@ -147,6 +149,15 @@ func (m *Manager) CallTool(ctx context.Context, serverName, toolName string, arg
 }
 
 // CloseAll schließt alle aktiven MCP-Client-Verbindungen.
+func (m *Manager) processContext() context.Context {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.lifecycleCtx == nil {
+		m.lifecycleCtx, m.lifecycleCancel = context.WithCancel(context.Background())
+	}
+	return m.lifecycleCtx
+}
+
 func (m *Manager) CloseAll() error {
 	m.mu.Lock()
 	clients := make([]*Client, 0, len(m.clients))
@@ -154,7 +165,13 @@ func (m *Manager) CloseAll() error {
 		clients = append(clients, cl)
 		delete(m.clients, k)
 	}
+	cancel := m.lifecycleCancel
+	m.lifecycleCtx = nil
+	m.lifecycleCancel = nil
 	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 
 	var firstErr error
 	for _, cl := range clients {
@@ -168,7 +185,7 @@ func (m *Manager) CloseAll() error {
 func (m *Manager) connect(ctx context.Context, cfg ServerConfig) (*Client, error) {
 	switch cfg.Transport {
 	case TransportStdio:
-		t, err := NewStdioTransport(ctx, cfg.Command, cfg.Args, cfg.Env)
+		t, err := NewStdioTransport(m.processContext(), cfg.Command, cfg.Args, cfg.Env)
 		if err != nil {
 			return nil, err
 		}
@@ -193,4 +210,21 @@ func (m *Manager) connect(ctx context.Context, cfg ServerConfig) (*Client, error
 	default:
 		return nil, fmt.Errorf("mcp: unbekannter Transport %q", cfg.Transport)
 	}
+}
+
+// ReplaceAll ersetzt die Serverkonfigurationen und schließt nicht mehr vorhandene/geänderte Clients.
+func (m *Manager) ReplaceAll(configs []ServerConfig) error {
+	m.mu.Lock()
+	for k, cl := range m.clients {
+		_ = cl.Close()
+		delete(m.clients, k)
+	}
+	m.configs = make(map[string]ServerConfig)
+	m.mu.Unlock()
+	for _, cfg := range configs {
+		if err := m.Register(cfg); err != nil {
+			return err
+		}
+	}
+	return nil
 }

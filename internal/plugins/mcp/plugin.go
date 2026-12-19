@@ -126,10 +126,29 @@ func (e *Extension) LoadConfigs() error {
 		return nil
 	}
 
+	byName := make(map[string]mcpclient.ServerConfig)
+	var order []string
+	addCfg := func(srv mcpclient.ServerConfig, allowOverride bool) {
+		name := strings.TrimSpace(srv.Name)
+		if name == "" {
+			return
+		}
+		if _, exists := byName[name]; !exists {
+			order = append(order, name)
+		} else if !allowOverride {
+			return
+		}
+		byName[name] = srv
+	}
+
 	if home := core.Home(); strings.TrimSpace(home) != "" {
 		globalPath := filepath.Join(home, "mcp.json")
-		if err := e.loadFile(globalPath, false, true); err != nil {
+		list, err := readMCPFile(globalPath, false, true)
+		if err != nil {
 			return err
+		}
+		for _, srv := range list {
+			addCfg(srv, true)
 		}
 	}
 
@@ -146,8 +165,17 @@ func (e *Extension) LoadConfigs() error {
 		localPath := filepath.Join(cwd, ".s0lite", "mcp.json")
 		trustedPtr, trustErr := core.Trust(cwd)
 		trusted := trustErr == nil && trustedPtr != nil && *trustedPtr
-		if err := e.loadFile(localPath, true, trusted); err != nil {
-			return err
+		list, err := readMCPFile(localPath, true, trusted)
+		if err != nil {
+			if trusted {
+				return err
+			}
+			// Untrusted Projektdatei darf Start und globale Server nicht blockieren.
+			e.writeLine(fmt.Sprintf("Warnung: untrusted %s ignoriert: %v", localPath, err))
+		} else {
+			for _, srv := range list {
+				addCfg(srv, trusted)
+			}
 		}
 	}
 
@@ -161,19 +189,26 @@ func (e *Extension) LoadConfigs() error {
 				ClientID:     clientID,
 				ClientSecret: e.envValue(EnvStitchClientSecret),
 				Scopes:       []string{"openid", "email", "https://www.googleapis.com/auth/cloud-platform"},
+				ExtraAuthParams: map[string]string{
+					"access_type": "offline",
+					"prompt":      "consent",
+				},
 			}
 		}
-		if err := e.MCP.Register(mcpclient.ServerConfig{
+		addCfg(mcpclient.ServerConfig{
 			Name:      "stitch",
 			Transport: mcpclient.TransportHTTP,
 			URL:       stitchURL,
 			OAuth:     oauthCfg,
 			Trusted:   true,
-		}); err != nil {
-			return err
-		}
+		}, true)
 	}
-	return nil
+
+	finalList := make([]mcpclient.ServerConfig, 0, len(order))
+	for _, name := range order {
+		finalList = append(finalList, byName[name])
+	}
+	return e.MCP.ReplaceAll(finalList)
 }
 
 func (e *Extension) envValue(key string) string {
@@ -187,32 +222,34 @@ func (e *Extension) envValue(key string) string {
 	return strings.TrimSpace(os.Getenv(key))
 }
 
-func (e *Extension) loadFile(path string, projectLocal, trusted bool) error {
+func readMCPFile(path string, projectLocal, trusted bool) ([]mcpclient.ServerConfig, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return fmt.Errorf("mcp: %s konnte nicht gelesen werden: %w", path, err)
+		return nil, fmt.Errorf("mcp: %s konnte nicht gelesen werden: %w", path, err)
 	}
 	var parsed mcpFileConfig
 	if err := json.Unmarshal(data, &parsed); err != nil {
-		return fmt.Errorf("mcp: %s ungültig: %w", path, err)
+		return nil, fmt.Errorf("mcp: %s ungültig: %w", path, err)
 	}
+	out := make([]mcpclient.ServerConfig, 0, len(parsed.Servers))
 	for _, srv := range parsed.Servers {
 		srv.ProjectLocal = projectLocal
 		srv.Trusted = trusted
-		if err := e.MCP.Register(srv); err != nil {
-			return err
-		}
+		out = append(out, srv)
 	}
-	return nil
+	return out, nil
 }
 
 func (e *Extension) registerHooks() {
 	if e.Hooks == nil {
 		return
 	}
+	e.Hooks.After("kernel.configure", 0, func(_ *core.Call) error {
+		return e.LoadConfigs()
+	})
 	e.Hooks.Before("terminal.spawn", 0, func(call *core.Call) error {
 		if call == nil || len(call.Args) == 0 || e.Bridge == nil {
 			return nil

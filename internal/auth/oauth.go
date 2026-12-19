@@ -200,13 +200,14 @@ func (s *FileTokenStore) Delete(ctx context.Context, providerID string) error {
 
 // OAuthConfig beschreibt einen OAuth2-Authorization-Code+PKCE-Provider.
 type OAuthConfig struct {
-	ProviderID   string
-	AuthURL      string
-	TokenURL     string
-	ClientID     string
-	ClientSecret string
-	Scopes       []string
-	RedirectPath string
+	ProviderID      string
+	AuthURL         string
+	TokenURL        string
+	ClientID        string
+	ClientSecret    string
+	Scopes          []string
+	RedirectPath    string
+	ExtraAuthParams map[string]string
 }
 
 func (c OAuthConfig) validateForRefresh() error {
@@ -459,6 +460,11 @@ func (m *Manager) StartLoopbackLogin(ctx context.Context, cfg OAuthConfig, openB
 	q.Set("code_challenge_method", "S256")
 	if len(cfg.Scopes) > 0 {
 		q.Set("scope", strings.Join(cfg.Scopes, " "))
+	}
+	for k, v := range cfg.ExtraAuthParams {
+		if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+			q.Set(k, v)
+		}
 	}
 	u.RawQuery = q.Encode()
 

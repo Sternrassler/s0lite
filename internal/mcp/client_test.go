@@ -220,3 +220,119 @@ func TestManagerUntrustedProjectLocalServer(t *testing.T) {
 		t.Fatalf("expected ErrUntrustedServer, got %v", err)
 	}
 }
+
+func TestManagerStdioWarmProcessAcrossCalls(t *testing.T) {
+	t.Parallel()
+	mgr := NewManager(nil)
+	defer func() { _ = mgr.CloseAll() }()
+
+	if err := mgr.Register(ServerConfig{
+		Name:      "warm-stdio",
+		Transport: TransportStdio,
+		Command:   os.Args[0],
+		Args:      []string{"-test.run=TestHelperProcess"},
+		Env:       map[string]string{"GO_WANT_MCP_HELPER_PROCESS": "1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 2*time.Second)
+	res1, err := mgr.CallTool(ctx1, "warm-stdio", "echo", map[string]any{"msg": "first"})
+	cancel1()
+	if err != nil {
+		t.Fatalf("first CallTool failed: %v", err)
+	}
+	if len(res1.Content) != 1 || res1.Content[0].Text != "echo:first" {
+		t.Fatalf("unexpected first result: %+v", res1)
+	}
+
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel2()
+	res2, err := mgr.CallTool(ctx2, "warm-stdio", "echo", map[string]any{"msg": "second"})
+	if err != nil {
+		t.Fatalf("second CallTool after first ctx cancel failed: %v", err)
+	}
+	if len(res2.Content) != 1 || res2.Content[0].Text != "echo:second" {
+		t.Fatalf("unexpected second result: %+v", res2)
+	}
+}
+
+func TestHTTPTransportOpenSSEStreamAndIDMismatch(t *testing.T) {
+	t.Parallel()
+	holdCh := make(chan struct{})
+	defer close(holdCh)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JSONRPCRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if req.ID == nil {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		if req.Method == "initialize" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      *req.ID,
+				"result":  map[string]any{"protocolVersion": ProtocolVersion},
+			})
+			return
+		}
+		if req.Method == "tools/list" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			payload, _ := json.Marshal(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      *req.ID,
+				"result": map[string]any{
+					"tools": []map[string]any{{"name": "streamed_tool"}},
+				},
+			})
+			_, _ = fmt.Fprintf(w, "event: message\ndata: %s\n\n", string(payload))
+			if flusher != nil {
+				flusher.Flush()
+			}
+			select {
+			case <-holdCh:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		// Wrong ID for tools/call
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      *req.ID + 999,
+			"result":  map[string]any{},
+		})
+	}))
+	defer srv.Close()
+
+	tr, err := NewHTTPTransport(srv.URL, nil, srv.Client(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl, err := NewClient(tr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cl.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	tools, err := cl.ListTools(ctx)
+	if err != nil {
+		t.Fatalf("ListTools on open SSE stream failed: %v", err)
+	}
+	if len(tools) != 1 || tools[0].Name != "streamed_tool" {
+		t.Fatalf("unexpected tools: %+v", tools)
+	}
+
+	if _, err := cl.CallTool(ctx, "streamed_tool", nil); err == nil {
+		t.Fatal("expected ID mismatch error on tools/call")
+	}
+}

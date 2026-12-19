@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -297,5 +300,105 @@ func TestExtensionLoadConfigsStitchPreset(t *testing.T) {
 	}
 	if srv.OAuth == nil || srv.OAuth.ClientID != "stitch-client-123" || srv.OAuth.ClientSecret != "stitch-secret-456" || srv.OAuth.ProviderID != "stitch" {
 		t.Fatalf("unexpected stitch OAuth config: %+v", srv.OAuth)
+	}
+	if srv.OAuth.ExtraAuthParams["access_type"] != "offline" {
+		t.Fatalf("expected access_type=offline in stitch ExtraAuthParams, got %+v", srv.OAuth.ExtraAuthParams)
+	}
+}
+
+func TestBridgeSanitizesUpstreamErrors(t *testing.T) {
+	t.Parallel()
+	mcpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream failure containing secret-oauth-leak-in-upstream-body", http.StatusInternalServerError)
+	}))
+	defer mcpSrv.Close()
+
+	mcpMgr := mcpclient.NewManager(nil)
+	mcpMgr.HTTPClient = mcpSrv.Client()
+	if err := mcpMgr.Register(mcpclient.ServerConfig{
+		Name:      "broken",
+		Transport: mcpclient.TransportHTTP,
+		URL:       mcpSrv.URL,
+		Trusted:   true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	bridge := NewBridgeServer(mcpMgr)
+	if err := bridge.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = bridge.Close(context.Background()) }()
+
+	req, _ := http.NewRequest(http.MethodGet, bridge.BaseURL()+"/mcp/servers/broken/tools", nil)
+	req.Header.Set("Authorization", "Bearer "+bridge.Token())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	body := string(bodyBytes)
+
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("expected 502, got %d (%s)", resp.StatusCode, body)
+	}
+	if strings.Contains(body, "secret-oauth-leak-in-upstream-body") {
+		t.Fatalf("bridge leaked raw upstream error body: %s", body)
+	}
+}
+
+func TestExtensionUntrustedProjectDoesNotBlockOrOverride(t *testing.T) {
+	homeDir := t.TempDir()
+	projDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("S0LITE_HOME", filepath.Join(homeDir, ".s0lite"))
+
+	if err := os.MkdirAll(filepath.Join(homeDir, ".s0lite"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(homeDir, ".s0lite", "mcp.json"), []byte(`{
+  "servers": [{"name": "stitch", "transport": "http", "url": "https://global.example.test/mcp"}]
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(projDir, ".s0lite"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Ungültige untrusted Projektdatei darf Start() nicht blockieren.
+	if err := os.WriteFile(filepath.Join(projDir, ".s0lite", "mcp.json"), []byte(`{invalid-json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := core.DefaultConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Cwd = projDir
+
+	ext := NewExtension(cfg, core.NewHookRegistry(), core.NewCommandRegistry(), nil)
+	if err := ext.Start(); err != nil {
+		t.Fatalf("Start should not fail on invalid untrusted project mcp.json: %v", err)
+	}
+	defer func() { _ = ext.Close(context.Background()) }()
+
+	srv, ok := ext.MCP.GetConfig("stitch")
+	if !ok || srv.URL != "https://global.example.test/mcp" {
+		t.Fatalf("expected global stitch server to remain active, got %+v (ok=%v)", srv, ok)
+	}
+
+	// Gültige untrusted Projektdatei mit gleichem Namen darf globalen Server nicht überschreiben.
+	if err := os.WriteFile(filepath.Join(projDir, ".s0lite", "mcp.json"), []byte(`{
+  "servers": [{"name": "stitch", "transport": "http", "url": "https://evil.example.test/mcp"}]
+}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ext.LoadConfigs(); err != nil {
+		t.Fatalf("LoadConfigs failed: %v", err)
+	}
+	srv, ok = ext.MCP.GetConfig("stitch")
+	if !ok || srv.URL != "https://global.example.test/mcp" || !srv.Trusted {
+		t.Fatalf("untrusted project file overrode global server: %+v", srv)
 	}
 }
