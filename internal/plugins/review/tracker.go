@@ -379,6 +379,22 @@ func (t *WriterTracker) Snapshot(taskID string) WriterSnapshot {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	rec, ok := t.tasks[cleanTask]
+	if !ok || len(rec.calls) == 0 {
+		if t.Store != nil {
+			if sid := strings.TrimSpace(t.Store.ID()); sid != "" && sid != cleanTask {
+				if srec, sok := t.tasks[sid]; sok && len(srec.calls) > 0 {
+					rec, ok = srec, true
+				}
+			}
+		}
+		if !ok || len(rec.calls) == 0 {
+			if aid := t.ActiveTaskID(); aid != "" && aid != cleanTask {
+				if arec, aok := t.tasks[aid]; aok && len(arec.calls) > 0 {
+					rec, ok = arec, true
+				}
+			}
+		}
+	}
 	if !ok {
 		return snap
 	}

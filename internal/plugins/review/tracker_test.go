@@ -312,3 +312,14 @@ func TestWriterTrackerInvalidConfigFailClosedAndCached(t *testing.T) {
 		t.Fatal("ReloadConfig hätte ungültige Env-Änderung fail-closed melden müssen")
 	}
 }
+
+func TestWriterTracker_SnapshotFallsBackToSessionID(t *testing.T) {
+	tr := NewWriterTracker(nil, nil)
+	tr.SetActiveTaskID("session-123")
+	tr.recordCall("session-123", "gemini-oauth", "gemini-4-neon", false)
+
+	snap := tr.Snapshot("custom-task-id")
+	if len(snap.WriterVendors) != 1 || snap.WriterVendors[0] != "google" {
+		t.Fatalf("expected fallback writerVendors=[google], got %#v", snap.WriterVendors)
+	}
+}
