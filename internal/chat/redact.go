@@ -15,13 +15,11 @@ func redactAnyValue(v any) any {
 	case map[string]any:
 		out := make(map[string]any, len(x))
 		for k, val := range x {
-			if s, ok := val.(string); ok {
-				if isSecretMetaKey(k) && s != "" {
+			if isSecretMetaKey(k) && val != nil {
+				if s, ok := val.(string); !ok || s != "" {
 					out[k] = redact.Placeholder
-				} else {
-					out[k] = redact.Text(s)
+					continue
 				}
-				continue
 			}
 			out[k] = redactAnyValue(val)
 		}
@@ -131,7 +129,9 @@ func redactJSONOrText(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
 		var parsed any
-		if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
+		dec := json.NewDecoder(strings.NewReader(trimmed))
+		dec.UseNumber()
+		if err := dec.Decode(&parsed); err == nil {
 			if b, err := json.Marshal(redactAnyValue(parsed)); err == nil {
 				return string(b)
 			}

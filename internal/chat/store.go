@@ -1267,8 +1267,8 @@ func (s *Store) Resume(ctx context.Context, id string) error {
 				s.lockMu.Unlock()
 				chatCancel()
 				s.mu.Unlock()
-				s.Reopen()
 				s.opMu.Unlock()
+				s.Reopen()
 				return fmt.Errorf("chat %q ist gesperrt", trimmed)
 			}
 			if prevLock != nil {
