@@ -209,6 +209,7 @@ type Extension struct {
 	lastRunByTask          map[string]RunReport
 	hasVerify              bool
 	lastVerify             lastVerifyState
+	lastVerifiedHeadByTask map[string]string
 	activeReviewer         string
 	rateLimitCooldown      map[string]time.Time
 }
@@ -727,6 +728,12 @@ func (e *Extension) recordVerify(rep VerifyReport) {
 	e.stateSeq++
 	e.hasVerify = true
 	e.lastVerify = lastVerifyState{seq: e.stateSeq, report: rep}
+	if rep.Passed && rep.TaskID != "" && IsValidSHA40(rep.CurrentHeadSHA) {
+		if e.lastVerifiedHeadByTask == nil {
+			e.lastVerifiedHeadByTask = make(map[string]string)
+		}
+		e.lastVerifiedHeadByTask[rep.TaskID] = rep.CurrentHeadSHA
+	}
 	e.mu.Unlock()
 }
 
@@ -1019,6 +1026,9 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 		headSHA = snap.HeadSHA
 		snapSHA = snap.SnapshotSHA256
 		manifest = snap.Manifest
+		for _, sf := range snap.Files {
+			diffBytes += len(sf.Content)
+		}
 		bundles = snap.Bundles
 	}
 
@@ -1114,10 +1124,10 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 
 	var suggestedRange string
 	e.mu.Lock()
-	lastV := e.lastVerify.report
+	verifiedHead := e.lastVerifiedHeadByTask[taskID]
 	e.mu.Unlock()
-	if lastV.Passed && lastV.TaskID == taskID && IsValidSHA40(lastV.CurrentHeadSHA) && lastV.CurrentHeadSHA != headSHA {
-		suggestedRange = lastV.CurrentHeadSHA[:7] + "..HEAD"
+	if IsValidSHA40(verifiedHead) && verifiedHead != headSHA {
+		suggestedRange = verifiedHead[:7] + "..HEAD"
 	}
 	var scopeWarnings []string
 	if diffBytes > 48*1024 {
