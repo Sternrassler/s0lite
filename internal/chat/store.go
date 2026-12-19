@@ -1502,8 +1502,10 @@ func (s *Store) Cleanup(days int) (int, error) {
 			continue
 		}
 		if !isChatStillOld(id, dir, s.now().AddDate(0, 0, -days), preLockModTime) {
-			_ = syscall.Flock(int(lockF.Fd()), syscall.LOCK_UN)
-			_ = lockF.Close()
+			if lockF != nil {
+				_ = syscall.Flock(int(lockF.Fd()), syscall.LOCK_UN)
+				_ = lockF.Close()
+			}
 			continue
 		}
 		trashDir := filepath.Join(base, fmt.Sprintf(".deleting-%x", time.Now().UnixNano()))
@@ -1517,8 +1519,10 @@ func (s *Store) Cleanup(days int) (int, error) {
 				errs = append(errs, chtErr)
 			}
 		}
-		_ = syscall.Flock(int(lockF.Fd()), syscall.LOCK_UN)
-		_ = lockF.Close()
+		if lockF != nil {
+			_ = syscall.Flock(int(lockF.Fd()), syscall.LOCK_UN)
+			_ = lockF.Close()
+		}
 		if err != nil {
 			errs = append(errs, err)
 			continue

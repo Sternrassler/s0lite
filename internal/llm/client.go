@@ -1579,7 +1579,11 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 		return nil
 	}
 
-	if err := DefaultClient.StreamSSE(ctx, resp.Body, func(_, data string) error {
+	sseClient := client
+	if sseClient == nil {
+		sseClient = DefaultClient
+	}
+	if err := sseClient.StreamSSE(ctx, resp.Body, func(_, data string) error {
 		return processPayload(data)
 	}); err != nil {
 		if errors.Is(err, ErrResponseTooLarge) || errors.Is(err, ErrStreamLost) || errors.Is(err, context.Canceled) || ctx.Err() != nil {

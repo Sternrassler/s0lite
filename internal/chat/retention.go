@@ -118,8 +118,17 @@ func isChatLocked(dir string) bool {
 
 func tryAcquireExclusiveLock(dir string) (*os.File, bool, error) {
 	lockPath := filepath.Join(dir, ".active.lock")
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	_, metaErr := os.Stat(filepath.Join(dir, "meta.json"))
+	_, msgErr := os.Stat(filepath.Join(dir, "messages.jsonl"))
+	flags := os.O_RDWR
+	if metaErr == nil || msgErr == nil {
+		flags |= os.O_CREATE
+	}
+	f, err := os.OpenFile(lockPath, flags, 0o600)
 	if err != nil {
+		if (flags&os.O_CREATE) == 0 && errors.Is(err, os.ErrNotExist) {
+			return nil, true, nil
+		}
 		return nil, false, err
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
