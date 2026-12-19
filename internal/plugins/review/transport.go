@@ -377,6 +377,15 @@ func (t *NativeTransport) RunReview(ctx context.Context, req ReviewerRequest) (R
 		}
 
 		if len(resp.Message.ToolCalls) > 0 {
+			if formatRetried {
+				disallowedErr := fmt.Errorf("%w: Tool-Aufruf im Format-Retry nicht erlaubt", ErrDisallowedTool)
+				result.Verdict = VerdictGestoppt
+				result.ErrorCode = "disallowed_tool"
+				result.Gaps = appendUniqueString(result.Gaps, "unerwarteter Tool-Aufruf im Format-Retry fail-closed abgelehnt")
+				applyBudgetToResult(&result, budget)
+				result.ReportMarkdown = renderSingleReviewerMarkdown(&result)
+				return result, disallowedErr
+			}
 			assistantMsg := resp.Message
 			if txt := assistantMsg.Text(); txt != "" {
 				sanTxt := SanitizeAndScan(txt)

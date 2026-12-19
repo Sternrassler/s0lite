@@ -599,3 +599,113 @@ func TestNativeTransportFinalStepDisablesToolsAndPromptsVerdict(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeTransportFormatRetryAndToolRejection(t *testing.T) {
+	t.Run("FormatRetrySucceedsWithJSON", func(t *testing.T) {
+		repoDir, cov := setupCommitFixtureForTransport(t)
+		var stepNum atomic.Int32
+		var mu sync.Mutex
+		var requests []map[string]any
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			bodyRaw, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(bodyRaw, &payload); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			requests = append(requests, payload)
+			mu.Unlock()
+
+			if stepNum.Add(1) == 1 {
+				writeSSETextResponse(w, "Alles sieht gut aus, keine Probleme.")
+				return
+			}
+			writeSSETextResponse(w, `{"verdict":"erfuellt","summary":"Format-Retry ok.","findings":[],"gaps":[]}`)
+		}))
+		defer srv.Close()
+
+		cfg := DefaultConfig()
+		cfg.MaxStepsPerReview = 4
+		cfg.MaxToolCallsTotal = 4
+		transport := NewNativeTransport(llm.NewClient(nil, core.NewHookRegistry(), srv.Client()))
+		res, err := transport.RunReview(context.Background(), ReviewerRequest{
+			Config: cfg,
+			Candidate: CascadeCandidate{
+				Name:     "rev-format-ok",
+				Provider: llm.Provider{Name: "openai", URL: srv.URL, HasKey: true},
+				Model:    "gpt-5.4",
+			},
+			Stage:          Stage2,
+			Round:          1,
+			SnapshotMode:   SnapshotModeCommit,
+			CommitCoverage: cov,
+			RepoRoot:       repoDir,
+		})
+		if err != nil {
+			t.Fatalf("unerwarteter Fehler: %v", err)
+		}
+		if res.Verdict != VerdictErfuellt || stepNum.Load() != 2 {
+			t.Fatalf("erwartete Verdict=erfuellt nach 2 Schritten, bekam verdict=%s steps=%d", res.Verdict, stepNum.Load())
+		}
+		if rawTools, exists := requests[1]["tools"]; exists && rawTools != nil {
+			if arr, ok := rawTools.([]any); !ok || len(arr) != 0 {
+				t.Fatalf("Format-Retry darf keine Tools anbieten, bekam: %#v", rawTools)
+			}
+		}
+	})
+
+	t.Run("FormatRetryRejectsToolCallFailClosed", func(t *testing.T) {
+		repoDir, cov := setupCommitFixtureForTransport(t)
+		var stepNum atomic.Int32
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			if stepNum.Add(1) == 1 {
+				writeSSETextResponse(w, "Prosa ohne JSON-Urteil.")
+				return
+			}
+			writeSSEToolCallsResponse(w, llm.ToolCall{
+				ID:   "call_retry_tool",
+				Type: "function",
+				Function: llm.ToolCallFunction{
+					Name:      ToolReviewListFiles,
+					Arguments: `{}`,
+				},
+			})
+		}))
+		defer srv.Close()
+
+		cfg := DefaultConfig()
+		cfg.MaxStepsPerReview = 4
+		cfg.MaxToolCallsTotal = 4
+		transport := NewNativeTransport(llm.NewClient(nil, core.NewHookRegistry(), srv.Client()))
+		res, err := transport.RunReview(context.Background(), ReviewerRequest{
+			Config: cfg,
+			Candidate: CascadeCandidate{
+				Name:     "rev-format-tool",
+				Provider: llm.Provider{Name: "openai", URL: srv.URL, HasKey: true},
+				Model:    "gpt-5.4",
+			},
+			Stage:          Stage2,
+			Round:          1,
+			SnapshotMode:   SnapshotModeCommit,
+			CommitCoverage: cov,
+			RepoRoot:       repoDir,
+		})
+		if !errors.Is(err, ErrDisallowedTool) {
+			t.Fatalf("erwartete ErrDisallowedTool bei Tool-Call im Format-Retry, bekam: %v", err)
+		}
+		if res.Verdict != VerdictGestoppt || res.ErrorCode != "disallowed_tool" {
+			t.Fatalf("erwartete Verdict=gestoppt und ErrorCode=disallowed_tool, bekam: %+v", res)
+		}
+		if stepNum.Load() != 2 {
+			t.Fatalf("es darf kein 3. Modellschritt ausgeführt werden, steps=%d", stepNum.Load())
+		}
+	})
+}
