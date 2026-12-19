@@ -784,6 +784,9 @@ func TestNativeTransportSelfCheckPromptAndJSONMode(t *testing.T) {
 	if strings.Contains(msgsStr, "sk-1234567890abcdef1234567890") {
 		t.Fatalf("Secret im selfCheck.Command wurde nicht redigiert: %s", msgsStr)
 	}
+	if tools, ok := requests[0]["tools"].([]any); !ok || len(tools) == 0 {
+		t.Fatalf("erwartete Tools im ersten Request, bekam: %#v", requests[0]["tools"])
+	}
 	if _, hasRF := requests[0]["response_format"]; hasRF {
 		t.Fatalf("erwartete kein response_format im ersten Request mit Tools, bekam: %#v", requests[0]["response_format"])
 	}
