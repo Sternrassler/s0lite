@@ -1,6 +1,6 @@
 # s0lite Architektur
 
-`s0lite` ist als Single-Binary-Go-Anwendung (`go1.26+`, ausschließlich Standardbibliothek) aufgebaut. Kernprinzip ist ein schlanker Kernel aus `HookRegistry`, `PluginRegistry`, `Config` und `UI`, an den alle 30 Basis-Extensions und 15 `s0lite/*`-Plugins lose gekoppelt sind.
+`s0lite` ist als Single-Binary-Go-Anwendung (`go1.26+`, ausschließlich Standardbibliothek) aufgebaut. Kernprinzip ist ein schlanker Kernel aus `HookRegistry`, `PluginRegistry`, `Config` und `UI`, an den alle 30 Basis-Extensions und 16 `s0lite/*`-Plugins lose gekoppelt sind.
 
 ---
 
@@ -24,7 +24,9 @@
 | `internal/usage/` | Dezimal-Arithmetik, Kostenberechnung gegen `assets/prices.json` |
 | `internal/redact/` | Pattern-basierte Secret-Erkennung & Redaction |
 | `internal/extensions/` | 30 Kern-Extensions (Chat, Input, Usage, Statusline, Compact, Trust, Steer, …) |
-| `internal/plugins/` | 15 `s0lite/*`-Plugins (Provider-Adapter, `router`, `review`, `goal`, `update`, `voice`, `acp`, `pipe`, …) |
+| `internal/auth/` | Zentraler OAuth2-PKCE- (`S256`) & Token-Refresh-Manager, `FileTokenStore` (`0600`, `core.Locked`) |
+| `internal/mcp/` | Zero-Dependency MCP-Client (`StdioTransport`, `HTTPTransport` JSON/SSE), `Manager` mit Lazy-Connect & `ReplaceAll` |
+| `internal/plugins/` | 16 `s0lite/*`-Plugins (Provider-Adapter, `mcp`, `router`, `review`, `goal`, `update`, `voice`, `acp`, `pipe`, …) |
 | `assets/` | Eingebettete Defaults (`config.json`, `prices.json`, `tips.txt`, `prompts/*.md`) via `embed.FS` |
 
 ---
@@ -93,3 +95,16 @@ Alle 13 Prompt-Templates liegen unter `assets/prompts/` (via `embed.FS`) und kö
 | **1. System-Prompt-Aufbau** (Session- & Turn-Start) | `system.md`, `cwd.md`, `context.md`, `image.md`, `skills.md`, `date.md`, `terminal.md`, `tools.md`, `goal.md` | `internal/agent/prompt.go` sowie die jeweiligen Extensions/Plugins (`goal.md` nur bei aktivem `/goal`, `tools.md` im Tool-Text-Modus). Änderungen an `AGENTS.md`/Skills lädt `agent.Renew` nach. |
 | **2. Laufender Turn** (Steering) | `steer.md` | `internal/extensions/steer.go`, sobald der Nutzer während eines laufenden Turns eingreift. |
 | **3. Compaction** (Kontext-Limit / `/compact`) | `compaction.md`, `compaction-summary.md`, `compaction-continue.md` | `internal/extensions/compact.go`: erst Zusammenfassungs-Instruktion (`compaction.md`), dann Summary-Wrapper (`compaction-summary.md`) und Fortsetzungs-Prompt (`compaction-continue.md`). |
+
+
+---
+
+## 7. MCP-Client, OAuth2 & Code-Mode-Bridge
+
+![s0lite MCP-Client, OAuth2 & Code-Mode-Bridge](diagrams/mcp-code-mode.svg)
+
+> Interaktives Archify-Diagramm: [docs/diagrams/mcp-code-mode.html](diagrams/mcp-code-mode.html)
+
+- **Architekturprinzip (Code-Mode):** MCP-Tool-Schemas werden nicht vorab in den System-Prompt injiziert. Stattdessen stellt `s0lite/mcp` einen lokalen Loopback-HTTP-Proxy (`127.0.0.1`, ephemerer `S0LITE_BRIDGE_TOKEN` mit `subtle.ConstantTimeCompare`) bereit, den Skripte im `terminal`-Tool über `S0LITE_BRIDGE_URL` ansprechen.
+- **Token-Isolation:** OAuth2-Access- und Refresh-Tokens liegen unter `~/.s0lite/tokens/<ProviderID>.json` (`0600`) und verlassen den `s0lite`-Prozess nie; Terminal-Subprozesse sehen ausschließlich `S0LITE_BRIDGE_URL` und `S0LITE_BRIDGE_TOKEN`.
+- **Trust-Gate & Fail-Closed-Reload:** Globale Server aus `~/.s0lite/mcp.json` sind automatisch `trusted`. Projektlokale `.s0lite/mcp.json` erfordern `/trust`; `EnsureFresh()` synchronisiert Trust-Änderungen bei jedem Bridge-/`/mcp`-Aufruf und antwortet bei Reload-Fehlern fail-closed mit `HTTP 503`.

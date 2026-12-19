@@ -140,3 +140,20 @@ Welcher Prompt in welcher Phase geladen wird, ist im [Prompt-Lifecycle der Archi
 - **Projektlokale `.s0lite/`-Config oder `AGENTS.md` wird ignoriert:** Der Projektordner ist noch nicht freigegeben. Mit `/trust` im Projektverzeichnis freigeben.
 - **`git push` / `gh pr` wird im `terminal`-Tool blockiert:** `s0lite/review` läuft im `enforce`-Modus und erwartet ein bestandenes `review_verify` auf dem aktuellen `HEAD`. Mit `/review status` prüfen oder `/review mode assist` wechseln.
 - **Self-Update meldet nichts im Dev-Checkout:** Gewollt — sobald `.git` oder `go.mod` über dem Binary liegt, deaktiviert `s0lite/update` Updates automatisch.
+
+
+---
+
+## 8. MCP-Server & Code-Mode nutzen
+
+1. **Einrichten:** Server global in `~/.s0lite/mcp.json` (`0600`) oder projektlokal in `.s0lite/mcp.json` (erfordert `/trust`) hinterlegen. Nach Änderungen in einer laufenden Session `/reload` ausführen.
+2. **Status & Tools prüfen:**
+   - `/mcp status` — zeigt Status und URL der lokalen Bridge (`127.0.0.1`).
+   - `/mcp servers` — listet konfigurierte Server inkl. Trust-Status (`trusted` / `untrusted`).
+   - `/mcp tools <server>` — ruft die verfügbaren Tools des Servers ab.
+3. **OAuth2-Login (für HTTP-Server mit `oauth`-Block):**
+   - `/mcp login <server>` öffnet den Browser für PKCE-Login; `/mcp logout <server>` löscht das lokale Token.
+4. **Code-Mode im Terminal:** Im Terminal-Tool stehen `S0LITE_BRIDGE_URL` und `S0LITE_BRIDGE_TOKEN` bereit, z. B.:
+   ```bash
+   curl -sS -H "Authorization: Bearer $S0LITE_BRIDGE_TOKEN"      "$S0LITE_BRIDGE_URL/mcp/servers/<server>/tools"
+   ```

@@ -67,3 +67,18 @@ Alle Dateien unter `assets/` werden über `embed.FS` direkt ins Binary kompilier
   - System-, Tool-, Compaction- und Goal-Prompts. Änderungen wirken erst nach Rebuild des Binary.
 - **Standard-Konfiguration (`assets/config.json`):**
   - Bildet die unterste Ebene der Config-Hierarchie (Details in [docs/configuration.md](configuration.md)).
+
+
+---
+
+## 5. MCP-Server & OAuth2-Provider anbinden
+
+Das Design ist in [docs/mcp-code-mode-design.md](mcp-code-mode-design.md) dokumentiert.
+
+- **Zentraler OAuth2-Manager (`internal/auth/`):** `auth.OAuthConfig` unterstützt PKCE (`S256`), `ExtraAuthParams` (z. B. `access_type=offline`, `prompt=consent`) und automatischen Token-Refresh unter Per-Provider-Mutex.
+- **MCP-Transports (`internal/mcp/`):** `StdioTransport` (warme Subprozesse über `lifecycleCtx`) und `HTTPTransport` (Streamable HTTP JSON + SSE mit ID-Matching und `TokenProvider`-Bearer-Injektion).
+- **Bridge & Presets (`internal/plugins/mcp/`):**
+  - `terminal.spawn` Before-Hook injiziert `S0LITE_BRIDGE_URL` und `S0LITE_BRIDGE_TOKEN` in Child-Envs.
+  - Endpunkte: `GET /health`, `GET /mcp/servers`, `GET /mcp/servers/{name}/tools`, `POST /mcp/servers/{name}/call`.
+  - Neue Env-Presets (analog zu `S0LITE_STITCH_MCP_URL`) werden in `Extension.LoadConfigs()` ergänzt.
+- **Tests:** `go test -race ./internal/auth/... ./internal/mcp/... ./internal/plugins/mcp/...`

@@ -12,7 +12,7 @@ Schlanker, erweiterbarer Terminal-Agent für LLM-gestützte Softwareentwicklung 
 
 - **Zero-Dependency Single-Binary:** Ausschließlich Go-Standardbibliothek, alle Prompts, Preise und Standard-Configs via `embed.FS` eingebettet.
 - **Multi-Provider & Routing:** Eingebaute Adapter für `anthropic`, `codex`, `gemini` und `kimi` inkl. OAuth/Device-Code-Login sowie flüchtigem Auto-Model-Tiering (`s0lite/router`).
-- **Modularer Kernel:** 30 Basis-Extensions und 15 gebündelte `s0lite/*`-Plugins über `HookRegistry` und `PluginRegistry`.
+- **Modularer Kernel:** 30 Basis-Extensions und 16 gebündelte `s0lite/*`-Plugins über `HookRegistry` und `PluginRegistry`.
 - **Qualität & Sicherheit:** Projektlokaler Trust (`/trust`), Secret-Redaction in Chat-Logs, `os.Root`-Symlink-Schutz und integriertes Code-Review-Gate (`s0lite/review`).
 
 ![s0lite Systemarchitektur](docs/diagrams/architecture.svg)
@@ -56,6 +56,7 @@ go build -o ~/.s0lite/bin/s0lite ./cmd/s0lite
 - **Turn-, Hook- & Tool-Lifecycle:** [turn-and-hooks.html](docs/diagrams/turn-and-hooks.html) ([SVG](docs/diagrams/turn-and-hooks.svg))
 - **Review-Gate & Delivery-Guard:** [review-gate.html](docs/diagrams/review-gate.html) ([SVG](docs/diagrams/review-gate.svg))
 - **Prompt-Lifecycle & Override-Kette:** [prompt-lifecycle.html](docs/diagrams/prompt-lifecycle.html) ([SVG](docs/diagrams/prompt-lifecycle.svg))
+- **MCP-Client, OAuth2 & Code-Mode-Bridge:** [mcp-code-mode.html](docs/diagrams/mcp-code-mode.html) ([SVG](docs/diagrams/mcp-code-mode.svg))
 
 ---
 

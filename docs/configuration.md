@@ -96,3 +96,48 @@ Automatisches Regel-Routing (`Before("agent.turn")`), das LLM-Tool `switch_model
 - **`terminal.spillChars` / `S0LITE_TERMINAL_SPILL_CHARS`:** Schwellenwert in Zeichen (Default `4000`), ab dem große `terminal`-Ausgaben automatisch in eine Session-Tempdatei (`/tmp/s0lite-out-*/out-*.txt`) ausgelagert werden. Im LLM-Kontext erscheinen nur Dateipfad, Zeilen-/Zeichen-/Byte-Zahl sowie Anfang und Ende (je `1000` Zeichen); das Modell kann Details bei Bedarf gezielt per `grep`/`sed` nachlesen.
 - Werte `<= 0` deaktivieren Spill-to-File (Rückfall auf das `20000`-Zeichen-Limit).
 - Ausgelagerte Tempdateien werden beim Session-Ende (`chat.end`) automatisch gelöscht.
+
+
+---
+
+## 9. MCP-Server & Code-Mode-Bridge (`mcp.json`, OAuth2)
+
+`s0lite` lädt MCP-Server-Konfigurationen in fester Reihenfolge:
+1. **Global (`~/.s0lite/mcp.json`):** Automatisch `trusted`, gilt für alle Projekte.
+2. **Projektlokal (`<cwd>/.s0lite/mcp.json`):** Nur aktiv nach Freigabe über `/trust` (darf globale Server sonst nicht überschreiben).
+3. **Stitch-Env-Preset:** `S0LITE_STITCH_MCP_URL` (optional mit `S0LITE_STITCH_OAUTH_CLIENT_ID` und `S0LITE_STITCH_OAUTH_CLIENT_SECRET`).
+
+### Beispiel `~/.s0lite/mcp.json` (`0600`)
+
+```json
+{
+  "servers": [
+    {
+      "name": "google-workspace",
+      "transport": "stdio",
+      "command": "uvx",
+      "args": ["workspace-mcp", "--single-user"],
+      "env": {
+        "USER_GOOGLE_EMAIL": "name@example.com",
+        "GOOGLE_CLIENT_SECRET_PATH": "/home/user/.google_workspace_mcp/client_secret.json"
+      }
+    },
+    {
+      "name": "remote-service",
+      "transport": "http",
+      "url": "https://example.invalid/mcp",
+      "oauth": {
+        "ProviderID": "remote-service",
+        "AuthURL": "https://accounts.google.com/o/oauth2/v2/auth",
+        "TokenURL": "https://oauth2.googleapis.com/token",
+        "ClientID": "<CLIENT_ID>",
+        "ClientSecret": "<CLIENT_SECRET>",
+        "Scopes": ["openid", "email"],
+        "ExtraAuthParams": {"access_type": "offline", "prompt": "consent"}
+      }
+    }
+  ]
+}
+```
+
+- **Token-Speicher:** OAuth-Tokens werden mit `0600`-Rechten unter `~/.s0lite/tokens/<ProviderID>.json` abgelegt.

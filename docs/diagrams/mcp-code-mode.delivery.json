@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "e8e63b0e-68be-4c91-94dc-aab7375fbe68",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "/home/ix/vscode/Agents/s0lite/.archify/architecture-mcp-code-mode-20261219-181000/candidate.json",
+  "output": "/home/ix/vscode/Agents/s0lite/docs/diagrams/mcp-code-mode.html",
+  "specification": {
+    "sha256": "743423c12d902dfd437768e91cd419dff501bfb52ecdfb5dac22c12da5cf6d22",
+    "bytes": 3465
+  },
+  "artifact": {
+    "sha256": "b6248e74c60d0fa5035078345b9a1f6c53b2bb46a6b06267b2d112a1751336bd",
+    "bytes": 1219523
+  }
+}
