@@ -124,6 +124,19 @@ func (e *Extension) compactStatuslineText(rc RouterConfig) string {
 	hintTier := e.hintTier
 	e.mu.Unlock()
 
+	baseLabel := extensions.FormatModelWithReasoning(baseModel, extensions.ModelReasoningLevel(cfg, baseProv, baseModel))
+	formatTierModel := func(spec TierSpec, model string) string {
+		effort := strings.TrimSpace(spec.Reasoning)
+		if effort == "" {
+			prov := strings.TrimSpace(spec.Provider)
+			if prov == "" {
+				prov = baseProv
+			}
+			effort = extensions.ModelReasoningLevel(cfg, prov, model)
+		}
+		return extensions.FormatModelWithReasoning(model, effort)
+	}
+
 	mode := strings.ToLower(strings.TrimSpace(rc.Mode))
 	if mode == ModeAuto && activeName != "" {
 		if spec, ok := tierMap[activeName]; ok {
@@ -131,17 +144,19 @@ func (e *Extension) compactStatuslineText(rc RouterConfig) string {
 			if targetModel == "" {
 				targetModel = baseModel
 			}
-			if baseModel != "" && targetModel != "" && baseModel != targetModel {
-				return singleLineSanitized("⇄ " + baseModel + " -> " + targetModel)
+			targetLabel := formatTierModel(spec, targetModel)
+			if baseModel != "" && targetModel != "" && (baseModel != targetModel || baseLabel != targetLabel) {
+				return singleLineSanitized("⇄ " + baseLabel + " -> " + targetLabel)
 			}
 			if targetModel != "" {
-				return singleLineSanitized("⇄ " + activeName + ":" + targetModel)
+				return singleLineSanitized("⇄ " + activeName + ":" + targetLabel)
 			}
 		}
 	}
 	if mode == ModeHint && hintTier != "" {
 		if spec, ok := tierMap[hintTier]; ok && strings.TrimSpace(spec.Model) != "" && baseModel != "" {
-			return singleLineSanitized("⇄ " + baseModel + " ~> " + strings.TrimSpace(spec.Model))
+			targetLabel := formatTierModel(spec, strings.TrimSpace(spec.Model))
+			return singleLineSanitized("⇄ " + baseLabel + " ~> " + targetLabel)
 		}
 		return singleLineSanitized("⇄ hint:" + hintTier)
 	}

@@ -692,12 +692,48 @@ func (m *ModelExtension) modelCommand() core.Command {
 	}
 }
 
+// FormatModelWithReasoning hängt die konfigurierte Reasoning-/Effort-Stufe
+// mit Bindestrich an den Modellnamen an, sofern sie gesetzt und nicht "default" ist.
+func FormatModelWithReasoning(model, reasoning string) string {
+	m := strings.TrimSpace(model)
+	r := strings.TrimSpace(reasoning)
+	if m == "" || r == "" || strings.EqualFold(r, "default") {
+		return m
+	}
+	return m + "-" + r
+}
+
+// ModelReasoningLevel liest die konfigurierte Reasoning-/Effort-Stufe für
+// provName/modelID aus cfg und gibt "" zurück, wenn nichts oder "default" gesetzt ist.
+func ModelReasoningLevel(cfg *core.Config, provName, modelID string) string {
+	if cfg == nil || strings.TrimSpace(provName) == "" || strings.TrimSpace(modelID) == "" {
+		return ""
+	}
+	var prov llm.Provider
+	if loaded, ok := llm.ProviderFromConfig(cfg, provName); ok {
+		prov = loaded
+	} else {
+		prov = llm.Provider{Name: provName}
+		prov.Normalize()
+	}
+	fieldPath, err := reasoningFieldPath(prov)
+	if err != nil {
+		fieldPath = []string{DefaultReasoningField}
+	}
+	lvl := currentReasoningLevel(cfg, provName, modelID, fieldPath)
+	if strings.EqualFold(lvl, "default") {
+		return ""
+	}
+	return lvl
+}
+
 func (m *ModelExtension) onStatuslineItems(call *core.Call) error {
-	_, modelID := m.ActiveSelection()
+	provName, modelID := m.ActiveSelection()
 	short := shortProgressModel(modelID)
 	text := ""
 	if short != "" {
-		text = "✻ " + short
+		effort := ModelReasoningLevel(m.config(), provName, modelID)
+		text = "✻ " + FormatModelWithReasoning(short, effort)
 	}
 	appendStatuslineItem(call, Item{
 		Title: "model",

@@ -3,6 +3,17 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.8] - 2026-12-20
+
+### Added
+- **Statusline (`model`, `router`):** Appended the configured reasoning/effort level separated by `-` behind each model name when set and not `default` (e.g. `✻ gpt-5-high`, `⇄ mock-base -> mock-worker-medium`). When the router switches effort on the same model, the transition is shown explicitly (`⇄ mock-same-low -> mock-same-high`) (`internal/extensions/model.go`, `internal/plugins/router/ui_commands.go`).
+
+### Fixed
+- **Review (`review_scope`):** Used `buildDiffArgs(headSHA)` instead of `append(CanonicalDiffArgs(), headSHA)` so the working-tree diff size check includes the `diff` subcommand and no longer fails with `unknown option: -O/dev/null` (`internal/plugins/review/plugin.go`).
+
+### Changed
+- **Docs (`docs/configuration.md`):** Documented the optional `-<effort>` suffix for `model` and updated the `router.statusline` description to reflect `statusline.items` formatting.
+
 ## [0.1.7] - 2026-12-20
 
 ### Changed

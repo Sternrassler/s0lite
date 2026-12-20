@@ -41,7 +41,7 @@ Base directory is `$S0LITE_HOME` (default: `~/.s0lite`).
 
 ## 4. Status Bar & Pricing Table (`status`, `pricing`)
 
-- **Statusline items:** `cwd`, `branch` (`⌥ <branch>`, symlink-safe `os.Root` read without spawning `git`), `model` (`✻ <model>`), `context` (`⊞ 82K (41%)`), `wait` (`⏳ <m>m`), `terminals` (`❯ bg:<n>` when only background sessions run, `❯ <n> (bg:<bg>)` when foreground and background are mixed, `❯ <n>` when only foreground sessions run, hidden at 0), `title`, `goal` (`◎ <goal>`), `input` (`↓`), `output` (`↑`), `token_cache` (`⟲ read[+write] (XX%)`), `cost` (`¤ <session>` or `¤ <session>/<review>`), `limits` (`⏱ 5h:…% Wk:…%` from `anthropic`, `codex`, `kimi`), optional `cache` (`↺ <pct>%`).
+- **Statusline items:** `cwd`, `branch` (`⌥ <branch>`, symlink-safe `os.Root` read without spawning `git`), `model` (`✻ <model>[-<effort>]`, omitting the suffix when unset or `default`), `context` (`⊞ 82K (41%)`), `wait` (`⏳ <m>m`), `terminals` (`❯ bg:<n>` when only background sessions run, `❯ <n> (bg:<bg>)` when foreground and background are mixed, `❯ <n>` when only foreground sessions run, hidden at 0), `title`, `goal` (`◎ <goal>`), `input` (`↓`), `output` (`↑`), `token_cache` (`⟲ read[+write] (XX%)`), `cost` (`¤ <session>` or `¤ <session>/<review>`), `limits` (`⏱ 5h:…% Wk:…%` from `anthropic`, `codex`, `kimi`), optional `cache` (`↺ <pct>%`).
 - **`status.order` / `status.off`:** Control item ordering and visibility (or interactively via `/statusline`).
 - **`pricing` (override on `assets/prices.json`):**
   1. **Compact form `pricing.<provider>.<model>`:** `{ input, output, cache_read?, cache_write?, cache_write_long?, long_context_threshold?, long_input?, long_output? }` in USD per 1M tokens.
@@ -56,7 +56,7 @@ Automatic rule routing (`Before("agent.turn")`), the `switch_model_tier` LLM too
 - **`router.mode`:** `"auto"` (default when `router.tiers` are configured), `"hint"` (hints only via `input.notes` & status bar), or `"off"`.
 - **`router.autoReset`:** `bool` (default `true`) — resets overrides after a clean turn (`call.Err == nil`) and on `chat.start`/`chat.end` back to `router.resetTier` (in `"auto"` mode if resolvable) or the user baseline.
 - **`router.resetTier`:** Optional tier name used for auto-reset in `"auto"` mode.
-- **`router.statusline`:** `bool` (default `true`) — shows a dedicated router line above the input prompt via `input.above` (order `10`).
+- **`router.statusline`:** `bool` (default `true`) — shows the compact `router` item in `statusline.items` with optional `-<effort>` suffixes on each model (`⇄ <base>[-<effort>] -> <target>[-<effort>]` in `auto`, `⇄ <tier>:<target>[-<effort>]` when model and effort match, `⇄ <base>[-<effort>] ~> <target>[-<effort>]` in `hint`).
 - **`router.tiers`:** `<provider>` (exact, normalized, or `"*"` fallback) → `<tier>` → `{ model, models, provider, reasoning, description, body }`.
 - **`router.rules`:** List of `{ tier, match, minLen, maxLen, reason }` (Go regexp).
 - **`router.guards`:** Optional list of `{ tools, pathGlobs, commandPatterns, matchArgs, minTier, order, message }` enforced via `Before("tools.invoke")`.
