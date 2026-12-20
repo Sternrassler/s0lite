@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "92100135-dd17-4ad5-b667-a1b17f1a9d1b",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "/tmp/archify-a0lite-ext/candidate.json",
+  "output": "/home/ix/vscode/Agents/s0lite/docs/diagrams/a0lite-extensions.html",
+  "specification": {
+    "sha256": "b74eb167c5f6b6e210d102a6ef9c00608408b70da8b822f024d4006f2a94bac4",
+    "bytes": 9143
+  },
+  "artifact": {
+    "sha256": "a6d4c884ae500074b3b3ac4d8e2e7b58140ca5d20f5a045c205f21043c544137",
+    "bytes": 1232621
+  }
+}

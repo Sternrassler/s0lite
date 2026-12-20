@@ -2,9 +2,9 @@
 
 Schlanker, erweiterbarer Terminal-Agent für LLM-gestützte Softwareentwicklung — als Single-Binary in Go (`go1.26+`, ohne externe Modulabhängigkeiten). `s0lite` ist eine Go-Adaption von [a0lite](https://github.com/Sternrassler/a0lite):
 
-- **Anders:** Portierung von TypeScript/Node.js auf ein Zero-Dependency-Single-Binary in Go (`go1.26+`, nur Standardbibliothek).
+- **Anders:** Portierung von Python/`uv` auf ein Zero-Dependency-Single-Binary in Go (`go1.26+`, nur Standardbibliothek).
 - **Ergänzt:** Flüchtiges Auto-Model-Tiering (`s0lite/router`), integriertes Code-Review-Gate (`s0lite/review`), Projekt-Trust (`/trust`) mit `os.Root`-Symlink-Schutz, Secret-Redaction, Provider-Usage/Limits-Anzeige (`<session>/<review>`), Spill-to-File-Auslagerung großer Terminal-Ausgaben sowie Voice-Diktat (`s0lite/voice`).
-- **Entfernt:** Node.js-/npm-Laufzeit und externe Modulabhängigkeiten.
+- **Entfernt:** Python-/`uv`-Laufzeit und externe Paketabhängigkeiten.
 
 ---
 
@@ -46,6 +46,7 @@ go build -o ~/.s0lite/bin/s0lite ./cmd/s0lite
 | [Benutzerhandbuch](docs/user-guide.md) | Installation, Startoptionen, Provider-Setup, wichtigste Slash-Commands, Statuszeile, Voice-Diktat, Troubleshooting |
 | [Konfigurationsreferenz](docs/configuration.md) | `~/.s0lite` & `.s0lite`, Trust-Hierarchie, `.env`-Sicherheit, `router`, `review`, `pricing`, `update`, `voice` |
 | [Systemarchitektur](docs/architecture.md) | Paketgrenzen, Hook-Bus, Turn-Lifecycle, `CompleteIsolated`, Review-Gate & Sicherheitsgrenzen |
+| [Erweiterungen gegenüber a0lite](docs/a0lite-erweiterungen.md) | Detaillierter Vergleich aller neuen Plugins, Extensions, Sicherheits-Guards und Begründungen inkl. Archify-Diagramm |
 | [Entwicklerhandbuch](docs/development.md) | Build, `./scripts/quality-gate.sh`, Extension-/Plugin-Entwicklung, Pflege von `assets/` |
 | [Voice-Server](docs/voice-server.md) | Lokalen Transkriptions-Server (`faster-whisper`) als `systemd --user`-Dienst & optionales Tray-Applet einrichten |
 | [NFR-Profil](docs/nfr/profil-und-szenarien.md) | Verbindliche Qualitätsziele, Risikoszenarien und Nachweisanforderungen |
@@ -62,6 +63,7 @@ Im sequentiellen 3-Aufgaben-Vergleich (`log_pipeline`, `go_bugfix_feature`, `rep
 - **Review-Gate & Delivery-Guard:** [review-gate.html](docs/diagrams/review-gate.html) ([SVG](docs/diagrams/review-gate.svg))
 - **Prompt-Lifecycle & Override-Kette:** [prompt-lifecycle.html](docs/diagrams/prompt-lifecycle.html) ([SVG](docs/diagrams/prompt-lifecycle.svg))
 - **MCP-Client, OAuth2 & Code-Mode-Bridge:** [mcp-code-mode.html](docs/diagrams/mcp-code-mode.html) ([SVG](docs/diagrams/mcp-code-mode.svg))
+- **Erweiterungen gegenüber a0lite:** [a0lite-extensions.html](docs/diagrams/a0lite-extensions.html) ([SVG](docs/diagrams/a0lite-extensions.svg))
 
 ---
 
