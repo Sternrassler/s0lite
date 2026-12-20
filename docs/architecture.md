@@ -26,7 +26,7 @@
 | `internal/extensions/` | 30 core extensions (Chat, Input, Usage, Statusline, Compact, Trust, Steer, …) |
 | `internal/auth/` | Central OAuth2-PKCE (`S256`) & token-refresh manager, `FileTokenStore` (`0600`, `core.Locked`) |
 | `internal/mcp/` | Zero-dependency MCP client (`StdioTransport`, `HTTPTransport` JSON/SSE), `Manager` with lazy connect & `ReplaceAll` |
-| `internal/plugins/` | 16 `s0lite/*` plugins (provider adapters, `mcp`, `router`, `review`, `goal`, `update`, `voice`, `acp`, `pipe`, …) |
+| `internal/plugins/` | 17 `s0lite/*` plugins (provider adapters, `mcp`, `router`, `review`, `goal`, `update`, `voice`, `websearch`, `acp`, `pipe`, …) |
 | `assets/` | Embedded defaults (`config.json`, `prices.json`, `tips.txt`, `prompts/*.md`) via `embed.FS` |
 
 ---
