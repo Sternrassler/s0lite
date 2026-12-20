@@ -51,6 +51,27 @@ jobs:
       - name: Run Fast Quality Gate
         run: ./scripts/quality-gate.sh --fast
 
+      - name: Verify & Extract Changelog Entry
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ ! -f CHANGELOG.md ]; then
+            echo "CHANGELOG.md fehlt" >&2
+            exit 1
+          fi
+          mkdir -p dist
+          awk -v ver="$VERSION" '
+            $0 ~ "^## \\[" ver "\\]" { in_sec = 1; next }
+            in_sec && $0 ~ "^## \\[" { exit }
+            in_sec { print }
+          ' CHANGELOG.md > dist/RELEASE_NOTES.md
+          if ! grep -q '[^[:space:]]' dist/RELEASE_NOTES.md; then
+            echo "CHANGELOG.md enthält keinen nicht-leeren Abschnitt für Version ${VERSION}" >&2
+            exit 1
+          fi
+
       - name: Cross-Compile Platform Binaries
         shell: bash
         env:
@@ -128,7 +149,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          generate_release_notes: true
+          body_path: dist/RELEASE_NOTES.md
+          generate_release_notes: false
           files: |
             dist/s0lite_linux_amd64
             dist/s0lite_linux_arm64
