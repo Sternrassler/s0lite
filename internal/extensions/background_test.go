@@ -4,9 +4,9 @@ package extensions
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
-	"context"
 	"strings"
 	"sync"
 	"sync/atomic"
