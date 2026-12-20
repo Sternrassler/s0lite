@@ -11,7 +11,9 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"unicode"
 
+	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
 	mcpclient "github.com/Sternrassler/s0lite/internal/mcp"
@@ -279,6 +281,7 @@ func (e *Extension) registerHooks() {
 	e.Hooks.After("kernel.configure", 0, func(_ *core.Call) error {
 		return e.LoadConfigs()
 	})
+	e.Hooks.After("agent.sections", 0, e.onAgentSections)
 	e.Hooks.Before("terminal.spawn", 0, func(call *core.Call) error {
 		if call == nil || len(call.Args) == 0 || e.Bridge == nil {
 			return nil
@@ -296,6 +299,63 @@ func (e *Extension) registerHooks() {
 		cfg.Env = setEnvVar(cfg.Env, EnvBridgeToken, tok)
 		return nil
 	})
+}
+
+func (e *Extension) onAgentSections(call *core.Call) error {
+	if call == nil || len(call.Args) == 0 || e.MCP == nil {
+		return nil
+	}
+	dst, ok := call.Args[0].(*[]agent.Section)
+	if !ok || dst == nil {
+		return nil
+	}
+	if err := e.ensureFresh(); err != nil {
+		return nil
+	}
+	list := e.MCP.ListServers()
+	if len(list) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	b.WriteString("MCP servers are accessed in Code-Mode via the terminal tool (NOT as direct tool schemas).\n")
+	b.WriteString("Use $S0LITE_BRIDGE_URL with Authorization: Bearer $S0LITE_BRIDGE_TOKEN:\n")
+	b.WriteString("- List tools: curl -sS -H \"Authorization: Bearer $S0LITE_BRIDGE_TOKEN\" \"$S0LITE_BRIDGE_URL/mcp/servers/<server>/tools\"\n")
+	b.WriteString("- Call tool:  curl -sS -X POST -H \"Authorization: Bearer $S0LITE_BRIDGE_TOKEN\" -H \"Content-Type: application/json\" -d '{\"name\":\"<tool>\",\"arguments\":{}}' \"$S0LITE_BRIDGE_URL/mcp/servers/<server>/call\"\n")
+	var trustedNames []string
+	untrustedCount := 0
+	for _, s := range list {
+		if s.ProjectLocal && !s.Trusted {
+			untrustedCount++
+			continue
+		}
+		trustedNames = append(trustedNames, sanitizePromptToken(s.Name))
+	}
+	if len(trustedNames) > 0 {
+		b.WriteString("Configured servers: ")
+		b.WriteString(strings.Join(trustedNames, ", "))
+	}
+	if untrustedCount > 0 {
+		if len(trustedNames) > 0 {
+			b.WriteString("\n")
+		}
+		fmt.Fprintf(&b, "Untrusted project-local servers: %d (/trust required)", untrustedCount)
+	}
+	text := b.String()
+	*dst = append(*dst, agent.Section{
+		Name:  "mcp",
+		Text:  text,
+		Order: 0,
+	})
+	return nil
+}
+
+func sanitizePromptToken(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(s))
 }
 
 func setEnvVar(env []string, key, val string) []string {

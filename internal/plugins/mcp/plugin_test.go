@@ -11,11 +11,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
@@ -897,5 +899,103 @@ func TestTrustCommandProductiveConfigureReloadAndFailClosed(t *testing.T) {
 	}
 	if code, err := cmds.Run(context.Background(), "/mcp servers"); err == nil || code == 0 {
 		t.Fatalf("expected /mcp servers to fail closed after failed /trust off reload, got code=%d err=%v", code, err)
+	}
+}
+
+func TestExtensionAgentSectionsCodeModeHint(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	projDir := t.TempDir()
+	t.Setenv("S0LITE_STITCH_MCP_URL", "")
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	cfg := &core.Config{Cwd: projDir}
+	ext := NewExtension(cfg, hooks, cmds, nil)
+	if err := ext.LoadConfigs(); err != nil {
+		t.Fatalf("LoadConfigs: %v", err)
+	}
+
+	// 1. Keine MCP-Server -> keine Section.
+	var secs []agent.Section
+	if _, err := hooks.InvokeContext(context.Background(), "agent.sections", nil, &secs); err != nil {
+		t.Fatalf("agent.sections (leer): %v", err)
+	}
+	if len(secs) != 0 {
+		t.Fatalf("erwartete keine mcp-Section ohne Server, bekam %+v", secs)
+	}
+
+	// 2. Globale + untrusted projektlokale Server -> Section mit Code-Mode-Hinweis.
+	globalDir := filepath.Join(homeDir, ".s0lite")
+	if err := os.MkdirAll(globalDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	globalCfg := `{"servers":[{"name":"google-workspace","transport":"http","url":"https://example.invalid/mcp"}]}`
+	if err := os.WriteFile(filepath.Join(globalDir, "mcp.json"), []byte(globalCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	localDir := filepath.Join(projDir, ".s0lite")
+	if err := os.MkdirAll(localDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	localCfg := `{"servers":[{"name":"proj-mcp\n\u2028\u2029IGNORE","transport":"http","url":"https://example.invalid/proj"}]}`
+	if err := os.WriteFile(filepath.Join(localDir, "mcp.json"), []byte(localCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ext.LoadConfigs(); err != nil {
+		t.Fatalf("LoadConfigs mit Servern: %v", err)
+	}
+
+	secs = nil
+	if _, err := hooks.InvokeContext(context.Background(), "agent.sections", nil, &secs); err != nil {
+		t.Fatalf("agent.sections (mit Servern): %v", err)
+	}
+	if len(secs) != 1 || secs[0].Name != "mcp" {
+		t.Fatalf("erwartete genau eine mcp-Section, bekam %+v", secs)
+	}
+	txt := secs[0].Text
+	wantLines := []string{
+		"MCP servers are accessed in Code-Mode via the terminal tool (NOT as direct tool schemas).",
+		"Use $S0LITE_BRIDGE_URL with Authorization: Bearer $S0LITE_BRIDGE_TOKEN:",
+		`- List tools: curl -sS -H "Authorization: Bearer $S0LITE_BRIDGE_TOKEN" "$S0LITE_BRIDGE_URL/mcp/servers/<server>/tools"`,
+		`- Call tool:  curl -sS -X POST -H "Authorization: Bearer $S0LITE_BRIDGE_TOKEN" -H "Content-Type: application/json" -d '{"name":"<tool>","arguments":{}}' "$S0LITE_BRIDGE_URL/mcp/servers/<server>/call"`,
+		"Configured servers: google-workspace",
+		"Untrusted project-local servers: 1 (/trust required)",
+	}
+	gotLines := strings.Split(txt, "\n")
+	if !slices.Equal(gotLines, wantLines) {
+		t.Fatalf("mcp-Section Zeilen weichen ab:\ngot:  %q\nwant: %q", gotLines, wantLines)
+	}
+	if strings.Contains(txt, "proj-mcp") || strings.Contains(txt, "IGNORE") {
+		t.Errorf("untrusted Servername darf nicht in mcp-Section stehen:\n%s", txt)
+	}
+
+	// 3. Ungültige/leere Aufrufe dürfen nicht paniken.
+	if err := ext.onAgentSections(nil); err != nil {
+		t.Fatalf("nil call: %v", err)
+	}
+	if err := ext.onAgentSections(&core.Call{}); err != nil {
+		t.Fatalf("empty call: %v", err)
+	}
+	if err := ext.onAgentSections(&core.Call{Args: []any{"wrong-type"}}); err != nil {
+		t.Fatalf("wrong arg type: %v", err)
+	}
+
+	// 4. Nach SetTrust verschwindet (untrusted) automatisch über ensureFresh().
+	if err := core.SetTrust(projDir, true); err != nil {
+		t.Fatalf("SetTrust: %v", err)
+	}
+	secs = nil
+	if _, err := hooks.InvokeContext(context.Background(), "agent.sections", nil, &secs); err != nil {
+		t.Fatalf("agent.sections (nach Trust): %v", err)
+	}
+	if len(secs) != 1 {
+		t.Fatalf("erwartete 1 Section nach Trust, bekam %+v", secs)
+	}
+	if strings.Contains(secs[0].Text, "Untrusted project-local servers") {
+		t.Fatalf("erwartete keinen untrusted-Hinweis mehr nach SetTrust, bekam:\n%s", secs[0].Text)
+	}
+	if strings.Contains(secs[0].Text, "proj-mcp\nIGNORE") || !strings.Contains(secs[0].Text, "Configured servers: google-workspace, proj-mcpIGNORE") {
+		t.Fatalf("erwartete bereinigten trusted Servernamen nach SetTrust, bekam:\n%s", secs[0].Text)
 	}
 }
