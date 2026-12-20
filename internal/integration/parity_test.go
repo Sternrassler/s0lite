@@ -776,7 +776,8 @@ func TestParityChatSaveResumeCompactContextTranscriptGoalAndInfo(t *testing.T) {
 		t.Fatalf("Nachrichten nach /compact unerwartet: %#v", compactedMsgs)
 	}
 
-	// 5. /goal Lifecycle + Statusline-Item.
+	// 5. /goal Lifecycle + Statusline-Item (ohne Hintergrund-LLM-Turn gegen den nachfolgenden /clear-Check).
+	st.goal.TriggerFunc = func(context.Context, string) error { return nil }
 	if code, err := st.cmds.Run(context.Background(), "/goal Parität abschließen"); err != nil || code != 0 {
 		t.Fatalf("/goal set Fehler (%d, %v)", code, err)
 	}
