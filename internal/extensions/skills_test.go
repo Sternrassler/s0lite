@@ -192,7 +192,7 @@ func TestSkillsFrontmatterParserListingAndSection(t *testing.T) {
 		t.Fatalf("Ohne Skills muss Section skills entfallen: %#v", secs)
 	}
 
-	// 2. Mehrzeilige Fortsetzungszeilen, Fallback auf Ordnername und 500-Runen-Limit prüfen.
+	// 2. Mehrzeilige Fortsetzungszeilen, Fallback auf Ordnername und 160-Runen-Limit prüfen.
 	personal := core.Personal(proj)
 	longDesc := strings.Repeat("ä", 520)
 	pMulti := writeSkillMD(t, personal, "multi-skill", "---\ndescription: First line\n  second line\n  third line\nother: ignored\n---\nBody\n")
@@ -223,8 +223,8 @@ func TestSkillsFrontmatterParserListingAndSection(t *testing.T) {
 	if !utf8.ValidString(longSk.Description) {
 		t.Fatal("Abgeschnittene Description ist kein gültiges UTF-8")
 	}
-	if gotRunes := len([]rune(longSk.Description)); gotRunes != 500 {
-		t.Fatalf("Description Runenlänge = %d, erwartet 500", gotRunes)
+	if gotRunes := len([]rune(longSk.Description)); gotRunes != 160 {
+		t.Fatalf("Description Runenlänge = %d, erwartet 160", gotRunes)
 	}
 	if byDir["plain-folder"].Name != "plain-folder" || byDir["plain-folder"].Description != "" {
 		t.Fatalf("Skill ohne Frontmatter unerwartet: %#v", byDir["plain-folder"])
@@ -233,7 +233,7 @@ func TestSkillsFrontmatterParserListingAndSection(t *testing.T) {
 	listing := skillsExt.Listing()
 	for _, wantLine := range []string{
 		pMulti + " | multi-skill | First line second line third line",
-		pLong + " | long-name | " + strings.Repeat("ä", 500),
+		pLong + " | long-name | " + strings.Repeat("ä", 160),
 		pNoFM + " | plain-folder | ",
 	} {
 		if !strings.Contains(listing, wantLine) {

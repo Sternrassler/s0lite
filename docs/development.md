@@ -82,3 +82,47 @@ Das Design ist in [docs/mcp-code-mode-design.md](mcp-code-mode-design.md) dokume
   - Endpunkte: `GET /health`, `GET /mcp/servers`, `GET /mcp/servers/{name}/tools`, `POST /mcp/servers/{name}/call`.
   - Neue Env-Presets (analog zu `S0LITE_STITCH_MCP_URL`) werden in `Extension.LoadConfigs()` ergänzt.
 - **Tests:** `go test -race ./internal/auth/... ./internal/mcp/... ./internal/plugins/mcp/...`
+
+---
+
+## 6. Erweiterung ohne Rebuild (Zero-Rebuild-Pfad)
+
+Da Go-Binaries keine Laufzeit-`.py`-Drop-in-Plugins wie `a0lite` nachladen, erfolgt die Erweiterung ohne Neukompilierung über drei deklarative Pfade (global unter `~/.s0lite/` oder projektlokal unter `.s0lite/` nach `/trust`):
+
+### 6.1 Prompt-Overrides (`prompts/<name>.md`)
+Dateien unter `~/.s0lite/prompts/<name>.md` oder `.s0lite/prompts/<name>.md` überschreiben die eingebetteten Prompts aus `assets/prompts/` (z. B. `system.md`, `context.md`, `skills.md`) beim nächsten Start ohne Rebuild:
+
+```markdown
+<!-- .s0lite/prompts/context.md -->
+Arbeitskontext: Go 1.26 Single-Binary. Tests immer mit `./scripts/quality-gate.sh --fast` prüfen.
+```
+
+### 6.2 Eigene Skills (`skills/<name>/SKILL.md`)
+Skills werden beim Start automatisch aus `.s0lite/skills/` (und `~/.s0lite/skills/` sowie `~/.agents/skills/`) erkannt und im `<skills>`-Abschnitt des System-Prompts mit Namen, Pfad und Beschreibung (auf 160 Runen gekürzt) gelistet:
+
+```markdown
+---
+name: release-check
+description: Prüft Changelog, Version und Quality-Gate vor einem Release-Tag.
+---
+
+# Release-Check
+1. `./scripts/quality-gate.sh --fast` ausführen.
+2. `git status --short` auf uncommittete Änderungen prüfen.
+```
+
+### 6.3 Externe Tools per MCP & Code-Mode-Bridge (`.s0lite/mcp.json`)
+Statt neuer Go-Tool-Implementierungen lassen sich beliebige CLI-/HTTP-Tools als MCP-Server in `.s0lite/mcp.json` (nach `/trust`) oder `~/.s0lite/mcp.json` eintragen. Der Agent ruft sie über die lokale Code-Mode-Bridge (`S0LITE_BRIDGE_URL` + `S0LITE_BRIDGE_TOKEN`) per `curl` im Terminal auf, ohne den System-Prompt mit JSON-Schemas aufzublähen:
+
+```json
+{
+  "servers": [
+    {
+      "name": "local-tools",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]
+    }
+  ]
+}
+```

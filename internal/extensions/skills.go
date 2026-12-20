@@ -15,7 +15,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 )
 
-const maxSkillDescriptionRunes = 500
+const maxSkillDescriptionRunes = 160
 
 // Skill beschreibt einen erkannten Skill aus skills/<name>/SKILL.md.
 type Skill struct {

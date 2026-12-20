@@ -102,3 +102,5 @@ Dieses Dokument beschreibt alle strukturellen, funktionalen und sicherheitsrelev
 - **Pfad:** `assets/prompts/system.md`, `scripts/benchmark-agents.py`, `docs/benchmarks/agent-token-benchmark.md`
 - **Was ist neu:** Erweiterung von `system.md` um die explizite Bevorzugung deterministischer Skripte, CLI-Tools und automatisierter Checks gegenüber manueller LLM-Bearbeitung, flankiert durch ein reproduzierbares sequentielles Benchmark-Skript gegen `pi`, `agy`, `codex` und `claude`.
 - **Begründung:** Reduziert Tool-Roundtrips und Output-Tokens bei mehrstufigen Codebase- und Datenaufgaben messbar und macht künftige Prompt- oder Kontext-Änderungen objektiv prüfbar.
+
+> **Hinweis zur Erweiterbarkeit ohne Rebuild:** Wie Prompts (`.s0lite/prompts/`), Skills (`.s0lite/skills/`) und externe Tools via MCP-Code-Mode-Bridge (`.s0lite/mcp.json`) ohne Neukompilierung ergänzt werden, beschreibt [docs/development.md — Abschnitt 6](development.md#6-erweiterung-ohne-rebuild-zero-rebuild-pfad).

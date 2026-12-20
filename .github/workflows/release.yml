@@ -1,0 +1,139 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release-Tag (z. B. v0.2.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve & Validate Version
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Ungültiges Release-Tag-Format: $TAG" >&2
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'push' && github.sha || format('refs/tags/{0}', steps.meta.outputs.tag) }}
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run Fast Quality Gate
+        run: ./scripts/quality-gate.sh --fast
+
+      - name: Cross-Compile Platform Binaries
+        shell: bash
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          LDFLAGS="-s -w -X github.com/Sternrassler/s0lite/internal/core.Version=${VERSION}"
+
+          targets=(
+            "linux/amd64/s0lite_linux_amd64"
+            "linux/arm64/s0lite_linux_arm64"
+            "darwin/amd64/s0lite_darwin_amd64"
+            "darwin/arm64/s0lite_darwin_arm64"
+            "windows/amd64/s0lite_windows_amd64.exe"
+          )
+
+          for entry in "${targets[@]}"; do
+            IFS='/' read -r goos goarch outname <<< "$entry"
+            echo "Building ${goos}/${goarch} -> dist/${outname}"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
+              go build -trimpath -ldflags="$LDFLAGS" -o "dist/${outname}" ./cmd/s0lite
+          done
+
+          (cd dist && sha256sum s0lite_* > SHA256SUMS)
+
+          python3 - <<'PY'
+          import hashlib, json, os
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          tag = os.environ["TAG"]
+          version = os.environ["VERSION"]
+          repo = os.environ["REPO"]
+          dist = Path("dist")
+          mapping = {
+              "linux/amd64": "s0lite_linux_amd64",
+              "linux/arm64": "s0lite_linux_arm64",
+              "darwin/amd64": "s0lite_darwin_amd64",
+              "darwin/arm64": "s0lite_darwin_arm64",
+              "windows/amd64": "s0lite_windows_amd64.exe",
+          }
+          platforms = {}
+          for key, fname in mapping.items():
+              data = (dist / fname).read_bytes()
+              platforms[key] = {
+                  "url": f"https://github.com/{repo}/releases/download/{tag}/{fname}",
+                  "sha256": hashlib.sha256(data).hexdigest(),
+              }
+
+          manifest = {
+              "version": version,
+              "published": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": platforms,
+          }
+          (dist / "release.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
+
+      - name: Verify Remote Tag Before Publish
+        shell: bash
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          HEAD_SHA="$(git rev-parse HEAD)"
+          REMOTE_SHA="$(git ls-remote origin "refs/tags/${TAG}" "refs/tags/${TAG}^{}" | awk -v t="refs/tags/${TAG}" '$2 == t "^{}" {peeled=$1} $2 == t {direct=$1} END {print (peeled != "" ? peeled : direct)}')"
+          if [ -z "$REMOTE_SHA" ] || [ "$REMOTE_SHA" != "$HEAD_SHA" ]; then
+            echo "Remote-Tag ${TAG} (${REMOTE_SHA:-fehlt}) weicht von HEAD (${HEAD_SHA}) ab" >&2
+            exit 1
+          fi
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/s0lite_linux_amd64
+            dist/s0lite_linux_arm64
+            dist/s0lite_darwin_amd64
+            dist/s0lite_darwin_arm64
+            dist/s0lite_windows_amd64.exe
+            dist/SHA256SUMS
+            dist/release.json

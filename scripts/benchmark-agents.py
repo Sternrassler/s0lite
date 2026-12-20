@@ -430,13 +430,17 @@ TASKS = [
 # ---------------------------------------------------------------------------
 # Agent Runners
 # ---------------------------------------------------------------------------
-def run_s0lite(binary: Path, s0home: Path, ws: Path, prompt: str) -> dict:
+def run_s0lite(binary: Path, s0home: Path, ws: Path, prompt: str, model: str | None = None) -> dict:
     env = os.environ.copy()
     env["S0LITE_HOME"] = str(s0home)
+    stdin_lines = []
+    if model:
+        stdin_lines.append(json.dumps({"command": f"/model {model}"}))
+    stdin_lines.append(json.dumps({"message": prompt}))
     t0 = time.monotonic()
     proc = subprocess.run(
         [str(binary), "--isolated", "pipe"],
-        input=json.dumps({"message": prompt}) + "\n",
+        input="\n".join(stdin_lines) + "\n",
         cwd=ws,
         env=env,
         capture_output=True,
@@ -678,10 +682,11 @@ def render_markdown(rows: list[dict], reps: int, timestamp: str) -> str:
         "| Agent | Pass | Dauer (s) | Input-Tokens | Cache-Read | Cache-Write | Output-Tokens | Kosten ($) |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
-    agents_order = ["s0lite-before", "s0lite-after", "pi", "agy", "codex", "claude"]
+    base_order = ["s0lite-before", "s0lite-after", "pi", "agy", "codex", "claude"]
     by_agent = defaultdict(list)
     for r in rows:
         by_agent[r["agent"]].append(r)
+    agents_order = [a for a in base_order if a in by_agent] + [a for a in by_agent if a not in base_order]
 
     for ag in agents_order:
         rs = by_agent.get(ag, [])
@@ -733,12 +738,26 @@ def render_markdown(rows: list[dict], reps: int, timestamp: str) -> str:
 def main():
     parser = argparse.ArgumentParser(description="Sequentieller Multi-Agent-Benchmark")
     parser.add_argument("--reps", type=int, default=1, help="Wiederholungen je Aufgabe und Agent (Standard: 1)")
-    parser.add_argument("--agents", default="s0lite-before,s0lite-after,pi,agy,codex,claude")
+    parser.add_argument("--agents", default=None, help="Kommagetrennte Agenten (Standard: s0lite-before,s0lite-after,pi,agy,codex,claude)")
+    parser.add_argument("--models", default="", help="Kommagetrennte s0lite-Modelle fuer Multi-Model-Vergleich (z.B. claude-sonnet-4-6,gpt-5.4)")
     parser.add_argument("--tasks", default="log_pipeline,go_bugfix_feature,repo_audit_refactor")
     parser.add_argument("--out-dir", default=str(REPO_ROOT / "docs" / "benchmarks"))
     args = parser.parse_args()
 
-    selected_agents = [a.strip() for a in args.agents.split(",") if a.strip()]
+    models = [m.strip() for m in args.models.split(",") if m.strip()]
+    if args.agents is None:
+        if models:
+            selected_agents = [f"s0lite:{m}" for m in models]
+        else:
+            selected_agents = ["s0lite-before", "s0lite-after", "pi", "agy", "codex", "claude"]
+    else:
+        selected_agents = []
+        for a in [x.strip() for x in args.agents.split(",") if x.strip()]:
+            if a in ("s0lite", "s0lite-after") and models:
+                selected_agents.extend(f"s0lite:{m}" for m in models)
+            else:
+                selected_agents.append(a)
+
     selected_tasks = [t for t in TASKS if t["name"] in {x.strip() for x in args.tasks.split(",")}]
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -752,28 +771,38 @@ def main():
             os.symlink(real_cfg, s0home / "config")
 
         bin_before = bin_after = None
-        if "s0lite-before" in selected_agents or "s0lite-after" in selected_agents:
+        needs_before = "s0lite-before" in selected_agents
+        needs_after = "s0lite-after" in selected_agents or any(a.startswith("s0lite:") for a in selected_agents)
+        if needs_before:
             bin_before, bin_after = build_s0lite_binaries(tmpdir)
+        elif needs_after:
+            bin_after = tmpdir / "s0lite-after"
+            subprocess.run(["go", "build", "-o", str(bin_after), "./cmd/s0lite"], cwd=REPO_ROOT, check=True)
 
-        runners = {
-            "s0lite-before": (run_s0lite, bin_before),
-            "s0lite-after": (run_s0lite, bin_after),
-            "pi": (run_pi, None),
-            "agy": (run_agy, None),
-            "codex": (run_codex, None),
-            "claude": (run_claude, None),
+        runners: dict[str, tuple] = {
+            "s0lite-before": (run_s0lite, bin_before, None),
+            "s0lite-after": (run_s0lite, bin_after, None),
+            "pi": (run_pi, None, None),
+            "agy": (run_agy, None, None),
+            "codex": (run_codex, None, None),
+            "claude": (run_claude, None, None),
         }
+        for m in models:
+            runners[f"s0lite:{m}"] = (run_s0lite, bin_after, m)
 
         rows = []
         # Strikt sequentiell: erst ein Agent komplett fertig, dann der naechste
+        run_idx = 0
         for ag in selected_agents:
-            fn, binary = runners[ag]
+            fn, binary, model_name = runners[ag]
+            safe_ag = ag.replace(":", "_").replace("/", "_")
             for task in selected_tasks:
                 for rep in range(1, args.reps + 1):
-                    ws = tmpdir / f"ws_{ag}_{task['name']}_{rep}"
-                    ws.mkdir(parents=True, exist_ok=True)
+                    run_idx += 1
+                    ws = tmpdir / f"ws_{run_idx:03d}_{safe_ag}_{task['name']}_{rep}"
+                    ws.mkdir(parents=True, exist_ok=False)
                     expected = task["setup"](ws)
-                    res = fn(binary, s0home, ws, task["prompt"])
+                    res = fn(binary, s0home, ws, task["prompt"], model_name) if model_name else fn(binary, s0home, ws, task["prompt"])
                     passed = task["check"](ws, expected, res.get("assistant", "")) if res["ok"] else False
                     row = {
                         "agent": ag,

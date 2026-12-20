@@ -2,9 +2,9 @@
 
 Schlanker, erweiterbarer Terminal-Agent für LLM-gestützte Softwareentwicklung — als Single-Binary in Go (`go1.26+`, ohne externe Modulabhängigkeiten). `s0lite` ist eine Go-Adaption von [a0lite](https://github.com/agent0ai/a0lite) (alle Details zu den Erweiterungen und Begründungen: [docs/a0lite-erweiterungen.md](docs/a0lite-erweiterungen.md)):
 
-- **Anders:** Portierung von Python/`uv` auf ein Zero-Dependency-Single-Binary in Go (`go1.26+`, nur Standardbibliothek).
+- **Anders:** Portierung von Python/`uv` auf ein Zero-Dependency-Single-Binary in Go (`go1.26+`, nur Standardbibliothek); Erweiterung ohne Rebuild über `.s0lite/prompts/`, `.s0lite/skills/` und `.s0lite/mcp.json` (Code-Mode-Bridge) statt Laufzeit-`.py`-Dateien.
 - **Ergänzt:** Flüchtiges Auto-Model-Tiering (`s0lite/router`), integriertes Code-Review-Gate (`s0lite/review`), Projekt-Trust (`/trust`) mit `os.Root`-Symlink-Schutz, Secret-Redaction, Provider-Usage/Limits-Anzeige (`<session>/<review>`), Spill-to-File-Auslagerung großer Terminal-Ausgaben sowie Voice-Diktat (`s0lite/voice`).
-- **Entfernt:** Python-/`uv`-Laufzeit und externe Paketabhängigkeiten.
+- **Entfernt / nicht übernommen:** Python-/`uv`-Laufzeit, dynamische `.py`-Drop-in-Extensions zur Laufzeit, der minimale 552-Token-Prompt-Sockel von `a0lite` (größerer System-/Skill-Kontext durch eingebaute Tools und Guards) sowie ein iOS-/Pocket-Distro-Ziel.
 
 ---
 
@@ -24,12 +24,30 @@ Schlanker, erweiterbarer Terminal-Agent für LLM-gestützte Softwareentwicklung 
 ## Quickstart
 
 ```bash
-# Voraussetzung: Go 1.26+
+# Option 1: Vorgebautes Release-Binary installieren (Linux/macOS, prüft SHA-256)
+# 1) In frische temporäre Datei herunterladen und prüfen (Commit-ID ggf. auf aktuelles Release anpassen):
+tmp_inst="$(mktemp)" && curl -fsSL -o "$tmp_inst" https://raw.githubusercontent.com/Sternrassler/s0lite/17de824384e48cf73a8e18ab51919c09d168fab9/scripts/install.sh && less "$tmp_inst"
+```
+
+```bash
+# 2) Erst nach eigener Prüfung ausdrücklich ausführen und aufräumen:
+sh "$tmp_inst" && rm -f "$tmp_inst"
+```
+
+```bash
+# Option 2: Direkt per Go installieren (Voraussetzung: Go 1.26+)
+go install github.com/Sternrassler/s0lite/cmd/s0lite@latest
+```
+
+```bash
+# Option 3: Aus lokalem Checkout bauen
 mkdir -p ~/.s0lite/bin
 go build -o ~/.s0lite/bin/s0lite ./cmd/s0lite
+```
 
+```bash
 # Interaktive Session starten:
-~/.s0lite/bin/s0lite
+~/.s0lite/bin/s0lite   # bei Option 2: "$(go env GOPATH)/bin/s0lite"
 ```
 
 1. Provider-Key per Env/`.env` setzen oder im Chat via `/provider` anmelden (OAuth/Device-Code für `codex` / `kimi`).
