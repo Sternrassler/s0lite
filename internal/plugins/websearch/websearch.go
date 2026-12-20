@@ -73,10 +73,16 @@ func (e *Extension) ui() *core.UI {
 }
 
 func (e *Extension) client() *http.Client {
+	var base http.Client
 	if e != nil && e.HTTPClient != nil {
-		return e.HTTPClient
+		base = *e.HTTPClient
+	} else {
+		base.Timeout = DefaultTimeout
 	}
-	return &http.Client{Timeout: DefaultTimeout}
+	base.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &base
 }
 
 func (e *Extension) baseURL() string {
@@ -244,6 +250,9 @@ func parseGenerateContentResponse(data []byte) (Result, error) {
 	answer := strings.TrimSpace(sb.String())
 	if answer == "" && len(sources) == 0 {
 		return Result{}, errors.New("leere Suchantwort von Gemini erhalten")
+	}
+	if len(sources) == 0 {
+		return Result{}, errors.New("Gemini lieferte keine Grounding-Quellen (keine verifizierte Websuche)")
 	}
 	return Result{Answer: answer, Sources: sources}, nil
 }
