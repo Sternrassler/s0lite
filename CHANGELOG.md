@@ -3,6 +3,14 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] - 2026-12-20
+
+### Fixed
+- **`/goal` Auto-Start & Resume (`internal/plugins/goal/goal.go`):** `/goal <text>` and `/goal resume` now immediately launch the first/next autonomous turn via `launchGoalRound` instead of waiting for another manual user message. Covered by `TestGoalCommandStartsAndResumesLoop`.
+
+### Documentation
+- **`docs/user-guide.md`:** Documented the exact `/goal` lifecycle, subcommands (`edit`, `limit`), automatic pause conditions (stall detection, round limit, turn errors), and scope boundaries.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added

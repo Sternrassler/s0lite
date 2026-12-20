@@ -80,10 +80,30 @@ Single commands also work non-interactively, e.g., `s0lite info`, `s0lite update
 |---|---|
 | `/router [<subcmd>]` | Control ephemeral auto-model tiering (`status`, `auto`, `hint`, `off`, `set <tier>`, `reset`, `statusline on\|off`) |
 | `/review [<subcmd>]` | Control code review gate (`status`, `mode assist\|enforce\|off`, `cascade`, `run`, `verify`, `approve`) |
-| `/goal [<args>]` | Track conversation goals (`<text>`, `pause`, `resume`, `finish`, `fail`, `clear`) |
+| `/goal [<args>]` | Set and run autonomous goal loops (`<text>`, `pause`, `resume`, `finish`, `fail`, `clear`, `edit`, `limit <n>`) |
 | `/trust [off]` | Trust or revoke trust for project-local `.s0lite/` folders from CWD upward |
 | `/plugins [<subcmd>]` | Manage plugins (`list`, `on`, `off`, `check`, `install`, `update`, `remove`) |
 | `/update [check\|-y\|on\|off]` | Check/install updates with SHA-256 verification |
+
+#### How `/goal` Works
+
+`/goal` turns a conversation objective into an autonomous multi-turn loop:
+
+1. **Set & Auto-Start (`/goal <text>`):** Saves the goal in `chat.meta["goal"]` with state `active`, displays it in the status bar (`◎ <text>`), renders `goal.md` as the turn input prompt, and immediately starts **Goal round 1** asynchronously once the agent is idle.
+2. **Automatic Follow-Up Rounds:** After each completed `agent.turn`, `s0lite/goal` automatically schedules the next round as long as the goal remains `active`.
+3. **Subcommands:**
+   - `/goal` — show current goal state and text
+   - `/goal pause` / `finish` / `fail` — update the goal state (an already running round may finish reporting; queued rounds are canceled)
+   - `/goal resume` — reactivate a paused goal and immediately schedule the next round
+   - `/goal clear` — remove the goal from the chat
+   - `/goal edit` — prefill `/goal <text>` into the input box
+   - `/goal limit [<n>]` — show or persist the round limit in `config.json` (`goal.limit`, default `50`)
+4. **Automatic Pause Conditions:**
+   - Turn error, cancellation (`Ctrl+C`), or pause
+   - **Stall detection:** `2` consecutive rounds without any tool call
+   - **Round limit:** reaching the configured `goal.limit` (default `50`)
+   - Pending user input or an active `/wait` skips scheduling the next round rather than interrupting you (it does not auto-resume when `/wait` ends; send a message or run `/goal resume` to continue).
+5. **Scope Note:** `/goal` only drives the autonomous `agent.turn` loop. It does **not** automatically run a full delivery/harness workflow (code review gate, `./scripts/quality-gate.sh`, or Git commits) unless your goal prompt explicitly instructs the agent to perform those steps.
 
 ### Additional / Niche Commands
 

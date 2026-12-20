@@ -232,6 +232,12 @@ func TestGoalAutoRoundsPromptReplacementLimitStalledWaitSteerAndCancel(t *testin
 	if code, err := cmds.Run(context.Background(), "/goal Implementiere Feature X"); err != nil || code != 0 {
 		t.Fatalf("/goal setzen Fehler (%d, %v)", code, err)
 	}
+	select {
+	case <-roundDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Timeout beim Auto-Start nach /goal")
+	}
+	roundCalls.Store(0)
 
 	// Statusline-Reihenfolge: title (order 0) vor goal (order 1).
 	items := statusline.Items()
@@ -280,9 +286,8 @@ func TestGoalAutoRoundsPromptReplacementLimitStalledWaitSteerAndCancel(t *testin
 	// Steer leeren über onChatReset / neue SteerExtension.
 	_, _ = hooks.Invoke("chat.end", nil)
 
-	// 3. STALLED = 2: 1. Runde ohne Tool-Call startet Goal-Runde 1, 2. Runde ohne Tool-Call pausiert automatisch.
+	// 3. STALLED = 2: /goal startet Runde 1, zwei Turns ohne Tool-Call pausieren automatisch.
 	_, _ = cmds.Run(context.Background(), "/goal Implementiere Feature X")
-	_, _ = hooks.Invoke("agent.turn", func(_ *core.Call) (any, error) { return nil, nil }, "start")
 	select {
 	case p := <-roundDone:
 		if !strings.Contains(p, "Implementiere Feature X") || strings.Contains(p, "{goal}") {
@@ -290,6 +295,12 @@ func TestGoalAutoRoundsPromptReplacementLimitStalledWaitSteerAndCancel(t *testin
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Timeout beim Warten auf Goal round 1")
+	}
+	_, _ = hooks.Invoke("agent.turn", func(_ *core.Call) (any, error) { return nil, nil }, "start")
+	select {
+	case <-roundDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Timeout beim Warten auf Goal round 2")
 	}
 
 	// Zweiter Turn ohne Tool-Call -> STALLED = 2 -> automatische Pause!
@@ -302,18 +313,23 @@ func TestGoalAutoRoundsPromptReplacementLimitStalledWaitSteerAndCancel(t *testin
 	// 4. Mit Tool-Call wird stalled zurückgesetzt und goal.limit (hier 2) greift exakt.
 	_, _ = cmds.Run(context.Background(), "/goal limit 2")
 	_, _ = cmds.Run(context.Background(), "/goal resume")
-	for r := 0; r < 2; r++ {
-		_, _ = hooks.Invoke("agent.turn", func(_ *core.Call) (any, error) {
-			_, _ = hooks.Invoke("tools.start", nil, &tools.Step{Tool: "terminal"})
-			return nil, nil
-		}, "round")
-		select {
-		case <-roundDone:
-		case <-time.After(2 * time.Second):
-			t.Fatalf("Timeout bei Goal-Runde %d", r+1)
-		}
+	// Runde 1 wird durch /goal resume automatisch gestartet.
+	select {
+	case <-roundDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Timeout bei Goal-Runde 1 nach resume")
 	}
-	// Nach 2 Runden triggert Runde 3 Limit-Pause.
+	// Abschluss von Runde 1 plant Runde 2.
+	_, _ = hooks.Invoke("agent.turn", func(_ *core.Call) (any, error) {
+		_, _ = hooks.Invoke("tools.start", nil, &tools.Step{Tool: "terminal"})
+		return nil, nil
+	}, "round1")
+	select {
+	case <-roundDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Timeout bei Goal-Runde 2")
+	}
+	// Abschluss von Runde 2 triggert Limit-Pause (goal.limit=2).
 	out.Reset()
 	_, _ = hooks.Invoke("agent.turn", func(_ *core.Call) (any, error) {
 		_, _ = hooks.Invoke("tools.start", nil, &tools.Step{Tool: "terminal"})
@@ -427,5 +443,170 @@ func TestGoalPauseDuringRunningRoundDoesNotCancelActiveTurn(t *testing.T) {
 	cur, ok := g.Goal()
 	if !ok || cur.State != StatePaused {
 		t.Fatalf("Goal-Status = (%#v, %v), erwartet paused", cur, ok)
+	}
+}
+
+func TestGoalCommandStartsAndResumesLoop(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg, err := core.DefaultConfig()
+	if err != nil {
+		t.Fatalf("DefaultConfig: %v", err)
+	}
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	ui := core.NewUI(strings.NewReader(""), nil, nil, nil)
+	store := chat.NewStore(cfg, hooks, cmds, ui)
+	ext := NewExtension(nil, hooks, nil, store, nil, nil, nil, nil, ui)
+	t.Cleanup(ext.Stop)
+
+	triggered := make(chan string, 4)
+	ext.TriggerFunc = func(_ context.Context, prompt string) error {
+		triggered <- prompt
+		return nil
+	}
+	ext.Register(hooks, cmds)
+
+	if code, err := cmds.Run(context.Background(), "/goal Parität herstellen"); err != nil || code != 0 {
+		t.Fatalf("/goal set Fehler (%d, %v)", code, err)
+	}
+
+	select {
+	case prompt := <-triggered:
+		if !strings.Contains(prompt, "Parität herstellen") {
+			t.Fatalf("unerwarteter Start-Prompt: %q", prompt)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("/goal <text> hat keinen Turn automatisch gestartet")
+	}
+
+	if code, err := cmds.Run(context.Background(), "/goal pause"); err != nil || code != 0 {
+		t.Fatalf("/goal pause Fehler (%d, %v)", code, err)
+	}
+	if code, err := cmds.Run(context.Background(), "/goal resume"); err != nil || code != 0 {
+		t.Fatalf("/goal resume Fehler (%d, %v)", code, err)
+	}
+
+	select {
+	case prompt := <-triggered:
+		if !strings.Contains(prompt, "Parität herstellen") {
+			t.Fatalf("unerwarteter Resume-Prompt: %q", prompt)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("/goal resume hat keinen Turn automatisch gestartet")
+	}
+}
+
+func TestGoalAutoStartRespectsLimitAndActiveTurn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg, err := core.DefaultConfig()
+	if err != nil {
+		t.Fatalf("DefaultConfig: %v", err)
+	}
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	ui := core.NewUI(strings.NewReader(""), nil, nil, nil)
+	kernel := core.NewKernel(cfg, hooks, cmds, nil, ui)
+	store := chat.NewStore(cfg, hooks, cmds, ui)
+	ext := NewExtension(cfg, hooks, kernel, store, nil, nil, nil, nil, ui)
+	t.Cleanup(ext.Stop)
+
+	var turns atomic.Int32
+	var oldReleased atomic.Bool
+	var newStarted atomic.Bool
+	var orderViolation atomic.Bool
+	ext.TriggerFunc = func(ctx context.Context, prompt string) error {
+		if strings.Contains(prompt, "Neues Ziel") {
+			newStarted.Store(true)
+			if kernel.Busy() || !oldReleased.Load() {
+				orderViolation.Store(true)
+			}
+		}
+		turns.Add(1)
+		return kernel.WithTurn(ctx, func(_ context.Context) error {
+			_, err := hooks.Invoke("agent.turn", func(_ *core.Call) (any, error) {
+				_, _ = hooks.Invoke("tools.start", nil)
+				return nil, nil
+			}, prompt)
+			return err
+		})
+	}
+	ext.Register(hooks, cmds)
+
+	if code, err := cmds.Run(context.Background(), "/goal limit 1"); err != nil || code != 0 {
+		t.Fatalf("/goal limit 1 Fehler (%d, %v)", code, err)
+	}
+	if code, err := cmds.Run(context.Background(), "/goal Limit testen"); err != nil || code != 0 {
+		t.Fatalf("/goal set Fehler (%d, %v)", code, err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if g, ok := ext.Goal(); ok && g.State == StatePaused {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := turns.Load(); got != 1 {
+		t.Fatalf("Anzahl Runden bei goal.limit=1 = %d, erwartet 1", got)
+	}
+	if g, ok := ext.Goal(); !ok || g.State != StatePaused {
+		t.Fatalf("Goal-Status nach Limit 1 = (%#v, %v), erwartet paused", g, ok)
+	}
+
+	// Laufender alter Kernel-Turn darf neu gesetztes Ziel weder vorzeitig starten noch pausieren.
+	oldEntered := make(chan struct{})
+	oldRelease := make(chan struct{})
+	oldDone := make(chan struct{})
+	go func() {
+		defer close(oldDone)
+		_ = kernel.WithTurn(context.Background(), func(_ context.Context) error {
+			_, err := hooks.Invoke("agent.turn", func(_ *core.Call) (any, error) {
+				close(oldEntered)
+				<-oldRelease
+				return nil, context.Canceled
+			}, "alter turn")
+			return err
+		})
+	}()
+	<-oldEntered
+
+	waitingInLoop := make(chan struct{})
+	var busyPolls atomic.Int32
+	var waitOnce sync.Once
+	ext.waitIdleHook = func() {
+		if busyPolls.Add(1) >= 2 {
+			waitOnce.Do(func() { close(waitingInLoop) })
+		}
+	}
+
+	if code, err := cmds.Run(context.Background(), "/goal Neues Ziel"); err != nil || code != 0 {
+		t.Fatalf("/goal Neues Ziel Fehler (%d, %v)", code, err)
+	}
+
+	select {
+	case <-waitingInLoop:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Hintergrundtask hat waitForIdle nicht erreicht")
+	}
+	if newStarted.Load() {
+		t.Fatal("Neues Ziel startete bereits vor Freigabe des alten Kernel-Turns")
+	}
+
+	oldReleased.Store(true)
+	close(oldRelease)
+	<-oldDone
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if turns.Load() >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if orderViolation.Load() {
+		t.Fatal("Neues Ziel startete während kernel.Busy() oder vor Freigabe")
+	}
+	if got := turns.Load(); got != 2 {
+		t.Fatalf("Neues Ziel wurde nach altem Turn nicht gestartet (turns=%d, erwartet 2)", got)
 	}
 }

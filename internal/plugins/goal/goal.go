@@ -64,13 +64,20 @@ type Extension struct {
 	Steer           *extensions.SteerExtension
 	UI              *core.UI
 	BusyWaitTimeout time.Duration
+	waitIdleHook    func()
 	TriggerFunc     func(ctx context.Context, prompt string) error
 
+	opMu        sync.Mutex
+	runRoundMu  sync.Mutex
 	mu          sync.Mutex
 	round       int
 	stalled     int
 	inTurn      bool
 	turnHadTool bool
+	goalGen     uint64
+	turnGen     uint64
+	stopped     bool
+	activeTasks map[*asyncGoalTask]struct{}
 	pendingTask *asyncGoalTask
 	bgWG        sync.WaitGroup
 }
@@ -134,11 +141,21 @@ func (e *Extension) Stop() {
 		return
 	}
 	e.mu.Lock()
+	e.stopped = true
 	task := e.pendingTask
 	e.pendingTask = nil
-	e.mu.Unlock()
+	var cancels []context.CancelFunc
 	if task != nil && task.cancel != nil {
-		task.cancel()
+		cancels = append(cancels, task.cancel)
+	}
+	for t := range e.activeTasks {
+		if t != nil && t.cancel != nil {
+			cancels = append(cancels, t.cancel)
+		}
+	}
+	e.mu.Unlock()
+	for _, c := range cancels {
+		c()
 	}
 	e.bgWG.Wait()
 }
@@ -330,6 +347,18 @@ func (e *Extension) deferReason() string {
 	return ""
 }
 
+func (e *Extension) pauseGoalIfGen(reason string, gen uint64) {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	e.mu.Lock()
+	if e.goalGen != gen {
+		e.mu.Unlock()
+		return
+	}
+	e.mu.Unlock()
+	e.pauseGoalWithReason(reason)
+}
+
 func (e *Extension) pauseGoalWithReason(reason string) {
 	if g, ok := e.Goal(); ok && g.State == StateActive {
 		g.State = StatePaused
@@ -346,6 +375,7 @@ func (e *Extension) onBeforeTurn(_ *core.Call) error {
 	e.mu.Lock()
 	e.inTurn = true
 	e.turnHadTool = false
+	e.turnGen = e.goalGen
 	e.mu.Unlock()
 	return nil
 }
@@ -366,6 +396,7 @@ func (e *Extension) onChatReset(_ *core.Call) error {
 	e.stalled = 0
 	e.inTurn = false
 	e.turnHadTool = false
+	e.goalGen++
 	e.mu.Unlock()
 	return nil
 }
@@ -373,9 +404,15 @@ func (e *Extension) onChatReset(_ *core.Call) error {
 func (e *Extension) onAfterTurn(call *core.Call) error {
 	e.mu.Lock()
 	hadTool := e.turnHadTool
+	turnGen := e.turnGen
+	goalGen := e.goalGen
 	e.inTurn = false
 	e.turnHadTool = false
 	e.mu.Unlock()
+
+	if turnGen != goalGen {
+		return nil
+	}
 
 	g, ok := e.Goal()
 	if !ok || g.State != StateActive {
@@ -394,7 +431,7 @@ func (e *Extension) onAfterTurn(call *core.Call) error {
 		case errors.Is(call.Err, extensions.ErrPaused):
 			reason = "Turn pausiert"
 		}
-		e.pauseGoalWithReason(reason)
+		e.pauseGoalIfGen(reason, turnGen)
 		return nil
 	}
 
@@ -404,6 +441,10 @@ func (e *Extension) onAfterTurn(call *core.Call) error {
 	}
 
 	e.mu.Lock()
+	if e.goalGen != turnGen {
+		e.mu.Unlock()
+		return nil
+	}
 	if !hadTool {
 		e.stalled++
 	} else {
@@ -414,22 +455,17 @@ func (e *Extension) onAfterTurn(call *core.Call) error {
 	e.mu.Unlock()
 
 	if stalledCount >= STALLED {
-		e.pauseGoalWithReason(fmt.Sprintf("%d aufeinanderfolgende Runden ohne Tool-Aufruf", STALLED))
+		e.pauseGoalIfGen(fmt.Sprintf("%d aufeinanderfolgende Runden ohne Tool-Aufruf", STALLED), turnGen)
 		return nil
 	}
 
 	limit := e.Limit()
 	if curRound >= limit {
-		e.pauseGoalWithReason(fmt.Sprintf("Rundenlimit %d erreicht", limit))
+		e.pauseGoalIfGen(fmt.Sprintf("Rundenlimit %d erreicht", limit), turnGen)
 		return nil
 	}
 
-	e.mu.Lock()
-	e.round++
-	nextRound := e.round
-	e.mu.Unlock()
-
-	e.launchGoalRound(nextRound, g.Text)
+	e.launchGoalRoundForGen(curRound+1, g.Text, turnGen)
 	return nil
 }
 
@@ -456,6 +492,9 @@ func (e *Extension) waitForIdle(ctx context.Context) error {
 		}
 		if e.Kernel == nil || !e.Kernel.Busy() {
 			return nil
+		}
+		if e.waitIdleHook != nil {
+			e.waitIdleHook()
 		}
 		if time.Now().After(deadline) {
 			return errors.New("Zeitüberschreitung beim Warten auf aktiven Turn")
@@ -488,9 +527,7 @@ func (e *Extension) runRoundTurn(ctx context.Context, prompt string) error {
 	return nil
 }
 
-func (e *Extension) launchGoalRound(nextRound int, goalText string) {
-	e.cancelPendingAsync()
-
+func (e *Extension) launchGoalRoundForGen(nextRound int, goalText string, gen uint64) {
 	asyncCtx, cancel := context.WithCancel(context.Background())
 	task := &asyncGoalTask{
 		cancel: cancel,
@@ -498,10 +535,25 @@ func (e *Extension) launchGoalRound(nextRound int, goalText string) {
 	}
 
 	e.mu.Lock()
+	if e.stopped || e.goalGen != gen {
+		e.mu.Unlock()
+		cancel()
+		return
+	}
+	prev := e.pendingTask
+	if prev != nil && !prev.running {
+		e.pendingTask = nil
+	}
 	e.pendingTask = task
-	e.mu.Unlock()
-
+	if e.activeTasks == nil {
+		e.activeTasks = make(map[*asyncGoalTask]struct{})
+	}
+	e.activeTasks[task] = struct{}{}
 	e.bgWG.Add(1)
+	e.mu.Unlock()
+	if prev != nil && !prev.running && prev.cancel != nil {
+		prev.cancel()
+	}
 	go func() {
 		defer e.bgWG.Done()
 		defer close(task.done)
@@ -511,6 +563,7 @@ func (e *Extension) launchGoalRound(nextRound int, goalText string) {
 			if e.pendingTask == task {
 				e.pendingTask = nil
 			}
+			delete(e.activeTasks, task)
 			e.mu.Unlock()
 		}()
 
@@ -518,7 +571,7 @@ func (e *Extension) launchGoalRound(nextRound int, goalText string) {
 			if asyncCtx.Err() != nil {
 				return
 			}
-			e.pauseGoalWithReason(err.Error())
+			e.pauseGoalIfGen(err.Error(), gen)
 			return
 		}
 		if asyncCtx.Err() != nil {
@@ -535,11 +588,12 @@ func (e *Extension) launchGoalRound(nextRound int, goalText string) {
 		}
 
 		e.mu.Lock()
-		if e.pendingTask != task || asyncCtx.Err() != nil {
+		if e.pendingTask != task || e.goalGen != gen || asyncCtx.Err() != nil {
 			e.mu.Unlock()
 			return
 		}
 		task.running = true
+		e.round = nextRound
 		e.mu.Unlock()
 
 		prompt := e.loadGoalPrompt(g.Text)
@@ -548,6 +602,14 @@ func (e *Extension) launchGoalRound(nextRound int, goalText string) {
 		}
 		e.ui().Write(fmt.Sprintf("Goal round %d\n", nextRound), core.WriteOptions{Color: "muted"})
 
+		e.runRoundMu.Lock()
+		defer e.runRoundMu.Unlock()
+		e.mu.Lock()
+		if e.stopped || e.goalGen != gen {
+			e.mu.Unlock()
+			return
+		}
+		e.mu.Unlock()
 		if err := e.runRoundTurn(asyncCtx, prompt); err != nil {
 			if asyncCtx.Err() != nil || errors.Is(err, context.Canceled) || core.IsTurnCanceled(err) || errors.Is(err, extensions.ErrPaused) {
 				return
@@ -612,6 +674,12 @@ func isGoalSubcommandKeyword(word string) bool {
 }
 
 func (e *Extension) updateStateCommand(newState, msg string) (int, error) {
+	e.opMu.Lock()
+	defer e.opMu.Unlock()
+	return e.updateStateCommandLocked(newState, msg)
+}
+
+func (e *Extension) updateStateCommandLocked(newState, msg string) (int, error) {
 	g, ok := e.Goal()
 	if !ok {
 		return 1, errors.New("kein Ziel gesetzt")
@@ -625,6 +693,7 @@ func (e *Extension) updateStateCommand(newState, msg string) (int, error) {
 	e.stalled = 0
 	if newState != StateActive {
 		e.round = 0
+		e.goalGen++
 	}
 	e.mu.Unlock()
 	e.ui().Write(msg+"\n", core.WriteOptions{})
@@ -657,16 +726,33 @@ func (e *Extension) runGoalCommand(ctx context.Context, args string) (int, error
 		case "fail":
 			return e.updateStateCommand(StateFailed, "Ziel fehlgeschlagen")
 		case "resume":
-			return e.updateStateCommand(StateActive, "Ziel fortgesetzt")
-		case "clear":
-			e.cancelPendingAsync()
-			if err := e.Store.Update("goal", nil); err != nil {
-				return 1, err
-			}
+			e.opMu.Lock()
 			e.mu.Lock()
+			e.goalGen++
+			gen := e.goalGen
 			e.round = 0
 			e.stalled = 0
 			e.mu.Unlock()
+			code, err := e.updateStateCommandLocked(StateActive, "Ziel fortgesetzt")
+			e.opMu.Unlock()
+			if code == 0 && err == nil && e.canAutoLaunch() {
+				g, _ := e.Goal()
+				e.launchGoalRoundForGen(1, g.Text, gen)
+			}
+			return code, err
+		case "clear":
+			e.opMu.Lock()
+			e.mu.Lock()
+			e.goalGen++
+			e.round = 0
+			e.stalled = 0
+			e.mu.Unlock()
+			e.cancelPendingAsync()
+			err := e.Store.Update("goal", nil)
+			e.opMu.Unlock()
+			if err != nil {
+				return 1, err
+			}
 			ui.Write("Ziel gelöscht\n", core.WriteOptions{})
 			return 0, nil
 		case "edit":
@@ -707,18 +793,30 @@ func (e *Extension) runGoalCommand(ctx context.Context, args string) (int, error
 		}
 	}
 
-	if err := e.saveGoal(Goal{Text: rawText, State: StateActive}); err != nil {
-		return 1, err
-	}
+	e.opMu.Lock()
 	e.mu.Lock()
+	e.goalGen++
+	gen := e.goalGen
 	e.round = 0
 	e.stalled = 0
 	e.mu.Unlock()
+	err := e.saveGoal(Goal{Text: rawText, State: StateActive})
+	e.opMu.Unlock()
+	if err != nil {
+		return 1, err
+	}
 	ui.Write(fmt.Sprintf("Ziel gesetzt (%s): %s\n", StateActive, core.SanitizeTerminalText(rawText)), core.WriteOptions{})
 	if isGoalSubcommandKeyword(fields[0]) {
 		ui.Write("Hinweis: Als Zieltext übernommen (Unterbefehle: pause, resume, finish, fail, clear, edit, limit <Runden>)\n", core.WriteOptions{Color: "muted"})
 	}
+	if e.canAutoLaunch() {
+		e.launchGoalRoundForGen(1, rawText, gen)
+	}
 	return 0, nil
+}
+
+func (e *Extension) canAutoLaunch() bool {
+	return e != nil && (e.TriggerFunc != nil || e.Agent != nil || e.Kernel != nil)
 }
 
 func (e *Extension) goalCommand() core.Command {
