@@ -33,8 +33,14 @@ jobs:
             exit 1
           fi
           VERSION="${TAG#v}"
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE="true"
+          else
+            PRERELEASE="false"
+          fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -63,8 +69,8 @@ jobs:
           fi
           mkdir -p dist
           awk -v ver="$VERSION" '
-            $0 ~ "^## \\[" ver "\\]" { in_sec = 1; next }
-            in_sec && $0 ~ "^## \\[" { exit }
+            index($0, "## [" ver "]") == 1 { in_sec = 1; next }
+            in_sec && index($0, "## [") == 1 { exit }
             in_sec { print }
           ' CHANGELOG.md > dist/RELEASE_NOTES.md
           if ! grep -q '[^[:space:]]' dist/RELEASE_NOTES.md; then
@@ -149,6 +155,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
+          prerelease: ${{ steps.meta.outputs.prerelease }}
           body_path: dist/RELEASE_NOTES.md
           generate_release_notes: false
           files: |
