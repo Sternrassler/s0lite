@@ -72,7 +72,7 @@ go build -o ~/.s0lite/bin/s0lite ./cmd/s0lite
 
 ### Benchmark-Fazit
 
-Im sequentiellen 3-Aufgaben-Vergleich (`log_pipeline`, `go_bugfix_feature`, `repo_audit_refactor`, je 2 Läufe) liegt `s0lite` bei komplexeren Aufgaben durch minimale Tool-Roundtrips (3–5 statt bis zu 59 bei `pi`) und niedrigen Output-Verbrauch (`17.298` Tokens) vorn (`0,3756 $` Gesamtkosten auf `gemini-4-hydrogen`); der größte verbleibende Kostenhebel ist der Basis-Input-Sockel (`261.700` Input-Tokens vs. `97.329` bei `pi`). Details: [Agent-Token-Benchmark](docs/benchmarks/agent-token-benchmark.md).
+Im sequentiellen 3-Aufgaben-Vergleich (`log_pipeline`, `go_bugfix_feature`, `repo_audit_refactor`, je 2 Läufe) liegt `s0lite` bei komplexeren Aufgaben durch minimale Tool-Roundtrips (3–5 statt bis zu 59 bei `pi`) und niedrigen Output-Verbrauch (`17.298` Tokens) vorn (`0,3756 $` Gesamtkosten auf `gemini-4-hydrogen`); der größte verbleibende Kostenhebel ist der Basis-Input-Sockel (`261.700` Input-Tokens vs. `97.329` bei `pi`). Details: [Agent-Token-Benchmark](docs/benchmarks/agent-token-benchmark.md) · [Multi-Model-Benchmark](docs/benchmarks/multi-model-benchmark.md).
 
 ### Interaktive Diagramme (`docs/diagrams/`)
 

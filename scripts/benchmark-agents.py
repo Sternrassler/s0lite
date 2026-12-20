@@ -435,7 +435,12 @@ def run_s0lite(binary: Path, s0home: Path, ws: Path, prompt: str, model: str | N
     env["S0LITE_HOME"] = str(s0home)
     stdin_lines = []
     if model:
-        stdin_lines.append(json.dumps({"command": f"/model {model}"}))
+        if "/" in model:
+            prov, mod = model.split("/", 1)
+            stdin_lines.append(json.dumps({"command": f"/provider {prov}"}))
+            stdin_lines.append(json.dumps({"command": f"/model {mod}"}))
+        else:
+            stdin_lines.append(json.dumps({"command": f"/model {model}"}))
     stdin_lines.append(json.dumps({"message": prompt}))
     t0 = time.monotonic()
     proc = subprocess.run(
@@ -742,6 +747,7 @@ def main():
     parser.add_argument("--models", default="", help="Kommagetrennte s0lite-Modelle fuer Multi-Model-Vergleich (z.B. claude-sonnet-4-6,gpt-5.4)")
     parser.add_argument("--tasks", default="log_pipeline,go_bugfix_feature,repo_audit_refactor")
     parser.add_argument("--out-dir", default=str(REPO_ROOT / "docs" / "benchmarks"))
+    parser.add_argument("--out-prefix", default="agent-token-benchmark", help="Dateipraefix fuer JSON/Markdown-Bericht")
     args = parser.parse_args()
 
     models = [m.strip() for m in args.models.split(",") if m.strip()]
@@ -759,6 +765,8 @@ def main():
                 selected_agents.append(a)
 
     selected_tasks = [t for t in TASKS if t["name"] in {x.strip() for x in args.tasks.split(",")}]
+    if not args.out_prefix or args.out_prefix in (".", "..") or Path(args.out_prefix).name != args.out_prefix or "/" in args.out_prefix or "\\" in args.out_prefix:
+        parser.error("--out-prefix muss ein reiner Dateiname ohne Pfadtrenner sein")
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -823,9 +831,11 @@ def main():
 
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     payload = {"timestamp": ts, "reps": args.reps, "results": rows}
-    (out_dir / "agent-token-benchmark.json").write_text(json.dumps(payload, indent=2) + "\n")
-    (out_dir / "agent-token-benchmark.md").write_text(render_markdown(rows, args.reps, ts))
-    print(f"Gespeichert: {out_dir / 'agent-token-benchmark.json'} & {out_dir / 'agent-token-benchmark.md'}")
+    json_path = out_dir / f"{args.out_prefix}.json"
+    md_path = out_dir / f"{args.out_prefix}.md"
+    json_path.write_text(json.dumps(payload, indent=2) + "\n")
+    md_path.write_text(render_markdown(rows, args.reps, ts))
+    print(f"Gespeichert: {json_path} & {md_path}")
 
 
 if __name__ == "__main__":
