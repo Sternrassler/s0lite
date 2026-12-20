@@ -658,6 +658,7 @@ type rawReleaseManifest struct {
 	Notice      string            `json:"notice"`
 	Body        string            `json:"body"`
 	Assets      json.RawMessage   `json:"assets"`
+	Platforms   json.RawMessage   `json:"platforms"`
 	Checksums   map[string]string `json:"checksums"`
 }
 
@@ -764,7 +765,12 @@ func resolveRelativeAssetURL(manifestURL, rawAssetURL, assetName string) (string
 }
 
 func pickAsset(raw rawReleaseManifest, targetOS, targetArch string) (string, rawReleaseAsset, bool, error) {
-	trimmedAssets := strings.TrimSpace(string(raw.Assets))
+	rawAssets := raw.Assets
+	trimmedAssets := strings.TrimSpace(string(rawAssets))
+	if trimmedAssets == "" || trimmedAssets == "null" {
+		rawAssets = raw.Platforms
+		trimmedAssets = strings.TrimSpace(string(rawAssets))
+	}
 	if trimmedAssets == "" || trimmedAssets == "null" {
 		return "", rawReleaseAsset{}, false, nil
 	}
@@ -777,7 +783,7 @@ func pickAsset(raw rawReleaseManifest, targetOS, targetArch string) (string, raw
 
 	if strings.HasPrefix(trimmedAssets, "{") {
 		var byKey map[string]rawReleaseAsset
-		if err := json.Unmarshal(raw.Assets, &byKey); err != nil {
+		if err := json.Unmarshal(rawAssets, &byKey); err != nil {
 			return "", rawReleaseAsset{}, false, fmt.Errorf("ungültiges assets-Objekt im Release-Manifest: %w", err)
 		}
 		for _, k := range platformKeys {
@@ -801,7 +807,7 @@ func pickAsset(raw rawReleaseManifest, targetOS, targetArch string) (string, raw
 
 	if strings.HasPrefix(trimmedAssets, "[") {
 		var list []rawReleaseAsset
-		if err := json.Unmarshal(raw.Assets, &list); err != nil {
+		if err := json.Unmarshal(rawAssets, &list); err != nil {
 			return "", rawReleaseAsset{}, false, fmt.Errorf("ungültige assets-Liste im Release-Manifest: %w", err)
 		}
 		for _, a := range list {

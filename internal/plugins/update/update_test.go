@@ -999,3 +999,26 @@ func TestInstallReleaseBlocksLoopbackRedirectToRemoteHTTP(t *testing.T) {
 		t.Fatalf("Fehlermeldung sollte HTTPS erwähnen, bekam: %v", err)
 	}
 }
+
+func TestPickAssetSupportsPlatformsManifest(t *testing.T) {
+	manifest := `{
+		"version": "0.1.1",
+		"platforms": {
+			"linux/amd64": {
+				"url": "https://github.com/Sternrassler/s0lite/releases/download/v0.1.1/s0lite_linux_amd64",
+				"sha256": "6110f5ad82bbeb8e054b86342c1536661e61aa74189c3715a6be7fe78103f32a"
+			}
+		}
+	}`
+	var raw rawReleaseManifest
+	if err := json.Unmarshal([]byte(manifest), &raw); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	key, asset, ok, err := pickAsset(raw, "linux", "amd64")
+	if err != nil || !ok {
+		t.Fatalf("pickAsset(linux, amd64) = (%q, %v, %v), erwartet ok=true", key, ok, err)
+	}
+	if key != "linux/amd64" || !strings.HasSuffix(asset.URL, "s0lite_linux_amd64") {
+		t.Fatalf("unerwartetes Asset: key=%q url=%q", key, asset.URL)
+	}
+}
