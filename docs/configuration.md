@@ -41,7 +41,7 @@ Base directory is `$S0LITE_HOME` (default: `~/.s0lite`).
 
 ## 4. Status Bar & Pricing Table (`status`, `pricing`)
 
-- **Statusline items:** `cwd`, `branch` (symlink-safe `os.Root` read without spawning `git`), `model`, `context` (`⊞ 82K (41%)`), `wait`, `terminals`, `title`, `goal`, `input` (`↓`), `output` (`↑`), `token_cache` (`⟲ read[+write] (XX%)`), `cost` (`¤ <session>` or `¤ <session>/<review>`), `limits` (`⏱ 5h:…% Wk:…%` from `anthropic`, `codex`, `kimi`), optional `cache`.
+- **Statusline items:** `cwd`, `branch` (`⌥ <branch>`, symlink-safe `os.Root` read without spawning `git`), `model` (`✻ <model>`), `context` (`⊞ 82K (41%)`), `wait` (`⏳ <m>m`), `terminals` (`❯ bg:<n>` when only background sessions run, `❯ <n> (bg:<bg>)` when foreground and background are mixed, `❯ <n>` when only foreground sessions run, hidden at 0), `title`, `goal` (`◎ <goal>`), `input` (`↓`), `output` (`↑`), `token_cache` (`⟲ read[+write] (XX%)`), `cost` (`¤ <session>` or `¤ <session>/<review>`), `limits` (`⏱ 5h:…% Wk:…%` from `anthropic`, `codex`, `kimi`), optional `cache` (`↺ <pct>%`).
 - **`status.order` / `status.off`:** Control item ordering and visibility (or interactively via `/statusline`).
 - **`pricing` (override on `assets/prices.json`):**
   1. **Compact form `pricing.<provider>.<model>`:** `{ input, output, cache_read?, cache_write?, cache_write_long?, long_context_threshold?, long_input?, long_output? }` in USD per 1M tokens.

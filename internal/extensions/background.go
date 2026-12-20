@@ -67,14 +67,29 @@ func (b *BackgroundExtension) Ended() []string {
 	return out
 }
 
-// StatusItem liefert "❯ <n>" bei laufenden Terminal-Sessions oder "" bei 0.
+// StatusItem liefert bei laufenden Terminal-Sessions einen kompakten Statusline-Text
+// ("❯ bg:<bg>" bei reinen Background-Sessions, "❯ <n> (bg:<bg>)" gemischt, sonst "❯ <n>")
+// oder "" bei 0.
 func (b *BackgroundExtension) StatusItem() string {
 	if b == nil || b.Manager == nil {
 		return ""
 	}
-	n := b.Manager.RunningCount()
+	sessions := b.Manager.RunningSessions()
+	n := len(sessions)
 	if n <= 0 {
 		return ""
+	}
+	bg := 0
+	for _, s := range sessions {
+		if s.Background {
+			bg++
+		}
+	}
+	if bg > 0 {
+		if bg == n {
+			return fmt.Sprintf("❯ bg:%d", bg)
+		}
+		return fmt.Sprintf("❯ %d (bg:%d)", n, bg)
 	}
 	return fmt.Sprintf("❯ %d", n)
 }
