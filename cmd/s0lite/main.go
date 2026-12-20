@@ -35,6 +35,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/plugins/transcript"
 	"github.com/Sternrassler/s0lite/internal/plugins/update"
 	"github.com/Sternrassler/s0lite/internal/plugins/voice"
+	"github.com/Sternrassler/s0lite/internal/plugins/websearch"
 	"github.com/Sternrassler/s0lite/internal/terminal"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
@@ -452,6 +453,7 @@ func executeWithSignalStop(
 	tipsExt := tips.NewExtension(initialCfg, kernel.Hooks, kernel.Plugins, ui)
 	updateExt := update.NewExtension(initialCfg, kernel.Hooks, kernel, store, ag, inputExt, ui)
 	voiceExt := voice.NewExtension(initialCfg, kernel.Hooks, kernel, ag, inputExt, ui)
+	websearchExt := websearch.NewExtension(initialCfg, kernel.Hooks, toolsReg, ui)
 	routerExt := router.NewExtension(initialCfg, kernel.Hooks, kernel, ag, toolsReg, inputExt, ui)
 	reviewExt := review.NewExtension(initialCfg, kernel.Hooks, kernel, store, ag, llmClient, toolsReg, inputExt, ui)
 	reviewExt.TerminalCwdFunc = mgr.SessionCwd
@@ -728,6 +730,7 @@ func executeWithSignalStop(
 	kernel.Plugins.RegisterBundled(healExt.Plugin())
 	kernel.Plugins.RegisterBundled(tipsExt.Plugin())
 	kernel.Plugins.RegisterBundled(updateExt.Plugin())
+	kernel.Plugins.RegisterBundled(websearchExt.Plugin())
 	kernel.Plugins.RegisterBundled(voiceExt.Plugin())
 	kernel.Plugins.RegisterBundled(anthropic.Plugin())
 	kernel.Plugins.RegisterBundled(gemini.Plugin())
