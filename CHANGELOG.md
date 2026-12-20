@@ -3,6 +3,11 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.5] - 2026-12-20
+
+### Fixed
+- **Web Search (`s0lite/websearch`):** Rejected HTTP redirects so `x-goog-api-key` cannot be forwarded to another host, and rejected ungrounded responses without verified search sources (`internal/plugins/websearch/websearch.go`).
+
 ## [0.1.4] - 2026-12-20
 
 ### Changed
