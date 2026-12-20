@@ -24,7 +24,7 @@ Schlanker, erweiterbarer Terminal-Agent für LLM-gestützte Softwareentwicklung 
 ## Quickstart
 
 ```bash
-# Option 1: Vorgebautes Release-Binary installieren (Linux/macOS, prüft SHA-256)
+# Option 1: Vorgebautes Release-Binary installieren (Linux amd64/arm64, prüft SHA-256)
 # 1) In frische temporäre Datei herunterladen und prüfen (Commit-ID ggf. auf aktuelles Release anpassen):
 tmp_inst="$(mktemp)" && curl -fsSL -o "$tmp_inst" https://raw.githubusercontent.com/Sternrassler/s0lite/ca462cb716c5309213177769f107e079ad978d19/scripts/install.sh && less "$tmp_inst"
 ```

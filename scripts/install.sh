@@ -8,9 +8,8 @@ VERSION="${S0LITE_VERSION:-latest}"
 os_raw="$(uname -s)"
 case "$os_raw" in
   Linux)  OS="linux" ;;
-  Darwin) OS="darwin" ;;
   *)
-    echo "Nicht unterstütztes Betriebssystem: $os_raw (nur Linux und macOS)" >&2
+    echo "Nicht unterstütztes Betriebssystem: $os_raw (aktuell nur Linux amd64/arm64)" >&2
     exit 1
     ;;
 esac
