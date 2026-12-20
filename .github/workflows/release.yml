@@ -92,9 +92,6 @@ jobs:
           targets=(
             "linux/amd64/s0lite_linux_amd64"
             "linux/arm64/s0lite_linux_arm64"
-            "darwin/amd64/s0lite_darwin_amd64"
-            "darwin/arm64/s0lite_darwin_arm64"
-            "windows/amd64/s0lite_windows_amd64.exe"
           )
 
           for entry in "${targets[@]}"; do
@@ -118,9 +115,6 @@ jobs:
           mapping = {
               "linux/amd64": "s0lite_linux_amd64",
               "linux/arm64": "s0lite_linux_arm64",
-              "darwin/amd64": "s0lite_darwin_amd64",
-              "darwin/arm64": "s0lite_darwin_arm64",
-              "windows/amd64": "s0lite_windows_amd64.exe",
           }
           platforms = {}
           for key, fname in mapping.items():
@@ -161,8 +155,5 @@ jobs:
           files: |
             dist/s0lite_linux_amd64
             dist/s0lite_linux_arm64
-            dist/s0lite_darwin_amd64
-            dist/s0lite_darwin_arm64
-            dist/s0lite_windows_amd64.exe
             dist/SHA256SUMS
             dist/release.json
