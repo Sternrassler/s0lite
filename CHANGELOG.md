@@ -3,6 +3,12 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.7] - 2026-12-20
+
+### Changed
+- **Statusline (`terminals`):** `BackgroundExtension.StatusItem()` reads `RunningSessions()` once and clearly distinguishes background sessions (`❯ bg:<n>` when only background sessions run, `❯ <n> (bg:<bg>)` when mixed, `❯ <n>` for foreground-only, hidden at 0) (`internal/extensions/background.go`, `internal/extensions/background_test.go`).
+- **Docs (`docs/configuration.md`):** Documented all statusline items with their icons and clarified the `terminals` states.
+
 ## [0.1.6] - 2026-12-20
 
 ### Added
