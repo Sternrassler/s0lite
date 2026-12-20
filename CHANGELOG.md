@@ -3,6 +3,11 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.6] - 2026-12-20
+
+### Added
+- **MCP (`s0lite/mcp`):** Added an `agent.sections` Code-Mode hint that informs models how to access configured MCP servers via `$S0LITE_BRIDGE_URL` and `$S0LITE_BRIDGE_TOKEN` in the `terminal` tool, lists only trusted server names (stripping ASCII/Unicode control characters and line separators), and reports untrusted project-local servers only as a count (`internal/plugins/mcp/plugin.go`, `internal/plugins/mcp/plugin_test.go`).
+
 ## [0.1.5] - 2026-12-20
 
 ### Fixed
