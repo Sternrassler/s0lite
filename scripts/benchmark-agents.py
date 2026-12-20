@@ -477,6 +477,15 @@ def run_s0lite(binary: Path, s0home: Path, ws: Path, prompt: str, model: str | N
         if "error" in ev:
             err = ev["error"]
 
+    if model and err is None:
+        lines_out = [ln.strip() for ln in (proc.stdout + "\n" + proc.stderr).splitlines()]
+        if "/" in model:
+            prov, mod = model.split("/", 1)
+            if f"Provider: {prov}" not in lines_out or f"Model: {mod}" not in lines_out:
+                err = f"model_switch_failed:{model}"
+        elif f"Model: {model}" not in lines_out:
+            err = f"model_switch_failed:{model}"
+
     usage = {}
     if session_id:
         mp = s0home / "chats" / session_id / "meta.json"
@@ -496,10 +505,14 @@ def run_s0lite(binary: Path, s0home: Path, ws: Path, prompt: str, model: str | N
     }
 
 
-def run_pi(_bin, _s0home, ws: Path, prompt: str) -> dict:
+def run_pi(_bin, _s0home, ws: Path, prompt: str, model: str | None = None) -> dict:
+    cmd = ["pi", "--mode", "json", "-p", "--no-session", "--no-skills", "--no-context-files"]
+    if model:
+        cmd.extend(["--model", model])
+    cmd.append(prompt)
     t0 = time.monotonic()
     proc = subprocess.run(
-        ["pi", "--mode", "json", "-p", "--no-session", "--no-skills", "--no-context-files", prompt],
+        cmd,
         cwd=ws,
         capture_output=True,
         text=True,
@@ -543,10 +556,14 @@ def run_pi(_bin, _s0home, ws: Path, prompt: str) -> dict:
     }
 
 
-def run_agy(_bin, _s0home, ws: Path, prompt: str) -> dict:
+def run_agy(_bin, _s0home, ws: Path, prompt: str, model: str | None = None) -> dict:
+    cmd = ["agy", "--output-format", "json", "--dangerously-skip-permissions"]
+    if model:
+        cmd.extend(["--model", model])
+    cmd.append(f"-p={prompt}")
     t0 = time.monotonic()
     proc = subprocess.run(
-        ["agy", "--output-format", "json", "--dangerously-skip-permissions", f"-p={prompt}"],
+        cmd,
         cwd=ws,
         capture_output=True,
         text=True,
@@ -577,10 +594,14 @@ def run_agy(_bin, _s0home, ws: Path, prompt: str) -> dict:
     }
 
 
-def run_codex(_bin, _s0home, ws: Path, prompt: str) -> dict:
+def run_codex(_bin, _s0home, ws: Path, prompt: str, model: str | None = None) -> dict:
+    cmd = ["codex", "exec", "--json", "--skip-git-repo-check", "--sandbox", "workspace-write"]
+    if model:
+        cmd.extend(["--model", model])
+    cmd.append(prompt)
     t0 = time.monotonic()
     proc = subprocess.run(
-        ["codex", "exec", "--json", "--skip-git-repo-check", "--sandbox", "workspace-write", prompt],
+        cmd,
         cwd=ws,
         capture_output=True,
         text=True,
@@ -622,10 +643,14 @@ def run_codex(_bin, _s0home, ws: Path, prompt: str) -> dict:
     }
 
 
-def run_claude(_bin, _s0home, ws: Path, prompt: str) -> dict:
+def run_claude(_bin, _s0home, ws: Path, prompt: str, model: str | None = None) -> dict:
+    cmd = ["claude", "-p", "--output-format", "json", "--dangerously-skip-permissions", "--no-session-persistence"]
+    if model:
+        cmd.extend(["--model", model])
+    cmd.append(prompt)
     t0 = time.monotonic()
     proc = subprocess.run(
-        ["claude", "-p", "--output-format", "json", "--dangerously-skip-permissions", "--no-session-persistence", prompt],
+        cmd,
         cwd=ws,
         capture_output=True,
         text=True,
@@ -740,33 +765,59 @@ def render_markdown(rows: list[dict], reps: int, timestamp: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+KNOWN_AGENTS = {"s0lite-before", "s0lite-after", "s0lite", "pi", "agy", "codex", "claude"}
+
+
+def validate_out_prefix(out_prefix: str) -> str:
+    if not out_prefix or out_prefix in (".", "..") or Path(out_prefix).name != out_prefix or "/" in out_prefix or "\\" in out_prefix:
+        raise ValueError("--out-prefix muss ein reiner Dateiname ohne Pfadtrenner sein")
+    return out_prefix
+
+
+def parse_agent_specs(agents_arg: str | None, models_arg: str = "") -> list[tuple[str, str, str | None]]:
+    models = [m.strip() for m in models_arg.split(",") if m.strip()]
+    specs: list[tuple[str, str, str | None]] = []
+    if agents_arg is None:
+        if models:
+            return [(f"s0lite:{m}", "s0lite-after", m) for m in models]
+        return [(a, a, None) for a in ("s0lite-before", "s0lite-after", "pi", "agy", "codex", "claude")]
+
+    for raw in [x.strip() for x in agents_arg.split(",") if x.strip()]:
+        if ":" in raw:
+            base, mod = raw.split(":", 1)
+            if base not in KNOWN_AGENTS or not mod.strip():
+                raise ValueError(f"Unbekannte Agent/Modell-Angabe: {raw}")
+            runner_key = "s0lite-after" if base == "s0lite" else base
+            specs.append((raw, runner_key, mod.strip()))
+        else:
+            if raw not in KNOWN_AGENTS:
+                raise ValueError(f"Unbekannter Agent: {raw}")
+            runner_key = "s0lite-after" if raw == "s0lite" else raw
+            if models:
+                for m in models:
+                    specs.append((f"{raw}:{m}", runner_key, m))
+            else:
+                specs.append((raw, runner_key, None))
+    return specs
+
+
 def main():
     parser = argparse.ArgumentParser(description="Sequentieller Multi-Agent-Benchmark")
     parser.add_argument("--reps", type=int, default=1, help="Wiederholungen je Aufgabe und Agent (Standard: 1)")
-    parser.add_argument("--agents", default=None, help="Kommagetrennte Agenten (Standard: s0lite-before,s0lite-after,pi,agy,codex,claude)")
-    parser.add_argument("--models", default="", help="Kommagetrennte s0lite-Modelle fuer Multi-Model-Vergleich (z.B. claude-sonnet-4-6,gpt-5.4)")
+    parser.add_argument("--agents", default=None, help="Kommagetrennte Agenten oder agent:modell-Paare (Standard: s0lite-before,s0lite-after,pi,agy,codex,claude)")
+    parser.add_argument("--models", default="", help="Kommagetrennte Modelle zur Matrix-Erweiterung ueber ausgewaehlte Agenten (ohne --agents: nur s0lite)")
     parser.add_argument("--tasks", default="log_pipeline,go_bugfix_feature,repo_audit_refactor")
     parser.add_argument("--out-dir", default=str(REPO_ROOT / "docs" / "benchmarks"))
     parser.add_argument("--out-prefix", default="agent-token-benchmark", help="Dateipraefix fuer JSON/Markdown-Bericht")
     args = parser.parse_args()
 
-    models = [m.strip() for m in args.models.split(",") if m.strip()]
-    if args.agents is None:
-        if models:
-            selected_agents = [f"s0lite:{m}" for m in models]
-        else:
-            selected_agents = ["s0lite-before", "s0lite-after", "pi", "agy", "codex", "claude"]
-    else:
-        selected_agents = []
-        for a in [x.strip() for x in args.agents.split(",") if x.strip()]:
-            if a in ("s0lite", "s0lite-after") and models:
-                selected_agents.extend(f"s0lite:{m}" for m in models)
-            else:
-                selected_agents.append(a)
+    try:
+        agent_specs = parse_agent_specs(args.agents, args.models)
+        validate_out_prefix(args.out_prefix)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     selected_tasks = [t for t in TASKS if t["name"] in {x.strip() for x in args.tasks.split(",")}]
-    if not args.out_prefix or args.out_prefix in (".", "..") or Path(args.out_prefix).name != args.out_prefix or "/" in args.out_prefix or "\\" in args.out_prefix:
-        parser.error("--out-prefix muss ein reiner Dateiname ohne Pfadtrenner sein")
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -779,30 +830,28 @@ def main():
             os.symlink(real_cfg, s0home / "config")
 
         bin_before = bin_after = None
-        needs_before = "s0lite-before" in selected_agents
-        needs_after = "s0lite-after" in selected_agents or any(a.startswith("s0lite:") for a in selected_agents)
+        needs_before = any(runner_key == "s0lite-before" for _, runner_key, _ in agent_specs)
+        needs_after = any(runner_key == "s0lite-after" for _, runner_key, _ in agent_specs)
         if needs_before:
             bin_before, bin_after = build_s0lite_binaries(tmpdir)
         elif needs_after:
             bin_after = tmpdir / "s0lite-after"
             subprocess.run(["go", "build", "-o", str(bin_after), "./cmd/s0lite"], cwd=REPO_ROOT, check=True)
 
-        runners: dict[str, tuple] = {
-            "s0lite-before": (run_s0lite, bin_before, None),
-            "s0lite-after": (run_s0lite, bin_after, None),
-            "pi": (run_pi, None, None),
-            "agy": (run_agy, None, None),
-            "codex": (run_codex, None, None),
-            "claude": (run_claude, None, None),
+        runner_fns = {
+            "s0lite-before": (run_s0lite, bin_before),
+            "s0lite-after": (run_s0lite, bin_after),
+            "pi": (run_pi, None),
+            "agy": (run_agy, None),
+            "codex": (run_codex, None),
+            "claude": (run_claude, None),
         }
-        for m in models:
-            runners[f"s0lite:{m}"] = (run_s0lite, bin_after, m)
 
         rows = []
         # Strikt sequentiell: erst ein Agent komplett fertig, dann der naechste
         run_idx = 0
-        for ag in selected_agents:
-            fn, binary, model_name = runners[ag]
+        for ag, runner_key, model_name in agent_specs:
+            fn, binary = runner_fns[runner_key]
             safe_ag = ag.replace(":", "_").replace("/", "_")
             for task in selected_tasks:
                 for rep in range(1, args.reps + 1):
@@ -810,10 +859,25 @@ def main():
                     ws = tmpdir / f"ws_{run_idx:03d}_{safe_ag}_{task['name']}_{rep}"
                     ws.mkdir(parents=True, exist_ok=False)
                     expected = task["setup"](ws)
-                    res = fn(binary, s0home, ws, task["prompt"], model_name) if model_name else fn(binary, s0home, ws, task["prompt"])
+                    try:
+                        res = fn(binary, s0home, ws, task["prompt"], model=model_name)
+                    except subprocess.TimeoutExpired:
+                        res = {
+                            "ok": False,
+                            "elapsed_s": 240.0,
+                            "tools_or_turns": 0,
+                            "input_tokens": 0,
+                            "output_tokens": 0,
+                            "cache_read_tokens": 0,
+                            "cache_write_tokens": 0,
+                            "cost_usd": None,
+                            "assistant": "",
+                            "err": "timeout",
+                        }
                     passed = task["check"](ws, expected, res.get("assistant", "")) if res["ok"] else False
                     row = {
                         "agent": ag,
+                        "model": model_name,
                         "task": task["name"],
                         "rep": rep,
                         "passed": passed,
