@@ -108,7 +108,7 @@ Single commands also work non-interactively, e.g., `s0lite info`, `s0lite update
 ### Additional / Niche Commands
 
 - **Context & History:** `/context`, `/title`, `/redraw`, `/transcript`, `/cleanup [<days>]`
-- **Control & Tools:** `/message [--queue] <t>`, `/params [<k>=<v>]`, `/wait <min>`, `/terminals [kill ...]`, `/image <path>`
+- **Control & Tools:** `/message [--queue] <t>`, `/params [<k>=<v>]`, `/wait <min>`, `/terminals [kill ...]`, `/image <path>`, `/search <query>`
 - **Display & Automation:** `/verbosity`, `/statusline`, `/tips`, `/sessions`, `/acp`, `/pipe`, `/init [shared]`, `/reload`
 
 ---

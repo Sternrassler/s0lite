@@ -84,6 +84,11 @@ Automatic rule routing (`Before("agent.turn")`), the `switch_model_tier` LLM too
 - On the first interactive session start (`input.Asking() == true`), the plugin non-blockingly checks `releases/latest/download/release.json`. If a newer version exists, `▲ Update available: v<this> -> v<new>, run /update (F8 dismiss)` is shown.
 - `/update` verifies the 64-char hex SHA-256 checksum in constant time, writes a temporary file (`0755`, `Sync` + `Close`), replaces atomically via `os.Rename`, and reloads.
 
+### Web Search (`s0lite/websearch`)
+- **API Key:** Set `GEMINI_API_KEY` or `GOOGLE_API_KEY` in the environment (or `gemini_api_key` / `google_api_key` in `config.json`). Sent via the `x-goog-api-key` header only; HTTP redirects are rejected (`http.ErrUseLastResponse`) so the key cannot leak to another host.
+- **Default Model:** `gemini-3.5-flash-lite` (overridable via the optional `model` parameter of the `web_search` tool).
+- **Commands & Tools:** `/search <query>` (zero system-prompt overhead) and `web_search` tool (compact answer with up to 8 deduplicated source URLs). Responses without verified grounding sources fail explicitly.
+
 ### Voice Dictation (`s0lite/voice`)
 - **`voice` keys in `config.json`:** `voice.enabled` (`true`), `voice.url` (`http://127.0.0.1:8178/transcribe`), `voice.language` (`de`), `voice.ffmpeg` (`/usr/bin/ffmpeg`), `voice.inputFormat` (`pulse`), `voice.device` (`default`), `voice.maxSeconds` (`120`), `voice.pollMs` (`650`).
 - **Environment variables (override `config.json`):** `S0LITE_VOICE_URL`, `S0LITE_VOICE_LANGUAGE`, `S0LITE_VOICE_DEVICE`, `S0LITE_VOICE_ENABLED` (`true`/`false`/`1`/`0`/`on`/`off`).

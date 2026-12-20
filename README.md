@@ -8,7 +8,7 @@
 Lean, extensible terminal coding agent for LLM-assisted software development — delivered as a **zero-dependency single binary in Go (`go1.26+`)**. `s0lite` is a Go adaptation of [a0lite](https://github.com/agent0ai/a0lite) (full comparison and rationale: [docs/a0lite-erweiterungen.md](docs/a0lite-erweiterungen.md)):
 
 - **Different:** Ported from Python/`uv` to a zero-dependency single binary in Go (`go1.26+`, standard library only); zero-rebuild customization via `.s0lite/prompts/`, `.s0lite/skills/`, and `.s0lite/mcp.json` (Code-Mode bridge) instead of runtime `.py` scripts.
-- **Added:** Ephemeral auto-model tiering (`s0lite/router`), built-in code review gate (`s0lite/review`), project trust (`/trust`) with `os.Root` symlink containment, secret redaction, provider usage/rate-limit display (`<session>/<review>`), spill-to-file offloading for large terminal outputs, and local voice dictation (`s0lite/voice`).
+- **Added:** Ephemeral auto-model tiering (`s0lite/router`), built-in code review gate (`s0lite/review`), project trust (`/trust`) with `os.Root` symlink containment, secret redaction, provider usage/rate-limit display (`<session>/<review>`), spill-to-file offloading for large terminal outputs, local voice dictation (`s0lite/voice`), and Gemini Google Search grounding (`s0lite/websearch`: `/search` & `web_search`).
 - **Removed / not ported:** Python/`uv` runtime, dynamic runtime `.py` extension execution (compile-time Go plugins only; zero-rebuild customization via prompts, skills, and MCP), and direct upstream self-update (`a0lite` upstream URL replaced with configurable `release.json` feed).
 
 ## Overview
@@ -65,7 +65,7 @@ go build -o ~/.s0lite/bin/s0lite ./cmd/s0lite
 | Document | Contents |
 |---|---|
 | [User Guide](docs/user-guide.md) | Installation, CLI flags, provider setup, slash commands, status bar, voice dictation, troubleshooting |
-| [Configuration Reference](docs/configuration.md) | `~/.s0lite` & `.s0lite`, trust hierarchy, `.env` security, `router`, `review`, `pricing`, `update`, `voice` |
+| [Configuration Reference](docs/configuration.md) | `~/.s0lite` & `.s0lite`, trust hierarchy, `.env` security, `router`, `review`, `pricing`, `update`, `voice`, `websearch` |
 | [System Architecture](docs/architecture.md) | Package layout, agent/hook lifecycle, tool execution, MCP Code-Mode bridge, security model |
 | [Extensions vs. a0lite](docs/a0lite-erweiterungen.md) | Detailed breakdown of what changed, what was added, and why compared to upstream `a0lite` |
 | [Developer Guide](docs/development.md) | Build, `./scripts/quality-gate.sh`, extension/plugin development, zero-rebuild path, maintaining `assets/` |
