@@ -556,6 +556,25 @@
       ]
     },
     {
+      "id": "gemini-helium",
+      "provider": "antigravity",
+      "aliases": ["gemini-helium-high"],
+      "source_url": "https://ai.google.dev/gemini-api/docs/pricing",
+      "retrieved_at": "2026-11-20",
+      "prices": [
+        {
+          "valid_from": "2026-11-20",
+          "service_mode": "standard",
+          "context": "short",
+          "input": 1.50,
+          "cache_read": 0.075,
+          "cache_write_short": 0,
+          "cache_write_long": 0,
+          "output": 7.50
+        }
+      ]
+    },
+      {
       "id": "gemini-4-hydrogen",
       "provider": "antigravity",
       "aliases": ["gemini-4-hydrogen-high"],
