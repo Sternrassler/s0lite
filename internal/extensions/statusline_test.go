@@ -340,3 +340,50 @@ func TestStatuslineInteractiveDialogLeftRightEnterAndLivePreview(t *testing.T) {
 		t.Fatalf("Gespeicherte status.off = %#v, erwartet leer", gotOff)
 	}
 }
+
+func TestStatuslineModelItemWithReasoningEffort(t *testing.T) {
+	cases := []struct {
+		name   string
+		body   map[string]any
+		expect string
+	}{
+		{name: "high", body: map[string]any{"reasoning_effort": "high"}, expect: "✻ gpt-5-high"},
+		{name: "default", body: map[string]any{"reasoning_effort": "default"}, expect: "✻ gpt-5"},
+		{name: "empty", body: map[string]any{}, expect: "✻ gpt-5"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := core.DefaultConfig()
+			if err != nil {
+				t.Fatalf("DefaultConfig: %v", err)
+			}
+			if err := cfg.Save(map[string]any{
+				"provider": "openai",
+				"model":    "gpt-5",
+				"providers": map[string]any{
+					"openai": map[string]any{
+						"models": map[string]any{
+							"gpt-5": map[string]any{
+								"body": tc.body,
+							},
+						},
+					},
+				},
+			}, false); err != nil {
+				t.Fatalf("cfg.Save: %v", err)
+			}
+			hooks := core.NewHookRegistry()
+			ui := core.NewUI(nil, &bytes.Buffer{}, &bytes.Buffer{}, func() bool { return false })
+			NewModelExtension(cfg, hooks, nil, ui).RegisterHooks(hooks)
+			sl := NewStatuslineExtension(cfg, hooks, ui)
+
+			items := sl.Items()
+			if len(items) != 1 {
+				t.Fatalf("erwartete 1 Item, bekam %#v", items)
+			}
+			if items[0].Text != tc.expect {
+				t.Fatalf("model item = %q, erwartet %q", items[0].Text, tc.expect)
+			}
+		})
+	}
+}

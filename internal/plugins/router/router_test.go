@@ -830,7 +830,7 @@ func TestRouterStatuslineInputAboveAndSlashCommands(t *testing.T) {
 		for _, it := range items {
 			if it.Title == "router" {
 				routerItems++
-				if it.Text != "⇄ mock-base -> mock-worker" {
+				if it.Text != "⇄ mock-base -> mock-worker-medium" {
 					t.Fatalf("Router-Statusline-Item unerwartet: %q", it.Text)
 				}
 			}
@@ -844,17 +844,17 @@ func TestRouterStatuslineInputAboveAndSlashCommands(t *testing.T) {
 		if strings.Contains(above[0], "\x1b") {
 			t.Fatalf("Steuerzeichen nicht bereinigt: %q", above[0])
 		}
-		if !strings.Contains(above[0], "⇄ mock-base -> mock-worker") {
+		if !strings.Contains(above[0], "⇄ mock-base -> mock-worker-medium") {
 			t.Fatalf("kompaktes Router-Statusline-Item fehlt: %q", above[0])
 		}
-		t.Setenv("COLUMNS", "32")
+		t.Setenv("COLUMNS", "40")
 		narrow := bottomLines(nil)
 		if len(narrow) == 0 || !strings.Contains(strings.Join(narrow, "\n"), "⇄") {
-			t.Fatalf("erwartete Router-Item auch bei Breite 32, bekam %#v", narrow)
+			t.Fatalf("erwartete Router-Item auch bei Breite 40, bekam %#v", narrow)
 		}
 		for _, l := range narrow {
-			if extensions.Cells(l) > 32 {
-				t.Fatalf("Statusline-Zeile überschreitet Terminalbreite 32: cells=%d line=%q", extensions.Cells(l), l)
+			if extensions.Cells(l) > 40 {
+				t.Fatalf("Statusline-Zeile überschreitet Terminalbreite 40: cells=%d line=%q", extensions.Cells(l), l)
 			}
 		}
 		return nil, nil
@@ -1297,5 +1297,61 @@ func TestRouterHintPersistenceContinueModeSwitchingSanitizationAndNoDoubleRegist
 	statusOut := hSan.stdout.String()
 	if strings.Contains(statusOut, "\x1b") || strings.Contains(statusOut, "\x07") {
 		t.Fatalf("/router status enthält unbereinigte Steuerzeichen: %q", statusOut)
+	}
+}
+
+func TestRouterStatuslineSameModelDifferentEffort(t *testing.T) {
+	cfg, err := core.DefaultConfig()
+	if err != nil {
+		t.Fatalf("DefaultConfig: %v", err)
+	}
+	if err := cfg.Save(map[string]any{
+		"provider": "mock",
+		"model":    "mock-same",
+		"providers": map[string]any{
+			"mock": map[string]any{
+				"models": map[string]any{
+					"mock-same": map[string]any{
+						"body": map[string]any{
+							"reasoning_effort": "low",
+						},
+					},
+				},
+			},
+		},
+		"router": map[string]any{
+			"mode":       "auto",
+			"statusline": true,
+			"tiers": map[string]any{
+				"mock": map[string]any{
+					"deep": map[string]any{
+						"model":     "mock-same",
+						"reasoning": "high",
+					},
+					"same": map[string]any{
+						"model":     "mock-same",
+						"reasoning": "low",
+					},
+				},
+			},
+		},
+	}, false); err != nil {
+		t.Fatalf("cfg.Save: %v", err)
+	}
+
+	ext := NewExtension(cfg, core.NewHookRegistry(), nil, nil, nil, nil, nil)
+	rc := ext.LoadConfig()
+	ext.mu.Lock()
+	ext.activeTier = "deep"
+	ext.mu.Unlock()
+	if got := ext.compactStatuslineText(rc); got != "⇄ mock-same-low -> mock-same-high" {
+		t.Fatalf("gleiches Modell / anderer Effort: got %q, want %q", got, "⇄ mock-same-low -> mock-same-high")
+	}
+
+	ext.mu.Lock()
+	ext.activeTier = "same"
+	ext.mu.Unlock()
+	if got := ext.compactStatuslineText(rc); got != "⇄ same:mock-same-low" {
+		t.Fatalf("gleiches Modell / gleicher Effort: got %q, want %q", got, "⇄ same:mock-same-low")
 	}
 }

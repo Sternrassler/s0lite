@@ -1028,7 +1028,7 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 		snapSHA = snap.SnapshotSHA256
 		manifest = snap.Manifest
 		if headSHA != "" {
-			if rawDiff, dErr := runGit(ctx, repoRoot, append(CanonicalDiffArgs(), headSHA)...); dErr == nil {
+			if rawDiff, dErr := runGit(ctx, repoRoot, buildDiffArgs(headSHA)...); dErr == nil {
 				diffBytes = len(rawDiff)
 			} else {
 				diffSizeErr = dErr
