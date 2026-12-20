@@ -1,15 +1,15 @@
-# Agent-Token- & Kosten-Benchmark
+# Multi-Agent & Multi-Model Token & Cost Benchmark
 
-- **Zeitpunkt:** 2026-12-20T10:49:11Z
-- **Ausführungsmodus:** strikt sequentiell (1 Agent nach dem anderen), frische isolierte Workspaces, 1 Wiederholung(en) je Aufgabe/Agent
-- **Aufgaben:**
-  1. `log_pipeline`: 40 JSONL-Dateien (4.000 Events) + `config/services.json` auswerten, `report.json` (SLA, p95, Top-3-Endpoints) und `SUMMARY.md` erzeugen
-  2. `go_bugfix_feature`: Go-Paket mit 3 Bugs (`currency.go`, `batch.go`, `report.go`) beheben, `ExportCSV` implementieren und `go test -race ./...` bestehen
-  3. `repo_audit_refactor`: 12 Python-Services + `shared/validator.py` + 12 JSON-Configs migrieren und `unittest` bestehen
+- **Timestamp:** 2026-12-20T10:49:11Z
+- **Execution mode:** strictly sequential (one agent after another), fresh isolated workspaces, 1 repetition(s) per task/agent
+- **Tasks:**
+  1. `log_pipeline`: aggregate 40 JSONL files (4,000 events) + `config/services.json`, generate `report.json` (SLA, p95, top 3 endpoints) and `SUMMARY.md`
+  2. `go_bugfix_feature`: fix 3 bugs in a Go package (`currency.go`, `batch.go`, `report.go`), implement `ExportCSV`, and pass `go test -race ./...`
+  3. `repo_audit_refactor`: migrate 12 Python services + `shared/validator.py` + 12 JSON configs and pass `unittest`
 
-## Gesamtergebnis je Agent
+## Overall Results by Agent
 
-| Agent | Pass | Dauer (s) | Input-Tokens | Cache-Read | Cache-Write | Output-Tokens | Kosten ($) |
+| Agent | Pass | Duration (s) | Input Tokens | Cache Read | Cache Write | Output Tokens | Cost ($) |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | `s0lite:gemini-oauth/gemini-4-hydrogen` | 3/3 | 69.5 | 99,724 | 55,842 | 0 | 8,200 | 0.1620 |
 | `s0lite:gemini-oauth/gemini-4-neon` | 3/3 | 86.1 | 104,760 | 56,819 | 0 | 9,450 | 0.2422 |
@@ -24,9 +24,9 @@
 | `claude:sonnet` | 3/3 | 57.6 | 22 | 395,427 | 100,191 | 5,245 | 0.4928 |
 | `claude:opus` | 3/3 | 163.9 | 30 | 596,676 | 112,950 | 12,250 | 1.7601 |
 
-## Aufschlüsselung je Aufgabe (Mittelwerte)
+## Breakdown by Task (Averages)
 
-| Aufgabe | Agent | Pass | Dauer (s) | Tools/Turns | Input | Cache-Read | Cache-Write | Output | Kosten ($) |
+| Task | Agent | Pass | Duration (s) | Tools/Turns | Input | Cache Read | Cache Write | Output | Cost ($) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | `log_pipeline` | `s0lite:gemini-oauth/gemini-4-hydrogen` | 1/1 | 18.7 | 4.0 | 32,732 | 18,226 | 0 | 3,684 | 0.0508 |
 | `log_pipeline` | `s0lite:gemini-oauth/gemini-4-neon` | 1/1 | 45.4 | 5.0 | 44,993 | 27,516 | 0 | 5,129 | 0.1335 |
@@ -65,10 +65,10 @@
 | `repo_audit_refactor` | `claude:sonnet` | 1/1 | 17.4 | 4.0 | 8 | 148,504 | 33,632 | 1,513 | 0.1645 |
 | `repo_audit_refactor` | `claude:opus` | 1/1 | 37.2 | 6.0 | 10 | 203,811 | 38,822 | 3,115 | 0.4137 |
 
-## Fazit (Multi-Agent- & Multi-Model-Vergleich)
+## Summary (Multi-Agent & Multi-Model Comparison)
 
-- **Modell-für-Modell-Vergleich (gleiches Modell über verschiedene Agenten):**
-  - **`gemini-4-hydrogen`:** `s0lite` (`69.5 s`, `99,724` Input, `8,200` Output) ist schneller als `pi` (`85.3 s`) und `agy` (`90.4 s`). `agy` hat die niedrigsten ungecachten Input-Tokens (`44,263`), erzeugt jedoch sehr hohe Cache-Read-Werte (`345,521`); beim gesamten Input-Volumen (Input + Cache-Read) liegt `pi` (`51,936 + 65,401 = 117,337`) vor `s0lite` (`99,724 + 55,842 = 155,566`) und `agy` (`389,784`), benötigt dafür aber deutlich mehr Einzel-Tool-Calls (bis zu `56` bei `repo_audit_refactor` vs. `3` bei `s0lite`).
-  - **`gemini-4-neon`:** `s0lite` (`86.1 s`, `3/3`) ist mehr als doppelt so schnell wie `pi` (`192.3 s`, `3/3`) und `agy` (`229.4 s`, `3/3`), bei deutlich geringerem Output-Volumen als `agy` (`9,450` vs. `19,681`).
-  - **`gpt-6.2-sol`:** `s0lite` (`145.5 s`, `3/3`) und `codex` (`137.8 s`, `3/3`) lösen alle 3 Aufgaben; `s0lite` benötigt dabei weniger als ein Fünftel des Input-Volumens von `codex` (`86,990` vs. `523,547`). `pi:openai/gpt-6.2-sol` scheiterte in diesem Lauf an 2 von 3 Aufgaben (`1/3`).
-- **`claude` (5.5-Modellfamilie):** Alle drei Varianten (`haiku`, `sonnet`, `opus`) bestehen `3/3`. `claude:sonnet` ist mit `57.6 s` der schnellste Agent insgesamt; `claude:haiku` ist mit `$0.0351` am günstigsten, `claude:opus` mit `$1.7601` am teuersten (alle drei schreiben ~`100k–113k` Prompt-Cache-Tokens über die 3 frischen Sessions).
+- **Model-for-model comparison (same model across different agents):**
+  - **`gemini-4-hydrogen`:** `s0lite` (`69.5 s`, `99,724` input, `8,200` output) is faster than `pi` (`85.3 s`) and `agy` (`90.4 s`). `agy` has the lowest uncached input tokens (`44,263`) but very high cache reads (`345,521`); for total input volume (input + cache read), `pi` (`51,936 + 65,401 = 117,337`) leads `s0lite` (`99,724 + 55,842 = 155,566`) and `agy` (`389,784`), at the cost of many more individual tool calls (up to `56` on `repo_audit_refactor` vs. `3` for `s0lite`).
+  - **`gemini-4-neon`:** `s0lite` (`86.1 s`, `3/3`) is more than twice as fast as `pi` (`192.3 s`, `3/3`) and `agy` (`229.4 s`, `3/3`), with significantly lower output volume than `agy` (`9,450` vs. `19,681`).
+  - **`gpt-6.2-sol`:** Both `s0lite` (`145.5 s`, `3/3`) and `codex` (`137.8 s`, `3/3`) pass all 3 tasks; `s0lite` requires less than one fifth of `codex`'s input volume (`86,990` vs. `523,547`). `pi:openai/gpt-6.2-sol` failed 2 of 3 tasks in this run (`1/3`).
+- **`claude` (5.5 model family):** All three variants (`haiku`, `sonnet`, `opus`) pass `3/3`. `claude:sonnet` is the fastest agent overall (`57.6 s`); `claude:haiku` is cheapest (`$0.0351`), while `claude:opus` is most expensive (`$1.7601`), with all three writing ~`100k–113k` prompt cache tokens across the 3 fresh sessions.

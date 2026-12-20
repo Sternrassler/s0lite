@@ -1,39 +1,39 @@
-# Voice-Server im Hintergrund einrichten
+# Running the Local Voice Server in the Background
 
-`s0lite/voice` nimmt Sprache lokal per `ffmpeg` auf und sendet die Audiodaten per HTTP an einen lokalen Transkriptions-Server (Standard: `http://127.0.0.1:8178/transcribe`). Diese Anleitung zeigt die Voraussetzungen, den API-Vertrag und die Einrichtung als `systemd --user`-Hintergrunddienst unter Linux.
+`s0lite/voice` captures audio locally via `ffmpeg` and sends it over HTTP to a local transcription server (default: `http://127.0.0.1:8178/transcribe`). This guide covers prerequisites, the API contract, and setup as a `systemd --user` background service on Linux.
 
 ---
 
-## 1. Systemvoraussetzungen
+## 1. System Prerequisites
 
-- **`ffmpeg`** (Standardpfad `/usr/bin/ffmpeg`):
+- **`ffmpeg`** (default path `/usr/bin/ffmpeg`):
   ```bash
   sudo apt install -y ffmpeg   # Debian/Ubuntu
   ```
-- **Audio-Eingabe:** PulseAudio / PipeWire (`inputFormat: "pulse"`, `device: "default"`) oder ALSA (`inputFormat: "alsa"`, z. B. `device: "hw:1,0"`).
-- **Python 3.10+** (für den lokalen `faster-whisper`-Server).
+- **Audio input:** PulseAudio / PipeWire (`inputFormat: "pulse"`, `device: "default"`) or ALSA (`inputFormat: "alsa"`, e.g., `device: "hw:1,0"`).
+- **Python 3.10+** (for the local `faster-whisper` server).
 
 ---
 
-## 2. API-Vertrag von `s0lite/voice`
+## 2. `s0lite/voice` API Contract
 
-Jeder kompatible lokale Server muss folgenden Endpunkt bereitstellen:
+Any compatible local server must expose the following endpoint:
 
 - **Request:** `POST /transcribe?language=<lang>&beam=<1|3>`
   - `Content-Type: application/octet-stream`
-  - **Body:** Rohes PCM (`16000 Hz`, 1 Kanal / Mono, `s16le` — 2 Bytes pro Sample)
-  - `beam=1`: Live-Vorschau während der Aufnahme (alle `pollMs`, Standard `650 ms`)
-  - `beam=3`: Finaler Durchlauf nach `F5` / `Enter`
+  - **Body:** Raw PCM (`16000 Hz`, 1 channel / mono, `s16le` — 2 bytes per sample)
+  - `beam=1`: Live preview while recording (every `pollMs`, default `650 ms`)
+  - `beam=3`: Final pass after `F5` / `Enter`
 - **Response:** `200 OK`, JSON:
   ```json
-  { "text": "Transkribierter Text" }
+  { "text": "Transcribed text" }
   ```
 
 ---
 
-## 3. Minimalen `faster-whisper`-Server anlegen
+## 3. Setting Up a Minimal `faster-whisper` Server
 
-Lege ein virtuelles Environment und ein kleines Server-Skript unter `~/.local/share/s0lite-voice/` an:
+Create a virtual environment and server script under `~/.local/share/s0lite-voice/`:
 
 ```bash
 mkdir -p ~/.local/share/s0lite-voice
@@ -41,7 +41,7 @@ python3 -m venv ~/.local/share/s0lite-voice/venv
 ~/.local/share/s0lite-voice/venv/bin/pip install --upgrade pip faster-whisper numpy
 ```
 
-Speichere `~/.local/share/s0lite-voice/server.py`:
+Save `~/.local/share/s0lite-voice/server.py`:
 
 ```python
 #!/usr/bin/env python3
@@ -105,13 +105,13 @@ if __name__ == "__main__":
 
 ---
 
-## 4. Als `systemd --user`-Dienst im Hintergrund starten
+## 4. Running as a `systemd --user` Background Service
 
-Erstelle `~/.config/systemd/user/s0lite-voice.service`:
+Create `~/.config/systemd/user/s0lite-voice.service`:
 
 ```ini
 [Unit]
-Description=s0lite lokaler Voice-Transkriptions-Server
+Description=s0lite local voice transcription server
 After=default.target
 
 [Service]
@@ -127,7 +127,7 @@ RestartSec=3
 WantedBy=default.target
 ```
 
-Dienst aktivieren und starten:
+Enable and start the service:
 
 ```bash
 systemctl --user daemon-reload
@@ -135,49 +135,49 @@ systemctl --user enable --now s0lite-voice
 systemctl --user status s0lite-voice
 ```
 
-Logs prüfen:
+Check logs:
 
 ```bash
 journalctl --user -u s0lite-voice -f
 ```
 
-*(Optional für GPU: `VOICE_DEVICE=cuda` und `VOICE_COMPUTE=float16` setzen.)*
+*(Optional for GPU: set `VOICE_DEVICE=cuda` and `VOICE_COMPUTE=float16`.)*
 
 ---
 
-## 5. Funktionstest & `s0lite`-Konfiguration
+## 5. Verification & `s0lite` Configuration
 
-1. **Endpunkt testen** (1 Sekunde Stille senden):
+1. **Test the endpoint** (send 1 second of silence):
    ```bash
    dd if=/dev/zero bs=32000 count=1 2>/dev/null | \
-     curl -s -X POST "http://127.0.0.1:8178/transcribe?language=de&beam=3" \
+     curl -s -X POST "http://127.0.0.1:8178/transcribe?language=en&beam=3" \
      -H "Content-Type: application/octet-stream" --data-binary @-
-   # Erwartete Ausgabe: {"text": ""}
+   # Expected output: {"text": ""}
    ```
-2. **In `s0lite` nutzen:** Standardmäßig ist `voice.url` bereits auf `http://127.0.0.1:8178/transcribe` eingestellt. Im Prompt `F5` drücken, sprechen, mit `F5` oder `Enter` abschließen.
-3. **Abweichende Einstellungen** (z. B. ALSA statt PulseAudio) in `~/.s0lite/config/.s0lite/config.json` oder über `S0LITE_VOICE_*` setzen (siehe [Konfigurationsreferenz](configuration.md#7-self-update--voice-diktat)).
+2. **Use in `s0lite`:** By default `voice.url` already points to `http://127.0.0.1:8178/transcribe`. Press `F5` at the prompt, speak, and finish with `F5` or `Enter`.
+3. **Custom settings** (e.g., ALSA instead of PulseAudio or default language `en`) can be set in `~/.s0lite/config/.s0lite/config.json` or via `S0LITE_VOICE_*` (see [Configuration Reference](configuration.md#7-self-update--voice-dictation)).
 
 ---
 
-## 6. System-Tray-Applet (Status, Start, Stop, Restart)
+## 6. System Tray Applet (Status, Start, Stop, Restart)
 
-Für die Desktop-Leiste liegt unter `scripts/s0lite-voice-applet.py` ein kleines GTK3-Tray-Applet (`XApp.StatusIcon` für Cinnamon/MATE/XFCE mit Fallback auf `AyatanaAppIndicator3`) bei (benötigt `python3-gi` sowie `gir1.2-xapp-1.0` oder `gir1.2-ayatanaappindicator3-0.1`):
+For desktop panels, a small GTK3 tray applet is included at `scripts/s0lite-voice-applet.py` (`XApp.StatusIcon` for Cinnamon/MATE/XFCE with fallback to `AyatanaAppIndicator3`; requires `python3-gi` and `gir1.2-xapp-1.0` or `gir1.2-ayatanaappindicator3-0.1`):
 
-- Zeigt den Live-Status (`Aktiv` inkl. Port-Check auf `127.0.0.1:8178`, `Lädt…`, `Aus`, `Fehler`).
-- Bietet im Menü **Starten**, **Stoppen**, **Neu starten** sowie **Status & Logs anzeigen**.
+- Displays live status (`Active` including port check on `127.0.0.1:8178`, `Loading…`, `Stopped`, `Error`).
+- Provides menu actions for **Start**, **Stop**, **Restart**, and **Show Status & Logs**.
 
 ```bash
-# Direkt starten:
+# Launch directly:
 python3 scripts/s0lite-voice-applet.py &
 ```
 
-Optional für den automatischen Start beim Desktop-Login (`~/.config/autostart/s0lite-voice-applet.desktop`):
+Optional desktop login autostart (`~/.config/autostart/s0lite-voice-applet.desktop`):
 
 ```ini
 [Desktop Entry]
 Type=Application
 Name=s0lite Voice Applet
-Exec=python3 /pfad/zu/s0lite/scripts/s0lite-voice-applet.py
+Exec=python3 /path/to/s0lite/scripts/s0lite-voice-applet.py
 Terminal=false
 X-GNOME-Autostart-enabled=true
 ```

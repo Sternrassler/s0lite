@@ -1,95 +1,105 @@
 # s0lite
 
-Schlanker, erweiterbarer Terminal-Agent für LLM-gestützte Softwareentwicklung — als Single-Binary in Go (`go1.26+`, ohne externe Modulabhängigkeiten). `s0lite` ist eine Go-Adaption von [a0lite](https://github.com/agent0ai/a0lite) (alle Details zu den Erweiterungen und Begründungen: [docs/a0lite-erweiterungen.md](docs/a0lite-erweiterungen.md)):
+[![CI Quality Gates](https://github.com/Sternrassler/s0lite/actions/workflows/ci.yml/badge.svg)](https://github.com/Sternrassler/s0lite/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Sternrassler/s0lite)](https://github.com/Sternrassler/s0lite/releases)
+[![Go 1.26+](https://img.shields.io/badge/Go-1.26+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-- **Anders:** Portierung von Python/`uv` auf ein Zero-Dependency-Single-Binary in Go (`go1.26+`, nur Standardbibliothek); Erweiterung ohne Rebuild über `.s0lite/prompts/`, `.s0lite/skills/` und `.s0lite/mcp.json` (Code-Mode-Bridge) statt Laufzeit-`.py`-Dateien.
-- **Ergänzt:** Flüchtiges Auto-Model-Tiering (`s0lite/router`), integriertes Code-Review-Gate (`s0lite/review`), Projekt-Trust (`/trust`) mit `os.Root`-Symlink-Schutz, Secret-Redaction, Provider-Usage/Limits-Anzeige (`<session>/<review>`), Spill-to-File-Auslagerung großer Terminal-Ausgaben sowie Voice-Diktat (`s0lite/voice`).
-- **Entfernt / nicht übernommen:** Python-/`uv`-Laufzeit, dynamische `.py`-Drop-in-Extensions zur Laufzeit, der minimale 552-Token-Prompt-Sockel von `a0lite` (größerer System-/Skill-Kontext durch eingebaute Tools und Guards) sowie ein iOS-/Pocket-Distro-Ziel.
+Lean, extensible terminal coding agent for LLM-assisted software development — delivered as a **zero-dependency single binary in Go (`go1.26+`)**. `s0lite` is a Go adaptation of [a0lite](https://github.com/agent0ai/a0lite) (full comparison and rationale: [docs/a0lite-erweiterungen.md](docs/a0lite-erweiterungen.md)):
 
----
+- **Different:** Ported from Python/`uv` to a zero-dependency single binary in Go (`go1.26+`, standard library only); zero-rebuild customization via `.s0lite/prompts/`, `.s0lite/skills/`, and `.s0lite/mcp.json` (Code-Mode bridge) instead of runtime `.py` scripts.
+- **Added:** Ephemeral auto-model tiering (`s0lite/router`), built-in code review gate (`s0lite/review`), project trust (`/trust`) with `os.Root` symlink containment, secret redaction, provider usage/rate-limit display (`<session>/<review>`), spill-to-file offloading for large terminal outputs, and local voice dictation (`s0lite/voice`).
+- **Removed / not ported:** Python/`uv` runtime, dynamic runtime `.py` extension execution (compile-time Go plugins only; zero-rebuild customization via prompts, skills, and MCP), and direct upstream self-update (`a0lite` upstream URL replaced with configurable `release.json` feed).
 
-## Überblick
+## Overview
 
-- **Zero-Dependency Single-Binary:** Ausschließlich Go-Standardbibliothek, alle Prompts, Preise und Standard-Configs via `embed.FS` eingebettet.
-- **Multi-Provider & Routing:** Eingebaute Adapter für `anthropic`, `codex`, `gemini` und `kimi` inkl. OAuth/Device-Code-Login sowie flüchtigem Auto-Model-Tiering (`s0lite/router`).
-- **Modularer Kernel:** 30 Basis-Extensions und 16 gebündelte `s0lite/*`-Plugins über `HookRegistry` und `PluginRegistry`.
-- **Qualität & Sicherheit:** Projektlokaler Trust (`/trust`), Secret-Redaction in Chat-Logs, `os.Root`-Symlink-Schutz und integriertes Code-Review-Gate (`s0lite/review`).
+- **Zero-Dependency Single Binary:** Pure Go standard library; all prompts, pricing tables, and default configs are embedded via `embed.FS`.
+- **Multi-Provider & Routing:** Built-in adapters for `anthropic`, `codex`, `gemini`, and `kimi` including OAuth/Device-Code login plus ephemeral auto-model tiering (`s0lite/router`).
+- **Modular Kernel:** 30 core extensions and 16 bundled `s0lite/*` plugins wired through `HookRegistry` and `PluginRegistry`.
+- **Quality & Security:** Project-local trust (`/trust`), secret redaction in chat logs, `os.Root` symlink containment, and an integrated code review gate (`s0lite/review`).
 
-![s0lite Systemarchitektur](docs/diagrams/architecture.svg)
+![s0lite System Architecture](docs/diagrams/architecture.svg)
 
-> Interaktives Archify-Diagramm: [docs/diagrams/architecture.html](docs/diagrams/architecture.html)
+> Interactive Archify diagram: [docs/diagrams/architecture.html](docs/diagrams/architecture.html)
 
 ---
 
 ## Quickstart
 
 ```bash
-# Option 1: Vorgebautes Release-Binary installieren (Linux amd64/arm64, prüft SHA-256)
-# 1) In frische temporäre Datei herunterladen und prüfen (Commit-ID ggf. auf aktuelles Release anpassen):
+# Option 1: Install prebuilt release binary (Linux amd64/arm64, verifies SHA-256)
+# 1) Download to a fresh temp file and inspect first (pin commit SHA to the desired release):
 tmp_inst="$(mktemp)" && curl -fsSL -o "$tmp_inst" https://raw.githubusercontent.com/Sternrassler/s0lite/16b9fa7edde8ae006601d2690a34baee5999bec0/scripts/install.sh && less "$tmp_inst"
 ```
 
 ```bash
-# 2) Erst nach eigener Prüfung ausdrücklich ausführen und aufräumen:
+# 2) Execute only after inspecting, then clean up:
 sh "$tmp_inst" && rm -f "$tmp_inst"
 ```
 
 ```bash
-# Option 2: Direkt per Go installieren (Voraussetzung: Go 1.26+)
+# Option 2: Install directly via Go (requires Go 1.26+)
 go install github.com/Sternrassler/s0lite/cmd/s0lite@latest
 ```
 
 ```bash
-# Option 3: Aus lokalem Checkout bauen
+# Option 3: Build from a local checkout
 mkdir -p ~/.s0lite/bin
 go build -o ~/.s0lite/bin/s0lite ./cmd/s0lite
 ```
 
 ```bash
-# Interaktive Session starten:
-~/.s0lite/bin/s0lite   # bei Option 2: "$(go env GOPATH)/bin/s0lite"
+# Start an interactive session:
+~/.s0lite/bin/s0lite   # with Option 2: "$(go env GOPATH)/bin/s0lite"
 ```
 
-1. Provider-Key per Env/`.env` setzen oder im Chat via `/provider` anmelden (OAuth/Device-Code für `codex` / `kimi`).
-2. Wichtige Alltagsbefehle: `/model`, `/reasoning`, `/compact`, `/new`, `/review`, `/router`, `/help`.
-3. Statuszeile unten zeigt Kontext-Füllgrad (`⊞ 82K (41%)`), Cache-Anteil (`⟲ 64M (93%)`), Kosten (`¤ <session>/<review>`) und Provider-Limits.
-4. **Laufzeit-Tipp:** `s0lite` läuft ohne Python, aber ein vorhandenes `python3` auf dem Zielsystem spart bei Datenverarbeitung und komplexen Datei-Edits Tokens und Roundtrips (siehe [Benutzerhandbuch](docs/user-guide.md#1-installation--start)).
+1. Set a provider key via environment/`.env`, or sign in inside the chat with `/provider` (OAuth/Device-Code for `codex` / `kimi`).
+2. Essential everyday commands: `/model`, `/reasoning`, `/compact`, `/new`, `/review`, `/router`, `/help`.
+3. The bottom status bar displays context usage (`⊞ 82K (41%)`), cache hit rate (`⟲ 64M (93%)`), costs (`¤ <session>/<review>`), and provider rate limits.
+4. **Runtime tip:** `s0lite` runs without Python, but having `python3` available on the target machine saves tokens and round trips on data processing and complex file edits (see [User Guide](docs/user-guide.md#1-installation--startup)).
 
 ---
 
-## Dokumentation
+## Documentation
 
-| Dokument | Inhalt |
+| Document | Contents |
 |---|---|
-| [Benutzerhandbuch](docs/user-guide.md) | Installation, Startoptionen, Provider-Setup, wichtigste Slash-Commands, Statuszeile, Voice-Diktat, Troubleshooting |
-| [Konfigurationsreferenz](docs/configuration.md) | `~/.s0lite` & `.s0lite`, Trust-Hierarchie, `.env`-Sicherheit, `router`, `review`, `pricing`, `update`, `voice` |
-| [Systemarchitektur](docs/architecture.md) | Paketgrenzen, Hook-Bus, Turn-Lifecycle, `CompleteIsolated`, Review-Gate & Sicherheitsgrenzen |
-| [Erweiterungen gegenüber a0lite](docs/a0lite-erweiterungen.md) | Detaillierter Vergleich aller neuen Plugins, Extensions, Sicherheits-Guards und Begründungen inkl. Archify-Diagramm |
-| [Entwicklerhandbuch](docs/development.md) | Build, `./scripts/quality-gate.sh`, Extension-/Plugin-Entwicklung, Pflege von `assets/` |
-| [Voice-Server](docs/voice-server.md) | Lokalen Transkriptions-Server (`faster-whisper`) als `systemd --user`-Dienst & optionales Tray-Applet einrichten |
-| [NFR-Profil](docs/nfr/profil-und-szenarien.md) | Verbindliche Qualitätsziele, Risikoszenarien und Nachweisanforderungen |
-| [Agent-Token-Benchmark](docs/benchmarks/agent-token-benchmark.md) | Sequentieller Token-, Laufzeit- und Kostenvergleich (`s0lite` vorher/nachher, `pi`, `agy`, `codex`, `claude`) |
+| [User Guide](docs/user-guide.md) | Installation, CLI flags, provider setup, slash commands, status bar, voice dictation, troubleshooting |
+| [Configuration Reference](docs/configuration.md) | `~/.s0lite` & `.s0lite`, trust hierarchy, `.env` security, `router`, `review`, `pricing`, `update`, `voice` |
+| [System Architecture](docs/architecture.md) | Package layout, agent/hook lifecycle, tool execution, MCP Code-Mode bridge, security model |
+| [Extensions vs. a0lite](docs/a0lite-erweiterungen.md) | Detailed breakdown of what changed, what was added, and why compared to upstream `a0lite` |
+| [Developer Guide](docs/development.md) | Build, `./scripts/quality-gate.sh`, extension/plugin development, zero-rebuild path, maintaining `assets/` |
+| [Voice Server](docs/voice-server.md) | Setting up the local transcription server (`faster-whisper`) as a `systemd --user` service & optional tray applet |
+| [NFR Profile](docs/nfr/profil-und-szenarien.md) | Non-functional quality goals, risk scenarios, and verification requirements |
+| [Agent Token Benchmark](docs/benchmarks/agent-token-benchmark.md) | Sequential token, runtime, and cost comparison (`s0lite` before/after, `pi`, `agy`, `codex`, `claude`) |
+| [Multi-Model Benchmark](docs/benchmarks/multi-model-benchmark.md) | Cross-agent & cross-model comparison across 12 agent/model combinations |
 
-### Benchmark-Fazit
+### Benchmark Summary
 
-> **Highlight (Performance & Tokenverbrauch):** `s0lite` besteht als einziger Multi-Provider-Agent alle Aufgaben auf allen getesteten Modellen (`3/3` auf `gemini-4-hydrogen`, `gemini-4-neon` und `codex/gpt-6.2-sol`) — ist auf `gemini-4-neon` mehr als doppelt so schnell wie `pi` und `agy` (`86,1 s` vs. `192,3 s` / `229,4 s`) und benötigt auf `gpt-6.2-sol` weniger als ein Fünftel des Input-Volumens von `codex` (`86.990` vs. `523.547` Tokens).
+> **Highlight (Performance & Token Efficiency):** `s0lite` is the only multi-provider agent to pass all tasks across every tested model (`3/3` on `gemini-4-hydrogen`, `gemini-4-neon`, and `codex/gpt-6.2-sol`) — running more than twice as fast as `pi` and `agy` on `gemini-4-neon` (`86.1 s` vs. `192.3 s` / `229.4 s`) while using less than one fifth of `codex`'s input token volume on `gpt-6.2-sol` (`86,990` vs. `523,547` tokens).
 
-Im sequentiellen 3-Aufgaben-Vergleich (`log_pipeline`, `go_bugfix_feature`, `repo_audit_refactor`, je 2 Läufe) liegt `s0lite` bei komplexeren Aufgaben durch minimale Tool-Roundtrips (3–5 statt bis zu 59 bei `pi`) und niedrigen Output-Verbrauch (`17.298` Tokens) vorn (`0,3756 $` Gesamtkosten auf `gemini-4-hydrogen`); der größte verbleibende Kostenhebel ist der Basis-Input-Sockel (`261.700` Input-Tokens vs. `97.329` bei `pi`). Details: [Agent-Token-Benchmark](docs/benchmarks/agent-token-benchmark.md) · [Multi-Model-Benchmark](docs/benchmarks/multi-model-benchmark.md) (12 Agent-Modell-Kombinationen über `s0lite`, `pi`, `agy`, `codex`, `claude`).
+In the sequential 3-task benchmark (`log_pipeline`, `go_bugfix_feature`, `repo_audit_refactor`, 2 repetitions each), `s0lite` leads on complex tasks via minimal tool round trips (`3–5` vs. up to `59` for `pi`) and low output token consumption (`17,298` tokens; `$0.3756` total cost on `gemini-4-hydrogen`); the main remaining optimization lever is the base input footprint (`261,700` input tokens vs. `97,329` for `pi`). Details: [Agent Token Benchmark](docs/benchmarks/agent-token-benchmark.md) · [Multi-Model Benchmark](docs/benchmarks/multi-model-benchmark.md) (12 agent-model combinations across `s0lite`, `pi`, `agy`, `codex`, `claude`).
 
-### Interaktive Diagramme (`docs/diagrams/`)
+### Interactive Diagrams (`docs/diagrams/`)
 
-- **Systemarchitektur:** [architecture.html](docs/diagrams/architecture.html) ([SVG](docs/diagrams/architecture.svg))
-- **Turn-, Hook- & Tool-Lifecycle:** [turn-and-hooks.html](docs/diagrams/turn-and-hooks.html) ([SVG](docs/diagrams/turn-and-hooks.svg))
-- **Review-Gate & Delivery-Guard:** [review-gate.html](docs/diagrams/review-gate.html) ([SVG](docs/diagrams/review-gate.svg))
-- **Prompt-Lifecycle & Override-Kette:** [prompt-lifecycle.html](docs/diagrams/prompt-lifecycle.html) ([SVG](docs/diagrams/prompt-lifecycle.svg))
-- **MCP-Client, OAuth2 & Code-Mode-Bridge:** [mcp-code-mode.html](docs/diagrams/mcp-code-mode.html) ([SVG](docs/diagrams/mcp-code-mode.svg))
-- **Erweiterungen gegenüber a0lite:** [a0lite-extensions.html](docs/diagrams/a0lite-extensions.html) ([SVG](docs/diagrams/a0lite-extensions.svg))
+- **System Architecture:** [architecture.html](docs/diagrams/architecture.html) ([SVG](docs/diagrams/architecture.svg))
+- **Turn, Hook & Tool Lifecycle:** [turn-and-hooks.html](docs/diagrams/turn-and-hooks.html) ([SVG](docs/diagrams/turn-and-hooks.svg))
+- **Review Gate & Delivery Guard:** [review-gate.html](docs/diagrams/review-gate.html) ([SVG](docs/diagrams/review-gate.svg))
+- **Prompt Lifecycle & Override Chain:** [prompt-lifecycle.html](docs/diagrams/prompt-lifecycle.html) ([SVG](docs/diagrams/prompt-lifecycle.svg))
+- **MCP Client, OAuth2 & Code-Mode Bridge:** [mcp-code-mode.html](docs/diagrams/mcp-code-mode.html) ([SVG](docs/diagrams/mcp-code-mode.svg))
+- **Extensions vs. a0lite:** [a0lite-extensions.html](docs/diagrams/a0lite-extensions.html) ([SVG](docs/diagrams/a0lite-extensions.svg))
 
 ---
 
-## Entwickler-Verifikation
+## Developer Verification
 
 ```bash
-./scripts/quality-gate.sh --fast   # gofmt, Zero-Dependency-Check, go vet, go test ./...
-./scripts/quality-gate.sh          # vollständiges Gate inkl. Race-Detector
+./scripts/quality-gate.sh --fast   # gofmt, zero-dependency check, go vet, go test ./...
+./scripts/quality-gate.sh          # full gate including race detector & govulncheck
 ```
+
+## Contributing & Security
+
+- Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+- To report a security issue, see [SECURITY.md](SECURITY.md).
+- Licensed under the [MIT License](LICENSE).

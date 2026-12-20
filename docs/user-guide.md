@@ -1,159 +1,159 @@
-# s0lite Benutzerhandbuch
+# s0lite User Guide
 
-`s0lite` ist ein schlanker, erweiterbarer Terminal-Agent für LLM-gestützte Softwareentwicklung. Dieses Handbuch deckt Installation, Erstkonfiguration, die wichtigsten Befehle im Alltag, die Statuszeile und typische Fehlerbilder ab.
+`s0lite` is a lean, extensible terminal agent for LLM-assisted software development. This guide covers installation, initial setup, everyday commands, the status bar, voice dictation, MCP Code-Mode, and common troubleshooting steps.
 
 ---
 
-## 1. Installation & Start
+## 1. Installation & Startup
 
-Unterstützte Zielplattform ist aktuell **Linux (`amd64`/`arm64`)** (vorgebaute Release-Binaries über GitHub Releases bzw. `scripts/install.sh`). Voraussetzung für den Build aus den Quellen ist **Go 1.26+** (keine externen Modulabhängigkeiten); zur Laufzeit benötigt das fertige Binary nur eine Shell (`bash`).
+The currently supported target platform is **Linux (`amd64`/`arm64`)** (prebuilt release binaries via GitHub Releases or `scripts/install.sh`). Building from source requires **Go 1.26+** (zero external module dependencies); at runtime, the compiled binary only requires a shell (`bash`).
 
-> **Empfehlung zur Token- und Kostensenkung (`python3`):** `s0lite` funktioniert auch auf Systemen ohne Python (das Modell weicht dann automatisch auf Standard-Shell-Tools wie `awk`, `sed`, `grep` oder `jq` aus). Ist `python3` auf dem Zielsystem vorhanden, kann der Agent Datenfilterung, JSON-Verarbeitung und komplexe/mehrzeilige Datei-Edits jedoch in einem einzigen Code-Block statt über mehrere fehleranfällige Shell-Versuche ausführen – das reduziert Roundtrips, senkt den Tokenverbrauch und vermeidet unnötige Rohdaten im Kontext. Große `terminal`-Ausgaben über `4000` Zeichen lagert `s0lite` zudem automatisch in eine Session-Tempdatei aus (Spill-to-File) und hält nur eine kompakte Vorschau + Dateipfad im Kontext; beim Session-Ende werden die Tempdateien automatisch bereinigt (konfigurierbar über `terminal.spillChars` / `S0LITE_TERMINAL_SPILL_CHARS`).
+> **Tip for reducing tokens and cost (`python3`):** `s0lite` works on systems without Python (the model falls back automatically to standard shell tools like `awk`, `sed`, `grep`, or `jq`). However, when `python3` is available on the target machine, the agent can perform data filtering, JSON processing, and complex multi-line file edits in a single script block rather than multiple error-prone shell attempts — cutting round trips, lowering token consumption, and avoiding raw data dumps in context. `s0lite` also automatically offloads large `terminal` outputs above `4000` characters to a session temp file (spill-to-file), keeping only a compact preview and file path in context; temp files are automatically removed at session end (configurable via `terminal.spillChars` / `S0LITE_TERMINAL_SPILL_CHARS`).
 
 ```bash
-# Für Self-Update-Erkennung (Kind() == "binary") nach ~/.s0lite/bin bauen:
+# Build into ~/.s0lite/bin for self-update detection (Kind() == "binary"):
 mkdir -p ~/.s0lite/bin
 go build -o ~/.s0lite/bin/s0lite ./cmd/s0lite
 
-# Oder direkt in $GOBIN installieren:
+# Or install directly into $GOBIN:
 go install ./cmd/s0lite
 ```
 
-- Liegt das Binary unter `~/.s0lite/bin` (bzw. `$S0LITE_HOME/bin`) oder außerhalb eines Git-/Go-Checkouts, ist das automatische Update-Checking (`s0lite/update`) aktiv.
-- In einem lokalen Dev-Checkout (`.git` oder `go.mod` im Pfad aufwärts) bleibt Self-Update deaktiviert.
+- When the binary resides under `~/.s0lite/bin` (or `$S0LITE_HOME/bin`) or outside a Git/Go checkout, automatic update checking (`s0lite/update`) is enabled.
+- Inside a local dev checkout (`.git` or `go.mod` in an ancestor directory), self-update stays disabled automatically.
 
-### Häufige Startoptionen
+### Common CLI Flags
 
 ```text
-s0lite [Startoptionen] [Befehl [Argumente...]]
+s0lite [flags] [command [args...]]
 ```
 
-| Option / Aufruf | Wirkung |
+| Flag / Invocation | Effect |
 |---|---|
-| `s0lite` | Startet eine interaktive Session im aktuellen Verzeichnis |
-| `s0lite --isolated` | Startet einen isolierten Chat mit eigener lokaler `config.json` und `.env` |
-| `s0lite --session=<id>` | Sendet Befehle per Unix-Domain-Socket-IPC an eine laufende Session |
-| `s0lite resume <id> [cmd]` | Setzt einen gespeicherten Chat fort |
-| `s0lite -v` / `--version` | Zeigt die Version an |
-| `s0lite -h` / `--help` | Zeigt Startoptionen und alle registrierten Befehle |
+| `s0lite` | Starts an interactive session in the current working directory |
+| `s0lite --isolated` | Starts an isolated chat with its own local `config.json` and `.env` |
+| `s0lite --session=<id>` | Sends commands to a running session via Unix domain socket IPC |
+| `s0lite resume <id> [cmd]` | Resumes a saved chat |
+| `s0lite -v` / `--version` | Prints the version |
+| `s0lite -h` / `--help` | Prints CLI flags and all registered commands |
 
-Einzelbefehle funktionieren auch nicht-interaktiv, z. B. `s0lite info`, `s0lite update check`, `s0lite pipe --check`, `s0lite acp` oder `s0lite message "Hallo"`.
-
----
-
-## 2. Provider einrichten
-
-`s0lite` unterstützt mehrere Provider parallel (`anthropic`, `codex`, `gemini`, `kimi` sowie OpenAI-kompatible Endpunkte):
-
-- **API-Keys:** Über Umgebungsvariablen oder `.env` in `~/.s0lite/config/.s0lite/.env` setzen.
-- **OAuth / Device-Code:** Für `codex` (OpenAI Codex Subscription) und `kimi` (Kimi Subscription) stehen interaktive Login-Flows über `/provider` bzw. beim ersten Aufruf bereit.
-- **Wechseln zur Laufzeit:**
-  - `/provider [<name>]` — Provider anzeigen oder wechseln
-  - `/model [<id>]` — Modell anzeigen oder wechseln
-  - `/reasoning [<level>]` — Reasoning-Tiefe setzen (`default`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`)
+Single commands also work non-interactively, e.g., `s0lite info`, `s0lite update check`, `s0lite pipe --check`, `s0lite acp`, or `s0lite message "Hello"`.
 
 ---
 
-## 3. Die wichtigsten Slash-Commands im Alltag
+## 2. Setting Up Providers
 
-`s0lite` bringt über 30 Slash-Commands mit. Im Alltag reichen meist diese Gruppen:
+`s0lite` supports multiple providers side by side (`anthropic`, `codex`, `gemini`, `kimi`, and OpenAI-compatible endpoints):
 
-### Täglicher Kern
+- **API keys:** Set via environment variables or `.env` in `~/.s0lite/config/.s0lite/.env`.
+- **OAuth / Device-Code:** Interactive login flows are available for `codex` (OpenAI Codex subscription) and `kimi` (Kimi subscription) via `/provider` or on first use.
+- **Switching at runtime:**
+  - `/provider [<name>]` — show or switch provider
+  - `/model [<id>]` — show or switch model
+  - `/reasoning [<level>]` — set reasoning effort (`default`, `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`)
 
-| Befehl | Aliase | Zweck |
+---
+
+## 3. Essential Everyday Slash Commands
+
+`s0lite` ships with over 30 slash commands. In daily work, these groups cover most needs:
+
+### Daily Core
+
+| Command | Aliases | Purpose |
 |---|---|---|
-| `/clear` | `/new` | Neuen leeren Chat starten (setzt auch Session- & Review-Kosten zurück) |
-| `/resume [<id>]` | — | Gespeicherte Chats auflisten oder fortsetzen |
-| `/compact [<keep>]` | — | Verlauf kompaktieren, wenn das Kontextfenster voll wird |
-| `/model [<id>]` | — | Aktives Modell wechseln |
-| `/reasoning [<lvl>]` | `/thinking`, `/effort` | Reasoning-Stufe anpassen |
-| `/pause` / `/stop` | — | Laufenden Turn pausieren bzw. sofort abbrechen |
-| `/continue [<grund>]` | — | Konversation ohne neue Nutzernachricht fortsetzen |
-| `/cwd [<pfad>]` | — | Arbeitsverzeichnis wechseln inkl. Config-/Terminal-Reload |
-| `/info` | — | System-, Modell-, Config-, Plugin- und Skill-Diagnose anzeigen |
-| `/help [<cmd>]` | `/h`, `/?` | Befehlsübersicht oder Detailhilfe |
-| `/exit` | `/quit` | Sitzung sauber beenden |
+| `/clear` | `/new` | Start a fresh empty chat (also resets session & review costs) |
+| `/resume [<id>]` | — | List or resume saved chats |
+| `/compact [<keep>]` | — | Compact history when the context window fills up |
+| `/model [<id>]` | — | Switch active model |
+| `/reasoning [<lvl>]` | `/thinking`, `/effort` | Adjust reasoning effort |
+| `/pause` / `/stop` | — | Pause or immediately abort the running turn |
+| `/continue [<reason>]` | — | Continue the conversation without a new user message |
+| `/cwd [<path>]` | — | Change working directory including config/terminal reload |
+| `/info` | — | Show system, model, config, plugin, and skill diagnostics |
+| `/help [<cmd>]` | `/h`, `/?` | Command overview or detailed help |
+| `/exit` | `/quit` | Exit session cleanly |
 
-### Workflow-spezifische Befehle
+### Workflow Commands
 
-| Befehl | Zweck |
+| Command | Purpose |
 |---|---|
-| `/router [<subcmd>]` | Flüchtiges Auto-Model-Tiering steuern (`status`, `auto`, `hint`, `off`, `set <tier>`, `reset`, `statusline on\|off`) |
-| `/review [<subcmd>]` | Code-Review-Gate steuern (`status`, `mode assist\|enforce\|off`, `cascade`, `run`, `verify`, `approve`) |
-| `/goal [<args>]` | Gesprächsziele verfolgen (`<text>`, `pause`, `resume`, `finish`, `fail`, `clear`) |
-| `/trust [off]` | Projektlokalem `.s0lite/`-Ordner ab CWD aufwärts vertrauen oder Vertrauen entziehen |
-| `/plugins [<subcmd>]` | Plugins verwalten (`list`, `on`, `off`, `check`, `install`, `update`, `remove`) |
-| `/update [check\|-y\|on\|off]` | Updates mit SHA-256-Prüfung suchen/installieren |
+| `/router [<subcmd>]` | Control ephemeral auto-model tiering (`status`, `auto`, `hint`, `off`, `set <tier>`, `reset`, `statusline on\|off`) |
+| `/review [<subcmd>]` | Control code review gate (`status`, `mode assist\|enforce\|off`, `cascade`, `run`, `verify`, `approve`) |
+| `/goal [<args>]` | Track conversation goals (`<text>`, `pause`, `resume`, `finish`, `fail`, `clear`) |
+| `/trust [off]` | Trust or revoke trust for project-local `.s0lite/` folders from CWD upward |
+| `/plugins [<subcmd>]` | Manage plugins (`list`, `on`, `off`, `check`, `install`, `update`, `remove`) |
+| `/update [check\|-y\|on\|off]` | Check/install updates with SHA-256 verification |
 
-### Weitere / Nischen-Befehle
+### Additional / Niche Commands
 
-- **Kontext & Verlauf:** `/context`, `/title`, `/redraw`, `/transcript`, `/cleanup [<days>]`
-- **Steuerung & Tools:** `/message [--queue] <t>`, `/params [<k>=<v>]`, `/wait <min>`, `/terminals [kill ...]`, `/image <pfad>`
-- **Anzeige & Automatisierung:** `/verbosity`, `/statusline`, `/tips`, `/sessions`, `/acp`, `/pipe`, `/init [shared]`, `/reload`
+- **Context & History:** `/context`, `/title`, `/redraw`, `/transcript`, `/cleanup [<days>]`
+- **Control & Tools:** `/message [--queue] <t>`, `/params [<k>=<v>]`, `/wait <min>`, `/terminals [kill ...]`, `/image <path>`
+- **Display & Automation:** `/verbosity`, `/statusline`, `/tips`, `/sessions`, `/acp`, `/pipe`, `/init [shared]`, `/reload`
 
 ---
 
-## 4. Statuszeile lesen
+## 4. Reading the Status Bar
 
-Am unteren Rand der interaktiven Session zeigt die Statuszeile laufend Kontext, Nutzung und Limits:
+At the bottom of an interactive session, the status bar continuously reports context, usage, and limits:
 
-| Element | Bedeutung | Beispiel |
+| Item | Meaning | Example |
 |---|---|---|
-| `cwd` / `branch` | Arbeitsverzeichnis & aktueller Git-Branch | `s0lite (main)` |
-| `context` | Belegte Kontext-Tokens & Füllgrad in `%` | `⊞ 82K (41%)` |
-| `input` / `output` | Gesendete & empfangene Session-Tokens | `↓ 120K ↑ 8.4K` |
-| `token_cache` | Cache-Reads (und Cache-Anteil an Input+Cache) | `⟲ 64M (93%)` |
-| `cost` | Session-Kosten; sobald Reviews laufen getrennt als `<session>/<review>` | `¤ 20,29 $/< 0,01 $` |
-| `limits` | Verbrauchte Provider-Kontingente | `⏱ 5h:23% Wk:49%` |
+| `cwd` / `branch` | Working directory & active Git branch | `s0lite (main)` |
+| `context` | Used context tokens & fill percentage | `⊞ 82K (41%)` |
+| `input` / `output` | Sent & received session tokens | `↓ 120K ↑ 8.4K` |
+| `token_cache` | Cache reads (and cache share of input+cache) | `⟲ 64M (93%)` |
+| `cost` | Session cost; once reviews run, split as `<session>/<review>` | `¤ 20.29 $/< 0.01 $` |
+| `limits` | Consumed provider quota | `⏱ 5h:23% Wk:49%` |
 
-Reihenfolge und Sichtbarkeit lassen sich über `/statusline` sowie `status.order` / `status.off` in `config.json` anpassen (siehe [Konfigurationsreferenz](configuration.md)).
-
----
-
-## 5. Voice-Diktat (`s0lite/voice`)
-
-Voraussetzung ist ein lokaler Transkriptions-Server (Einrichtung im Hintergrund: [docs/voice-server.md](voice-server.md); optionales Desktop-Hilfsmittel zur Statusanzeige und Steuerung: [System-Tray-Applet](voice-server.md#6-system-tray-applet-status-start-stop-restart) unter `scripts/s0lite-voice-applet.py`).
-
-Im interaktiven Prompt (außerhalb von `KeysOnly`-Dialogen und laufenden Turns):
-
-- **`F5` (Leerlauf):** Sichert aktuellen Entwurf, startet PCM-Aufnahme (`16000 Hz`, Mono) und transkribiert fortlaufend in die Eingabebox.
-- **`F5` oder `Enter` (Aufnahme aktiv):** Beendet die Aufnahme sauber, finalisiert mit `beam=3` und übernimmt den Text ohne sofortiges Absenden (`400 ms`-Enter-Guard).
-- **`Esc` oder `Ctrl+C`:** Bricht Aufnahme/Transkription ab und stellt den vorherigen Entwurf wieder her.
+Order and visibility can be customized via `/statusline` or `status.order` / `status.off` in `config.json` (see [Configuration Reference](configuration.md)).
 
 ---
 
-## 6. Eigene Prompts anpassen
+## 5. Voice Dictation (`s0lite/voice`)
 
-Alle eingebauten Prompts (`system.md`, `compaction.md`, `steer.md`, `goal.md` usw.) lassen sich ohne Rebuild überschreiben:
+Requires a local transcription server (background setup: [docs/voice-server.md](voice-server.md); optional desktop status and control helper: [System Tray Applet](voice-server.md#6-system-tray-applet-status-start-stop-restart) at `scripts/s0lite-voice-applet.py`).
+
+Inside the interactive prompt (outside `KeysOnly` dialogs and active turns):
+
+- **`F5` (idle):** Saves current draft, starts PCM recording (`16000 Hz`, mono), and streams transcription live into the input box.
+- **`F5` or `Enter` (recording active):** Cleanly ends recording, finalizes with `beam=3`, and places the text into the input box without immediately submitting (`400 ms` Enter guard).
+- **`Esc` or `Ctrl+C`:** Cancels recording/transcription and restores the previous draft.
+
+---
+
+## 6. Customizing Prompts
+
+All built-in prompts (`system.md`, `compaction.md`, `steer.md`, `goal.md`, etc.) can be overridden without rebuilding:
 
 - **Global:** `~/.s0lite/config/.s0lite/prompts/<name>.md`
-- **Projektlokal (nach `/trust`):** `<projekt>/.s0lite/prompts/<name>.md`
-- **Isolierte Session (`--isolated`):** `~/.s0lite/chats/<id>/prompts/<name>.md`
+- **Project-local (after `/trust`):** `<project>/.s0lite/prompts/<name>.md`
+- **Isolated session (`--isolated`):** `~/.s0lite/chats/<id>/prompts/<name>.md`
 
-Welcher Prompt in welcher Phase geladen wird, ist im [Prompt-Lifecycle der Architektur](architecture.md#6-prompt-lifecycle-assetsprompts) beschrieben.
-
----
-
-## 7. Typische Probleme & Lösungen
-
-- **Kostenanzeige zeigt `unbekannt` (z. B. `20,19 $/unbekannt`):** Das verwendete Modell fehlt in der Preistabelle. Lösung: Alias oder Preiseintrag unter `pricing` in `config.json` ergänzen (siehe [Konfigurationsreferenz](configuration.md)) oder in `assets/prices.json` nachtragen.
-- **Projektlokale `.s0lite/`-Config oder `AGENTS.md` wird ignoriert:** Der Projektordner ist noch nicht freigegeben. Mit `/trust` im Projektverzeichnis freigeben.
-- **`git push` / `gh pr` wird im `terminal`-Tool blockiert:** `s0lite/review` läuft im `enforce`-Modus und erwartet ein bestandenes `review_verify` auf dem aktuellen `HEAD`. Mit `/review status` prüfen oder `/review mode assist` wechseln.
-- **Self-Update meldet nichts im Dev-Checkout:** Gewollt — sobald `.git` oder `go.mod` über dem Binary liegt, deaktiviert `s0lite/update` Updates automatisch.
-
+Which prompt loads in which phase is described in the [Architecture Prompt Lifecycle](architecture.md#6-prompt-lifecycle-assetsprompts).
 
 ---
 
-## 8. MCP-Server & Code-Mode nutzen
+## 7. Common Issues & Solutions
 
-1. **Einrichten:** Server global in `~/.s0lite/mcp.json` (`0600`) oder projektlokal in `.s0lite/mcp.json` (erfordert `/trust`) hinterlegen. Nach Änderungen in einer laufenden Session `/reload` ausführen.
-2. **Status & Tools prüfen:**
-   - `/mcp status` — zeigt Status und URL der lokalen Bridge (`127.0.0.1`).
-   - `/mcp servers` — listet konfigurierte Server inkl. Trust-Status (`trusted` / `untrusted`).
-   - `/mcp tools <server>` — ruft die verfügbaren Tools des Servers ab.
-3. **OAuth2-Login (für HTTP-Server mit `oauth`-Block):**
-   - `/mcp login <server>` öffnet den Browser für PKCE-Login; `/mcp logout <server>` löscht das lokale Token.
-4. **Code-Mode im Terminal:** Im Terminal-Tool stehen `S0LITE_BRIDGE_URL` und `S0LITE_BRIDGE_TOKEN` bereit, z. B.:
+- **Cost indicator shows `unknown` (e.g., `20.19 $/unknown`):** The active model is missing from the pricing table. Fix: add an alias or pricing entry under `pricing` in `config.json` (see [Configuration Reference](configuration.md)) or add it to `assets/prices.json`.
+- **Project-local `.s0lite/` config or `AGENTS.md` is ignored:** The project directory is not yet trusted. Run `/trust` inside the project directory.
+- **`git push` / `gh pr` is blocked in `terminal`:** `s0lite/review` is running in `enforce` mode and expects a passing `review_verify` against current `HEAD`. Check with `/review status` or switch via `/review mode assist`.
+- **Self-update stays silent in a dev checkout:** Intended — whenever `.git` or `go.mod` exists above the binary, `s0lite/update` disables updates automatically.
+
+---
+
+## 8. Using MCP Servers & Code-Mode
+
+1. **Configure:** Add servers globally in `~/.s0lite/mcp.json` (`0600`) or project-locally in `.s0lite/mcp.json` (requires `/trust`). Run `/reload` after edits in an active session.
+2. **Inspect status & tools:**
+   - `/mcp status` — displays status and URL of the local bridge (`127.0.0.1`).
+   - `/mcp servers` — lists configured servers with trust status (`trusted` / `untrusted`).
+   - `/mcp tools <server>` — fetches the available tools for that server.
+3. **OAuth2 login (for HTTP servers with an `oauth` block):**
+   - `/mcp login <server>` opens the browser for PKCE login; `/mcp logout <server>` deletes the local token.
+4. **Code-Mode in `terminal`:** `S0LITE_BRIDGE_URL` and `S0LITE_BRIDGE_TOKEN` are available inside the `terminal` tool, e.g.:
    ```bash
-   curl -sS -H "Authorization: Bearer $S0LITE_BRIDGE_TOKEN"      "$S0LITE_BRIDGE_URL/mcp/servers/<server>/tools"
+   curl -sS -H "Authorization: Bearer $S0LITE_BRIDGE_TOKEN" \
+     "$S0LITE_BRIDGE_URL/mcp/servers/<server>/tools"
    ```

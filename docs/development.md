@@ -1,118 +1,118 @@
-# Entwicklerhandbuch
+# Developer Guide
 
-Dieses Handbuch beschreibt Build, Verifikation, Plugin-/Extension-Konventionen sowie die Pflege von Preistabellen und eingebetteten Assets in `s0lite`.
+This guide covers building, verification, plugin/extension conventions, maintaining embedded assets and pricing tables, and extending `s0lite` without recompiling.
 
 ---
 
-## 1. Voraussetzungen & Build
+## 1. Prerequisites & Build
 
 - **Go:** `go1.26+`
-- **Abhängigkeiten:** Strikte Zero-Dependency-Regel — `go.mod` enthält ausschließlich Standardbibliothek, keine externen Go-Module.
+- **Dependencies:** Strict zero-dependency policy — `go.mod` must use only the Go standard library with no external Go modules.
 
 ```bash
-# Im Repo testen und bauen:
+# Build and test inside the repo:
 go build ./cmd/s0lite
 
-# Installierte Binary-Variante aktualisieren:
+# Update the installed binary:
 go build -o ~/.s0lite/bin/s0lite ./cmd/s0lite
 go install ./cmd/s0lite
 ```
 
 ---
 
-## 2. Quality-Gates & Tests
+## 2. Quality Gates & Tests
 
-Vor jedem Commit/Review:
+Before every commit or review:
 
 ```bash
-# Schnelles Gate (gofmt, Zero-Dependency-Check, go vet, go test ./...):
+# Fast gate (gofmt, zero-dependency check, go vet, go test ./...):
 ./scripts/quality-gate.sh --fast
 
-# Vollständiges Gate (inkl. Race-Detector):
+# Full gate (including race detector & govulncheck):
 ./scripts/quality-gate.sh
 ```
 
-- **Gezielte Paket-Tests:** `go test -v ./internal/extensions/...` oder `go test -v ./internal/plugins/review/...`
-- **NFR-Profil:** Verbindliche Qualitäts- und Nachweisanforderungen stehen in [AGENTS.md](../AGENTS.md) und [docs/nfr/profil-und-szenarien.md](nfr/profil-und-szenarien.md).
+- **Targeted package tests:** `go test -v ./internal/extensions/...` or `go test -v ./internal/plugins/review/...`
+- **Benchmark script unit tests:** `python3 -m unittest -v scripts/test_benchmark_agents.py`
+- **NFR profile:** Mandatory quality goals and evidence rules are defined in [AGENTS.md](../AGENTS.md) and [docs/nfr/profil-und-szenarien.md](nfr/profil-und-szenarien.md).
 
 ---
 
-## 3. Erweiterungen & Plugins entwickeln
+## 3. Developing Extensions & Plugins
 
-Die Gesamtarchitektur und der Hook-Lebenszyklus sind in [docs/architecture.md](architecture.md) beschrieben.
+Overall architecture and hook lifecycle are documented in [docs/architecture.md](architecture.md).
 
-### Basis-Extension (`internal/extensions/`)
-1. Extension-Struct mit `RegisterHooks(reg *core.HookRegistry)` und `Plugin() core.Plugin` (`InitWith: func(reg *core.PluginRegistrar)`) implementieren.
-2. **Wichtig:** Neue Hooks müssen in **beiden** Pfaden (`RegisterHooks` **und** `Plugin().InitWith`) registriert werden, da der Bootstrap `Plugin().InitWith` nutzt und Unit-Tests oft `RegisterHooks` aufrufen.
-3. Im `cmd/s0lite/main.go`-Bootstrap registrieren.
-4. Unit-Tests in `internal/extensions/<name>_test.go` ergänzen.
+### Core Extension (`internal/extensions/`)
+1. Implement an extension struct with `RegisterHooks(reg *core.HookRegistry)` and `Plugin() core.Plugin` (`InitWith: func(reg *core.PluginRegistrar)`).
+2. **Important:** Register new hooks in **both** paths (`RegisterHooks` **and** `Plugin().InitWith`), because bootstrap uses `Plugin().InitWith` while unit tests often call `RegisterHooks`.
+3. Register the extension in `cmd/s0lite/main.go`.
+4. Add unit tests in `internal/extensions/<name>_test.go`.
 
-### `s0lite/*`-Plugin (`internal/plugins/<name>/`)
-1. Paket unter `internal/plugins/<name>/` anlegen und `Plugin() core.Plugin` exportieren.
-2. Falls das Plugin ein Tool oder einen Slash-Command bereitstellt, über `PluginRegistrar` (`RegisterCommand`, `Before`, `After`, `Wrap`) anbinden.
-3. Externe LLM-/HTTP-Aufrufe innerhalb von Plugins, die keinen Chat-Verlauf mutieren dürfen, über `llm.Client.CompleteIsolated` ausführen (und ggf. dedizierte Hooks wie `review.usage` emittieren).
-4. In `cmd/s0lite/main.go` als gebündeltes Plugin einbinden.
+### `s0lite/*` Plugin (`internal/plugins/<name>/`)
+1. Create a package under `internal/plugins/<name>/` exporting `Plugin() core.Plugin`.
+2. Wire tools or slash commands via `PluginRegistrar` (`RegisterCommand`, `Before`, `After`, `Wrap`).
+3. For external LLM/HTTP calls inside plugins that must not mutate chat history, use `llm.Client.CompleteIsolated` (and emit dedicated hooks such as `review.usage` when applicable).
+4. Register as a bundled plugin in `cmd/s0lite/main.go`.
 
 ---
 
-## 4. Assets pflegen (`assets/`)
+## 4. Maintaining Assets (`assets/`)
 
-Alle Dateien unter `assets/` werden über `embed.FS` direkt ins Binary kompiliert:
+All files under `assets/` are compiled directly into the binary via `embed.FS`:
 
-- **Preistabelle (`assets/prices.json`):**
-  - Jeder Modelleintrag enthält `id`, `provider`, `aliases`, `source_url`, `retrieved_at` sowie Preise pro 1M Tokens (`input`, `output`, optional `cache_read`, `cache_write`, `cache_write_long`, `long_context_threshold`).
-  - Neue Modellversionen ohne geänderte Preise können als Alias in `aliases` des Basismodells ergänzt werden (z. B. `"gpt-6.2-sol"` bei `"gpt-6-sol"`).
-  - Nach Änderungen `go test ./internal/usage/...` ausführen.
+- **Pricing table (`assets/prices.json`):**
+  - Each model entry contains `id`, `provider`, `aliases`, `source_url`, `retrieved_at`, and per-1M-token rates (`input`, `output`, optional `cache_read`, `cache_write`, `cache_write_long`, `long_context_threshold`).
+  - New model versions with identical pricing can be added to the base model's `aliases` array (e.g., `"gpt-6.2-sol"` under `"gpt-6-sol"`).
+  - Run `go test ./internal/usage/...` after edits.
 - **Prompts (`assets/prompts/*.md`):**
-  - System-, Tool-, Compaction- und Goal-Prompts. Änderungen wirken erst nach Rebuild des Binary.
-- **Standard-Konfiguration (`assets/config.json`):**
-  - Bildet die unterste Ebene der Config-Hierarchie (Details in [docs/configuration.md](configuration.md)).
-
+  - System, tool, compaction, and goal prompts. Edits take effect after rebuilding the binary (or via zero-rebuild overrides below).
+- **Default configuration (`assets/config.json`):**
+  - Forms the lowest layer of the config hierarchy (details in [docs/configuration.md](configuration.md)).
 
 ---
 
-## 5. MCP-Server & OAuth2-Provider anbinden
+## 5. Connecting MCP Servers & OAuth2 Providers
 
-Das Design ist in [docs/mcp-code-mode-design.md](mcp-code-mode-design.md) dokumentiert.
+Design details are in [docs/mcp-code-mode-design.md](mcp-code-mode-design.md).
 
-- **Zentraler OAuth2-Manager (`internal/auth/`):** `auth.OAuthConfig` unterstützt PKCE (`S256`), `ExtraAuthParams` (z. B. `access_type=offline`, `prompt=consent`) und automatischen Token-Refresh unter Per-Provider-Mutex.
-- **MCP-Transports (`internal/mcp/`):** `StdioTransport` (warme Subprozesse über `lifecycleCtx`) und `HTTPTransport` (Streamable HTTP JSON + SSE mit ID-Matching und `TokenProvider`-Bearer-Injektion).
+- **Central OAuth2 Manager (`internal/auth/`):** `auth.OAuthConfig` supports PKCE (`S256`), `ExtraAuthParams` (e.g., `access_type=offline`, `prompt=consent`), and automatic token refresh under a per-provider mutex.
+- **MCP Transports (`internal/mcp/`):** `StdioTransport` (warm subprocesses via `lifecycleCtx`) and `HTTPTransport` (Streamable HTTP JSON + SSE with request-ID matching and `TokenProvider` bearer injection).
 - **Bridge & Presets (`internal/plugins/mcp/`):**
-  - `terminal.spawn` Before-Hook injiziert `S0LITE_BRIDGE_URL` und `S0LITE_BRIDGE_TOKEN` in Child-Envs.
-  - Endpunkte: `GET /health`, `GET /mcp/servers`, `GET /mcp/servers/{name}/tools`, `POST /mcp/servers/{name}/call`.
-  - Neue Env-Presets (analog zu `S0LITE_STITCH_MCP_URL`) werden in `Extension.LoadConfigs()` ergänzt.
+  - `terminal.spawn` Before-hook injects `S0LITE_BRIDGE_URL` and `S0LITE_BRIDGE_TOKEN` into child environments.
+  - Endpoints: `GET /health`, `GET /mcp/servers`, `GET /mcp/servers/{name}/tools`, `POST /mcp/servers/{name}/call`.
+  - New environment presets (like `S0LITE_STITCH_MCP_URL`) are added in `Extension.LoadConfigs()`.
 - **Tests:** `go test -race ./internal/auth/... ./internal/mcp/... ./internal/plugins/mcp/...`
 
 ---
 
-## 6. Erweiterung ohne Rebuild (Zero-Rebuild-Pfad)
+## 6. Extending Without Rebuilding (Zero-Rebuild Path)
 
-Da Go-Binaries keine Laufzeit-`.py`-Drop-in-Plugins wie `a0lite` nachladen, erfolgt die Erweiterung ohne Neukompilierung über drei deklarative Pfade (global unter `~/.s0lite/` oder projektlokal unter `.s0lite/` nach `/trust`):
+Because Go binaries do not dynamically load runtime `.py` drop-in plugins like `a0lite`, runtime customization works through three declarative paths (globally under `~/.s0lite/` or project-locally under `.s0lite/` after `/trust`):
 
-### 6.1 Prompt-Overrides (`prompts/<name>.md`)
-Dateien unter `~/.s0lite/prompts/<name>.md` oder `.s0lite/prompts/<name>.md` überschreiben die eingebetteten Prompts aus `assets/prompts/` (z. B. `system.md`, `context.md`, `skills.md`) beim nächsten Start ohne Rebuild:
+### 6.1 Prompt Overrides (`prompts/<name>.md`)
+Files under `~/.s0lite/prompts/<name>.md` or `.s0lite/prompts/<name>.md` override embedded prompts from `assets/prompts/` (e.g., `system.md`, `context.md`, `skills.md`) on the next startup without rebuilding:
 
 ```markdown
 <!-- .s0lite/prompts/context.md -->
-Arbeitskontext: Go 1.26 Single-Binary. Tests immer mit `./scripts/quality-gate.sh --fast` prüfen.
+Always follow the project architecture rules in docs/architecture.md.
 ```
 
-### 6.2 Eigene Skills (`skills/<name>/SKILL.md`)
-Skills werden beim Start automatisch aus `.s0lite/skills/` (und `~/.s0lite/skills/` sowie `~/.agents/skills/`) erkannt und im `<skills>`-Abschnitt des System-Prompts mit Namen, Pfad und Beschreibung (auf 160 Runen gekürzt) gelistet:
+### 6.2 Custom Skills (`skills/<name>/SKILL.md`)
+Markdown files with YAML frontmatter under `.s0lite/skills/<name>/SKILL.md` (or `~/.agents/skills/`) are automatically discovered and listed in the `<skills>` section of the system prompt with name, path, and description (capped at 160 runes):
 
 ```markdown
 ---
 name: release-check
-description: Prüft Changelog, Version und Quality-Gate vor einem Release-Tag.
+description: Verifies changelog, version, and quality gates before creating a release tag.
 ---
 
-# Release-Check
-1. `./scripts/quality-gate.sh --fast` ausführen.
-2. `git status --short` auf uncommittete Änderungen prüfen.
+# Release Check
+1. Run `./scripts/quality-gate.sh --fast`.
+2. Check `git status --short` for uncommitted changes.
 ```
 
-### 6.3 Externe Tools per MCP & Code-Mode-Bridge (`.s0lite/mcp.json`)
-Statt neuer Go-Tool-Implementierungen lassen sich beliebige CLI-/HTTP-Tools als MCP-Server in `.s0lite/mcp.json` (nach `/trust`) oder `~/.s0lite/mcp.json` eintragen. Der Agent ruft sie über die lokale Code-Mode-Bridge (`S0LITE_BRIDGE_URL` + `S0LITE_BRIDGE_TOKEN`) per `curl` im Terminal auf, ohne den System-Prompt mit JSON-Schemas aufzublähen:
+### 6.3 External Tools via MCP & Code-Mode Bridge (`.s0lite/mcp.json`)
+Instead of writing Go tool code, any CLI or HTTP tool can be registered as an MCP server in `.s0lite/mcp.json` (after `/trust`) or `~/.s0lite/mcp.json`. The agent calls them through the local Code-Mode bridge (`S0LITE_BRIDGE_URL` + `S0LITE_BRIDGE_TOKEN`) via `curl` in `terminal`, without bloating the system prompt with JSON schemas:
 
 ```json
 {

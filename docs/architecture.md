@@ -1,110 +1,109 @@
-# s0lite Architektur
+# s0lite Architecture
 
-`s0lite` ist als Single-Binary-Go-Anwendung (`go1.26+`, ausschließlich Standardbibliothek) aufgebaut. Kernprinzip ist ein schlanker Kernel aus `HookRegistry`, `PluginRegistry`, `Config` und `UI`, an den alle 30 Basis-Extensions und 16 `s0lite/*`-Plugins lose gekoppelt sind.
+`s0lite` is structured as a single-binary Go application (`go1.26+`, standard library only). Its core is a lean kernel consisting of `HookRegistry`, `PluginRegistry`, `Config`, and `UI`, to which all 30 core extensions and 16 `s0lite/*` plugins are loosely coupled.
 
 ---
 
-## 1. System- & Paketarchitektur
+## 1. System & Package Architecture
 
-![s0lite Systemarchitektur](diagrams/architecture.svg)
+![s0lite System Architecture](diagrams/architecture.svg)
 
-> Interaktives Archify-Diagramm: [docs/diagrams/architecture.html](diagrams/architecture.html)
+> Interactive Archify diagram: [docs/diagrams/architecture.html](diagrams/architecture.html)
 
-### Paketgrenzen
+### Package Boundaries
 
-| Pfad | Verantwortung |
+| Path | Responsibility |
 |---|---|
-| `cmd/s0lite/` | CLI-Einstieg, Bootstrap, Kernel-Initialisierung, Bündelung aller Extensions und Plugins |
+| `cmd/s0lite/` | CLI entrypoint, bootstrap, kernel initialization, wiring of all extensions and plugins |
 | `internal/core/` | `HookRegistry`, `PluginRegistry`/`PluginRegistrar`, `Config`, `Trust`, `UI`, IPC |
-| `internal/agent/` | Konversationsschleife (`loop.go`), Tool-Call-Ausführung, Compaction-Steuerung, `agent.Renew` |
-| `internal/llm/` | Provider-unabhängiger LLM-Client, Streaming, `llm.current`/`llm.complete`, `CompleteIsolated` |
-| `internal/chat/` | JSONL-basierte Chat-Persistenz, Transcript-Store, Secret-Redaction |
-| `internal/tools/` | Eingebaute Werkzeuge (`read`, `edit`, `write`, `terminal`, `list`, `search`, …) |
-| `internal/terminal/` | PTY-Session-Verwaltung, Spill-to-File-Auslagerung großer Ausgaben & `SanitizedChildEnv` |
-| `internal/usage/` | Dezimal-Arithmetik, Kostenberechnung gegen `assets/prices.json` |
-| `internal/redact/` | Pattern-basierte Secret-Erkennung & Redaction |
-| `internal/extensions/` | 30 Kern-Extensions (Chat, Input, Usage, Statusline, Compact, Trust, Steer, …) |
-| `internal/auth/` | Zentraler OAuth2-PKCE- (`S256`) & Token-Refresh-Manager, `FileTokenStore` (`0600`, `core.Locked`) |
-| `internal/mcp/` | Zero-Dependency MCP-Client (`StdioTransport`, `HTTPTransport` JSON/SSE), `Manager` mit Lazy-Connect & `ReplaceAll` |
-| `internal/plugins/` | 16 `s0lite/*`-Plugins (Provider-Adapter, `mcp`, `router`, `review`, `goal`, `update`, `voice`, `acp`, `pipe`, …) |
-| `assets/` | Eingebettete Defaults (`config.json`, `prices.json`, `tips.txt`, `prompts/*.md`) via `embed.FS` |
+| `internal/agent/` | Conversation loop (`loop.go`), tool-call execution, compaction control, `agent.Renew` |
+| `internal/llm/` | Provider-agnostic LLM client, streaming, `llm.current`/`llm.complete`, `CompleteIsolated` |
+| `internal/chat/` | JSONL-based chat persistence, transcript store, secret redaction |
+| `internal/tools/` | Built-in tools (`read`, `edit`, `write`, `terminal`, `list`, `search`, …) |
+| `internal/terminal/` | PTY session management, spill-to-file offloading for large outputs, `SanitizedChildEnv` |
+| `internal/usage/` | Decimal arithmetic, cost calculation against `assets/prices.json` |
+| `internal/redact/` | Pattern-based secret detection and redaction |
+| `internal/extensions/` | 30 core extensions (Chat, Input, Usage, Statusline, Compact, Trust, Steer, …) |
+| `internal/auth/` | Central OAuth2-PKCE (`S256`) & token-refresh manager, `FileTokenStore` (`0600`, `core.Locked`) |
+| `internal/mcp/` | Zero-dependency MCP client (`StdioTransport`, `HTTPTransport` JSON/SSE), `Manager` with lazy connect & `ReplaceAll` |
+| `internal/plugins/` | 16 `s0lite/*` plugins (provider adapters, `mcp`, `router`, `review`, `goal`, `update`, `voice`, `acp`, `pipe`, …) |
+| `assets/` | Embedded defaults (`config.json`, `prices.json`, `tips.txt`, `prompts/*.md`) via `embed.FS` |
 
 ---
 
-## 2. Hook-Bus & Plugin-System
+## 2. Hook Bus & Plugin System
 
-Alle Erweiterungen kommunizieren über `core.HookRegistry` (`Before`, `After`, `Wrap`) und `core.CommandRegistry`:
+All extensions communicate via `core.HookRegistry` (`Before`, `After`, `Wrap`) and `core.CommandRegistry`:
 
-- **Prioritäten (`order`):** Kleinere Zahlen laufen früher; so steuert z. B. `router` in `llm.current` vor und nach `params` die Modell- und Reasoning-Auflösung.
-- **Zwei Registrierungswege:** Extensions nutzen sowohl `RegisterHooks` (direkt in Tests/Bootstrap) als auch `Plugin().InitWith(*core.PluginRegistrar)` (einheitlicher Plugin-Lebenszyklus).
-- **Bundled vs. Disk-Plugins:** Gebündelte Plugins werden über `RegisterBundled` registriert und können durch vertraute Disk-Plugins übersteuert werden.
-
----
-
-## 3. Turn-, Router- & Tool-Lifecycle
-
-![s0lite Turn-, Hook- und Tool-Lifecycle](diagrams/turn-and-hooks.svg)
-
-> Interaktives Archify-Diagramm: [docs/diagrams/turn-and-hooks.html](diagrams/turn-and-hooks.html)
-
-1. **Turn-Start (`Before("agent.turn")`):** `s0lite/router` wertet Regeln gegen die Eingabe aus und setzt bei Treffer ein flüchtiges Tier-Override im RAM (ohne `config.json` zu verändern).
-2. **LLM-Auflösung (`llm.current`):** Phase A (vor `params`) bestimmt Provider/Modell, Phase B (nach `params`) setzt `reasoning.field` und Tier-`body`.
-3. **Nutzung & Kosten (`After("llm.complete")`):** `UsageExtension` verbucht Input-, Output-, Cache-Read/Write-Tokens sowie `ReportedCostUSD` und aktualisiert die Statuszeile (`statusline.items`).
-4. **Tool-Ausführung (`Before("tools.invoke")`):** Vor jedem Tool-Aufruf prüfen Router-Guards (Tier-Mindestanforderung) und der Review-Delivery-Guard (`s0lite/review` im `enforce`-Modus).
-5. **Turn-Ende (`After("agent.turn")`):** Bei fehlerfreiem Turn (`call.Err == nil`) setzt `router` (bei `autoReset: true`) auf `resetTier` oder die Benutzer-Basis zurück.
-
-### Isolierte LLM-Aufrufe (`CompleteIsolated`)
-
-Für interne Aufgaben wie die Review-Kaskade nutzt `s0lite` `llm.Client.CompleteIsolated`:
-- Umgeht bewusst `llm.complete`, damit Review-Calls weder den Chat-Verlauf noch die normalen Session-Token-Zähler verfälschen.
-- Stattdessen emittiert `s0lite/review` gezielt den Hook `review.usage` mit `(provider, model, usage)` vor `PublishRun`, sodass `UsageExtension` die Review-Kosten getrennt als `<sessionCost>/<reviewCost>` ausweisen kann.
+- **Priorities (`order`):** Smaller numbers run earlier; for example, `router` hooks `llm.current` before and after `params` to resolve model and reasoning settings.
+- **Two registration paths:** Extensions support both `RegisterHooks` (directly in tests/bootstrap) and `Plugin().InitWith(*core.PluginRegistrar)` (unified plugin lifecycle).
+- **Bundled vs. disk plugins:** Bundled plugins register via `RegisterBundled` and can be overridden by trusted disk plugins.
 
 ---
 
-## 4. Review-Gate & Delivery-Guard
+## 3. Turn, Router & Tool Lifecycle
 
-![s0lite Review-Gate & Delivery-Guard](diagrams/review-gate.svg)
+![s0lite Turn, Hook, and Tool Lifecycle](diagrams/turn-and-hooks.svg)
 
-> Interaktives Archify-Diagramm: [docs/diagrams/review-gate.html](diagrams/diagrams/review-gate.html)
+> Interactive Archify diagram: [docs/diagrams/turn-and-hooks.html](diagrams/turn-and-hooks.html)
 
-- **`review_scope`:** Ermittelt die verbindliche Stufe (0–3), Pflichtsignale (`selfCheck`, `commitSnapshot`, …) und fehlende Nachweise.
-- **`review_run`:** Führt je nach Stufe deterministische Checks bzw. die unabhängige Review-Kaskade via `CompleteIsolated` aus, emittiert `review.usage` und schreibt `record.json`, `diff.patch` und `review-r<N>.md` atomar.
-- **`review_verify`:** Prüft fail-closed, ob das Gesamturteil `"erfuellt"` ist, kein Coverage-Defizit vorliegt und der aktuelle `HEAD` zum geprüften Snapshot passt.
-- **Delivery-Guard (`enforce`):** Blockiert über `Before("tools.invoke")` externe Delivery-Kommandos (`git push`, `gh pr create|merge|ready`, `gh release ...`) im `terminal`-Tool, solange kein gültiges `review_verify` vorliegt.
+1. **Turn start (`Before("agent.turn")`):** `s0lite/router` evaluates rules against the user input and applies an ephemeral in-memory tier override on match (without mutating `config.json`).
+2. **LLM resolution (`llm.current`):** Phase A (before `params`) picks provider/model; Phase B (after `params`) sets `reasoning.field` and tier `body`.
+3. **Usage & cost (`After("llm.complete")`):** `UsageExtension` records input, output, cache read/write tokens as well as `ReportedCostUSD` and refreshes the statusline (`statusline.items`).
+4. **Tool invocation (`Before("tools.invoke")`):** Before each tool call, router guards (minimum tier checks) and the review delivery guard (`s0lite/review` in `enforce` mode) run.
+5. **Turn end (`After("agent.turn")`):** On a clean turn (`call.Err == nil`), `router` (when `autoReset: true`) resets back to `resetTier` or the user baseline.
+
+### Isolated LLM Calls (`CompleteIsolated`)
+
+For internal tasks like the review cascade, `s0lite` uses `llm.Client.CompleteIsolated`:
+- Deliberately bypasses `llm.complete` so review calls never pollute the chat transcript or regular session token counters.
+- Instead, `s0lite/review` emits the `review.usage` hook with `(provider, model, usage)` before `PublishRun`, allowing `UsageExtension` to report review costs separately as `<sessionCost>/<reviewCost>`.
 
 ---
 
-## 5. Vertrauensgrenzen & Sicherheit
+## 4. Review Gate & Delivery Guard
 
-- **Projekt-Trust:** Projektlokale `.s0lite/`-Ordner (Config, `.env`, Extensions, Skills) werden nur geladen, wenn der Pfad explizit in `~/.s0lite/trust.json` per `/trust` freigegeben wurde.
-- **Symlink-Sicherheit:** Datei- und Git-Branch-Zugriffe nutzen `os.Root` bzw. kanonische Pfadprüfungen gegen Symlink-Escapes.
-- **Secret-Schutz:** `.env`-Injection wird in `SpawnPTY` durch `core.SanitizedChildEnv` wieder bereinigt; Chat-Logs werden vor dem Schreiben über `internal/redact` bereinigt.
+![s0lite Review Gate & Delivery Guard](diagrams/review-gate.svg)
+
+> Interactive Archify diagram: [docs/diagrams/review-gate.html](diagrams/review-gate.html)
+
+- **`review_scope`:** Determines the mandatory stage (0–3), required signals (`selfCheck`, `commitSnapshot`, …), and missing evidence.
+- **`review_run`:** Runs deterministic checks or the independent review cascade via `CompleteIsolated`, emits `review.usage`, and atomically writes `record.json`, `diff.patch`, and `review-r<N>.md`.
+- **`review_verify`:** Fails closed unless the overall verdict is `"erfuellt"`, there is no coverage deficit, and current `HEAD` matches the reviewed snapshot.
+- **Delivery Guard (`enforce`):** Intercepts external delivery commands (`git push`, `gh pr create|merge|ready`, `gh release ...`) in the `terminal` tool via `Before("tools.invoke")` until a valid `review_verify` exists.
 
 ---
 
-## 6. Prompt-Lifecycle (`assets/prompts/`)
+## 5. Trust Boundaries & Security
 
-![s0lite Prompt-Lifecycle & Override-Kette](diagrams/prompt-lifecycle.svg)
+- **Project Trust:** Project-local `.s0lite/` folders (config, `.env`, extensions, skills) are only loaded once the path has been explicitly approved in `~/.s0lite/trust.json` via `/trust`.
+- **Symlink Containment:** File and Git branch accesses use `os.Root` and canonical path checks against symlink escapes.
+- **Secret Protection:** `.env` values are scrubbed in `SpawnPTY` via `core.SanitizedChildEnv`; chat logs are redacted via `internal/redact` before persistence.
 
-> Interaktives Archify-Diagramm: [docs/diagrams/prompt-lifecycle.html](diagrams/prompt-lifecycle.html)
+---
 
-Alle 13 Prompt-Templates liegen unter `assets/prompts/` (via `embed.FS`) und können über `core.Prompt` in der Reihenfolge `LocalDir → Config-Roots → Plugin-Ordner → embed.FS` überschrieben werden:
+## 6. Prompt Lifecycle (`assets/prompts/`)
 
-| Phase | Templates | Auslöser / Quelle |
+![s0lite Prompt Lifecycle & Override Chain](diagrams/prompt-lifecycle.svg)
+
+> Interactive Archify diagram: [docs/diagrams/prompt-lifecycle.html](diagrams/prompt-lifecycle.html)
+
+All 13 prompt templates live under `assets/prompts/` (via `embed.FS`) and can be overridden through `core.Prompt` in order `LocalDir → Config-Roots → Plugin-Dirs → embed.FS`:
+
+| Phase | Templates | Trigger / Source |
 |---|---|---|
-| **1. System-Prompt-Aufbau** (Session- & Turn-Start) | `system.md`, `cwd.md`, `context.md`, `image.md`, `skills.md`, `date.md`, `terminal.md`, `tools.md`, `goal.md` | `internal/agent/prompt.go` sowie die jeweiligen Extensions/Plugins (`goal.md` nur bei aktivem `/goal`, `tools.md` im Tool-Text-Modus). Änderungen an `AGENTS.md`/Skills lädt `agent.Renew` nach. |
-| **2. Laufender Turn** (Steering) | `steer.md` | `internal/extensions/steer.go`, sobald der Nutzer während eines laufenden Turns eingreift. |
-| **3. Compaction** (Kontext-Limit / `/compact`) | `compaction.md`, `compaction-summary.md`, `compaction-continue.md` | `internal/extensions/compact.go`: erst Zusammenfassungs-Instruktion (`compaction.md`), dann Summary-Wrapper (`compaction-summary.md`) und Fortsetzungs-Prompt (`compaction-continue.md`). |
-
+| **1. System Prompt Assembly** (session & turn start) | `system.md`, `cwd.md`, `context.md`, `image.md`, `skills.md`, `date.md`, `terminal.md`, `tools.md`, `goal.md` | `internal/agent/prompt.go` and the respective extensions/plugins (`goal.md` only when `/goal` is active, `tools.md` in tool-text mode). Changes to `AGENTS.md`/skills are reloaded via `agent.Renew`. |
+| **2. Active Turn** (steering) | `steer.md` | `internal/extensions/steer.go` whenever the user steers an active turn. |
+| **3. Compaction** (context limit / `/compact`) | `compaction.md`, `compaction-summary.md`, `compaction-continue.md` | `internal/extensions/compact.go`: summary instruction (`compaction.md`), summary wrapper (`compaction-summary.md`), and continuation prompt (`compaction-continue.md`). |
 
 ---
 
-## 7. MCP-Client, OAuth2 & Code-Mode-Bridge
+## 7. MCP Client, OAuth2 & Code-Mode Bridge
 
-![s0lite MCP-Client, OAuth2 & Code-Mode-Bridge](diagrams/mcp-code-mode.svg)
+![s0lite MCP Client, OAuth2 & Code-Mode Bridge](diagrams/mcp-code-mode.svg)
 
-> Interaktives Archify-Diagramm: [docs/diagrams/mcp-code-mode.html](diagrams/mcp-code-mode.html)
+> Interactive Archify diagram: [docs/diagrams/mcp-code-mode.html](diagrams/mcp-code-mode.html)
 
-- **Architekturprinzip (Code-Mode):** MCP-Tool-Schemas werden nicht vorab in den System-Prompt injiziert. Stattdessen stellt `s0lite/mcp` einen lokalen Loopback-HTTP-Proxy (`127.0.0.1`, ephemerer `S0LITE_BRIDGE_TOKEN` mit `subtle.ConstantTimeCompare`) bereit, den Skripte im `terminal`-Tool über `S0LITE_BRIDGE_URL` ansprechen.
-- **Token-Isolation:** OAuth2-Access- und Refresh-Tokens liegen unter `~/.s0lite/tokens/<ProviderID>.json` (`0600`) und verlassen den `s0lite`-Prozess nie; Terminal-Subprozesse sehen ausschließlich `S0LITE_BRIDGE_URL` und `S0LITE_BRIDGE_TOKEN`.
-- **Trust-Gate & Fail-Closed-Reload:** Globale Server aus `~/.s0lite/mcp.json` sind automatisch `trusted`. Projektlokale `.s0lite/mcp.json` erfordern `/trust`; `EnsureFresh()` synchronisiert Trust-Änderungen bei jedem Bridge-/`/mcp`-Aufruf und antwortet bei Reload-Fehlern fail-closed mit `HTTP 503`.
+- **Design Principle (Code-Mode):** MCP tool schemas are not injected up front into the system prompt. Instead, `s0lite/mcp` exposes a local loopback HTTP proxy (`127.0.0.1`, ephemeral `S0LITE_BRIDGE_TOKEN` verified with `subtle.ConstantTimeCompare`), called by scripts in the `terminal` tool via `S0LITE_BRIDGE_URL`.
+- **Token Isolation:** OAuth2 access and refresh tokens reside under `~/.s0lite/tokens/<ProviderID>.json` (`0600`) and never leave the `s0lite` process; terminal subprocesses only see `S0LITE_BRIDGE_URL` and `S0LITE_BRIDGE_TOKEN`.
+- **Trust Gate & Fail-Closed Reload:** Global servers from `~/.s0lite/mcp.json` are trusted by default. Project-local `.s0lite/mcp.json` files require `/trust`; `EnsureFresh()` synchronizes trust updates on every bridge/`/mcp` call and fails closed with `HTTP 503` on reload errors.

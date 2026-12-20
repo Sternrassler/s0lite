@@ -1,106 +1,106 @@
-# Erweiterungen von s0lite gegenüber a0lite
+# s0lite Extensions Compared to a0lite
 
-Dieses Dokument beschreibt alle strukturellen, funktionalen und sicherheitsrelevanten Erweiterungen von `s0lite` gegenüber der Vorlage [a0lite](https://github.com/agent0ai/a0lite) (Python/`uv`) — jeweils inklusive konkreter technischer Umsetzung und Begründung.
+This document details all structural, functional, and security extensions in `s0lite` compared to upstream [a0lite](https://github.com/agent0ai/a0lite) (Python/`uv`) — including concrete technical implementations and rationale.
 
-![s0lite Erweiterungen gegenüber a0lite](diagrams/a0lite-extensions.svg)
+![s0lite Extensions vs. a0lite](diagrams/a0lite-extensions.svg)
 
-> Interaktives Archify-Diagramm: [docs/diagrams/a0lite-extensions.html](diagrams/a0lite-extensions.html)
+> Interactive Archify diagram: [docs/diagrams/a0lite-extensions.html](diagrams/a0lite-extensions.html)
 
 ---
 
-## Überblick: Delta `a0lite` → `s0lite`
+## Overview: Delta `a0lite` → `s0lite`
 
-| Bereich | `a0lite` (Ausgangsbasis) | `s0lite` (Erweiterung) |
+| Area | `a0lite` (Baseline) | `s0lite` (Extension) |
 |---|---|---|
-| Laufzeit & Packaging | Python + `uv` + externe Pakete (`pyproject.toml`, `uv.lock`) | Go `1.26+` Single-Binary ohne externe `go.mod`-Abhängigkeiten + `embed.FS` |
-| Gebündelte Plugins | 11 (`acp`, `anthropic`, `codex`, `gemini`, `goal`, `heal`, `image`, `pipe`, `tips`, `transcript`, `update`) | 16 (**+5 neu:** `router`, `review`, `mcp`, `voice`, `kimi`) |
-| Basis-Extensions | 28 Basis-Extensions | 30 Basis-Extensions (**+2 neu:** `usage`, `branch`) |
-| Sicherheit & Isolation | Einfaches Trust-Flag | `/trust` + `os.Root`-Symlink-Schutz, `SanitizedChildEnv`, Secret-Redaction (`internal/redact`), `0600`-Tokens |
-| Kontext- & Prozessschutz | Direkte Terminal-Ausgabe | Automatisches Spill-to-File (`/tmp/s0lite-out-*/out-*.txt`) + Chat-Retention (`cleanup`) |
-| LLM-Nebenaufrufe | Nur Hauptverlauf | `llm.Client.CompleteIsolated` ohne Mutation des Chat-Verlaufs |
-| Prompt & Verifikation | Standard-`system.md` | CLI-/Skript-Priorisierung + persistierter Multi-Agent-Benchmark (`scripts/benchmark-agents.py`) |
+| Runtime & Packaging | Python + `uv` + external packages (`pyproject.toml`, `uv.lock`) | Go `1.26+` single binary with zero external `go.mod` dependencies + `embed.FS` |
+| Bundled Plugins | 11 (`acp`, `anthropic`, `codex`, `gemini`, `goal`, `heal`, `image`, `pipe`, `tips`, `transcript`, `update`) | 16 (**+5 new:** `router`, `review`, `mcp`, `voice`, `kimi`) |
+| Core Extensions | 28 core extensions | 30 core extensions (**+2 new:** `usage`, `branch`) |
+| Security & Isolation | Basic trust flag | `/trust` + `os.Root` symlink containment, `SanitizedChildEnv`, secret redaction (`internal/redact`), `0600` tokens |
+| Context & Process Protection | Direct terminal output | Automatic spill-to-file (`/tmp/s0lite-out-*/out-*.txt`) + chat retention (`cleanup`) |
+| Isolated LLM Calls | Main transcript only | `llm.Client.CompleteIsolated` without mutating chat history |
+| Prompt & Verification | Default `system.md` | CLI/script prioritization + persisted multi-agent/multi-model benchmark (`scripts/benchmark-agents.py`) |
 
 ---
 
-## 1. Architektur- & Laufzeitbasis
+## 1. Architecture & Runtime Foundation
 
-### Go `1.26+` Zero-Dependency Single-Binary + `embed.FS`
-- **Pfad:** `go.mod`, `cmd/s0lite/`, `assets/`
-- **Was ist neu:** Vollständige Portierung von Python/`uv` auf Go ausschließlich mit der Standardbibliothek. Alle 13 Prompts (`assets/prompts/*.md`), Preistabellen (`assets/prices.json`), Standardkonfigurationen und Tipps werden über `embed.FS` direkt in das Binary kompiliert.
-- **Begründung:**
-  - **Keine Laufzeit-Abhängigkeiten:** Ein einzelnes kopierbares Binary funktioniert ohne Python-Interpreter, Virtualenvs oder Paketmanager.
-  - **Minimale Supply-Chain-Fläche:** Null externe Drittanbieter-Module reduzieren Angriffsfläche, Build-Drift und Wartungsaufwand.
-  - **Schneller Kaltstart:** Relevanter Vorteil bei kurzen CLI-Kommandos, `pipe`-Aufrufen und isolierten Sub-Sessions.
-
----
-
-## 2. Fünf neue Plugins (`internal/plugins/`)
-
-### 2.1 Flüchtiges Auto-Model-Tiering (`s0lite/router`)
-- **Pfad:** `internal/plugins/router/`
-- **Was ist neu:** Konfigurierbare Modell-/Reasoning-Tiers (1–4) mit Modus `auto` oder `hint`, gesteuert über das Agent-Tool `switch_model_tier` und den Befehl `/router`. Tier-Wechsel gelten nur flüchtig im laufenden Turn/Kontext und überschreiben niemals die dauerhafte `config.json`.
-- **Begründung:** Einfache Routine-Abfragen benötigen weder teure Frontier-Modelle noch hohes Reasoning-Budget, während Architektur-, Refactoring- oder Sicherheitsaufgaben von stärkeren Modellen profitieren. Das flüchtige Routing optimiert Kosten und Latenz pro Schritt ohne Konfigurations-Drift.
-
-### 2.2 Integriertes Code-Review-Gate & Delivery-Guard (`s0lite/review`)
-- **Pfad:** `internal/plugins/review/`
-- **Was ist neu:** Drei native Review-Tools (`review_scope`, `review_run`, `review_verify`) für verbindliche Review-Stufen (0–3), isolierte Review-Kaskade über `CompleteIsolated`, atomare Veröffentlichung von `record.json`, `diff.patch` und `review-r<N>.md` sowie ein fail-closed Verify-Gate gegen `HEAD`. Im `enforce`-Modus blockiert ein `Before("tools.invoke")`-Delivery-Guard externe Delivery-Befehle (`git push`, `gh pr create|merge|ready`, `gh release ...`), solange kein gültiges `review_verify` vorliegt.
-- **Begründung:** Selbstprüfung im selben Chat-Verlauf unterliegt Bestätigungsfehlern. Ein isolierter Reviewer-Lauf mit kryptografisch/Git-geprüftem Verify-Gate stellt reproduzierbare Qualität vor externer Auslieferung sicher.
-
-### 2.3 MCP-Client, OAuth2-PKCE & Code-Mode-Bridge (`s0lite/mcp`)
-- **Pfad:** `internal/plugins/mcp/`, `internal/mcp/`, `internal/auth/`
-- **Was ist neu:**
-  - **MCP-Transports (`internal/mcp/`):** `StdioTransport` (warme Subprozesse über `lifecycleCtx`) und `HTTPTransport` (Streamable HTTP JSON + SSE mit Request-ID-Matching).
-  - **Zentraler OAuth2-Manager (`internal/auth/`):** PKCE (`S256`), `ExtraAuthParams` (z. B. `access_type=offline`), automatischer Token-Refresh unter Per-Provider-Mutex, sichere Ablage mit `0600`.
-  - **Lokale Code-Mode-Bridge (`internal/plugins/mcp/`):** Injiziert `S0LITE_BRIDGE_URL` und `S0LITE_BRIDGE_TOKEN` in Terminal-Kindprozesse, sodass Skripte über `/mcp/servers` und `/mcp/servers/{name}/call` gezielt MCP-Tools aufrufen können, ohne alle Tool-Schemas in den LLM-Kontext zu laden. Inklusive Env-Presets (z. B. `S0LITE_STITCH_MCP_URL`).
-- **Begründung:** Klassisches MCP bläht den System-Prompt durch dutzende Tool-Definitionen stark auf und erhöht damit die Basis-Input-Tokens je Turn. Der Code-Mode-Ansatz hält das Kontextfenster schlank und isoliert gleichzeitig OAuth-Access-/Refresh-Tokens sauber von Kindprozessen.
-
-### 2.4 Lokales Voice-Diktat (`s0lite/voice`)
-- **Pfad:** `internal/plugins/voice/`, `scripts/s0lite-voice-applet.py`, `docs/voice-server.md`
-- **Was ist neu:** Direkte Spracheingabe im Terminal (`F5`-Hotkey), angebunden an einen lokalen `faster-whisper`-Transkriptionsserver (`systemd --user`), mit `400 ms`-Enter-Guard gegen versehentliches Absenden sowie optionalem Desktop-Tray-Applet.
-- **Begründung:** Schnelles Diktieren längerer Prompts oder Reviews komplett lokal auf eigener Hardware — ohne Audio-Daten an externe Cloud-Dienste zu übertragen (Datenschutz & Latenz).
-
-### 2.5 Kimi-/Moonshot-Provider (`s0lite/kimi`)
-- **Pfad:** `internal/plugins/kimi/`
-- **Was ist neu:** Eigener Provider-Adapter für Kimi/Moonshot mit Device-Code-Authentifizierung und Integration des Kimi-Usage-Endpunkts für Rate-Limit-/Kontingent-Anzeige.
-- **Begründung:** Erweitert die Provider-Unabhängigkeit (insbesondere als kostengünstige Alternative und als zusätzlicher unabhängiger Review-Provider in der Cross-Vendor-Kaskade).
+### Go `1.26+` Zero-Dependency Single Binary + `embed.FS`
+- **Path:** `go.mod`, `cmd/s0lite/`, `assets/`
+- **What's new:** Full port from Python/`uv` to Go using exclusively the Go standard library. All 13 prompts (`assets/prompts/*.md`), pricing tables (`assets/prices.json`), default configs, and tips are compiled directly into the binary via `embed.FS`.
+- **Rationale:**
+  - **Zero runtime dependencies:** A single copyable binary runs without a Python interpreter, virtualenvs, or package managers.
+  - **Minimal supply-chain surface:** Zero third-party modules reduce attack surface, build drift, and maintenance overhead.
+  - **Fast cold start:** Noticeable benefit for short CLI invocations, `pipe` calls, and isolated sub-sessions.
 
 ---
 
-## 3. Neue Basis-Extensions & Core-Erweiterungen
+## 2. Five New Plugins (`internal/plugins/`)
 
-### 3.1 Exakte Kosten-, Token- & Limit-Telemetrie (`usage` + `internal/usage/`)
-- **Pfad:** `internal/extensions/usage.go`, `internal/usage/`, `assets/prices.json`
-- **Was ist neu:** Eigene `Decimal`-Arithmetik (kein IEEE-754-Float-Drift) auf Basis der eingebetteten Preistabelle `assets/prices.json` (mit Konfigurations-Override). Stellt 5 Statusline-Items bereit (`input`, `output`, `token_cache`, `cost` getrennt als `<session>/<review>`, `limits`) und persistiert `usage` je Chat in `~/.s0lite/chats/<id>/meta.json`.
-- **Begründung:** Macht Tokenverbrauch, Prompt-Cache-Trefferquote und reale USD-Kosten in Echtzeit und nachträglich pro Session auswertbar — zentrale Grundlage für Kostenkontrolle und Benchmarks.
+### 2.1 Ephemeral Auto-Model Tiering (`s0lite/router`)
+- **Path:** `internal/plugins/router/`
+- **What's new:** Configurable model/reasoning tiers (1–4) with `auto` or `hint` mode, controlled via the `switch_model_tier` agent tool and `/router` command. Tier switches apply ephemerally to the current turn/context and never overwrite persistent `config.json`.
+- **Rationale:** Routine lookups need neither expensive frontier models nor high reasoning budgets, while architecture, refactoring, or security work benefits from stronger models. Ephemeral routing optimizes cost and latency per step without configuration drift.
 
-### 3.2 Git-Branch-Statusline (`branch`)
-- **Pfad:** `internal/extensions/branch.go`
-- **Was ist neu:** Zeigt den aktuellen Git-Branch des Arbeitsverzeichnisses direkt in der Statuszeile an (abgesichert über `os.Root`/kanonische Pfade).
-- **Begründung:** Verhindert Verwechslungen bei paralleler Arbeit an mehreren Branches, ohne zusätzliche Shell-Abfragen zu benötigen.
+### 2.2 Integrated Code Review Gate & Delivery Guard (`s0lite/review`)
+- **Path:** `internal/plugins/review/`
+- **What's new:** Three native review tools (`review_scope`, `review_run`, `review_verify`) for mandatory review stages (0–3), isolated review cascade via `CompleteIsolated`, atomic publishing of `record.json`, `diff.patch`, and `review-r<N>.md`, plus a fail-closed verify gate against `HEAD`. In `enforce` mode, a `Before("tools.invoke")` delivery guard blocks external delivery commands (`git push`, `gh pr create|merge|ready`, `gh release ...`) until a valid `review_verify` passes.
+- **Rationale:** Self-review inside the same conversation is prone to confirmation bias. An isolated reviewer run with a Git/cryptographically verified gate ensures reproducible quality before external delivery.
 
-### 3.3 Projekt-Trust (`/trust`), `os.Root`-Symlink-Schutz & Env-Bereinigung
-- **Pfad:** `internal/core/trust.go`, `internal/core/config.go`
-- **Was ist neu:** Projektlokale `.s0lite/`-Ordner (Config, `.env`, Prompts, Skills, Extensions) werden erst nach expliziter Freigabe in `~/.s0lite/trust.json` per `/trust` geladen. Datei- und Branch-Zugriffe nutzen Go `os.Root` gegen Symlink-Escapes. `SanitizedChildEnv` blockiert riskante Variablen (`LD_PRELOAD`, `BASH_ENV`, `S0LITE_HOME`, `S0LITE_SESSION`) und hält `.env`-Secrets aus Terminal-Kindprozessen fern.
-- **Begründung:** Verhindert beim Öffnen fremder Repositories die ungewollte Ausführung manipulierter Projekt-Configs, Symlink-Angriffe oder das Ausleiten von Zugangsdaten in Shell-Subprozesse.
+### 2.3 MCP Client, OAuth2-PKCE & Code-Mode Bridge (`s0lite/mcp`)
+- **Path:** `internal/plugins/mcp/`, `internal/mcp/`, `internal/auth/`
+- **What's new:**
+  - **MCP Transports (`internal/mcp/`):** `StdioTransport` (warm subprocesses via `lifecycleCtx`) and `HTTPTransport` (Streamable HTTP JSON + SSE with request-ID matching).
+  - **Central OAuth2 Manager (`internal/auth/`):** PKCE (`S256`), `ExtraAuthParams` (e.g., `access_type=offline`), automatic token refresh under per-provider mutex, atomic `0600` storage.
+  - **Local Code-Mode Bridge (`internal/plugins/mcp/`):** Injects `S0LITE_BRIDGE_URL` and `S0LITE_BRIDGE_TOKEN` into terminal child processes so scripts can call MCP tools via `/mcp/servers` and `/mcp/servers/{name}/call` without loading all tool schemas into the LLM context. Includes environment presets (e.g., `S0LITE_STITCH_MCP_URL`).
+- **Rationale:** Traditional MCP bloats the system prompt with dozens of tool schemas and inflates base input costs per turn. Code-Mode keeps the prompt lean and ensures real OAuth tokens never leave the `s0lite` process.
 
-### 3.4 Secret-Redaction & Chat-Retention
-- **Pfad:** `internal/redact/`, `internal/chat/redact.go`, `internal/chat/retention.go`
-- **Was ist neu:** Automatische Redaktion bekannter Secret-Muster vor der Persistenz von Chat-Nachrichten und Scrollback sowie der Befehl `cleanup` zur gezielten Bereinigung inaktiver Chats nach Aufbewahrungsdauer (Standard: 7 Tage).
-- **Begründung:** Minimiert das Risiko, dass versehentlich ausgegebene Tokens dauerhaft im Klartext unter `~/.s0lite/chats/` liegen bleiben, und setzt Datensparsamkeit technisch durch.
+### 2.4 Local Voice Dictation (`s0lite/voice`)
+- **Path:** `internal/plugins/voice/`, `scripts/s0lite-voice-applet.py`, `docs/voice-server.md`
+- **What's new:** Direct terminal voice input (`F5` hotkey) backed by a local `faster-whisper` transcription server (`systemd --user`), with a `400 ms` Enter guard against accidental submission and an optional desktop tray applet.
+- **Rationale:** Fast dictation of longer prompts or reviews entirely on local hardware — without sending audio data to external cloud services (privacy & latency).
+
+### 2.5 Kimi / Moonshot Provider (`s0lite/kimi`)
+- **Path:** `internal/plugins/kimi/`
+- **What's new:** Dedicated provider adapter for Kimi/Moonshot with device-code authentication and integration of the Kimi usage endpoint for rate-limit/quota reporting.
+- **Rationale:** Expands provider independence (especially as a cost-effective option and additional independent reviewer in the cross-vendor review cascade).
+
+---
+
+## 3. New Core Extensions & Kernel Enhancements
+
+### 3.1 Exact Cost, Token & Rate-Limit Telemetry (`usage` + `internal/usage/`)
+- **Path:** `internal/extensions/usage.go`, `internal/usage/`, `assets/prices.json`
+- **What's new:** Custom `Decimal` arithmetic (no IEEE-754 float drift) backed by the embedded `assets/prices.json` pricing table (with config override). Provides 5 statusline items (`input`, `output`, `token_cache`, `cost` split as `<session>/<review>`, `limits`) and persists `usage` per chat in `~/.s0lite/chats/<id>/meta.json`.
+- **Rationale:** Makes token consumption, prompt-cache hit rate, and real USD costs inspectable in real time and after each session — a core foundation for cost control and benchmarks.
+
+### 3.2 Git Branch Statusline (`branch`)
+- **Path:** `internal/extensions/branch.go`
+- **What's new:** Displays the active Git branch of the working directory directly in the status bar (hardened via `os.Root` / canonical paths).
+- **Rationale:** Prevents branch mix-ups when working across multiple branches without extra shell checks.
+
+### 3.3 Project Trust (`/trust`), `os.Root` Symlink Containment & Env Sanitization
+- **Path:** `internal/core/trust.go`, `internal/core/config.go`
+- **What's new:** Project-local `.s0lite/` directories (config, `.env`, prompts, skills, extensions) are only loaded after explicit approval in `~/.s0lite/trust.json` via `/trust`. File and branch reads use Go `os.Root` to prevent symlink escapes. `SanitizedChildEnv` strips risky variables (`LD_PRELOAD`, `BASH_ENV`, `S0LITE_HOME`, `S0LITE_SESSION`) and keeps `.env` secrets out of terminal child processes.
+- **Rationale:** Prevents untrusted repositories from executing malicious project configs, exploiting symlinks, or leaking credentials into shell subprocesses.
+
+### 3.4 Secret Redaction & Chat Retention (`internal/redact/`, `cleanup`)
+- **Path:** `internal/redact/`, `internal/chat/redact.go`, `internal/chat/retention.go`
+- **What's new:** Automatic redaction of known secret patterns before persisting chat messages and scrollback, plus the `cleanup` command for removing inactive chats after a retention period (default: 7 days).
+- **Rationale:** Minimizes the risk of accidentally printed tokens remaining in plaintext under `~/.s0lite/chats/` and enforces data minimization technically.
 
 ### 3.5 Terminal Spill-to-File (`internal/terminal/`)
-- **Pfad:** `internal/terminal/`
-- **Was ist neu:** Überschreitet eine Terminal-Ausgabe das Zeilen-/Zeichenlimit, wird die vollständige Ausgabe automatisch in `/tmp/s0lite-out-<id>/out-<n>.txt` ausgelagert; der Agent erhält nur kompakte Head-/Tail-Ausschnitte und den Dateipfad.
-- **Begründung:** Verhindert, dass einzelne große Build-, Log- oder `rg`-Ausgaben das Kontextfenster fluten, unnötige Input-Tokens verursachen oder vorzeitige Compaction auslösen.
+- **Path:** `internal/terminal/`
+- **What's new:** When terminal output exceeds line/character limits, full output is automatically written to `/tmp/s0lite-out-<id>/out-<n>.txt`; the agent receives only compact head/tail snippets and the file path.
+- **Rationale:** Prevents large build, log, or `rg` outputs from flooding the context window, inflating input tokens, or triggering premature compaction.
 
-### 3.6 Isolierte LLM-Aufrufe (`llm.Client.CompleteIsolated`)
-- **Pfad:** `internal/llm/`
-- **Was ist neu:** Ermöglicht Plugins eigenständige LLM-Anfragen (inkl. separatem Usage-Hook wie `review.usage`), ohne den aktiven Chat-Verlauf oder den Agent-State zu verändern.
-- **Begründung:** Voraussetzung für saubere Hilfs- und Review-Calls, deren Prompts und Zwischenantworten den Hauptkontext nicht verschmutzen dürfen.
+### 3.6 Isolated LLM Calls (`llm.Client.CompleteIsolated`)
+- **Path:** `internal/llm/`
+- **What's new:** Lets plugins perform standalone LLM requests (including a separate usage hook like `review.usage`) without mutating the active chat transcript or agent state.
+- **Rationale:** Prerequisite for clean auxiliary and review calls whose prompts and intermediate responses must not pollute the main conversation context.
 
-### 3.7 CLI-First-System-Prompt & Multi-Agent-Benchmark
-- **Pfad:** `assets/prompts/system.md`, `scripts/benchmark-agents.py`, `docs/benchmarks/agent-token-benchmark.md`
-- **Was ist neu:** Erweiterung von `system.md` um die explizite Bevorzugung deterministischer Skripte, CLI-Tools und automatisierter Checks gegenüber manueller LLM-Bearbeitung, flankiert durch ein reproduzierbares sequentielles Benchmark-Skript gegen `pi`, `agy`, `codex` und `claude`.
-- **Begründung:** Reduziert Tool-Roundtrips und Output-Tokens bei mehrstufigen Codebase- und Datenaufgaben messbar und macht künftige Prompt- oder Kontext-Änderungen objektiv prüfbar.
+### 3.7 CLI-First System Prompt & Multi-Agent Benchmark
+- **Path:** `assets/prompts/system.md`, `scripts/benchmark-agents.py`, `docs/benchmarks/agent-token-benchmark.md`, `docs/benchmarks/multi-model-benchmark.md`
+- **What's new:** Updated `system.md` to explicitly favor deterministic scripts, CLI tools, and automated checks over manual LLM editing, accompanied by a reproducible sequential benchmark suite comparing `s0lite` against `pi`, `agy`, `codex`, and `claude` across multiple models.
+- **Rationale:** Measurably reduces tool round trips and output tokens on multi-step codebase/data tasks and makes future prompt or context changes objectively verifiable.
 
-> **Hinweis zur Erweiterbarkeit ohne Rebuild:** Wie Prompts (`.s0lite/prompts/`), Skills (`.s0lite/skills/`) und externe Tools via MCP-Code-Mode-Bridge (`.s0lite/mcp.json`) ohne Neukompilierung ergänzt werden, beschreibt [docs/development.md — Abschnitt 6](development.md#6-erweiterung-ohne-rebuild-zero-rebuild-pfad).
+> **Note on Zero-Rebuild Extensibility:** How to add custom prompts (`.s0lite/prompts/`), skills (`.s0lite/skills/`), and external tools via the MCP Code-Mode bridge (`.s0lite/mcp.json`) without recompiling is documented in [docs/development.md — Section 6](development.md#6-extending-without-rebuilding-zero-rebuild-path).
