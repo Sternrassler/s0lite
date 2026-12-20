@@ -1,6 +1,6 @@
 # Erweiterungen von s0lite gegenüber a0lite
 
-Dieses Dokument beschreibt alle strukturellen, funktionalen und sicherheitsrelevanten Erweiterungen von `s0lite` gegenüber der Vorlage [a0lite](https://github.com/Sternrassler/a0lite) (Python/`uv`) — jeweils inklusive konkreter technischer Umsetzung und Begründung.
+Dieses Dokument beschreibt alle strukturellen, funktionalen und sicherheitsrelevanten Erweiterungen von `s0lite` gegenüber der Vorlage [a0lite](https://github.com/agent0ai/a0lite) (Python/`uv`) — jeweils inklusive konkreter technischer Umsetzung und Begründung.
 
 ![s0lite Erweiterungen gegenüber a0lite](diagrams/a0lite-extensions.svg)
 
