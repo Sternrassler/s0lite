@@ -21,7 +21,7 @@ const (
 	// PluginName ist der kanonische Plugin-Name von s0lite/websearch.
 	PluginName = "s0lite/websearch"
 	// DefaultModel ist das schnelle Standardmodell für Google Search Grounding.
-	DefaultModel = "gemini-2.5-flash"
+	DefaultModel = "gemini-3.5-flash-lite"
 	// DefaultBaseURL ist der Basis-Endpoint der Gemini Developer API.
 	DefaultBaseURL = "https://generativelanguage.googleapis.com/v1beta"
 	// DefaultTimeout begrenzt ausgehende Search-Requests.
@@ -274,7 +274,7 @@ func (e *Extension) webSearchTool() tools.Tool {
 			"type": "object",
 			"properties": map[string]any{
 				"query": map[string]any{"type": "string", "description": "Search query"},
-				"model": map[string]any{"type": "string", "description": "Optional Gemini model ID (default: gemini-2.5-flash)"},
+				"model": map[string]any{"type": "string", "description": "Optional Gemini model ID (default: gemini-3.5-flash-lite)"},
 			},
 			"required": []string{"query"},
 		},

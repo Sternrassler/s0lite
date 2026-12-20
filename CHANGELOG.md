@@ -3,6 +3,12 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.4] - 2026-12-20
+
+### Changed
+- **Web Search (`s0lite/websearch`):** Switched default model from deprecated `gemini-2.5-flash` to `gemini-3.5-flash-lite` (`internal/plugins/websearch/websearch.go`).
+- **Pricing (`assets/prices.json`):** Added `gemini-helium` pricing entry.
+
 ## [0.1.3] - 2026-12-20
 
 ### Added
