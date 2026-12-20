@@ -3,6 +3,11 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.3] - 2026-12-20
+
+### Added
+- **Web Search (`s0lite/websearch`):** Added `/search <query>` command and `web_search` tool powered by Gemini Google Search grounding (`GEMINI_API_KEY` / `GOOGLE_API_KEY`) with compact, source-deduplicated output (`internal/plugins/websearch/websearch.go`).
+
 ## [0.1.2] - 2026-12-20
 
 ### Fixed
