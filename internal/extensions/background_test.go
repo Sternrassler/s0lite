@@ -4,6 +4,8 @@ package extensions
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"context"
 	"strings"
 	"sync"
@@ -131,15 +133,15 @@ func TestBackgroundAgentTurnWatcherReadyMutedAndStatusline(t *testing.T) {
 		t.Fatalf("Background-Start erwartet, bekam %#v", res)
 	}
 
-	// Statusline liefert "❯ 1".
-	if got := bg.StatusItem(); got != "❯ 1" {
-		t.Fatalf("StatusItem bei 1 = %q, erwartet \"❯ 1\"", got)
+	// Statusline liefert "❯ bg:1".
+	if got := bg.StatusItem(); got != "❯ bg:1" {
+		t.Fatalf("StatusItem bei 1 Background-Session = %q, erwartet \"❯ bg:1\"", got)
 	}
 	if _, err := hooks.Invoke("statusline", nil, statusMap); err != nil {
 		t.Fatalf("statusline Invoke Fehler: %v", err)
 	}
-	if statusMap["terminals"] != "❯ 1" {
-		t.Fatalf("statusMap[\"terminals\"] = %q, erwartet \"❯ 1\"", statusMap["terminals"])
+	if statusMap["terminals"] != "❯ bg:1" {
+		t.Fatalf("statusMap[\"terminals\"] = %q, erwartet \"❯ bg:1\"", statusMap["terminals"])
 	}
 
 	// agent.ready blockiert zunächst 2x mit false, bevor true zurückgegeben wird.
@@ -300,4 +302,71 @@ func TestBackgroundStopConcurrentWithAgentTurnAndPreservesEndedOnCancel(t *testi
 	}()
 	wg.Wait()
 	bg.Stop()
+}
+
+func TestBackgroundStatusItemForegroundAndMixed(t *testing.T) {
+	hooks := core.NewHookRegistry()
+	var stdout, stderr bytes.Buffer
+	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
+	mgr := terminal.NewManager(hooks, ui)
+	defer mgr.CloseAll()
+	times := terminal.DefaultTimes()
+	times.Grace = 40 * time.Millisecond
+	mgr.SetTimes(times)
+
+	bg := NewBackgroundExtension(mgr, hooks, nil, ui)
+
+	// 0 laufende Sessions.
+	if got := bg.StatusItem(); got != "" {
+		t.Fatalf("StatusItem bei 0 = %q, erwartet \"\"", got)
+	}
+
+	// Reine Foreground-Session über Gate-Datei deterministisch offenhalten.
+	gate := filepath.Join(t.TempDir(), "fg.release")
+	fgDone := make(chan struct{})
+	go func() {
+		defer close(fgDone)
+		_ = mgr.Execute(context.Background(), terminal.Request{
+			Session: 1,
+			Command: "while [ ! -f '" + strings.ReplaceAll(gate, "'", "'\\''") + "' ]; do sleep 0.02; done",
+		})
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for mgr.RunningCount() < 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := bg.StatusItem(); got != "❯ 1" {
+		t.Fatalf("StatusItem bei 1 Foreground-Session = %q, erwartet \"❯ 1\"", got)
+	}
+
+	// Zusätzlich eine Background-Session starten -> gemischt.
+	res := mgr.Execute(context.Background(), terminal.Request{
+		Session:    2,
+		Command:    "sleep 60",
+		Background: true,
+	})
+	if res.OK != nil {
+		t.Fatalf("Background-Start erwartet, bekam %#v", res)
+	}
+	if got := bg.StatusItem(); got != "❯ 2 (bg:1)" {
+		t.Fatalf("StatusItem gemischt = %q, erwartet \"❯ 2 (bg:1)\"", got)
+	}
+
+	// Foreground-Session gezielt freigeben; danach bleibt nur noch die Background-Session übrig.
+	if err := os.WriteFile(gate, []byte("ok"), 0o600); err != nil {
+		t.Fatalf("Gate-Datei konnte nicht geschrieben werden: %v", err)
+	}
+	select {
+	case <-fgDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Foreground-Session endete nicht nach Freigabe der Gate-Datei")
+	}
+	if got := bg.StatusItem(); got != "❯ bg:1" {
+		t.Fatalf("StatusItem bei 1 Background-Session = %q, erwartet \"❯ bg:1\"", got)
+	}
+
+	mgr.CloseAll()
+	if got := bg.StatusItem(); got != "" {
+		t.Fatalf("StatusItem nach CloseAll = %q, erwartet \"\"", got)
+	}
 }
