@@ -17,16 +17,17 @@ const (
 
 // ServerConfig beschreibt einen konfigurierten MCP-Server.
 type ServerConfig struct {
-	Name         string            `json:"name"`
-	Transport    string            `json:"transport"` // "stdio" oder "http"
-	Command      string            `json:"command,omitempty"`
-	Args         []string          `json:"args,omitempty"`
-	Env          map[string]string `json:"env,omitempty"`
-	URL          string            `json:"url,omitempty"`
-	Headers      map[string]string `json:"headers,omitempty"`
-	OAuth        *auth.OAuthConfig `json:"oauth,omitempty"`
-	ProjectLocal bool              `json:"-"`
-	Trusted      bool              `json:"-"`
+	Name           string            `json:"name"`
+	Transport      string            `json:"transport"` // "stdio" oder "http"
+	Command        string            `json:"command,omitempty"`
+	Args           []string          `json:"args,omitempty"`
+	Env            map[string]string `json:"env,omitempty"`
+	URL            string            `json:"url,omitempty"`
+	Headers        map[string]string `json:"headers,omitempty"`
+	OAuth          *auth.OAuthConfig `json:"oauth,omitempty"`
+	TimeoutSeconds int               `json:"timeout_seconds,omitempty"`
+	ProjectLocal   bool              `json:"-"`
+	Trusted        bool              `json:"-"`
 }
 
 // Tool beschreibt ein von einem MCP-Server angebotenes Tool.

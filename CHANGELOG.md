@@ -3,6 +3,14 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.10] - 2026-12-21
+
+### Added
+- **MCP (`ServerConfig.TimeoutSeconds`):** Added optional per-server `timeout_seconds` configuration (defaulting to `DefaultCallTimeout = 60s` when unset or `<= 0`) with validation against negative values so long-running MCP servers like `vidscribe` can use higher call timeouts without affecting other servers (`internal/mcp/types.go`, `internal/mcp/client.go`, `internal/mcp/manager.go`).
+
+### Fixed
+- **MCP Bridge (`writeMCPError`):** Returned HTTP `504 Gateway Timeout` with `"upstream mcp call timed out"` on `context.DeadlineExceeded` instead of masking timeouts as generic `502` `"upstream mcp call failed"` (`internal/plugins/mcp/bridge.go`).
+
 ## [0.1.9] - 2026-12-21
 
 ### Fixed

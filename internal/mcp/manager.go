@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Sternrassler/s0lite/internal/auth"
 )
@@ -58,6 +59,9 @@ func (cfg ServerConfig) Validate() error {
 		}
 	default:
 		return fmt.Errorf("mcp: Server %q hat unbekannten Transport %q", name, cfg.Transport)
+	}
+	if cfg.TimeoutSeconds < 0 {
+		return fmt.Errorf("mcp: Server %q timeout_seconds darf nicht negativ sein", name)
 	}
 	return nil
 }
@@ -206,7 +210,14 @@ func (m *Manager) connect(ctx context.Context, cfg ServerConfig) (*Client, error
 		if err != nil {
 			return nil, err
 		}
-		return NewClient(t)
+		cl, err := NewClient(t)
+		if err != nil {
+			return nil, err
+		}
+		if cfg.TimeoutSeconds > 0 {
+			cl.SetCallTimeout(time.Duration(cfg.TimeoutSeconds) * time.Second)
+		}
+		return cl, nil
 	case TransportHTTP:
 		var tp TokenProvider
 		if cfg.OAuth != nil && m.Auth != nil {
@@ -223,7 +234,14 @@ func (m *Manager) connect(ctx context.Context, cfg ServerConfig) (*Client, error
 		if err != nil {
 			return nil, err
 		}
-		return NewClient(t)
+		cl, err := NewClient(t)
+		if err != nil {
+			return nil, err
+		}
+		if cfg.TimeoutSeconds > 0 {
+			cl.SetCallTimeout(time.Duration(cfg.TimeoutSeconds) * time.Second)
+		}
+		return cl, nil
 	default:
 		return nil, fmt.Errorf("mcp: unbekannter Transport %q", cfg.Transport)
 	}

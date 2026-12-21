@@ -274,6 +274,8 @@ func writeMCPError(w http.ResponseWriter, err error) {
 		writeJSONError(w, http.StatusForbidden, "untrusted mcp server (/trust required)")
 	case errors.Is(err, auth.ErrNotAuthenticated):
 		writeJSONError(w, http.StatusUnauthorized, "mcp server not authenticated (/mcp login required)")
+	case errors.Is(err, context.DeadlineExceeded):
+		writeJSONError(w, http.StatusGatewayTimeout, "upstream mcp call timed out")
 	default:
 		writeJSONError(w, http.StatusBadGateway, "upstream mcp call failed")
 	}

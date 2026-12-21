@@ -425,3 +425,50 @@ func TestManagerGenerationPreventsStaleClientDuringReplace(t *testing.T) {
 		t.Fatalf("expected new_project_tool, got %+v", tools)
 	}
 }
+
+func TestServerConfigValidateNegativeTimeout(t *testing.T) {
+	cfg := ServerConfig{
+		Name:           "vidscribe",
+		Transport:      TransportStdio,
+		Command:        "echo",
+		TimeoutSeconds: -5,
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("expected error for negative timeout_seconds")
+	}
+}
+
+func TestClientSetCallTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req JSONRPCRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if req.Method == "tools/call" {
+			time.Sleep(150 * time.Millisecond)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      req.ID,
+			"result":  map[string]any{},
+		})
+	}))
+	defer srv.Close()
+
+	tr, err := NewHTTPTransport(srv.URL, nil, srv.Client(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl, err := NewClient(tr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl.SetCallTimeout(40 * time.Millisecond)
+
+	_, err = cl.CallTool(context.Background(), "slow", nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
+	}
+}

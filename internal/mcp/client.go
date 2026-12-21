@@ -37,11 +37,18 @@ type Transport interface {
 
 // Client kapselt eine MCP-Session über einen Transport.
 type Client struct {
-	transport Transport
-	nextID    atomic.Int64
+	transport   Transport
+	nextID      atomic.Int64
+	callTimeout time.Duration
 
 	initMu      sync.Mutex
 	initialized bool
+}
+
+// SetCallTimeout überschreibt das Standard-Timeout für einzelne MCP-Aufrufe.
+// Werte <= 0 nutzen DefaultCallTimeout.
+func (c *Client) SetCallTimeout(d time.Duration) {
+	c.callTimeout = d
 }
 
 // NewClient erstellt einen neuen MCP-Client mit dem gegebenen Transport.
@@ -148,8 +155,12 @@ func (c *Client) Close() error {
 
 func (c *Client) callLocked(ctx context.Context, method string, params any) (JSONRPCResponse, error) {
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		timeout := c.callTimeout
+		if timeout <= 0 {
+			timeout = DefaultCallTimeout
+		}
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, DefaultCallTimeout)
+		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
 	id := c.nextID.Add(1)
