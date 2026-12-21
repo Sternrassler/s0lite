@@ -1305,6 +1305,7 @@ func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, 
 	if stageDec.RequiresLLMReview {
 		coreCfg := e.config()
 		candidates := e.resolveCandidatesWithFallback(rc, coreCfg, stageDec.EffectiveTrigger)
+		ApplyTieredReasoning(candidates, round, int(stageDec.Stage), len(stageDec.MatchedCriticalPaths) > 0)
 		sel := &CascadeSelector{
 			Config:     rc,
 			CoreConfig: coreCfg,
