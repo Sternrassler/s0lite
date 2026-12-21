@@ -1,0 +1,478 @@
+package extensions
+
+import (
+	"cmp"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/Sternrassler/s0lite/internal/core"
+)
+
+type menuItem struct {
+	key         string
+	label       string
+	description string
+	insertText  string
+	submitText  string
+	current     bool
+}
+
+func (i *InputExtension) menuItemsForBox(box *Box) (items []menuItem, isChoiceMenu bool) {
+	if box == nil {
+		return nil, false
+	}
+	choices, _ := box.Snapshot()
+	if len(choices) > 0 {
+		filtered := FilterChoices(choices, box.Text)
+		if box.FreeInput {
+			trimmed := strings.TrimSpace(box.Text)
+			if trimmed != "" {
+				exactIdx := -1
+				for idx, ch := range filtered {
+					if ch.Value == trimmed {
+						exactIdx = idx
+						break
+					}
+				}
+				if exactIdx > 0 {
+					exact := filtered[exactIdx]
+					copy(filtered[1:exactIdx+1], filtered[0:exactIdx])
+					filtered[0] = exact
+				} else if exactIdx < 0 {
+					items = append(items, menuItem{
+						key:         trimmed,
+						label:       fmt.Sprintf("Use %q", trimmed),
+						description: "Freie Eingabe übernehmen",
+						insertText:  trimmed,
+						submitText:  trimmed,
+					})
+				}
+			}
+		}
+		for _, ch := range filtered {
+			lbl := ch.Label
+			if lbl == "" {
+				lbl = ch.Value
+			}
+			items = append(items, menuItem{
+				key:         ch.Value,
+				label:       lbl,
+				description: ch.Description,
+				insertText:  ch.Value,
+				submitText:  ch.Value,
+				current:     ch.Current,
+			})
+		}
+		return items, true
+	}
+
+	if !box.Session || !strings.HasPrefix(box.Text, "/") || strings.Contains(box.Text, "\n") {
+		return nil, false
+	}
+
+	cmds := i.commands()
+	if cmds == nil {
+		return nil, false
+	}
+
+	rest := box.Text[1:]
+	if spaceIdx := strings.IndexAny(rest, " \t"); spaceIdx >= 0 {
+		cmdToken := rest[:spaceIdx]
+		optQuery := strings.ToLower(strings.TrimLeft(rest[spaceIdx+1:], " \t"))
+		cmd, ok := cmds.Find("/" + cmdToken)
+		if !ok || len(cmd.Options) == 0 {
+			return nil, false
+		}
+		optNames := make([]string, 0, len(cmd.Options))
+		for opt := range cmd.Options {
+			if optQuery == "" || strings.Contains(strings.ToLower(opt), optQuery) || strings.Contains(strings.ToLower(cmd.Options[opt]), optQuery) {
+				optNames = append(optNames, opt)
+			}
+		}
+		slices.Sort(optNames)
+		if optQuery != "" {
+			slices.SortStableFunc(optNames, func(a, b string) int {
+				ra := 1
+				if strings.EqualFold(a, optQuery) {
+					ra = 0
+				}
+				rb := 1
+				if strings.EqualFold(b, optQuery) {
+					rb = 0
+				}
+				return cmp.Compare(ra, rb)
+			})
+		}
+		for _, opt := range optNames {
+			full := "/" + cmd.Name + " " + opt
+			items = append(items, menuItem{
+				key:         opt,
+				label:       opt,
+				description: cmd.Options[opt],
+				insertText:  full,
+				submitText:  full,
+			})
+		}
+		return items, false
+	}
+
+	query := strings.ToLower(rest)
+	type rankedMenuItem struct {
+		item menuItem
+		rank int
+	}
+	var ranked []rankedMenuItem
+	for _, cmd := range cmds.ListCommands() {
+		nameLower := strings.ToLower(cmd.Name)
+		matched := false
+		rank := 2
+		if query == "" {
+			matched = true
+		} else if nameLower == query {
+			matched = true
+			rank = 0
+		} else if strings.Contains(nameLower, query) {
+			matched = true
+		}
+		for _, a := range cmd.Aliases {
+			aliasLower := strings.ToLower(a)
+			if query != "" && aliasLower == query {
+				matched = true
+				if rank > 1 {
+					rank = 1
+				}
+			} else if !matched && strings.Contains(aliasLower, query) {
+				matched = true
+			}
+		}
+		if !matched {
+			continue
+		}
+		lbl := "/" + cmd.Name
+		if len(cmd.Aliases) > 0 {
+			lbl += " (" + strings.Join(cmd.Aliases, ", ") + ")"
+		}
+		ranked = append(ranked, rankedMenuItem{
+			item: menuItem{
+				key:         cmd.Name,
+				label:       lbl,
+				description: cmd.Description,
+				insertText:  "/" + cmd.Name + " ",
+				submitText:  "/" + cmd.Name,
+			},
+			rank: rank,
+		})
+	}
+	if query != "" {
+		slices.SortStableFunc(ranked, func(a, b rankedMenuItem) int {
+			return cmp.Compare(a.rank, b.rank)
+		})
+	}
+	items = make([]menuItem, len(ranked))
+	for idx, r := range ranked {
+		items[idx] = r.item
+	}
+	return items, false
+}
+
+func boxContentWidth(cols int) int {
+	if cols < 10 {
+		cols = 10
+	}
+	// 2 Spalten für den Präfix ("> " bzw. "  ") und 1 Spalte Reserve für die Cursor-Zelle am Zeilenende.
+	return max(1, cols-3)
+}
+
+func (i *InputExtension) renderBoxLines(box *Box, cols int, final bool) []string {
+	u := i.ui()
+	if cols < 10 {
+		cols = 10
+	}
+	ruleText := strings.Repeat("─", cols)
+	topRule := ruleText
+	if box.Label != "" {
+		prefix := "─ " + sanitizeSingleLine(box.Label) + " "
+		rem := cols - Cells(prefix)
+		if rem > 0 {
+			topRule = prefix + strings.Repeat("─", rem)
+		} else {
+			topRule = Cut(prefix, cols)
+		}
+	}
+	topRule = u.Paint(topRule, "rule", false)
+	bottomRule := u.Paint(ruleText, "rule", false)
+
+	contentWidth := boxContentWidth(cols)
+
+	disp := box.displayText()
+	rs := []rune(disp)
+	spans := wrapWithSpans(disp, contentWidth)
+	selStart, selEnd, hasSel := box.Selection()
+	cursorRow, _, _ := box.visualCursor(contentWidth)
+	dumbMode := !final && !box.KeysOnly && u != nil && u.TTY() && isDumbTerm()
+	selOpened := false
+	selClosed := false
+
+	var bodyLines []string
+	for rowIdx, sp := range spans {
+		var lineBuf strings.Builder
+		if rowIdx == 0 {
+			lineBuf.WriteString(u.Paint("> ", "highlight", false))
+		} else {
+			lineBuf.WriteString("  ")
+		}
+		for rIdx := sp.runeStart; rIdx < sp.runeEnd && rIdx < len(rs); rIdx++ {
+			chStr := string(rs[rIdx])
+			if dumbMode {
+				if rIdx == box.Pos {
+					lineBuf.WriteByte('|')
+				}
+				if hasSel && !selOpened && rIdx >= selStart {
+					lineBuf.WriteByte('[')
+					selOpened = true
+				}
+				lineBuf.WriteString(chStr)
+				if hasSel && selOpened && !selClosed && rIdx >= selEnd-1 {
+					lineBuf.WriteByte(']')
+					selClosed = true
+				}
+				continue
+			}
+			isCur := !final && !box.KeysOnly && rIdx == box.Pos
+			inSel := !final && hasSel && rIdx >= selStart && rIdx < selEnd
+			switch {
+			case isCur:
+				lineBuf.WriteString(renderCursorCell(u, chStr))
+			case inSel:
+				lineBuf.WriteString(renderSelectionCell(u, chStr))
+			default:
+				lineBuf.WriteString(chStr)
+			}
+		}
+		if dumbMode && hasSel && selOpened && !selClosed && rowIdx == len(spans)-1 {
+			lineBuf.WriteByte(']')
+			selClosed = true
+		}
+		if !final && !box.KeysOnly && rowIdx == cursorRow && box.Pos >= sp.runeEnd {
+			if dumbMode {
+				lineBuf.WriteByte('|')
+			} else {
+				lineBuf.WriteString(renderCursorCell(u, " "))
+			}
+		}
+		bodyLines = append(bodyLines, Cut(lineBuf.String(), cols))
+	}
+
+	lines := make([]string, 0, len(bodyLines)+2)
+	lines = append(lines, topRule)
+	lines = append(lines, bodyLines...)
+	lines = append(lines, bottomRule)
+	return lines
+}
+
+func renderCursorCell(u *core.UI, cell string) string {
+	if u == nil || !u.TTY() || isDumbTerm() {
+		return cell
+	}
+	if os.Getenv("NO_COLOR") == "" {
+		return "\x1b[7;" + core.Colors["highlight"] + "m" + cell + "\x1b[0m"
+	}
+	return "\x1b[7m" + cell + "\x1b[0m"
+}
+
+func renderSelectionCell(u *core.UI, cell string) string {
+	if u == nil || !u.TTY() || isDumbTerm() {
+		return cell
+	}
+	return "\x1b[7m" + cell + "\x1b[0m"
+}
+
+// RenderMenuLines formatiert Menüeinträge mit max. MENU_ROWS (bzw. rows-10), umbrochener
+// Beschreibung für den ausgewählten Eintrag und Scrollbar in der letzten Spalte.
+func RenderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int, cols, rows int) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	if cols < 10 {
+		cols = 10
+	}
+	maxRows := MENU_ROWS
+	if rows > 0 && rows-10 < maxRows {
+		maxRows = max(1, rows-10)
+	}
+	if selectedIdx < 0 {
+		selectedIdx = 0
+	}
+	if selectedIdx >= len(items) {
+		selectedIdx = len(items) - 1
+	}
+
+	cleanLabels := make([]string, len(items))
+	cleanDescs := make([]string, len(items))
+	labelWidth := 0
+	for idx, it := range items {
+		cleanLabels[idx] = sanitizeSingleLine(it.label)
+		cleanDescs[idx] = sanitizeSingleLine(it.description)
+		if w := Cells(cleanLabels[idx]); w > labelWidth {
+			labelWidth = w
+		}
+	}
+	if labelWidth > cols/2 {
+		labelWidth = cols / 2
+	}
+
+	// Bestimme sichtbares Fenster [start, end)
+	start := 0
+	if scroll != nil {
+		start = *scroll
+	}
+	if start > selectedIdx {
+		start = selectedIdx
+	}
+	if start < 0 {
+		start = 0
+	}
+
+	needScrollbar := len(items) > maxRows
+	availCols := cols
+	if needScrollbar {
+		availCols = cols - 1
+	}
+	descWidth := availCols - 2 - labelWidth - 2
+	if descWidth < 8 {
+		descWidth = 8
+	}
+
+	buildItemLines := func(idx int, _ menuItem) []string {
+		lbl := Cut(cleanLabels[idx], labelWidth)
+		desc := cleanDescs[idx]
+		pad := strings.Repeat(" ", max(0, labelWidth-Cells(lbl)))
+		prefix := "  "
+		lblOut := lbl
+		if idx == selectedIdx {
+			prefix = u.Paint("▸ ", "highlight", true)
+			lblOut = u.Paint(lbl, "highlight", true)
+		}
+		if idx == selectedIdx && desc != "" {
+			wrappedDesc := Wrap(desc, descWidth)
+			out := make([]string, len(wrappedDesc))
+			out[0] = Cut(prefix+lblOut+pad+"  "+wrappedDesc[0], availCols)
+			contPrefix := strings.Repeat(" ", 2+labelWidth+2)
+			for wi := 1; wi < len(wrappedDesc); wi++ {
+				out[wi] = Cut(contPrefix+wrappedDesc[wi], availCols)
+			}
+			return out
+		}
+		line := prefix + lblOut + pad
+		if desc != "" {
+			line += "  " + u.Paint(desc, "muted", false)
+		}
+		return []string{Cut(line, availCols)}
+	}
+
+	// Stelle sicher, dass selectedIdx im sichtbaren Zeilenbudget liegt
+	var rendered [][]string
+	for {
+		rendered = rendered[:0]
+		usedRows := 0
+		fitsSelected := false
+		for idx := start; idx < len(items); idx++ {
+			itemLines := buildItemLines(idx, items[idx])
+			if usedRows+len(itemLines) > maxRows && len(rendered) > 0 {
+				break
+			}
+			if len(itemLines) > maxRows {
+				itemLines = itemLines[:maxRows]
+			}
+			rendered = append(rendered, itemLines)
+			usedRows += len(itemLines)
+			if idx == selectedIdx {
+				fitsSelected = true
+			}
+		}
+		if fitsSelected || start >= selectedIdx {
+			break
+		}
+		start++
+	}
+	if scroll != nil {
+		*scroll = start
+	}
+
+	var flat []string
+	for _, group := range rendered {
+		flat = append(flat, group...)
+	}
+
+	if len(items) > len(rendered) {
+		needScrollbar = true
+	}
+	if !needScrollbar || len(flat) == 0 {
+		return flat
+	}
+
+	total := len(items)
+	vis := len(rendered)
+	barH := len(flat)
+	thumbLen := max(1, (vis*barH)/total)
+	if thumbLen > barH {
+		thumbLen = barH
+	}
+	thumbStart := 0
+	if total > vis {
+		thumbStart = (start * (barH - thumbLen)) / (total - vis)
+	}
+
+	for r := 0; r < barH; r++ {
+		w := Cells(flat[r])
+		pad := strings.Repeat(" ", max(0, availCols-w))
+		barChar := u.Paint("│", "rule", false)
+		if r >= thumbStart && r < thumbStart+thumbLen {
+			barChar = u.Paint("┃", "highlight", false)
+		}
+		flat[r] = flat[r] + pad + barChar
+	}
+	return flat
+}
+
+func (i *InputExtension) renderAllLines(box *Box, cols, rows int) []string {
+	box.syncPendingChoices()
+	box.syncPendingText()
+	u := i.ui()
+	var lines []string
+
+	// Slots Above, Notes und Live bewahren bewusst SGR-/Cut-Formatierung (z. B. Statusline/Progress);
+	// die Bereinigung nicht vertrauenswürdiger Inhalte liegt in der Verantwortung der jeweiligen Hook-Geber.
+	for _, l := range i.Above(box) {
+		lines = append(lines, Cut(l, cols))
+	}
+	for _, l := range i.Notes() {
+		lines = append(lines, Cut(l, cols))
+	}
+	i.mu.Lock()
+	live := append([]string(nil), i.Live...)
+	i.mu.Unlock()
+	for _, l := range live {
+		lines = append(lines, Cut(l, cols))
+	}
+
+	_, note := box.Snapshot()
+	if cleanNote := sanitizeSingleLine(note); strings.TrimSpace(cleanNote) != "" {
+		lines = append(lines, Cut(u.Paint(cleanNote, "warning", false), cols))
+	}
+
+	lines = append(lines, i.renderBoxLines(box, cols, false)...)
+
+	items, _ := i.menuItemsForBox(box)
+	if len(items) > 0 {
+		menuLines := RenderMenuLines(u, items, box.menuIdx, &box.menuScroll, cols, rows)
+		lines = append(lines, menuLines...)
+	} else {
+		for _, h := range i.Hints(box) {
+			lines = append(lines, Cut(u.Paint(sanitizeSingleLine(h), "muted", false), cols))
+		}
+	}
+	return lines
+}
