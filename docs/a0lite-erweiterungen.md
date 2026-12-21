@@ -43,7 +43,7 @@ This document details all structural, functional, and security extensions in `s0
 
 ### 2.2 Integrated Code Review Gate & Delivery Guard (`s0lite/review`)
 - **Path:** `internal/plugins/review/`
-- **What's new:** Three native review tools (`review_scope`, `review_run`, `review_verify`) for mandatory review stages (0–3), isolated review cascade via `CompleteIsolated`, atomic publishing of `record.json`, `diff.patch`, and `review-r<N>.md`, plus a fail-closed verify gate against `HEAD`. In `enforce` mode, a `Before("tools.invoke")` delivery guard blocks external delivery commands (`git push`, `gh pr create|merge|ready`, `gh release ...`) until a valid `review_verify` passes.
+- **What's new:** Four native review tools (`review_scope`, `review_run`, `review_verify`, `review_plan` — parallel, extensible Goldfish plan-review lenses via `CompleteIsolated`) for mandatory review stages (0–3), isolated review cascade via `CompleteIsolated`, atomic publishing of `record.json`, `diff.patch`, and `review-r<N>.md`, plus a fail-closed verify gate against `HEAD`. In `enforce` mode, a `Before("tools.invoke")` delivery guard blocks external delivery commands (`git push`, `gh pr create|merge|ready`, `gh release ...`) until a valid `review_verify` passes.
 - **Rationale:** Self-review inside the same conversation is prone to confirmation bias. An isolated reviewer run with a Git/cryptographically verified gate ensures reproducible quality before external delivery.
 
 ### 2.3 MCP Client, OAuth2-PKCE & Code-Mode Bridge (`s0lite/mcp`)

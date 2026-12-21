@@ -1870,7 +1870,7 @@ func (e *Extension) onAgentSections(call *core.Call) error {
 		fmt.Fprintf(&b, "Open evidence: %s\n", strings.Join(sanitizedOpen, "; "))
 	}
 
-	fmt.Fprintf(&b, "Tools: %s, %s, %s", ToolReviewScope, ToolReviewRun, ToolReviewVerify)
+	fmt.Fprintf(&b, "Tools: %s, %s, %s, %s", ToolReviewScope, ToolReviewRun, ToolReviewVerify, ToolReviewPlan)
 
 	*dst = append(*dst, agent.Section{
 		Name:  "review",
