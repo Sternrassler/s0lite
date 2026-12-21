@@ -16,7 +16,7 @@ import (
 
 func isReviewToolName(name string) bool {
 	switch name {
-	case ToolReviewScope, ToolReviewRun, ToolReviewVerify:
+	case ToolReviewScope, ToolReviewRun, ToolReviewVerify, ToolReviewPlan:
 		return true
 	default:
 		return false
@@ -39,6 +39,7 @@ func (e *Extension) reviewTools() []tools.Tool {
 		e.reviewScopeTool(),
 		e.reviewRunTool(),
 		e.reviewVerifyTool(),
+		e.reviewPlanTool(),
 	}
 }
 
@@ -64,6 +65,7 @@ func (e *Extension) unregisterTools() {
 	reg.Unregister(ToolReviewScope)
 	reg.Unregister(ToolReviewRun)
 	reg.Unregister(ToolReviewVerify)
+	reg.Unregister(ToolReviewPlan)
 }
 
 func filterOutReviewTools(list []tools.Tool) []tools.Tool {

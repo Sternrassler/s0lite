@@ -180,7 +180,7 @@ func TestPluginEntrypointAndDisableReenable(t *testing.T) {
 	}
 
 	// Isolierte Prüfung des paketweiten Plugin()-Einstiegs inklusive Config-Fallback bei /plugins off/on.
-	wantTools := []string{ToolReviewRun, ToolReviewScope, ToolReviewVerify}
+	wantTools := []string{ToolReviewPlan, ToolReviewRun, ToolReviewScope, ToolReviewVerify}
 	func() {
 		origHooks := core.Hooks
 		origTools := tools.DefaultRegistry
@@ -413,7 +413,7 @@ func TestTopLevelPluginDisableReenable(t *testing.T) {
 	if _, ok := core.Commands.Find("review"); !ok {
 		t.Fatal("/review sollte nach Plugin()-Init registriert sein")
 	}
-	wantTools := []string{ToolReviewRun, ToolReviewScope, ToolReviewVerify}
+	wantTools := []string{ToolReviewPlan, ToolReviewRun, ToolReviewScope, ToolReviewVerify}
 	if got := reviewToolNames(tools.DefaultRegistry.List(context.Background())); !slices.Equal(got, wantTools) {
 		t.Fatalf("Tools in tools.DefaultRegistry nach Init = %v, erwartet %v", got, wantTools)
 	}

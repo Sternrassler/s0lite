@@ -67,7 +67,7 @@ Automatic rule routing (`Before("agent.turn")`), the `switch_model_tier` LLM too
 ## 6. Code Review Gate (`s0lite/review`)
 
 - **`review.mode` / `S0LITE_REVIEW_MODE`:**
-  - `assist` (default): `review_scope`, `review_run`, and `review_verify` active; no delivery block.
+  - `assist` (default): `review_scope`, `review_run`, `review_verify`, and `review_plan` active; no delivery block.
   - `enforce`: Target-bound, fail-closed `Before("tools.invoke")` delivery guard for `terminal` commands such as `git push`, `git-push`, `gh pr create|merge|ready`, `gh release create|upload`, `input` to running processes, unknown `git` subcommands without alias, `git --exec-path`, and protected env vars (`HOME`, `XDG_CONFIG_HOME`, `GIT_*`).
   - `off`: Review tools, system prompt section, and delivery guard disabled.
 - **`review.recordDir`:** `home` (default: `<S0LITE_HOME>/reviews/<repo-id>/<task-id>/runs/<runId>/`) or `repo` (`docs/reviews/<task-id>/runs/<runId>/`).
