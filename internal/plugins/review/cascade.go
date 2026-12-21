@@ -1267,3 +1267,17 @@ func cascadeAttemptKey(candidate, provider, model string) string {
 		NormalizeProviderName(provider) + "\x00" +
 		strings.ToLower(strings.TrimSpace(model))
 }
+
+// ApplyTieredReasoning stuft high/xhigh bei kleinen Re-Reviews (Round >= 2,
+// Stage < 3, ohne criticalGlobs-Treffer) auf medium ab, um Tokenkosten zu senken.
+func ApplyTieredReasoning(candidates []CascadeCandidate, round, stage int, hasCritical bool) {
+	if round < 2 || stage >= 3 || hasCritical {
+		return
+	}
+	for i := range candidates {
+		switch strings.ToLower(strings.TrimSpace(candidates[i].Reasoning)) {
+		case "high", "xhigh":
+			candidates[i].Reasoning = "medium"
+		}
+	}
+}

@@ -1,8 +1,7 @@
 # Projektregeln — s0lite
 
-Vor substantieller Arbeit `~/vscode/brain/INDEX.md` und den Bootstrap-Kern
-des dort verlinkten Workflow-Harness lesen (`workflow-harness.md#bootstrap-kern`
-bis `Detailrouting`), danach nur ausgelöste Detailmodule. Deutsch kommunizieren.
+Dieses Projekt ist eigenständig und folgt keinen externen Brain-Regeln.
+Deutsch kommunizieren.
 Projekt-Einstieg: [`README.md`](README.md).
 Tech-Stack: Golang (`go1.26+`), Single-Binary, keine externen Modulabhängigkeiten.
 

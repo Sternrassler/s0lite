@@ -965,3 +965,47 @@ func TestCascadeAuthReadyTimeoutDeniesLimitSelfReview(t *testing.T) {
 		t.Fatalf("anthropic muss als timeout erfasst werden, bekam %+v", resCand.CandidatesTried)
 	}
 }
+
+func TestApplyTieredReasoning(t *testing.T) {
+	mk := func(r string) []CascadeCandidate {
+		return []CascadeCandidate{{Name: "c1", Reasoning: r}}
+	}
+
+	// Re-Review Stage 2 ohne criticalGlobs: high/xhigh -> medium
+	c := mk("high")
+	ApplyTieredReasoning(c, 2, 2, false)
+	if c[0].Reasoning != "medium" {
+		t.Fatalf("expected medium for round=2 stage=2 critical=false, got %q", c[0].Reasoning)
+	}
+	c = mk("xhigh")
+	ApplyTieredReasoning(c, 3, 2, false)
+	if c[0].Reasoning != "medium" {
+		t.Fatalf("expected medium for xhigh round=3 stage=2 critical=false, got %q", c[0].Reasoning)
+	}
+
+	// Erstlauf, Stage 3 oder criticalGlobs: unverändert high
+	for _, tc := range []struct {
+		round    int
+		stage    int
+		critical bool
+	}{
+		{1, 2, false},
+		{2, 2, true},
+		{2, 3, false},
+	} {
+		c := mk("high")
+		ApplyTieredReasoning(c, tc.round, tc.stage, tc.critical)
+		if c[0].Reasoning != "high" {
+			t.Fatalf("expected high for %+v, got %q", tc, c[0].Reasoning)
+		}
+	}
+
+	// Niedrigere/leere Werte bleiben unverändert
+	for _, r := range []string{"", "low", "medium"} {
+		c := mk(r)
+		ApplyTieredReasoning(c, 2, 2, false)
+		if c[0].Reasoning != r {
+			t.Fatalf("expected %q to stay unchanged, got %q", r, c[0].Reasoning)
+		}
+	}
+}
