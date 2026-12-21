@@ -71,6 +71,7 @@ Automatic rule routing (`Before("agent.turn")`), the `switch_model_tier` LLM too
   - `enforce`: Target-bound, fail-closed `Before("tools.invoke")` delivery guard for `terminal` commands such as `git push`, `git-push`, `gh pr create|merge|ready`, `gh release create|upload`, `input` to running processes, unknown `git` subcommands without alias, `git --exec-path`, and protected env vars (`HOME`, `XDG_CONFIG_HOME`, `GIT_*`).
   - `off`: Review tools, system prompt section, and delivery guard disabled.
 - **`review.recordDir`:** `home` (default: `<S0LITE_HOME>/reviews/<repo-id>/<task-id>/runs/<runId>/`) or `repo` (`docs/reviews/<task-id>/runs/<runId>/`).
+- **Tiered re-review reasoning:** `ApplyTieredReasoning` automatically downgrades `high`/`xhigh` candidates to `medium` on small re-reviews (`round >= 2`, `stage < 3`, no `criticalGlobs` hits).
 - **`/review` subcommands:** `/review` / `status`, `mode assist|enforce|off`, `cascade <p1> ...`, `on|off|suspend|resume <provider>`, `run [<trigger>] [<base>..<head>]`, `approve <task-id> <runId>`, `verify [<task-id>]`.
 
 > See also the workflow diagram in [docs/architecture.md](architecture.md#4-review-gate--delivery-guard) ([Interactive Review Gate Diagram](diagrams/review-gate.html)).
@@ -110,6 +111,8 @@ Automatic rule routing (`Before("agent.turn")`), the `switch_model_tier` LLM too
 2. **Project-local (`<cwd>/.s0lite/mcp.json`):** Active only after `/trust` approval (cannot override global servers otherwise).
 3. **Stitch env preset:** `S0LITE_STITCH_MCP_URL` (optionally with `S0LITE_STITCH_OAUTH_CLIENT_ID` and `S0LITE_STITCH_OAUTH_CLIENT_SECRET`).
 
+Each server entry accepts an optional `timeout_seconds` integer (default: `DefaultCallTimeout = 60s` when unset or `0`; negative values are rejected). On `context.DeadlineExceeded`, the local bridge returns HTTP `504 Gateway Timeout` (`"upstream mcp call timed out"`).
+
 ### Example `~/.s0lite/mcp.json` (`0600`)
 
 ```json
@@ -120,6 +123,7 @@ Automatic rule routing (`Before("agent.turn")`), the `switch_model_tier` LLM too
       "transport": "stdio",
       "command": "uvx",
       "args": ["workspace-mcp", "--single-user"],
+      "timeout_seconds": 120,
       "env": {
         "USER_GOOGLE_EMAIL": "name@example.com",
         "GOOGLE_CLIENT_SECRET_PATH": "/home/user/.google_workspace_mcp/client_secret.json"
