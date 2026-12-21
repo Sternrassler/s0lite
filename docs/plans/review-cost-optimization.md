@@ -1,6 +1,6 @@
 # Architektur- & Kostenoptimierungsplan: `s0lite/review`
 
-**Status:** In Umsetzung  
+**Status:** Schritte 1–4 umgesetzt; Schritt 5 offen (2026-12-21 geprüft)  
 **Leitprinzip:** Maximale Review-Zuverlässigkeit bei minimalen Token- und Quota-Kosten durch kleine, inkrementelle Review-Schritte.
 
 ---

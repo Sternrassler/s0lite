@@ -1,6 +1,6 @@
 # Architektur- und Umsetzungsplan: Reviewer-Plugin `s0lite/review`
 
-**Status:** Entwurf (Runde 4, bereinigt nach R1/R3/R4/R6/R8)
+**Status:** Umgesetzt (2026-12-21 geprüft — historischer Architekturentwurf; Produktivstand in `internal/plugins/review/`)
 **Ziel-Repository:** `/home/ix/vscode/Agents/s0lite` (Go 1.26+, Single-Binary, Go-Standardbibliothek only)
 **Autor-Kontext:** Entwurf auf Basis des realen `s0lite`-Quellcodes; alle 4 zentralen Designentscheidungen fixiert.
 
