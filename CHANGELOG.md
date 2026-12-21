@@ -3,6 +3,16 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Review (`review_plan`):** Added parallel, extensible Goldfish plan-review tool with `DefaultPlanLenses()` (`comprehension`, `facts_risk`, `readiness`), isolated `CompleteIsolated` calls, bounded repo-scoped file reads, and per-lens error isolation (`internal/plugins/review/plan_review.go`, `internal/plugins/review/llm_tools.go`, `internal/plugins/review/plugin.go`) (#73).
+- **Review (`ApplyTieredReasoning`):** Downgraded `high`/`xhigh` reasoning to `medium` for small re-reviews (`round >= 2`, `stage < 3`, no `criticalGlobs` hits) (`internal/plugins/review/cascade.go`, `internal/plugins/review/plugin.go`) (#72).
+
+### Changed
+- **Review (`delivery_shell_parse.go`):** Split the 7,640-LOC shell parser losslessly into 13 focused `delivery_shell_*.go` files strictly `< 800` LOC (#71).
+- **Docs & Governance:** Removed external `~/vscode/brain` references from `AGENTS.md` (#72); updated plan statuses in `docs/plans/review-plugin.md` and `docs/plans/review-cost-optimization.md` (#71, #72); consolidated `timeout_seconds` and `ApplyTieredReasoning` documentation in `docs/configuration.md`, `docs/user-guide.md`, and `docs/architecture.md`.
+
 ## [0.1.10] - 2026-12-21
 
 ### Added

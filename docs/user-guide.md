@@ -165,7 +165,7 @@ Which prompt loads in which phase is described in the [Architecture Prompt Lifec
 
 ## 8. Using MCP Servers & Code-Mode
 
-1. **Configure:** Add servers globally in `~/.s0lite/mcp.json` (`0600`) or project-locally in `.s0lite/mcp.json` (requires `/trust`). Run `/reload` after edits in an active session.
+1. **Configure:** Add servers globally in `~/.s0lite/mcp.json` (`0600`) or project-locally in `.s0lite/mcp.json` (requires `/trust`). For long-running tools, set an optional per-server `timeout_seconds` (default `60s`; timeouts return HTTP `504`). Run `/reload` after edits in an active session.
 2. **Inspect status & tools:**
    - `/mcp status` — displays status and URL of the local bridge (`127.0.0.1`).
    - `/mcp servers` — lists configured servers with trust status (`trusted` / `untrusted`).

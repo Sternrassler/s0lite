@@ -68,7 +68,7 @@ For internal tasks like the review cascade, `s0lite` uses `llm.Client.CompleteIs
 > Interactive Archify diagram: [docs/diagrams/review-gate.html](diagrams/review-gate.html)
 
 - **`review_scope`:** Determines the mandatory stage (0–3), required signals (`selfCheck`, `commitSnapshot`, …), and missing evidence.
-- **`review_run`:** Runs deterministic checks or the independent review cascade via `CompleteIsolated`, emits `review.usage`, and atomically writes `record.json`, `diff.patch`, and `review-r<N>.md`.
+- **`review_run`:** Runs deterministic checks or the independent review cascade via `CompleteIsolated` (with `ApplyTieredReasoning` downgrading `high`/`xhigh` to `medium` on small re-reviews: `round >= 2`, `stage < 3`, no `criticalGlobs` hits), emits `review.usage`, and atomically writes `record.json`, `diff.patch`, and `review-r<N>.md`.
 - **`review_plan`:** Runs extensible, read-only Goldfish plan-review lenses (`comprehension`, `facts_risk`, `readiness` by default; additional lenses via `PlanReviewRequest.Lenses`) in parallel through `CompleteIsolated` with no chat history, bounded repo-scoped file reads, and isolated per-lens error handling.
 - **`review_verify`:** Fails closed unless the overall verdict is `"erfuellt"`, there is no coverage deficit, and current `HEAD` matches the reviewed snapshot.
 - **Delivery Guard (`enforce`):** Intercepts external delivery commands (`git push`, `gh pr create|merge|ready`, `gh release ...`) in the `terminal` tool via `Before("tools.invoke")` until a valid `review_verify` exists.
