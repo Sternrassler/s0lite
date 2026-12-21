@@ -1,0 +1,723 @@
+package review
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func ensureGitWorkTree(ctx context.Context, repoDir string) error {
+	out, err := runGit(ctx, repoDir, "rev-parse", "--is-inside-work-tree")
+	if err != nil {
+		return fmt.Errorf("kein gültiger Git-Arbeitsbaum unter %q: %w", repoDir, err)
+	}
+	if strings.TrimSpace(string(out)) != "true" {
+		return fmt.Errorf("Verzeichnis %q liegt nicht innerhalb eines Git-Arbeitsbaums", repoDir)
+	}
+	return nil
+}
+
+func resolveOptionalHeadSHA(ctx context.Context, repoDir string) (string, error) {
+	out, err := runGit(ctx, repoDir, "rev-parse", "--verify", "-q", "HEAD^{commit}")
+	if err == nil {
+		sha := strings.ToLower(strings.TrimSpace(string(out)))
+		if !IsValidSHA40(sha) {
+			return "", fmt.Errorf("aufgelöste HEAD-SHA %q ist keine 40-stellige Hex-SHA", sha)
+		}
+		return sha, nil
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	var headErr *gitExecError
+	if !errors.As(err, &headErr) || headErr.exitCode != 1 {
+		return "", fmt.Errorf("HEAD nicht auflösbar: %w", err)
+	}
+
+	// Unborn HEAD gezielt erkennen: HEAD muss eine symbolische Ref sein, deren Ziel-Ref noch nicht existiert.
+	symOut, symErr := runGit(ctx, repoDir, "symbolic-ref", "-q", "HEAD")
+	if symErr != nil {
+		return "", fmt.Errorf("HEAD verweist weder auf einen gültigen Commit noch auf einen Unborn-Branch: %w", err)
+	}
+	targetRef := strings.TrimSpace(string(symOut))
+	if targetRef == "" {
+		return "", fmt.Errorf("HEAD konnte nicht aufgelöst werden: %w", err)
+	}
+	_, refErr := runGit(ctx, repoDir, "show-ref", "--verify", "-q", targetRef)
+	if refErr == nil {
+		return "", fmt.Errorf("HEAD-Ref %q existiert, verweist aber nicht auf einen gültigen Commit: %w", targetRef, err)
+	}
+	var refExecErr *gitExecError
+	if !errors.As(refErr, &refExecErr) || refExecErr.exitCode != 1 {
+		return "", fmt.Errorf("Prüfung der HEAD-Ref %q fehlgeschlagen: %w", targetRef, refErr)
+	}
+	return "", nil
+}
+
+type headTreeEntry struct {
+	Mode string
+	Type string
+	SHA  string
+	Size int64
+}
+
+func loadHeadTree(ctx context.Context, repoDir string, extraCfgArgs []string, headSHA string) (map[string]headTreeEntry, error) {
+	raw, err := runGitRaw(ctx, repoDir, extraCfgArgs, "ls-tree", "-z", "-r", "-l", headSHA, "--")
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]headTreeEntry)
+	for _, tok := range splitNulTokens(raw) {
+		meta, p, ok := strings.Cut(tok, "\t")
+		if !ok {
+			return nil, fmt.Errorf("unerwartetes ls-tree-Format: %q", tok)
+		}
+		fields := strings.Fields(meta)
+		if len(fields) < 4 {
+			return nil, fmt.Errorf("unvollständige ls-tree-Metadaten: %q", tok)
+		}
+		var size int64
+		if fields[1] == "blob" && fields[3] != "-" {
+			parsedSize, sizeErr := strconv.ParseInt(fields[3], 10, 64)
+			if sizeErr != nil {
+				return nil, fmt.Errorf("ungültige ls-tree-Größe für %q: %w", p, sizeErr)
+			}
+			size = parsedSize
+		}
+		normPath := normalizeRepoPath(p)
+		if normPath != "" {
+			out[normPath] = headTreeEntry{
+				Mode: fields[0],
+				Type: fields[1],
+				SHA:  strings.ToLower(fields[2]),
+				Size: size,
+			}
+		}
+	}
+	return out, nil
+}
+
+type conversionAttrMode uint8
+
+const (
+	attrConvNone conversionAttrMode = iota
+	attrConvSizeCheck
+	attrConvForceRead
+)
+
+// collectConversionAttributedPaths ermittelt über git check-attr (inkl. in-tree
+// .gitattributes und .git/info/attributes), welche unveränderten Pfade
+// Checkin-Konvertierungsattribute tragen (text, eol, crlf, ident,
+// working-tree-encoding), bei denen die Arbeitsbaum-Bytes vom HEAD-Blob
+// abweichen können.
+func collectConversionAttributedPaths(
+	ctx context.Context,
+	repoDir string,
+	extraCfgArgs []string,
+	paths []string,
+) (map[string]conversionAttrMode, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	var stdinBuf bytes.Buffer
+	for _, p := range paths {
+		stdinBuf.WriteString(p)
+		stdinBuf.WriteByte(0)
+	}
+	raw, err := runGitRawWithStdin(
+		ctx,
+		repoDir,
+		extraCfgArgs,
+		stdinBuf.Bytes(),
+		"--literal-pathspecs",
+		"check-attr",
+		"-z",
+		"--stdin",
+		"text",
+		"eol",
+		"crlf",
+		"ident",
+		"working-tree-encoding",
+	)
+	if err != nil {
+		return nil, err
+	}
+	tokens := splitNulTokens(raw)
+	if len(tokens)%3 != 0 {
+		return nil, fmt.Errorf("unerwartetes git check-attr -z Format (%d Tokens)", len(tokens))
+	}
+	out := make(map[string]conversionAttrMode)
+	for i := 0; i < len(tokens); i += 3 {
+		p := normalizeRepoPath(tokens[i])
+		attr := tokens[i+1]
+		val := tokens[i+2]
+		if p == "" || val == "unspecified" || val == "unset" {
+			continue
+		}
+		switch attr {
+		case "ident", "working-tree-encoding":
+			out[p] = attrConvForceRead
+		case "text", "eol", "crlf":
+			if out[p] < attrConvSizeCheck {
+				out[p] = attrConvSizeCheck
+			}
+		}
+	}
+	return out, nil
+}
+
+func gitBlobSHA1Hex(data []byte) string {
+	h := sha1.New()
+	_, _ = fmt.Fprintf(h, "blob %d\x00", len(data))
+	_, _ = h.Write(data)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// CreateWorkingTreeSnapshot erzeugt einen eingefrorenen SHA-256-Snapshot regulärer Dateien
+// im Arbeitsbaum (inkl. nicht-ignorierter untracked Dateien, Löschungen und Dateimodi,
+// ohne Symlink-Verfolgung) unter Ausschluss von .git/**, .s0lite/** und excludeGlobs
+// sowie Durchsetzung der Standard-Budgets (DefaultMaxFilesScanned, DefaultMaxReadBytesTotal).
+func CreateWorkingTreeSnapshot(ctx context.Context, repoDir string, excludeGlobs []string) (*WorkingTreeSnapshot, error) {
+	return CreateWorkingTreeSnapshotWithOptions(ctx, repoDir, SnapshotOptions{
+		ExcludeGlobs: excludeGlobs,
+	})
+}
+
+// CreateWorkingTreeSnapshotWithOptions erzeugt einen eingefrorenen SHA-256-Snapshot
+// regulärer Dateien im Arbeitsbaum unter Berücksichtigung von .gitignore,
+// Ausschlussmustern und fail-closed Budgetgrenzen (MaxFilesScanned, MaxReadBytesTotal).
+// Unveränderte getrackte Dateien werden ohne Disk-Read über ihre HEAD-Blob-SHA
+// eingefroren; für Pfade mit .gitattributes-Konvertierungsattributen (ident,
+// working-tree-encoding sowie text/eol/crlf bei abweichender Disk-Größe) wird
+// der bytegenaue Disk-Read erzwungen.
+func CreateWorkingTreeSnapshotWithOptions(ctx context.Context, repoDir string, opts SnapshotOptions) (*WorkingTreeSnapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if strings.TrimSpace(repoDir) == "" {
+		return nil, errors.New("Repository-Verzeichnis darf nicht leer sein")
+	}
+	cleanDir := filepath.Clean(repoDir)
+
+	if opts.MaxFilesScanned < 0 {
+		return nil, fmt.Errorf("maxFilesScanned darf nicht negativ sein (bekam %d)", opts.MaxFilesScanned)
+	}
+	if opts.MaxReadBytesTotal < 0 {
+		return nil, fmt.Errorf("maxReadBytesTotal darf nicht negativ sein (bekam %d)", opts.MaxReadBytesTotal)
+	}
+	maxFilesScanned := opts.MaxFilesScanned
+	if maxFilesScanned == 0 {
+		maxFilesScanned = DefaultMaxFilesScanned
+	}
+	maxReadBytesTotal := opts.MaxReadBytesTotal
+	if maxReadBytesTotal == 0 {
+		maxReadBytesTotal = DefaultMaxReadBytesTotal
+	}
+
+	for idx, pat := range opts.ExcludeGlobs {
+		if err := ValidateGlob(pat); err != nil {
+			return nil, fmt.Errorf("excludeGlobs[%d]: ungültiges Glob-Muster %q: %w", idx, pat, err)
+		}
+	}
+
+	if err := ensureGitWorkTree(ctx, cleanDir); err != nil {
+		return nil, err
+	}
+	extraCfgArgs, err := collectLocalConfigNeutralizationArgs(ctx, cleanDir)
+	if err != nil {
+		return nil, err
+	}
+	headSHA, err := resolveOptionalHeadSHA(ctx, cleanDir)
+	if err != nil {
+		return nil, err
+	}
+
+	var (
+		statusByPath   = make(map[string]ManifestEntry)
+		numstatByPath  = make(map[string]numstatEntry)
+		trackedPaths   = make(map[string]struct{})
+		flaggedTracked = make(map[string]struct{})
+		untrackedPaths = make(map[string]struct{})
+		deletedSet     = make(map[string]struct{})
+	)
+
+	if headSHA != "" {
+		nsRaw, nsErr := runGitRaw(ctx, cleanDir, extraCfgArgs, buildDiffArgs("--name-status", "-z", headSHA, "--")...)
+		if nsErr != nil {
+			return nil, nsErr
+		}
+		entries, parseErr := parseNameStatusZ(nsRaw)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		numRaw, numErr := runGitRaw(ctx, cleanDir, extraCfgArgs, buildDiffArgs("--numstat", "-z", headSHA, "--")...)
+		if numErr != nil {
+			return nil, numErr
+		}
+		numstats, numParseErr := parseNumstatZ(numRaw)
+		if numParseErr != nil {
+			return nil, numParseErr
+		}
+		numstatByPath = numstats
+		for _, e := range entries {
+			if e.Status == "D" {
+				if !isSnapshotExcluded(e.Path, opts.ExcludeGlobs) {
+					deletedSet[e.Path] = struct{}{}
+				}
+				continue
+			}
+			if e.Status == "R" && e.OldPath != "" && e.OldPath != e.Path {
+				if !isSnapshotExcluded(e.OldPath, opts.ExcludeGlobs) {
+					deletedSet[e.OldPath] = struct{}{}
+				}
+			}
+			statusByPath[e.Path] = e
+		}
+	}
+
+	lsRaw, err := runGitRaw(ctx, cleanDir, extraCfgArgs, "ls-files", "-v", "-z", "--")
+	if err != nil {
+		return nil, err
+	}
+	for _, tok := range splitNulTokens(lsRaw) {
+		if len(tok) < 3 || tok[1] != ' ' {
+			return nil, fmt.Errorf("unerwartetes git ls-files -v Format: %q", tok)
+		}
+		tag := tok[0]
+		p := normalizeRepoPath(tok[2:])
+		if p == "" {
+			continue
+		}
+		trackedPaths[p] = struct{}{}
+		if tag == 'S' || (tag >= 'a' && tag <= 'z') {
+			flaggedTracked[p] = struct{}{}
+		}
+	}
+
+	delRaw, err := runGitRaw(ctx, cleanDir, extraCfgArgs, "ls-files", "--deleted", "-z", "--")
+	if err != nil {
+		return nil, err
+	}
+	for _, tok := range splitNulTokens(delRaw) {
+		p := normalizeRepoPath(tok)
+		if p != "" && !isSnapshotExcluded(p, opts.ExcludeGlobs) {
+			deletedSet[p] = struct{}{}
+		}
+	}
+
+	othersRaw, err := runGitRaw(ctx, cleanDir, extraCfgArgs, "ls-files", "-z", "--others", "--exclude-standard", "--")
+	if err != nil {
+		return nil, err
+	}
+	for _, tok := range splitNulTokens(othersRaw) {
+		if strings.HasSuffix(tok, "/") {
+			continue
+		}
+		p := normalizeRepoPath(tok)
+		if p != "" {
+			untrackedPaths[p] = struct{}{}
+		}
+	}
+
+	var headTree map[string]headTreeEntry
+	if headSHA != "" {
+		headTree, err = loadHeadTree(ctx, cleanDir, extraCfgArgs, headSHA)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	candidateSet := make(map[string]struct{}, len(trackedPaths)+len(untrackedPaths))
+	for p := range trackedPaths {
+		candidateSet[p] = struct{}{}
+	}
+	for p := range untrackedPaths {
+		candidateSet[p] = struct{}{}
+	}
+	candidates := make([]string, 0, len(candidateSet))
+	for p := range candidateSet {
+		candidates = append(candidates, p)
+	}
+	slices.Sort(candidates)
+
+	var conversionAttrs map[string]conversionAttrMode
+	if headSHA != "" {
+		fastPathCandidates := make([]string, 0, len(candidates))
+		for _, relSlash := range candidates {
+			if isReservedSnapshotDir(relSlash) || MatchAnyGlob(opts.ExcludeGlobs, relSlash) {
+				continue
+			}
+			_, isUntracked := untrackedPaths[relSlash]
+			_, isChanged := statusByPath[relSlash]
+			_, isFlagged := flaggedTracked[relSlash]
+			_, isDeleted := deletedSet[relSlash]
+			if !isUntracked && !isChanged && !isFlagged && !isDeleted {
+				if headEntry, inHead := headTree[relSlash]; inHead && headEntry.Type == "blob" && (headEntry.Mode == "100644" || headEntry.Mode == "100755") {
+					fastPathCandidates = append(fastPathCandidates, relSlash)
+				}
+			}
+		}
+		if len(fastPathCandidates) > 0 {
+			conversionAttrs, err = collectConversionAttributedPaths(ctx, cleanDir, extraCfgArgs, fastPathCandidates)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	var (
+		files           []SnapshotFile
+		skippedSymlinks []string
+		excluded        []string
+		scannedFiles    int
+		totalReadBytes  int64
+	)
+
+	for _, relSlash := range candidates {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if isReservedSnapshotDir(relSlash) {
+			continue
+		}
+		if MatchAnyGlob(opts.ExcludeGlobs, relSlash) {
+			excluded = append(excluded, relSlash)
+			continue
+		}
+
+		_, isUntracked := untrackedPaths[relSlash]
+		_, isChanged := statusByPath[relSlash]
+		_, isFlagged := flaggedTracked[relSlash]
+		_, isDeleted := deletedSet[relSlash]
+		if headSHA != "" && !isUntracked && !isChanged && !isFlagged && !isDeleted {
+			if headEntry, inHead := headTree[relSlash]; inHead {
+				if headEntry.Type == "blob" && headEntry.Mode == "120000" {
+					skippedSymlinks = append(skippedSymlinks, relSlash)
+					continue
+				}
+				if headEntry.Type != "blob" || (headEntry.Mode != "100644" && headEntry.Mode != "100755") {
+					continue
+				}
+				canFreezeFromHead := true
+				switch conversionAttrs[relSlash] {
+				case attrConvForceRead:
+					canFreezeFromHead = false
+				case attrConvSizeCheck:
+					fullPath := filepath.Join(cleanDir, filepath.FromSlash(relSlash))
+					linfo, lerr := os.Lstat(fullPath)
+					if lerr != nil || !linfo.Mode().IsRegular() || linfo.Size() != headEntry.Size {
+						canFreezeFromHead = false
+					}
+				}
+				if canFreezeFromHead {
+					var mode os.FileMode = 0o644
+					if headEntry.Mode == "100755" {
+						mode = 0o755
+					}
+					files = append(files, SnapshotFile{
+						Path:    relSlash,
+						Status:  "unmodified",
+						Mode:    mode,
+						Size:    headEntry.Size,
+						BlobSHA: headEntry.SHA,
+						Bundle:  TopLevelBundle(relSlash),
+					})
+					continue
+				}
+			}
+		}
+
+		fullPath := filepath.Join(cleanDir, filepath.FromSlash(relSlash))
+		linfo, lerr := os.Lstat(fullPath)
+		if lerr != nil {
+			if errors.Is(lerr, os.ErrNotExist) {
+				if _, isTracked := trackedPaths[relSlash]; isTracked {
+					deletedSet[relSlash] = struct{}{}
+				}
+				continue
+			}
+			return nil, lerr
+		}
+		if linfo.Mode()&os.ModeSymlink != 0 {
+			skippedSymlinks = append(skippedSymlinks, relSlash)
+			continue
+		}
+		if !linfo.Mode().IsRegular() {
+			continue
+		}
+
+		scannedFiles++
+		if scannedFiles+len(deletedSet) > maxFilesScanned {
+			return nil, fmt.Errorf("Working-Tree-Snapshot überschreitet maxFilesScanned-Budget (%d Dateien)", maxFilesScanned)
+		}
+		remainingBytes := int64(maxReadBytesTotal) - totalReadBytes
+		if linfo.Size() > remainingBytes {
+			return nil, fmt.Errorf("Working-Tree-Snapshot überschreitet maxReadBytesTotal-Budget (%d Bytes) bei %q", maxReadBytesTotal, relSlash)
+		}
+
+		content, mode, readErr := readRegularFileNoFollow(fullPath, linfo, remainingBytes)
+		if readErr != nil {
+			if errors.Is(readErr, errNotRegularOrSymlink) {
+				skippedSymlinks = append(skippedSymlinks, relSlash)
+				continue
+			}
+			if errors.Is(readErr, errSnapshotReadBudgetExceeded) {
+				return nil, fmt.Errorf("Working-Tree-Snapshot überschreitet maxReadBytesTotal-Budget (%d Bytes) bei %q", maxReadBytesTotal, relSlash)
+			}
+			return nil, readErr
+		}
+		totalReadBytes += int64(len(content))
+
+		// assume-unchanged / skip-worktree über Hash- und Modus-Abgleich gegen HEAD absichern.
+		if headSHA != "" {
+			if _, isFlagged := flaggedTracked[relSlash]; isFlagged {
+				if _, alreadyChanged := statusByPath[relSlash]; !alreadyChanged {
+					diskGitMode := "100644"
+					if mode&0o111 != 0 {
+						diskGitMode = "100755"
+					}
+					headEntry, inHead := headTree[relSlash]
+					if !inHead {
+						statusByPath[relSlash] = ManifestEntry{
+							Status:    "A",
+							RawStatus: "A",
+							Path:      relSlash,
+							Bundle:    TopLevelBundle(relSlash),
+						}
+					} else if headEntry.Type == "blob" && (headEntry.SHA != gitBlobSHA1Hex(content) || headEntry.Mode != diskGitMode) {
+						statusByPath[relSlash] = ManifestEntry{
+							Status:    "M",
+							RawStatus: "M",
+							Path:      relSlash,
+							Bundle:    TopLevelBundle(relSlash),
+						}
+					}
+				}
+			}
+		}
+
+		sum := sha256.Sum256(content)
+		fileStatus := classifyWorkingTreeFileStatus(relSlash, statusByPath, trackedPaths, headSHA)
+		isBin := isBinaryContent(content)
+		if !isBin && headSHA != "" {
+			if ns, ok := numstatByPath[relSlash]; ok && ns.Binary {
+				headPath := relSlash
+				if st, hasSt := statusByPath[relSlash]; hasSt && st.OldPath != "" {
+					headPath = st.OldPath
+				}
+				headBin, isBlob, _, binErr := isCommitBlobBinary(ctx, cleanDir, extraCfgArgs, headSHA, headPath)
+				if binErr != nil {
+					return nil, binErr
+				}
+				if isBlob && headBin {
+					isBin = true
+				}
+			}
+		}
+
+		files = append(files, SnapshotFile{
+			Path:    relSlash,
+			Status:  fileStatus,
+			Mode:    mode,
+			Size:    int64(len(content)),
+			SHA256:  hex.EncodeToString(sum[:]),
+			Content: content,
+			Binary:  isBin,
+			Bundle:  TopLevelBundle(relSlash),
+		})
+	}
+
+	if scannedFiles+len(deletedSet) > maxFilesScanned {
+		return nil, fmt.Errorf("Working-Tree-Snapshot überschreitet maxFilesScanned-Budget (%d Dateien)", maxFilesScanned)
+	}
+
+	slices.SortFunc(files, func(a, b SnapshotFile) int {
+		return cmp.Compare(a.Path, b.Path)
+	})
+	slices.Sort(skippedSymlinks)
+	slices.Sort(excluded)
+
+	deleted := make([]string, 0, len(deletedSet))
+	for p := range deletedSet {
+		deleted = append(deleted, p)
+	}
+	slices.Sort(deleted)
+
+	manifest := buildWorkingTreeManifest(files, deleted, statusByPath, numstatByPath)
+	sortManifest(manifest)
+	bundles := DeriveBundles(manifest)
+	snapSHA := computeSnapshotSHA256(files, deleted)
+
+	return &WorkingTreeSnapshot{
+		RepoDir:         cleanDir,
+		SnapshotMode:    SnapshotModeWorkingTree,
+		HeadSHA:         headSHA,
+		Files:           files,
+		Deleted:         deleted,
+		Manifest:        manifest,
+		Bundles:         bundles,
+		SkippedSymlinks: skippedSymlinks,
+		Excluded:        excluded,
+		SnapshotSHA256:  snapSHA,
+		CreatedAt:       time.Now().UTC(),
+	}, nil
+}
+
+var (
+	errNotRegularOrSymlink        = errors.New("kein regulärer Dateityp oder Symlink")
+	errSnapshotReadBudgetExceeded = errors.New("maxReadBytesTotal-Budget überschritten")
+)
+
+func readRegularFileNoFollow(fullPath string, expectedLstat os.FileInfo, maxBytes int64) ([]byte, os.FileMode, error) {
+	f, err := os.OpenFile(fullPath, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, 0, errNotRegularOrSymlink
+		}
+		return nil, 0, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, 0, err
+	}
+	if !info.Mode().IsRegular() || !os.SameFile(expectedLstat, info) {
+		return nil, 0, errNotRegularOrSymlink
+	}
+	if maxBytes >= 0 && info.Size() > maxBytes {
+		return nil, 0, errSnapshotReadBudgetExceeded
+	}
+	var r io.Reader = f
+	if maxBytes >= 0 {
+		r = io.LimitReader(f, maxBytes+1)
+	}
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return nil, 0, err
+	}
+	if maxBytes >= 0 && int64(len(data)) > maxBytes {
+		return nil, 0, errSnapshotReadBudgetExceeded
+	}
+	return data, info.Mode().Perm(), nil
+}
+
+// isReservedSnapshotDir schließt .git und .s0lite auf jeder Pfadtiefe (inkl. Submodule/Sub-Repos) aus.
+func isReservedSnapshotDir(relSlash string) bool {
+	for _, seg := range strings.Split(relSlash, "/") {
+		if seg == ".git" || seg == ".s0lite" {
+			return true
+		}
+	}
+	return false
+}
+
+func isSnapshotExcluded(relSlash string, excludeGlobs []string) bool {
+	if isReservedSnapshotDir(relSlash) {
+		return true
+	}
+	return MatchAnyGlob(excludeGlobs, relSlash)
+}
+
+func classifyWorkingTreeFileStatus(relSlash string, statusByPath map[string]ManifestEntry, trackedPaths map[string]struct{}, headSHA string) string {
+	if entry, ok := statusByPath[relSlash]; ok {
+		switch entry.Status {
+		case "A":
+			return "added"
+		case "R", "C":
+			return "modified"
+		case "M", "T":
+			return "modified"
+		default:
+			return strings.ToLower(entry.Status)
+		}
+	}
+	if _, tracked := trackedPaths[relSlash]; tracked {
+		if headSHA == "" {
+			return "added"
+		}
+		return "unmodified"
+	}
+	return "untracked"
+}
+
+func buildWorkingTreeManifest(
+	files []SnapshotFile,
+	deleted []string,
+	statusByPath map[string]ManifestEntry,
+	numstatByPath map[string]numstatEntry,
+) []ManifestEntry {
+	var manifest []ManifestEntry
+	for _, f := range files {
+		if f.Status == "unmodified" {
+			continue
+		}
+		code := "A"
+		rawStatus := ""
+		oldPath := ""
+		if entry, ok := statusByPath[f.Path]; ok {
+			code = entry.Status
+			rawStatus = entry.RawStatus
+			oldPath = entry.OldPath
+		} else if f.Status == "untracked" {
+			code = "?"
+			rawStatus = "untracked"
+		}
+		ns := numstatByPath[f.Path]
+		manifest = append(manifest, ManifestEntry{
+			Status:    code,
+			RawStatus: rawStatus,
+			Path:      f.Path,
+			OldPath:   oldPath,
+			Binary:    f.Binary,
+			Added:     ns.Added,
+			Deleted:   ns.Deleted,
+			Bundle:    f.Bundle,
+		})
+	}
+	for _, delPath := range deleted {
+		ns := numstatByPath[delPath]
+		manifest = append(manifest, ManifestEntry{
+			Status:  "D",
+			Path:    delPath,
+			Binary:  ns.Binary,
+			Added:   ns.Added,
+			Deleted: ns.Deleted,
+			Bundle:  TopLevelBundle(delPath),
+		})
+	}
+	return manifest
+}
+
+func isBinaryContent(data []byte) bool {
+	limit := min(len(data), 8000)
+	return bytes.IndexByte(data[:limit], 0) >= 0
+}
+
+func computeSnapshotSHA256(files []SnapshotFile, deleted []string) string {
+	h := sha256.New()
+	for _, f := range files {
+		if f.SHA256 != "" {
+			_, _ = fmt.Fprintf(h, "F\x00%s\x00%04o\x00%s\n", f.Path, f.Mode, f.SHA256)
+			continue
+		}
+		_, _ = fmt.Fprintf(h, "B\x00%s\x00%04o\x00%s\n", f.Path, f.Mode, f.BlobSHA)
+	}
+	for _, p := range deleted {
+		_, _ = fmt.Fprintf(h, "D\x00%s\n", p)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
