@@ -3,6 +3,11 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.9] - 2026-12-21
+
+### Fixed
+- **Markdown (`Store.Redraw`):** Emitted `core.WriteOptions{Mark: "md"}` for replayed `"out"` scrollback entries so markdown formatting is preserved across `/resume`, `/redraw`, and window resizes when `ui.SetMarked(true)` is active, without emitting raw APC marks in unmarked/non-TTY mode (`internal/chat/store.go`, `internal/chat/store_test.go`).
+
 ## [0.1.8] - 2026-12-20
 
 ### Added

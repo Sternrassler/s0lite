@@ -1046,7 +1046,7 @@ func (s *Store) Redraw() {
 				ui.Fail(errors.New(text))
 			}
 		default:
-			ui.Write(sanitizeDisplayText(ev.Text), core.WriteOptions{})
+			ui.Write(sanitizeDisplayText(ev.Text), core.WriteOptions{Mark: "md"})
 		}
 	}
 }

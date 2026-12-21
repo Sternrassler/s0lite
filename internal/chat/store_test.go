@@ -1029,3 +1029,44 @@ func TestStoreCleanupSkipsMetadataLessUnlockedDir(t *testing.T) {
 		t.Fatalf(".active.lock darf in metadaten-losem Verzeichnis nicht angelegt werden (err=%v)", lockErr)
 	}
 }
+
+func TestRedrawMarksOutputAsMarkdownWhenMarkedEnabled(t *testing.T) {
+	cfg, err := core.DefaultConfig()
+	if err != nil {
+		t.Fatalf("DefaultConfig: %v", err)
+	}
+
+	t.Run("marked", func(t *testing.T) {
+		var out bytes.Buffer
+		ui := core.NewUI(nil, &out, &bytes.Buffer{}, func() bool { return true })
+		ui.SetMarked(true)
+		store := NewStore(cfg, core.NewHookRegistry(), core.NewCommandRegistry(), ui)
+		if err := store.AppendScrollback("out", "**fett**\n"); err != nil {
+			t.Fatalf("AppendScrollback: %v", err)
+		}
+		store.Redraw()
+		got := out.String()
+		want := "\x1b_md\x1b\\**fett**\n\x1b_\x1b\\"
+		if !strings.Contains(got, want) {
+			t.Fatalf("Redraw ohne Mark 'md': got %q, want substring %q", got, want)
+		}
+	})
+
+	t.Run("unmarked", func(t *testing.T) {
+		var out bytes.Buffer
+		ui := core.NewUI(nil, &out, &bytes.Buffer{}, func() bool { return false })
+		ui.SetMarked(false)
+		store := NewStore(cfg, core.NewHookRegistry(), core.NewCommandRegistry(), ui)
+		if err := store.AppendScrollback("out", "**fett**\n"); err != nil {
+			t.Fatalf("AppendScrollback: %v", err)
+		}
+		store.Redraw()
+		got := out.String()
+		if strings.Contains(got, "\x1b_md\x1b\\") {
+			t.Fatalf("Redraw mit SetMarked(false) darf kein APC-Mark emittieren: %q", got)
+		}
+		if !strings.Contains(got, "**fett**\n") {
+			t.Fatalf("Redraw ohne Text: %q", got)
+		}
+	})
+}
