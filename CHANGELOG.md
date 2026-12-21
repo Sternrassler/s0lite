@@ -3,7 +3,7 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.11] - 2026-12-21
 
 ### Added
 - **Review (`review_plan`):** Added parallel, extensible Goldfish plan-review tool with `DefaultPlanLenses()` (`comprehension`, `facts_risk`, `readiness`), isolated `CompleteIsolated` calls, bounded repo-scoped file reads, and per-lens error isolation (`internal/plugins/review/plan_review.go`, `internal/plugins/review/llm_tools.go`, `internal/plugins/review/plugin.go`) (#73).
@@ -11,7 +11,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ### Changed
 - **Review (`delivery_shell_parse.go`):** Split the 7,640-LOC shell parser losslessly into 13 focused `delivery_shell_*.go` files strictly `< 800` LOC (#71).
-- **Docs & Governance:** Removed external `~/vscode/brain` references from `AGENTS.md` (#72); updated plan statuses in `docs/plans/review-plugin.md` and `docs/plans/review-cost-optimization.md` (#71, #72); consolidated `timeout_seconds` and `ApplyTieredReasoning` documentation in `docs/configuration.md`, `docs/user-guide.md`, and `docs/architecture.md`.
+- **Extensions (`input.go`):** Split the 3,474-LOC input implementation losslessly into 7 focused `input*.go` files strictly `< 800` LOC (`input_text.go`, `input_keys.go`, `input_box.go`, `input_screen.go`, `input.go`, `input_render.go`, `input_process.go`) (#75).
+- **Docs & Archify:** Removed external `~/vscode/brain` references from `AGENTS.md` (#72); updated plan statuses in `docs/plans/review-plugin.md` and `docs/plans/review-cost-optimization.md` (#71, #72); regenerated `docs/diagrams/review-gate.{html,svg}` and `docs/diagrams/a0lite-extensions.{html,svg}` and consolidated `timeout_seconds` and `ApplyTieredReasoning` docs (#74).
 
 ## [0.1.10] - 2026-12-21
 
