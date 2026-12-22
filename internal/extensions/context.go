@@ -68,6 +68,7 @@ func (c *ContextExtension) Files(cwd string) []string {
 	personalGlobal := absCleanPath(core.Personal("/"))
 	isTrusted := newLazyTrustChecker()
 
+	isolated := isContextIsolated(c.config())
 	seen := make(map[string]struct{})
 	var files []string
 	addFile := func(path string) {
@@ -82,9 +83,11 @@ func (c *ContextExtension) Files(cwd string) []string {
 	}
 
 	for {
-		personalDir := absCleanPath(core.Personal(dir))
-		if personalDir != personalGlobal {
-			addFile(filepath.Join(personalDir, "AGENTS.md"))
+		if !isolated {
+			personalDir := absCleanPath(core.Personal(dir))
+			if personalDir != personalGlobal {
+				addFile(filepath.Join(personalDir, "AGENTS.md"))
+			}
 		}
 
 		if isTrusted(dir) {
@@ -95,6 +98,10 @@ func (c *ContextExtension) Files(cwd string) []string {
 			addFile(filepath.Join(dir, "AGENTS.md"))
 		}
 
+		if isolated {
+			break
+		}
+
 		parent := filepath.Dir(dir)
 		if parent == dir {
 			break
@@ -102,7 +109,9 @@ func (c *ContextExtension) Files(cwd string) []string {
 		dir = parent
 	}
 
-	addFile(filepath.Join(personalGlobal, "AGENTS.md"))
+	if !isolated {
+		addFile(filepath.Join(personalGlobal, "AGENTS.md"))
+	}
 	return files
 }
 
@@ -174,4 +183,23 @@ func (c *ContextExtension) Plugin() core.Plugin {
 			reg.After("agent.sections", 0, c.onAgentSections)
 		},
 	}
+}
+
+func isContextIsolated(cfg *core.Config) bool {
+	if raw := strings.TrimSpace(strings.ToLower(os.Getenv("S0LITE_ISOLATE"))); raw != "" {
+		switch raw {
+		case "1", "true", "yes", "on":
+			return true
+		case "0", "false", "no", "off":
+			return false
+		}
+	}
+	if cfg != nil {
+		if v, ok := cfg.Get("context", "isolate"); ok {
+			if b, ok := v.(bool); ok {
+				return b
+			}
+		}
+	}
+	return false
 }

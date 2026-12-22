@@ -1,5 +1,8 @@
 # Architektur- und NFR-Review: `s0lite`
 
+> **Hinweis (Historischer Snapshot):** Dieses Review dokumentiert den Stand vom 18.12.2026 (`60d2b33`) und dient ausschließlich als historische Referenz – nicht als bindendes Gate. Der damals bemängelte fehlende NFR-Block (`<!-- nfr-template:v1 -->`) ist inzwischen vollständig in `AGENTS.md` enthalten.
+
+
 - **Datum:** 2026-12-18
 - **Repository:** `/home/ix/vscode/Agents/s0lite` (`HEAD`: `60d2b334a3f3267061026da8478944ab98652848`)
 - **Referenz-Spezifikationen (`~/vscode/brain`):**

@@ -131,3 +131,147 @@ func TestRunPlanReviewRejectsPathTraversal(t *testing.T) {
 		t.Fatal("expected error for path traversal")
 	}
 }
+
+func TestReadRepoScopedFileRejectsSymlinkEscape(t *testing.T) {
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "secret.md")
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	repoRoot := t.TempDir()
+	linkPath := filepath.Join(repoRoot, "escape.md")
+	if err := os.Symlink(outsideFile, linkPath); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+
+	if _, _, err := readRepoScopedFile(repoRoot, "escape.md", 1024); err == nil {
+		t.Fatal("expected symlink escape to be rejected")
+	}
+
+	insideFile := filepath.Join(repoRoot, "plan.md")
+	if err := os.WriteFile(insideFile, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, rel, err := readRepoScopedFile(repoRoot, "plan.md", 1024)
+	if err != nil {
+		t.Fatalf("unexpected error for valid file: %v", err)
+	}
+	if got != "ok" || rel != "plan.md" {
+		t.Fatalf("unexpected result: got=%q rel=%q", got, rel)
+	}
+	if _, _, err := readRepoScopedFile(repoRoot, "plan.md", 1); err == nil {
+		t.Fatal("expected oversized file to be rejected")
+	}
+}
+
+func TestRunPlanReviewVerdictReasoningRedactionAndDedup(t *testing.T) {
+	dir := t.TempDir()
+	planPath := "plan.md"
+	secret := "sk-1234567890abcdef1234567890abcdef"
+	if err := os.WriteFile(filepath.Join(dir, planPath), []byte("# Plan\ntoken="+secret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package main\nfunc main() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var seenBody map[string]any
+	var seenPrompt string
+	var callCount atomic.Int32
+	cl := newPlanTestClient(t, func(ctx context.Context, req llm.Request) (llm.Response, error) {
+		callCount.Add(1)
+		seenBody = req.Body
+		seenPrompt = req.Messages[1].Text()
+		return llm.Response{Message: llm.Message{Role: "assistant", Content: "Alles klar.\nUrteil: pass"}}, nil
+	})
+
+	rep, err := RunPlanReview(context.Background(), cl, PlanReviewRequest{
+		RepoRoot:     dir,
+		PlanPath:     planPath,
+		ContextPaths: []string{"a.go", "./a.go"},
+		Provider:     llm.Provider{Name: "codex", API: "codex", Reasoning: llm.ReasoningConfig{Field: "reasoning.effort"}},
+		Model:        "gpt-6-sol",
+		Reasoning:    "high",
+		Lenses: []PlanLens{
+			{ID: "facts_risk", Title: "Fakten", Instructions: "Prüfe."},
+			{ID: "FACTS_RISK", Title: "Dup", Instructions: "Dup."},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunPlanReview failed: %v", err)
+	}
+	if callCount.Load() != 1 {
+		t.Fatalf("expected deduplicated lens callCount=1, got %d", callCount.Load())
+	}
+	if len(rep.ContextPaths) != 1 {
+		t.Fatalf("expected deduplicated contextPaths=1, got %v", rep.ContextPaths)
+	}
+	if !rep.RedactedInputs {
+		t.Fatal("expected RedactedInputs=true when secret is present")
+	}
+	if strings.Contains(seenPrompt, secret) {
+		t.Fatal("secret must not leak into reviewer prompt")
+	}
+	if !strings.Contains(seenPrompt, "   1: # Plan") {
+		t.Fatalf("expected line numbers in prompt, got:\n%s", seenPrompt)
+	}
+	if seenBody["reasoning.effort"] != "high" {
+		t.Fatalf("expected reasoning.effort=high forwarded via ReviewRequestBuilder, got %#v", seenBody)
+	}
+	if seenBody["store"] != false {
+		t.Fatalf("expected store=false from ReviewRequestBuilder isolation, got %#v", seenBody)
+	}
+	if rep.Verdict != PlanVerdictPass || rep.HasErrors {
+		t.Fatalf("expected Verdict=pass and HasErrors=false, got %+v", rep)
+	}
+}
+
+func TestRunPlanReviewEmptyOutputAndBlockerVerdict(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "plan.md"), []byte("# Plan\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cl := newPlanTestClient(t, func(ctx context.Context, req llm.Request) (llm.Response, error) {
+		if strings.Contains(req.Messages[1].Text(), "(empty)") {
+			return llm.Response{Message: llm.Message{Role: "assistant", Content: "   "}}, nil
+		}
+		return llm.Response{Message: llm.Message{Role: "assistant", Content: "Kritische Lücke.\nUrteil: blocker"}}, nil
+	})
+	rep, err := RunPlanReview(context.Background(), cl, PlanReviewRequest{
+		RepoRoot: dir,
+		PlanPath: "plan.md",
+		Provider: llm.Provider{Name: "mock"},
+		Model:    "mock-model",
+		Lenses: []PlanLens{
+			{ID: "empty", Title: "Empty", Instructions: "x"},
+			{ID: "block", Title: "Block", Instructions: "y"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunPlanReview failed: %v", err)
+	}
+	if !rep.HasErrors || rep.Results[0].Error == "" {
+		t.Fatalf("expected empty response error, got %+v", rep.Results[0])
+	}
+	if rep.Verdict != PlanVerdictBlocker || rep.Results[1].Verdict != PlanVerdictBlocker {
+		t.Fatalf("expected blocker verdict, got %+v", rep)
+	}
+}
+
+func TestParsePlanLensVerdict(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"ok\nUrteil: pass", PlanVerdictPass},
+		{"bad\n**Urteil: blocker**", PlanVerdictBlocker},
+		{"unclear\nVerdict: open", PlanVerdictOpen},
+		{"no verdict line", PlanVerdictOpen},
+	}
+	for _, tc := range cases {
+		if got := parsePlanLensVerdict(tc.in); got != tc.want {
+			t.Errorf("parsePlanLensVerdict(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

@@ -207,9 +207,7 @@ func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, 
 		coverageDeficitReasons = slices.Clone(revRes.CoverageDeficitReasons)
 		budgetUsage = revRes.BudgetUsage
 		diffSHA256 = revRes.DiffSHA256
-		if revRes.PreparedPatch != "" {
-			publishPatch = revRes.PreparedPatch
-		}
+		publishPatch = revRes.PreparedPatch
 		aggVerdict, aggErr := AggregateVerdicts(revRes.Verdict)
 		if aggErr != nil {
 			verdict = VerdictGestoppt
