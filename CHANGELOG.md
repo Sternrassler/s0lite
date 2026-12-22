@@ -3,6 +3,20 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.13] - 2026-12-22
+
+### Fixed
+- **Isolation (`S0LITE_ISOLATE` / `context.isolate`):** Scoped opt-in isolation to skip global (`~/.agents/skills`) and parent skill roots alongside parent/personal `AGENTS.md` traversal, while preserving `config.json` inheritance and configured plugin skills (`internal/extensions/context.go`, `internal/extensions/skills.go`) (#108). Added `lastIsolated` cache invalidation in `onKernelConfigure` and `isPathWithinDir` symlink-escape protection for `.s0lite/skills` (`internal/extensions/skills.go`) (#109).
+- **Review (`review_plan`):** Hardened repo-scoped file reads with `os.OpenRoot` plus `Lstat`/`Mode().IsRegular()` (FIFO and symlink-escape protection), forwarded `Reasoning`/`Body` via `llm.NewReviewRequestBuilder`, wired `CascadeSelector.SelectAndRun` for cross-vendor independence, added `SanitizeAndScan` redaction (`RedactedInputs`), line numbers, `512 KiB` total formatted prompt budget, finding deduplication, strict last-line exact-token verdicts (`pass`/`blocker`/`open`), fail-closed `resolveTaskID` handling, and HTTP 429 cooldown forwarding on both total and partial failures (`internal/plugins/review/plan_review.go`) (#108, #109, #110).
+- **Review (`review_run`):** Published `revRes.PreparedPatch` directly without falling back to `rawPatch` (`internal/plugins/review/plugin_run.go`) (#108).
+
+### Tests
+- Added isolation and symlink-escape tests (`TestContextAndSkillsIsolation`, `TestSkillsIsolationCacheInvalidationAndSymlinkEscape`) in `internal/extensions/context_test.go` (#108, #109).
+- Added unit and E2E tests for `review_plan` (`TestRunPlanReviewVerdictReasoningRedactionAndDedup`, `TestRunPlanReviewEmptyOutputAndBlockerVerdict`, `TestParsePlanLensVerdict`, `TestReadRepoScopedFileRejectsSymlinkEscape`, `TestRunPlanReviewTotalPromptBudget`, `TestFirstAllFailedLensErrorPreservesHTTPError`, `TestRunReviewPlanToolCrossVendorAnd429Fallback`) in `internal/plugins/review/plan_review_test.go` and `internal/plugins/review/plan_review_e2e_test.go` (#108, #109, #110).
+
+### Changed
+- **Docs:** Clarified `S0LITE_ISOLATE=1` / `context.isolate: true` scope in `AGENTS.md`, updated plugin count (`16` -> `17`), `review.usage` scope, `review_verify` `HEAD` default, and Delivery Guard boundaries in `docs/architecture.md`, and marked `docs/reviews/s0lite-architektur-nfr-review-20261218.md` as a historical snapshot (#108, #110).
+
 ## [0.1.12] - 2026-12-22
 
 ### Changed
