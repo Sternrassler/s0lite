@@ -93,9 +93,15 @@ func (c *ContextExtension) Files(cwd string) []string {
 		if isTrusted(dir) {
 			dotS0lite := filepath.Join(dir, ".s0lite")
 			if !isSamePath(dotS0lite, home) && isTrustedProjectSubdir(dotS0lite, ".s0lite", isTrusted) {
-				addFile(filepath.Join(dotS0lite, "AGENTS.md"))
+				cand := filepath.Join(dotS0lite, "AGENTS.md")
+				if !isolated || isPathWithinDir(cand, dir) {
+					addFile(cand)
+				}
 			}
-			addFile(filepath.Join(dir, "AGENTS.md"))
+			cand := filepath.Join(dir, "AGENTS.md")
+			if !isolated || isPathWithinDir(cand, dir) {
+				addFile(cand)
+			}
 		}
 
 		if isolated {

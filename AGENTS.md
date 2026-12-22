@@ -1,6 +1,6 @@
 # Projektregeln — s0lite
 
-Dieses Projekt benötigt kein externes Brain-Repository; für dieses Repo gelten die hier dokumentierten Projektregeln. Hinweis: Die s0lite-Laufzeit kann je nach Konfiguration und Verzeichnishierarchie übergeordnete/persönliche AGENTS.md-Dateien sowie globale User-Skills (`~/.agents/skills`) laden; mit `S0LITE_ISOLATE=1` bzw. `context.isolate: true` werden übergeordnete/persönliche `AGENTS.md` sowie globale/übergeordnete Skill-Roots auf das aktuelle Projektverzeichnis begrenzt (konfigurierte Plugin-Skills und `config.json` bleiben geladen).
+Dieses Projekt benötigt kein externes Brain-Repository; für dieses Repo gelten die hier dokumentierten Projektregeln. Hinweis: Die s0lite-Laufzeit kann je nach Konfiguration und Verzeichnishierarchie übergeordnete/persönliche AGENTS.md-Dateien sowie globale User-Skills (`~/.agents/skills`) laden; mit `S0LITE_ISOLATE=1` bzw. `context.isolate: true` werden übergeordnete/persönliche `AGENTS.md` sowie globale/übergeordnete Skill-Roots auf das aktuelle Arbeitsverzeichnis (`cwd`, nicht zwingend Repo-Root) begrenzt (ein reiner Discovery-Filter; konfigurierte Plugin-Skills und `config.json` bleiben geladen).
 Deutsch kommunizieren.
 Projekt-Einstieg: [`README.md`](README.md).
 Tech-Stack: Golang (`go1.26+`), Single-Binary, keine externen Modulabhängigkeiten.
