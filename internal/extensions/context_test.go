@@ -181,3 +181,117 @@ func TestContextOmittedWhenNoFilesAndRejectsSymlinkEscape(t *testing.T) {
 		t.Fatalf("Ohne AGENTS.md muss Section context entfallen, bekam %#v", secs)
 	}
 }
+
+func TestContextAndSkillsIsolation(t *testing.T) {
+	tmp := t.TempDir()
+	homeDir := filepath.Join(tmp, "home")
+	s0liteHome := filepath.Join(tmp, "s0lite-home")
+	parentDir := filepath.Join(tmp, "workspace")
+	projDir := filepath.Join(parentDir, "repo")
+	t.Setenv("HOME", homeDir)
+	t.Setenv("S0LITE_HOME", s0liteHome)
+	t.Setenv("S0LITE_ISOLATE", "")
+
+	writeFile := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// AGENTS.md on global personal, parent, and project levels.
+	writeFile(filepath.Join(core.Personal("/"), "AGENTS.md"), "GLOBAL")
+	writeFile(filepath.Join(parentDir, "AGENTS.md"), "PARENT")
+	writeFile(filepath.Join(projDir, "AGENTS.md"), "PROJECT")
+
+	// Config in parent .s0lite/config.json (must stay loaded even when S0LITE_ISOLATE=1).
+	writeFile(filepath.Join(parentDir, ".s0lite", "config.json"), `{"customFlag":"from-parent"}`)
+
+	// Skills in ~/.agents/skills, parent/.agents/skills, and proj/.s0lite/skills.
+	writeFile(filepath.Join(homeDir, ".agents", "skills", "global-skill", "SKILL.md"), "---\nname: global-skill\ndescription: global\n---\n")
+	writeFile(filepath.Join(parentDir, ".agents", "skills", "parent-skill", "SKILL.md"), "---\nname: parent-skill\ndescription: parent\n---\n")
+	writeFile(filepath.Join(projDir, ".s0lite", "skills", "local-skill", "SKILL.md"), "---\nname: local-skill\ndescription: local\n---\n")
+
+	if err := core.SetTrust(parentDir, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.SetTrust(projDir, true); err != nil {
+		t.Fatal(err)
+	}
+
+	skillNames := func(ext *SkillsExtension) map[string]bool {
+		m := make(map[string]bool)
+		for _, sk := range ext.Discover() {
+			m[sk.Name] = true
+		}
+		return m
+	}
+
+	// 1. Normal mode: inherits AGENTS.md, skills, and config.
+	cfg, err := core.NewConfigWithHooks(projDir, "", core.NewHookRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := cfg.Get("customFlag"); !ok || v != "from-parent" {
+		t.Fatalf("expected parent config loaded, got ok=%v v=%v", ok, v)
+	}
+	ctxExt := NewContextExtension(cfg, core.NewHookRegistry())
+	skillsExt := NewSkillsExtension(cfg, core.NewHookRegistry(), core.NewPluginRegistry())
+	if got := ctxExt.Files(projDir); len(got) < 3 {
+		t.Fatalf("normal mode expected >=3 AGENTS.md files, got %v", got)
+	}
+	names := skillNames(skillsExt)
+	if !names["global-skill"] || !names["parent-skill"] || !names["local-skill"] {
+		t.Fatalf("normal mode expected all 3 skills, got %v", names)
+	}
+
+	// 2. S0LITE_ISOLATE=1: isolates AGENTS.md and skills to projDir, keeps config.json.
+	t.Setenv("S0LITE_ISOLATE", "1")
+	if v, ok := cfg.Get("customFlag"); !ok || v != "from-parent" {
+		t.Fatalf("isolated mode must keep config.json inheritance, got ok=%v v=%v", ok, v)
+	}
+	gotFiles := ctxExt.Files(projDir)
+	if len(gotFiles) != 1 || gotFiles[0] != filepath.Join(projDir, "AGENTS.md") {
+		t.Fatalf("isolated mode expected only project AGENTS.md, got %v", gotFiles)
+	}
+	names = skillNames(skillsExt)
+	if names["global-skill"] || names["parent-skill"] || !names["local-skill"] {
+		t.Fatalf("isolated mode expected only local-skill, got %v", names)
+	}
+
+	// 3. context.isolate: true in config.json without env override.
+	t.Setenv("S0LITE_ISOLATE", "")
+	writeFile(filepath.Join(projDir, ".s0lite", "config.json"), `{"context":{"isolate":true}}`)
+	if err := cfg.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	gotFiles = ctxExt.Files(projDir)
+	if len(gotFiles) != 1 || gotFiles[0] != filepath.Join(projDir, "AGENTS.md") {
+		t.Fatalf("config isolate=true expected only project AGENTS.md, got %v", gotFiles)
+	}
+	names = skillNames(skillsExt)
+	if names["global-skill"] || names["parent-skill"] || !names["local-skill"] {
+		t.Fatalf("config isolate=true expected only local-skill, got %v", names)
+	}
+
+	// 4. S0LITE_ISOLATE=0 overrides context.isolate: true.
+	t.Setenv("S0LITE_ISOLATE", "0")
+	if got := ctxExt.Files(projDir); len(got) < 3 {
+		t.Fatalf("S0LITE_ISOLATE=0 override expected >=3 AGENTS.md files, got %v", got)
+	}
+	names = skillNames(skillsExt)
+	if !names["global-skill"] || !names["parent-skill"] || !names["local-skill"] {
+		t.Fatalf("S0LITE_ISOLATE=0 override expected all 3 skills, got %v", names)
+	}
+
+	// 5. Untrusted cwd in isolated mode omits project AGENTS.md.
+	t.Setenv("S0LITE_ISOLATE", "1")
+	untrustedDir := filepath.Join(parentDir, "untrusted")
+	writeFile(filepath.Join(untrustedDir, "AGENTS.md"), "UNTRUSTED")
+	if got := ctxExt.Files(untrustedDir); len(got) != 0 {
+		t.Fatalf("untrusted isolated dir expected 0 AGENTS.md files, got %v", got)
+	}
+}

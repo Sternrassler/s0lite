@@ -308,14 +308,26 @@ func (s *SkillsExtension) Discover() []Skill {
 		scanSkillsDir(skillsDir, false, byDirName)
 	}
 
+	isolated := isContextIsolated(cfg)
 	home := core.Home()
 	var userAgents string
-	if uh := userHomeDir(); uh != "" {
-		userAgents = absCleanPath(filepath.Join(uh, ".agents"))
+	if !isolated {
+		if uh := userHomeDir(); uh != "" {
+			userAgents = absCleanPath(filepath.Join(uh, ".agents"))
+		}
 	}
+	cleanCwd := absCleanPath(cwd)
+	cwdDotS0lite := absCleanPath(filepath.Join(cleanCwd, ".s0lite"))
+	cwdDotAgents := absCleanPath(filepath.Join(cleanCwd, ".agents"))
 	isTrusted := newLazyTrustChecker()
 	roots := core.Roots(cwd, true)
 	for i := len(roots) - 1; i >= 0; i-- {
+		if isolated {
+			cleanRoot := absCleanPath(roots[i])
+			if !isSamePath(cleanRoot, cwdDotS0lite) && !isSamePath(cleanRoot, cwdDotAgents) {
+				continue
+			}
+		}
 		safeRoot, ok := resolveSkillRootForRead(roots[i], home, userAgents, isTrusted)
 		if !ok {
 			continue
