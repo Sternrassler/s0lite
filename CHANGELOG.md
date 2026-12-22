@@ -3,6 +3,14 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.16] - 2026-12-22
+
+### Fixed
+- **Review (`Verify` Stage 3):** Restricted `distinctReviewerCount` to known normalized vendors without falling back to `Provider` or `ReviewerID` (`internal/plugins/review/gate.go`, `internal/plugins/review/gate_test.go`) (#116).
+- **Review (`review_plan`):** Redacted aggregated total-failure error reasons with `SanitizeAndScan` before returning tool errors while keeping typed errors for HTTP 429 cooldown handling (`internal/plugins/review/plan_review.go`) (#116).
+- **Review (`review_run`):** Appended Stage-3 second-reviewer `CandidatesTried` entries to the published record (`internal/plugins/review/plugin_run.go`) (#116).
+- **Docs:** Clarified in `AGENTS.md` that personal and parent `AGENTS.md` files are skipped under `S0LITE_ISOLATE=1` / `context.isolate: true` (#116).
+
 ## [0.1.15] - 2026-12-22
 
 ### Fixed
