@@ -523,6 +523,9 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 				e.recordRateLimitCooldown(cand.Name, runErr, e.now())
 				return CascadeInvokeResult{}, runErr
 			}
+			if rlErr := firstRateLimitLensError(rep.Results); rlErr != nil {
+				e.recordRateLimitCooldown(cand.Name, rlErr, e.now())
+			}
 			if allErr := firstAllFailedLensError(rep.Results); allErr != nil {
 				e.recordRateLimitCooldown(cand.Name, allErr, e.now())
 				return CascadeInvokeResult{}, allErr
@@ -558,6 +561,19 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 	}, nil
 }
 
+func firstRateLimitLensError(results []PlanLensResult) error {
+	for _, r := range results {
+		if r.callErr == nil {
+			continue
+		}
+		var httpErr *llm.HTTPError
+		if errors.As(r.callErr, &httpErr) && httpErr.StatusCode == http.StatusTooManyRequests {
+			return r.callErr
+		}
+	}
+	return nil
+}
+
 func firstAllFailedLensError(results []PlanLensResult) error {
 	if len(results) == 0 {
 		return nil
@@ -574,6 +590,9 @@ func firstAllFailedLensError(results []PlanLensResult) error {
 				firstErr = errors.New(r.Error)
 			}
 		}
+	}
+	if rlErr := firstRateLimitLensError(results); rlErr != nil {
+		return rlErr
 	}
 	return firstErr
 }
