@@ -315,4 +315,17 @@ func TestFirstAllFailedLensErrorPreservesHTTPError(t *testing.T) {
 	}); ok != nil {
 		t.Fatalf("expected nil when at least one lens succeeded, got %v", ok)
 	}
+	later429 := firstAllFailedLensError([]PlanLensResult{
+		{ID: "a", Error: "generic error", callErr: errors.New("generic error")},
+		{ID: "b", Error: httpErr.Error(), callErr: httpErr},
+	})
+	if !errors.Is(later429, httpErr) {
+		t.Fatalf("expected later 429 HTTPError preferred, got %v", later429)
+	}
+	if rl := firstRateLimitLensError([]PlanLensResult{
+		{ID: "a", Verdict: PlanVerdictPass, Output: "ok"},
+		{ID: "b", Error: httpErr.Error(), callErr: httpErr},
+	}); !errors.Is(rl, httpErr) {
+		t.Fatalf("expected 429 detected on partial failure, got %v", rl)
+	}
 }

@@ -57,7 +57,7 @@ All extensions communicate via `core.HookRegistry` (`Before`, `After`, `Wrap`) a
 
 For internal tasks like the review cascade, `s0lite` uses `llm.Client.CompleteIsolated`:
 - Deliberately bypasses `llm.complete` so review calls never pollute the chat transcript or regular session token counters.
-- Instead, `s0lite/review` emits the `review.usage` hook with `(provider, model, usage)` before `PublishRun`, allowing `UsageExtension` to report review costs separately as `<sessionCost>/<reviewCost>`.
+- Instead, `review_run` emits the `review.usage` hook with `(provider, model, usage)` before `PublishRun`, allowing `UsageExtension` to report review costs separately as `<sessionCost>/<reviewCost>` (`review_plan` does not emit `review.usage`).
 
 ---
 
@@ -70,8 +70,8 @@ For internal tasks like the review cascade, `s0lite` uses `llm.Client.CompleteIs
 - **`review_scope`:** Determines the mandatory stage (0–3), required signals (`selfCheck`, `commitSnapshot`, …), and missing evidence.
 - **`review_run`:** Runs deterministic checks or the independent review cascade via `CompleteIsolated` (with `ApplyTieredReasoning` downgrading `high`/`xhigh` to `medium` on small re-reviews: `round >= 2`, `stage < 3`, no `criticalGlobs` hits), emits `review.usage`, and atomically writes `record.json`, `diff.patch`, and `review-r<N>.md`.
 - **`review_plan`:** Runs extensible, read-only Goldfish plan-review lenses (`comprehension`, `facts_risk`, `readiness` by default; additional lenses via `PlanReviewRequest.Lenses`) in parallel through `CompleteIsolated` with no chat history, bounded repo-scoped file reads, and isolated per-lens error handling.
-- **`review_verify`:** Fails closed unless the overall verdict is `"erfuellt"`, there is no coverage deficit, and current `HEAD` matches the reviewed snapshot.
-- **Delivery Guard (`enforce`):** Intercepts external delivery commands (`git push`, `gh pr create|merge|ready`, `gh release ...`) in the `terminal` tool via `Before("tools.invoke")` by running `Verify` against the resolved target ref (fail-closed).
+- **`review_verify`:** Fails closed unless the overall verdict is `"erfuellt"`, there is no coverage deficit, and the resolved target ref (default: `HEAD`) matches the reviewed snapshot.
+- **Delivery Guard (`enforce`):** Intercepts recognized external delivery commands (`git push`, `gh pr create|merge|ready`, `gh release ...`) in the `terminal` tool via `Before("tools.invoke")` by running `Verify` against the resolved target ref (fail-closed; opaque scripts or already-mutated PTY state are outside its guarantee).
 
 ---
 
