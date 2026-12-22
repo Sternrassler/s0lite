@@ -147,6 +147,7 @@ type Extension struct {
 	hasRuntimeStatusline bool
 	runtimeStatusline    bool
 	cfgCache             routerConfigCache
+	cacheTel             CacheTelemetry
 }
 
 // NewExtension erzeugt eine konfigurierte Router-Extension.

@@ -109,3 +109,8 @@ All 13 prompt templates live under `assets/prompts/` (via `embed.FS`) and can be
 - **Design Principle (Code-Mode):** MCP tool schemas are not injected up front into the system prompt. Instead, `s0lite/mcp` exposes a local loopback HTTP proxy (`127.0.0.1`, ephemeral `S0LITE_BRIDGE_TOKEN` verified with `subtle.ConstantTimeCompare`), called by scripts in the `terminal` tool via `S0LITE_BRIDGE_URL`.
 - **Token Isolation:** OAuth2 access and refresh tokens reside under `~/.s0lite/tokens/<ProviderID>.json` (`0600`) and never leave the `s0lite` process; terminal subprocesses only see `S0LITE_BRIDGE_URL` and `S0LITE_BRIDGE_TOKEN`.
 - **Trust Gate & Fail-Closed Reload:** Global servers from `~/.s0lite/mcp.json` are trusted by default. Project-local `.s0lite/mcp.json` files require `/trust`; `EnsureFresh()` synchronizes trust updates on every bridge/`/mcp` call and fails closed with `HTTP 503` on reload errors.
+
+## Context & Cache-Guard Hook Edges
+
+- **`s0lite/router` (`internal/plugins/router/`):** Wraps `llm.complete` via `onLLMCompleteWrap` to bind `(telemetryGen, provider, model)` at dispatch and record `resp.Usage` after completion. `agent.restart`, `chat.new`, `compaction.finish`, and model-changing switches invalidate cache telemetry immediately via `CacheTelemetry.Invalidate()`.
+- **`compact` (`internal/extensions/`):** Tracks per-turn tool call counts via `Before("agent.turn")` (reset) and `After("tools.group")` (increment), emitting a single tip in `After("agent.more")` at `context.tool_warn_threshold`. On compaction, `compact_anchor.go` persists the redacted/escaped `anchor_initial_task` in store metadata only after `agent.Restart` succeeds.

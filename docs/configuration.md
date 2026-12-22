@@ -148,3 +148,22 @@ Each server entry accepts an optional `timeout_seconds` integer (default: `Defau
 ```
 
 - **Token store:** OAuth tokens are persisted with `0600` permissions under `~/.s0lite/tokens/<ProviderID>.json`.
+
+## Context & Token Efficiency (`context`, `skills`, `router.cache_guard`)
+
+The following defaults are active out of the box (explicit `false` or `0` values in `config.json` are respected and never overwritten):
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `context.anchor` | `bool` | `true` | Appends a deterministic `<anchor>` block (initial task from store metadata, recent user messages, bounded Git snapshot) to the summary after `/compact`. |
+| `context.anchor_messages` | `int` | `4` | Number of recent user messages included in the anchor (`0` = initial task and Git only). |
+| `context.tool_warn_threshold` | `int` | `10` | Threshold for a single non-blocking tip in `agent.more` after many tool calls in the same turn (`0` disables the brake). |
+| `skills.mode` | `string` | `"compact"` | Format of the `<skills>` prompt listing: `"compact"`, `"full"`, or `"names"`. |
+| `skills.max_description_chars` | `int` | `80` | Maximum description length (in runes) in `"compact"` mode (`0` renders like `"names"`). |
+| `skills.include` | `[]string` | `[]` | Optional allowlist (exact name or glob; applies to global and local skills). |
+| `skills.exclude` | `[]string` | `[]` | Optional denylist (`exclude` wins on overlap with `include`). |
+| `router.cache_guard.enabled` | `bool` | `true` | Enables the prompt-cache guard in `s0lite/router`. |
+| `router.cache_guard.downgrade_max_context_tokens` | `int` | `32000` | Blocks warm downgrades and same-rank model switches at or above this prompt token count (`0` blocks every warm downgrade; use `enabled: false` to disable). |
+| `router.cache_guard.allow_on_cold_cache` | `bool` | `true` | Allows model switches when cache telemetry is cold or unknown. |
+
+Note for `skills.mode: "compact"`: trigger words at the end of long skill descriptions may be truncated; set `skills.mode: "full"` to opt out.

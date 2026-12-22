@@ -151,6 +151,10 @@ func (c *CompactExtension) Compact(ctx context.Context, instructions string) err
 		if err != nil {
 			return err
 		}
+		anchorBlock, anchorInitialTask := c.buildCompactionAnchor(ctx, origMsgs)
+		if anchorBlock != "" {
+			summaryMsg = escapeAnchorTags(summaryMsg) + "\n\n" + anchorBlock
+		}
 		newMsgs = append(newMsgs, llm.Message{
 			Role:    "user",
 			Content: summaryMsg,
@@ -160,6 +164,9 @@ func (c *CompactExtension) Compact(ctx context.Context, instructions string) err
 			return err
 		}
 		compacted = true
+		if anchorInitialTask != "" {
+			_ = c.Store.Update(anchorMetaKey, anchorInitialTask)
+		}
 		if hasSystem {
 			_ = c.Store.Update("sections", checksums)
 		}
@@ -222,10 +229,67 @@ func injectAgentMoreMessage(call *core.Call, msg string) {
 	}
 }
 
+// ToolWarnThreshold liest context.tool_warn_threshold gemäß Defaulting-Vertrag:
+// fehlender Schlüssel liefert DefaultToolWarnThreshold; explizites 0 deaktiviert die Bremse.
+func (c *CompactExtension) ToolWarnThreshold() int {
+	cfg := c.config()
+	if cfg == nil {
+		return DefaultToolWarnThreshold
+	}
+	if raw, ok := cfg.Get("context", "tool_warn_threshold"); ok {
+		if n, ok := asInt(raw); ok {
+			if n < 0 {
+				return 0
+			}
+			return n
+		}
+	}
+	return DefaultToolWarnThreshold
+}
+
+func (c *CompactExtension) onAgentTurnResetTools(_ *core.Call) error {
+	c.mu.Lock()
+	c.toolCallsInTurn = 0
+	c.toolWarnedInTurn = false
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *CompactExtension) onToolsGroup(call *core.Call) error {
+	if call == nil || len(call.Args) == 0 {
+		return nil
+	}
+	n, ok := call.Args[0].(int)
+	if !ok || n <= 0 {
+		return nil
+	}
+	c.mu.Lock()
+	c.toolCallsInTurn += n
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *CompactExtension) maybeWarnToolCalls(call *core.Call) {
+	threshold := c.ToolWarnThreshold()
+	if threshold <= 0 {
+		return
+	}
+	c.mu.Lock()
+	shouldWarn := c.toolCallsInTurn >= threshold && !c.toolWarnedInTurn
+	if shouldWarn {
+		c.toolWarnedInTurn = true
+	}
+	c.mu.Unlock()
+	if shouldWarn {
+		injectAgentMoreMessage(call, defaultToolWarnMessage)
+	}
+}
+
 func (c *CompactExtension) onAgentMore(call *core.Call) error {
 	if call == nil || call.Err != nil {
 		return nil
 	}
+	c.maybeWarnToolCalls(call)
 	compact, _ := c.Limits()
 	if c.Size() < compact {
 		return nil
@@ -509,10 +573,30 @@ func (c *CompactExtension) runContextCommand(ctx context.Context, args string) (
 
 	used := c.Size()
 	compact, limit := c.Limits()
-	ui.Write(
-		fmt.Sprintf("%s used · compacts at %s · limit %s\n", core.Number(used), core.Number(compact), core.Number(limit)),
-		core.WriteOptions{},
-	)
+	hdr := fmt.Sprintf("%s used · compacts at %s · limit %s", core.Number(used), core.Number(compact), core.Number(limit))
+	if skillsExt := c.skillsExt(); skillsExt != nil {
+		sMode, _, _, _ := skillsExt.ListingConfig()
+		hdr += fmt.Sprintf(" · skills %s (%d)", sMode, len(skillsExt.Skills()))
+	}
+	hdr += fmt.Sprintf(" · tool-warn %d", c.ToolWarnThreshold())
+	if ctxExt := c.contextExt(); ctxExt != nil {
+		cwd := ""
+		if cfg := c.config(); cfg != nil {
+			cwd = cfg.Cwd
+		}
+		for _, p := range ctxExt.Files(cwd) {
+			if raw, err := os.ReadFile(p); err == nil {
+				lines := strings.Count(string(raw), "\n")
+				if len(raw) > 0 && raw[len(raw)-1] != '\n' {
+					lines++
+				}
+				if lines > 150 {
+					hdr += fmt.Sprintf(" · warn: %s (%d lines >150)", core.SanitizeTerminalText(shortenHome(p)), lines)
+				}
+			}
+		}
+	}
+	ui.Write(hdr+"\n", core.WriteOptions{})
 
 	items := c.Breakdown(ctx)
 	ui.Write("Estimated context window breakdown:\n", core.WriteOptions{})
@@ -576,6 +660,8 @@ func (c *CompactExtension) RegisterHooks(hooks *core.HookRegistry) {
 	} {
 		hooks.After(name, 0, c.onResetUsage)
 	}
+	hooks.Before("agent.turn", -1, c.onAgentTurnResetTools)
+	hooks.After("tools.group", 0, c.onToolsGroup)
 	hooks.After("agent.more", -1, c.onAgentMore)
 	hooks.Before("kernel.message", 0, c.onKernelMessage)
 	hooks.After("statusline", -3, c.onStatusline)
@@ -615,6 +701,8 @@ func (c *CompactExtension) Plugin() core.Plugin {
 			} {
 				reg.After(name, 0, c.onResetUsage)
 			}
+			reg.Before("agent.turn", -1, c.onAgentTurnResetTools)
+			reg.After("tools.group", 0, c.onToolsGroup)
 			reg.After("agent.more", -1, c.onAgentMore)
 			reg.Before("kernel.message", 0, c.onKernelMessage)
 			reg.After("statusline", -3, c.onStatusline)

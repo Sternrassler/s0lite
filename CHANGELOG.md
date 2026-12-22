@@ -3,6 +3,19 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.17] - 2026-12-22
+
+### Added
+- **Compaction anchor (`internal/extensions/compact_anchor.go`):** Deterministic initial-task anchor (`DefaultAnchorEnabled=true`, `DefaultAnchorMessages=4`, `anchor_initial_task` persisted after `c.Agent.Restart` succeeds) with `redact.Text`, `<anchor>` escaping, rune truncation, and non-blocking `limitedPrefixWriter`.
+- **Soft tool-call brake (`internal/extensions/compact.go`, `internal/extensions/compact_commands.go`):** Per-instance tool call counter with `DefaultToolWarnThreshold=10` and single tip injection in `After("agent.more")`.
+- **Router prompt-cache guard (`internal/plugins/router/cache_guard.go`):** `DefaultCacheGuardEnabled=true`, `DefaultCacheGuardMaxTokens=32000`, `DefaultCacheGuardAllowCold=true`, and generation-guarded `CacheTelemetry` wired into `router.go`, `router_hooks.go`, and `ui_commands.go`.
+- **Tests:** `internal/extensions/compact_anchor_test.go`, `internal/extensions/skills_listing_test.go`, and `internal/plugins/router/cache_guard_test.go`.
+- **Benchmarks & plan:** Added `docs/benchmarks/kontext-effizienz-20261222.{json,md}`, `docs/benchmarks/ab-kontext-effizienz-20261222.{json,md}`, and `docs/plans/kontext-token-effizienz-plan.md`.
+
+### Changed
+- **Skills listing & `/context` (`internal/extensions/skills.go`, `internal/extensions/compact_commands.go`):** Default `skills.mode="compact"` with `max_description_chars=80`, `include`/`exclude` filtering (`exclude` wins), and `/context` header metadata (`skills <mode> (<count>) · tool-warn <threshold>` plus >150-line `AGENTS.md` warning).
+- **Docs & diagrams:** Updated `docs/configuration.md`, `docs/user-guide.md`, and `docs/architecture.md`; regenerated `docs/diagrams/turn-and-hooks.{html,svg}` and `docs/diagrams/prompt-lifecycle.{html,svg}`.
+
 ## [0.1.16] - 2026-12-22
 
 ### Fixed

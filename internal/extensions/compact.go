@@ -20,6 +20,9 @@ const (
 	DefaultContextCompact = 150000
 	// DefaultContextLimit ist das Standard-Kontextlimit für eingehende Nachrichten.
 	DefaultContextLimit = 200000
+	// DefaultToolWarnThreshold ist der Standard-Schwellwert für die weiche Tool-Aufruf-Bremse je Turn.
+	DefaultToolWarnThreshold = 10
+	defaultToolWarnMessage   = "context tip: many tool calls in this turn — filter outputs, offload intermediate results to a temp file, or consider /compact"
 
 	defaultCompactionPrompt         = "summarize our conversation as handoff: work continues from your summary alone, without the conversation\n\nreply with summary only"
 	defaultCompactionSummaryPrompt  = "Summary of our conversation so far:\n\n{summary}"
@@ -44,11 +47,13 @@ type CompactExtension struct {
 	Context *ContextExtension
 	Skills  *SkillsExtension
 
-	mu          sync.RWMutex
-	hasUsage    bool
-	lastTokens  int
-	countedMsgs int
-	deltaMsgs   []llm.Message
+	mu               sync.RWMutex
+	hasUsage         bool
+	lastTokens       int
+	countedMsgs      int
+	deltaMsgs        []llm.Message
+	toolCallsInTurn  int
+	toolWarnedInTurn bool
 }
 
 // NewCompactExtension erzeugt eine konfigurierte CompactExtension.

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -409,15 +410,110 @@ func (s *SkillsExtension) Counts() (builtin int, custom int) {
 	return builtin, custom
 }
 
-// Listing formatiert jeden erkannten Skill als "<full path> | <name> | <description>".
+const (
+	// DefaultSkillsMode ist der Standardmodus für das Skill-Listing im System-Prompt.
+	DefaultSkillsMode = "compact"
+	// DefaultSkillsMaxDescChars ist die Standard-Kürzungsgrenze (in Runes) im Modus "compact".
+	DefaultSkillsMaxDescChars = 80
+)
+
+// ListingConfig liest skills.mode, skills.max_description_chars, skills.include und skills.exclude
+// gemäß Defaulting-Vertrag (fehlende Schlüssel -> Default; explizites 0 bleibt erhalten).
+func (s *SkillsExtension) ListingConfig() (mode string, maxDesc int, include []string, exclude []string) {
+	mode = DefaultSkillsMode
+	maxDesc = DefaultSkillsMaxDescChars
+	cfg := s.config()
+	if cfg == nil {
+		return mode, maxDesc, nil, nil
+	}
+	if raw, ok := cfg.Get("skills", "mode"); ok {
+		if str, ok := raw.(string); ok {
+			switch strings.ToLower(strings.TrimSpace(str)) {
+			case "full", "compact", "names":
+				mode = strings.ToLower(strings.TrimSpace(str))
+			}
+		}
+	}
+	if raw, ok := cfg.Get("skills", "max_description_chars"); ok {
+		if n, ok := asInt(raw); ok {
+			if n < 0 {
+				maxDesc = 0
+			} else {
+				maxDesc = n
+			}
+		}
+	}
+	if raw, ok := cfg.Get("skills", "include"); ok {
+		include = toStringSlice(raw)
+	}
+	if raw, ok := cfg.Get("skills", "exclude"); ok {
+		exclude = toStringSlice(raw)
+	}
+	return mode, maxDesc, include, exclude
+}
+
+func toStringSlice(raw any) []string {
+	switch v := raw.(type) {
+	case []string:
+		return append([]string(nil), v...)
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func matchSkillPatterns(name string, patterns []string) bool {
+	lower := strings.ToLower(name)
+	for _, pat := range patterns {
+		p := strings.ToLower(strings.TrimSpace(pat))
+		if p == "" {
+			continue
+		}
+		if lower == p {
+			return true
+		}
+		if ok, err := path.Match(p, lower); err == nil && ok {
+			return true
+		}
+	}
+	return false
+}
+
+// Listing formatiert jeden erkannten Skill gemäß skills.mode ("compact", "full", "names")
+// sowie optionalen skills.include/skills.exclude-Filtern (exclude gewinnt bei Überschneidung).
 func (s *SkillsExtension) Listing() string {
 	skills := s.Skills()
 	if len(skills) == 0 {
 		return ""
 	}
-	lines := make([]string, len(skills))
-	for i, sk := range skills {
-		lines[i] = fmt.Sprintf("%s | %s | %s", sk.Path, sk.Name, sk.Description)
+	mode, maxDesc, include, exclude := s.ListingConfig()
+	lines := make([]string, 0, len(skills))
+	for _, sk := range skills {
+		if len(include) > 0 && !matchSkillPatterns(sk.Name, include) {
+			continue
+		}
+		if len(exclude) > 0 && matchSkillPatterns(sk.Name, exclude) {
+			continue
+		}
+		switch mode {
+		case "names":
+			lines = append(lines, fmt.Sprintf("%s | %s", sk.Path, sk.Name))
+		case "full":
+			lines = append(lines, fmt.Sprintf("%s | %s | %s", sk.Path, sk.Name, sk.Description))
+		default: // compact
+			if maxDesc == 0 {
+				lines = append(lines, fmt.Sprintf("%s | %s", sk.Path, sk.Name))
+			} else {
+				lines = append(lines, fmt.Sprintf("%s | %s | %s", sk.Path, sk.Name, truncateRunes(sk.Description, maxDesc)))
+			}
+		}
 	}
 	return strings.Join(lines, "\n")
 }

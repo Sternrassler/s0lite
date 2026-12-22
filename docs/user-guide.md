@@ -177,3 +177,9 @@ Which prompt loads in which phase is described in the [Architecture Prompt Lifec
    curl -sS -H "Authorization: Bearer $S0LITE_BRIDGE_TOKEN" \
      "$S0LITE_BRIDGE_URL/mcp/servers/<server>/tools"
    ```
+
+## Context & Token Efficiency
+
+- **`/compact` anchor:** Compaction preserves the initial user prompt (`anchor_initial_task` in store metadata, redacted before truncation), recent user messages, and a bounded Git snapshot inside an `<anchor>` block.
+- **`/context` header:** Displays active `skills <mode> (<count>)`, `tool-warn <threshold>`, and warns inline when a loaded `AGENTS.md` file exceeds 150 lines.
+- **Configuration:** See [Configuration Reference](configuration.md#context--token-efficiency-context-skills-routercache_guard) to tune or opt out of `context.*`, `skills.*`, or `router.cache_guard.*`.

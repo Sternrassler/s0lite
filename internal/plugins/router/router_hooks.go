@@ -522,6 +522,23 @@ func (e *Extension) onBeforeAgentTurn(call *core.Call) error {
 
 		switch rc.Mode {
 		case ModeAuto:
+			curProv, curModel, curRank := baseProv, baseModel, 0
+			if e.activeTier != "" {
+				if curSpec, ok := resolveTierInMap(tierMap, e.activeTier); ok {
+					curProv = effectiveProviderForTier(cfg, llm.Provider{Name: baseProv}, baseProv, curSpec).Name
+					curModel = effectiveModelForTier(curSpec, baseModel)
+					if r, ok := resolveTierRank(curSpec.Name, rc.TierOrder, tierMap); ok {
+						curRank = r
+					}
+				}
+			}
+			targetRank, _ := resolveTierRank(matchedTier.Name, rc.TierOrder, tierMap)
+			if ok, _ := e.cacheTel.CheckSwitch(LoadCacheGuardConfig(cfg), curProv, curModel, curRank, targetProv.Name, targetModel, targetRank, false, false); !ok {
+				break
+			}
+			if !strings.EqualFold(curProv, targetProv.Name) || !strings.EqualFold(curModel, targetModel) {
+				e.cacheTel.Invalidate()
+			}
 			e.activeTier = matchedTier.Name
 			e.activeSource = "rule"
 			e.activeReason = reason
@@ -612,7 +629,51 @@ func (e *Extension) onAfterAgentTurn(call *core.Call) error {
 	return nil
 }
 
+func (e *Extension) onLLMCompleteWrap(call *core.Call, next func() error) error {
+	if !e.isPluginActive() {
+		return next()
+	}
+	cfg := e.config()
+	baseProv, baseModel := extensions.ActiveProviderAndModel(cfg)
+	rc := e.LoadConfig()
+	tierMap, _ := tiersForProvider(rc, baseProv)
+	prov, model, _ := e.currentProviderModelAndRank(rc, tierMap, cfg, baseProv, baseModel)
+	gen := e.cacheTel.BeginCall()
+
+	err := next()
+	if err == nil && call != nil {
+		if resp, ok := call.Result.(llm.Response); ok {
+			e.cacheTel.Record(gen, prov, model, resp.Usage)
+		}
+	}
+	return err
+}
+
+func (e *Extension) onCacheInvalidate(_ *core.Call) error {
+	e.cacheTel.Invalidate()
+	return nil
+}
+
+func (e *Extension) currentProviderModelAndRank(rc RouterConfig, tierMap map[string]TierSpec, cfg *core.Config, baseProv, baseModel string) (prov, model string, rank int) {
+	prov, model = baseProv, baseModel
+	e.mu.Lock()
+	curTierName := e.activeTier
+	e.mu.Unlock()
+	if curTierName != "" {
+		if curSpec, ok := resolveTierInMap(tierMap, curTierName); ok {
+			p := effectiveProviderForTier(cfg, llm.Provider{Name: baseProv}, baseProv, curSpec)
+			prov = p.Name
+			model = effectiveModelForTier(curSpec, baseModel)
+			if r, ok := resolveTierRank(curSpec.Name, rc.TierOrder, tierMap); ok {
+				rank = r
+			}
+		}
+	}
+	return prov, model, rank
+}
+
 func (e *Extension) onChatLifecycle(_ *core.Call) error {
+	e.cacheTel.Invalidate()
 	if !e.isPluginActive() {
 		return nil
 	}
@@ -763,6 +824,18 @@ func (e *Extension) runSwitchModelTier(_ context.Context, args map[string]any) (
 				tier.Name, targetProv.Name, targetModel, targetReasoning, reason, tier.Name),
 			OK: tools.BoolPtr(true),
 		}, nil
+	}
+
+	curProv, curModel, curRank := e.currentProviderModelAndRank(rc, tierMap, cfg, baseProv, baseModel)
+	targetRank, _ := resolveTierRank(tier.Name, rc.TierOrder, tierMap)
+	if ok, blockReason := e.cacheTel.CheckSwitch(LoadCacheGuardConfig(cfg), curProv, curModel, curRank, targetProv.Name, targetModel, targetRank, false, false); !ok {
+		return tools.Result{
+			Text: "Error: " + blockReason,
+			OK:   tools.BoolPtr(false),
+		}, nil
+	}
+	if !strings.EqualFold(curProv, targetProv.Name) || !strings.EqualFold(curModel, targetModel) {
+		e.cacheTel.Invalidate()
 	}
 
 	e.mu.Lock()
