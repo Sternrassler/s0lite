@@ -266,6 +266,10 @@ func (e *Extension) checkRunningTerminalSessions(ctx context.Context, label stri
 		if v {
 			return fmt.Sprintf("%s: aktive oder im Hintergrund laufende Terminal-Sessions sind im Modus enforce wegen TOCTOU-Gefahr blockiert", label)
 		}
+	case nil:
+		return ""
+	default:
+		return fmt.Sprintf("%s: unerwarteter Rückgabetyp %T von terminal.running im Modus enforce", label, res)
 	}
 	return ""
 }

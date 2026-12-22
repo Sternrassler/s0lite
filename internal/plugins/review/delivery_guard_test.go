@@ -4270,3 +4270,15 @@ func TestDeliveryGuardParallelAndBackgroundTOCTOU(t *testing.T) {
 		}
 	})
 }
+
+func TestDeliveryGuardRejectsUnexpectedTerminalRunningType(t *testing.T) {
+	h := newReviewPluginHarness(t, map[string]any{"mode": "enforce"}, nil)
+	h.hooks.After("terminal.running", 0, func(c *core.Call) error {
+		c.Result = "unexpected-string"
+		return nil
+	})
+	msg := h.reviewExt.checkRunningTerminalSessions(context.Background(), "git push")
+	if !strings.Contains(msg, "unerwarteter Rückgabetyp") {
+		t.Fatalf("erwartete fail-closed Meldung für unerwarteten Rückgabetyp, bekam %q", msg)
+	}
+}

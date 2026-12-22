@@ -208,7 +208,101 @@ func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, 
 		budgetUsage = revRes.BudgetUsage
 		diffSHA256 = revRes.DiffSHA256
 		publishPatch = revRes.PreparedPatch
-		aggVerdict, aggErr := AggregateVerdicts(revRes.Verdict)
+		verdictList := []string{revRes.Verdict}
+
+		secondRequired := false
+		if stageDec.Stage == Stage3 {
+			postNorm := NormalizeSignals(revRes.Signals)
+			effIndep := postNorm.ProviderIndependent || (input.AllowSameVendorDifferentModel && stageDec.OverrideReasonPresent)
+			secondRequired = !postNorm.ContradictionResolved || !effIndep || !postNorm.CoreAssumptionsVerified
+		}
+		if secondRequired {
+			firstVendor := NormalizeVendor(revRes.Vendor)
+			if firstVendor == "" || firstVendor == "unknown" {
+				firstVendor = ResolveVendorName(rc, revRes.Provider, revRes.Model)
+			}
+			excludedVendors := slices.Clone(writerSnap.WriterVendors)
+			if firstVendor != "" && firstVendor != "unknown" {
+				excludedVendors = append(excludedVendors, firstVendor)
+			}
+			excludedModels := slices.Clone(writerSnap.WriterModels)
+			if strings.TrimSpace(revRes.Model) != "" {
+				excludedModels = append(excludedModels, revRes.Model)
+			}
+			secondRes, secondErr := sel.SelectAndRun(ctx, CascadeRequest{
+				Stage:                         stageDec.Stage,
+				Trigger:                       stageDec.EffectiveTrigger,
+				WriterVendors:                 excludedVendors,
+				WriterModels:                  excludedModels,
+				AllowSameVendorDifferentModel: false,
+				Candidates:                    candidates,
+				Invoke: func(candCtx context.Context, cand CascadeCandidate) (CascadeInvokeResult, error) {
+					if strings.EqualFold(cand.Name, revRes.ReviewerID) {
+						return CascadeInvokeResult{}, errors.New("Zweitreviewer darf nicht mit Erstreviewer identisch sein")
+					}
+					if until, ok := e.checkRateLimitCooldown(cand.Name, e.now()); ok {
+						return CascadeInvokeResult{}, &llm.HTTPError{
+							StatusCode: http.StatusTooManyRequests,
+							Body:       fmt.Sprintf("lokaler Rate-Limit-Cooldown bis %s", until.UTC().Format(time.RFC3339)),
+						}
+					}
+					e.setActiveReviewer(cand.Name, cand.Model, stageDec.Stage)
+					defer e.setActiveReviewer("", "", 0)
+					r2, r2Err := transport.RunReview(candCtx, ReviewerRequest{
+						Config:              rc,
+						ReviewerID:          cand.Name,
+						Candidate:           cand,
+						Stage:               stageDec.Stage,
+						Trigger:             stageDec.EffectiveTrigger,
+						Round:               round,
+						TaskID:              taskID,
+						RepoID:              repoID,
+						RepoRoot:            repoRoot,
+						Objective:           input.Objective,
+						SuccessCriteria:     input.SuccessCriteria,
+						PreviousRunID:       prevRunID,
+						SelfCheck:           input.SelfCheck,
+						SnapshotMode:        snapshotMode,
+						CommitCoverage:      cov,
+						WorkingTreeSnapshot: wtSnap,
+						WorkingTreePatch:    wtPatch,
+					})
+					if r2Err != nil {
+						e.recordRateLimitCooldown(cand.Name, r2Err, e.now())
+						return CascadeInvokeResult{}, r2Err
+					}
+					return CascadeInvokeResult{
+						RateLimits: r2.RateLimits,
+						Verdict:    r2.Verdict,
+						Payload:    r2,
+					}, nil
+				},
+			})
+			if secondErr == nil && secondRes.Selected != nil && secondRes.Response != nil {
+				if rev2, ok2 := secondRes.Response.Payload.(ReviewerResult); ok2 {
+					reviewers = append(reviewers, rev2)
+					verdictList = append(verdictList, rev2.Verdict)
+					gaps = appendUniqueStrings(gaps, rev2.Gaps)
+					if rev2.CoverageDeficit {
+						coverageDeficit = true
+						coverageDeficitReasons = appendUniqueStrings(coverageDeficitReasons, rev2.CoverageDeficitReasons)
+					}
+					if signals == nil {
+						signals = rev2.Signals
+					}
+				}
+			} else {
+				coverageDeficit = true
+				reason := "Stufe 3: kein zweiter vendor-unabhängiger Reviewer verfügbar"
+				if secondErr != nil {
+					reason = fmt.Sprintf("%s: %v", reason, secondErr)
+				}
+				coverageDeficitReasons = appendUniqueString(coverageDeficitReasons, reason)
+				gaps = appendUniqueString(gaps, reason)
+			}
+		}
+
+		aggVerdict, aggErr := AggregateVerdicts(verdictList...)
 		if aggErr != nil {
 			verdict = VerdictGestoppt
 			gaps = appendUniqueString(gaps, aggErr.Error())

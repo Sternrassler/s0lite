@@ -482,3 +482,20 @@ func TestVerifyGateArtifactFollowUpCommitExceptionVsCodeExtraAndSymlinkCommits(t
 		}
 	})
 }
+
+func TestDistinctReviewerCountUsesVendors(t *testing.T) {
+	sameVendor := []ReviewerResult{
+		{ReviewerID: "r1", Provider: "codex", Vendor: "openai", Model: "gpt-a"},
+		{ReviewerID: "r2", Provider: "openai", Vendor: "openai", Model: "gpt-b"},
+	}
+	if got := distinctReviewerCount(sameVendor); got != 1 {
+		t.Fatalf("gleicher Vendor muss als 1 zählen, bekam %d", got)
+	}
+	diffVendor := []ReviewerResult{
+		{ReviewerID: "r1", Provider: "codex", Vendor: "openai", Model: "gpt-a"},
+		{ReviewerID: "r2", Provider: "anthropic", Vendor: "anthropic", Model: "claude-a"},
+	}
+	if got := distinctReviewerCount(diffVendor); got != 2 {
+		t.Fatalf("verschiedene Vendoren müssen als 2 zählen, bekam %d", got)
+	}
+}

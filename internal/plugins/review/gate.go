@@ -374,11 +374,14 @@ func failVerify(res VerifyResult, msg string) (VerifyResult, error) {
 func distinctReviewerCount(reviewers []ReviewerResult) int {
 	seen := make(map[string]struct{}, len(reviewers))
 	for _, rev := range reviewers {
-		key := strings.ToLower(strings.TrimSpace(rev.ReviewerID))
-		if key == "" {
-			key = strings.ToLower(strings.TrimSpace(rev.Provider)) + "/" + strings.ToLower(strings.TrimSpace(rev.Model))
+		key := NormalizeVendor(rev.Vendor)
+		if key == "" || key == "unknown" {
+			key = strings.ToLower(strings.TrimSpace(rev.Provider))
 		}
-		if key != "" && key != "/" {
+		if key == "" {
+			key = strings.ToLower(strings.TrimSpace(rev.ReviewerID))
+		}
+		if key != "" {
 			seen[key] = struct{}{}
 		}
 	}

@@ -64,6 +64,15 @@ func DefaultPlanLenses() []PlanLens {
 }
 
 // PlanReviewRequest beschreibt einen parallelen Plan-Review-Lauf.
+type planReviewSnapshot struct {
+	cleanPlanPath  string
+	cleanCtxPaths  []string
+	numberedPlan   string
+	contextBlocks  []string
+	sanObjective   string
+	redactedInputs bool
+}
+
 type PlanReviewRequest struct {
 	RepoRoot     string
 	PlanPath     string
@@ -74,6 +83,7 @@ type PlanReviewRequest struct {
 	Reasoning    string
 	Body         map[string]any
 	Lenses       []PlanLens // leer -> DefaultPlanLenses()
+	snapshot     *planReviewSnapshot
 }
 
 // PlanLensResult enthält das Ergebnis einer einzelnen Linse.
@@ -88,28 +98,22 @@ type PlanLensResult struct {
 
 // PlanReviewReport fasst alle Linsen-Ergebnisse zusammen.
 type PlanReviewReport struct {
-	PlanPath       string           `json:"planPath"`
-	ContextPaths   []string         `json:"contextPaths,omitempty"`
-	Reviewer       string           `json:"reviewer,omitempty"`
-	Provider       string           `json:"provider,omitempty"`
-	Model          string           `json:"model,omitempty"`
-	Verdict        string           `json:"verdict"` // pass | blocker | open
-	Results        []PlanLensResult `json:"results"`
-	RedactedInputs bool             `json:"redactedInputs,omitempty"`
-	HasErrors      bool             `json:"hasErrors,omitempty"`
+	PlanPath           string           `json:"planPath"`
+	ContextPaths       []string         `json:"contextPaths,omitempty"`
+	Reviewer           string           `json:"reviewer,omitempty"`
+	Provider           string           `json:"provider,omitempty"`
+	Model              string           `json:"model,omitempty"`
+	SameVendorFallback bool             `json:"sameVendorFallback,omitempty"`
+	Verdict            string           `json:"verdict"` // pass | blocker | open
+	Results            []PlanLensResult `json:"results"`
+	RedactedInputs     bool             `json:"redactedInputs,omitempty"`
+	HasErrors          bool             `json:"hasErrors,omitempty"`
 }
 
-// RunPlanReview führt alle konfigurierten Linsen parallel und kontextlos via CompleteIsolated aus.
-func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewRequest) (PlanReviewReport, error) {
-	if client == nil {
-		return PlanReviewReport{}, errors.New("review_plan: llm.Client fehlt")
-	}
-	if strings.TrimSpace(req.Provider.Name) == "" || strings.TrimSpace(req.Model) == "" {
-		return PlanReviewReport{}, errors.New("review_plan: Provider und Modell müssen gesetzt sein")
-	}
-	planText, cleanPlanPath, err := readRepoScopedFile(req.RepoRoot, req.PlanPath, maxPlanFileBytes)
+func preparePlanReviewSnapshot(repoRoot, planPath string, contextPaths []string, objective string) (*planReviewSnapshot, error) {
+	planText, cleanPlanPath, err := readRepoScopedFile(repoRoot, planPath, maxPlanFileBytes)
 	if err != nil {
-		return PlanReviewReport{}, fmt.Errorf("review_plan: Plan-Datei ungültig: %w", err)
+		return nil, fmt.Errorf("review_plan: Plan-Datei ungültig: %w", err)
 	}
 	var redactedInputs bool
 	sanPlan := SanitizeAndScan(planText)
@@ -119,8 +123,8 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 	numberedPlan := formatWithLineNumbers(sanPlan.Text)
 
 	sanObjective := ""
-	if strings.TrimSpace(req.Objective) != "" {
-		so := SanitizeAndScan(strings.TrimSpace(req.Objective))
+	if strings.TrimSpace(objective) != "" {
+		so := SanitizeAndScan(strings.TrimSpace(objective))
 		if so.Redacted {
 			redactedInputs = true
 		}
@@ -129,13 +133,13 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 
 	totalBytes := int64(len(sanObjective)) + int64(len(cleanPlanPath)) + int64(len(numberedPlan)) + 64
 	if totalBytes > maxTotalPlanReviewBytes {
-		return PlanReviewReport{}, fmt.Errorf("review_plan: Gesamtgröße überschreitet Limit (%d > %d Bytes)", totalBytes, maxTotalPlanReviewBytes)
+		return nil, fmt.Errorf("review_plan: Gesamtgröße überschreitet Limit (%d > %d Bytes)", totalBytes, maxTotalPlanReviewBytes)
 	}
 
 	var contextBlocks []string
 	var cleanCtxPaths []string
-	seenCtx := make(map[string]struct{}, len(req.ContextPaths))
-	for _, cp := range req.ContextPaths {
+	seenCtx := make(map[string]struct{}, len(contextPaths))
+	for _, cp := range contextPaths {
 		if strings.TrimSpace(cp) == "" {
 			continue
 		}
@@ -145,9 +149,9 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 		}
 		seenCtx[cleanedKey] = struct{}{}
 
-		text, cleanCP, err := readRepoScopedFile(req.RepoRoot, cp, maxContextFileBytes)
+		text, cleanCP, err := readRepoScopedFile(repoRoot, cp, maxContextFileBytes)
 		if err != nil {
-			return PlanReviewReport{}, fmt.Errorf("review_plan: Kontextdatei %q ungültig: %w", cp, err)
+			return nil, fmt.Errorf("review_plan: Kontextdatei %q ungültig: %w", cp, err)
 		}
 		if _, dup := seenCtx[cleanCP]; dup && cleanCP != cleanedKey {
 			continue
@@ -161,11 +165,44 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 		block := fmt.Sprintf("### %s\n```\n%s\n```", cleanCP, formatWithLineNumbers(sanCtx.Text))
 		totalBytes += int64(len(block)) + 2
 		if totalBytes > maxTotalPlanReviewBytes {
-			return PlanReviewReport{}, fmt.Errorf("review_plan: Gesamtgröße überschreitet Limit (%d > %d Bytes)", totalBytes, maxTotalPlanReviewBytes)
+			return nil, fmt.Errorf("review_plan: Gesamtgröße überschreitet Limit (%d > %d Bytes)", totalBytes, maxTotalPlanReviewBytes)
 		}
 		cleanCtxPaths = append(cleanCtxPaths, cleanCP)
 		contextBlocks = append(contextBlocks, block)
 	}
+
+	return &planReviewSnapshot{
+		cleanPlanPath:  cleanPlanPath,
+		cleanCtxPaths:  cleanCtxPaths,
+		numberedPlan:   numberedPlan,
+		contextBlocks:  contextBlocks,
+		sanObjective:   sanObjective,
+		redactedInputs: redactedInputs,
+	}, nil
+}
+
+// RunPlanReview führt alle konfigurierten Linsen parallel und kontextlos via CompleteIsolated aus.
+func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewRequest) (PlanReviewReport, error) {
+	if client == nil {
+		return PlanReviewReport{}, errors.New("review_plan: llm.Client fehlt")
+	}
+	if strings.TrimSpace(req.Provider.Name) == "" || strings.TrimSpace(req.Model) == "" {
+		return PlanReviewReport{}, errors.New("review_plan: Provider und Modell müssen gesetzt sein")
+	}
+	snap := req.snapshot
+	if snap == nil {
+		var snapErr error
+		snap, snapErr = preparePlanReviewSnapshot(req.RepoRoot, req.PlanPath, req.ContextPaths, req.Objective)
+		if snapErr != nil {
+			return PlanReviewReport{}, snapErr
+		}
+	}
+	cleanPlanPath := snap.cleanPlanPath
+	cleanCtxPaths := snap.cleanCtxPaths
+	numberedPlan := snap.numberedPlan
+	contextBlocks := snap.contextBlocks
+	sanObjective := snap.sanObjective
+	redactedInputs := snap.redactedInputs
 
 	lenses := deduplicatePlanLenses(req.Lenses)
 	if len(lenses) == 0 {
@@ -196,7 +233,7 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 				WithReasoning(strings.TrimSpace(req.Reasoning))
 			builtReq, buildErr := builder.Build()
 			if buildErr != nil {
-				res.Error = buildErr.Error()
+				res.Error = SanitizeAndScan(buildErr.Error()).Text
 				res.callErr = buildErr
 				results[idx] = res
 				return
@@ -206,7 +243,7 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 
 			resp, callErr := client.CompleteIsolated(ctx, builtReq)
 			if callErr != nil {
-				res.Error = callErr.Error()
+				res.Error = SanitizeAndScan(callErr.Error()).Text
 				res.callErr = callErr
 				results[idx] = res
 				return
@@ -217,7 +254,8 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 				results[idx] = res
 				return
 			}
-			res.Output = output
+			sanOut := SanitizeAndScan(output).Text
+			res.Output = sanOut
 			res.Verdict = parsePlanLensVerdict(output)
 			results[idx] = res
 		}(i, lens)
@@ -485,6 +523,10 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 		return failToolResult(taskErr), nil
 	}
 	writerSnap := e.tracker().Snapshot(taskID)
+	snap, snapErr := preparePlanReviewSnapshot(repoRoot, planPath, ctxPaths, objective)
+	if snapErr != nil {
+		return failToolResult(snapErr), nil
+	}
 	candidates := e.resolveCandidatesWithFallback(rc, coreCfg, "stage2")
 
 	sel := &CascadeSelector{
@@ -518,6 +560,7 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 				Reasoning:    cand.Reasoning,
 				Body:         cand.Body,
 				Lenses:       lenses,
+				snapshot:     snap,
 			})
 			if runErr != nil {
 				e.recordRateLimitCooldown(cand.Name, runErr, e.now())
@@ -550,6 +593,9 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 	rep, ok := cascadeRes.Response.Payload.(PlanReviewReport)
 	if !ok {
 		return failToolResult(errors.New("review_plan: unerwarteter CascadeInvokeResult-Payload-Typ")), nil
+	}
+	if cascadeRes.Selected != nil && cascadeRes.Selected.SameVendorDiff {
+		rep.SameVendorFallback = true
 	}
 	encoded, mErr := marshalToolJSON(rep)
 	if mErr != nil {

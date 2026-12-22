@@ -248,6 +248,10 @@ func parseSkillFrontmatter(content, dirName string) (name, description string) {
 }
 
 func scanSkillsDir(skillsDir string, custom bool, byDirName map[string]Skill) {
+	scanSkillsDirScoped(skillsDir, "", custom, byDirName)
+}
+
+func scanSkillsDirScoped(skillsDir, restrictWithinDir string, custom bool, byDirName map[string]Skill) {
 	entries, err := os.ReadDir(skillsDir)
 	if err != nil {
 		return
@@ -261,8 +265,14 @@ func scanSkillsDir(skillsDir string, custom bool, byDirName map[string]Skill) {
 		if !isExistingDir(skillDir) {
 			continue
 		}
+		if restrictWithinDir != "" && !isPathWithinDir(skillDir, restrictWithinDir) {
+			continue
+		}
 		skillFile := filepath.Join(skillDir, "SKILL.md")
 		if !isExistingFile(skillFile) {
+			continue
+		}
+		if restrictWithinDir != "" && !isPathWithinDir(skillFile, restrictWithinDir) {
 			continue
 		}
 		raw, err := os.ReadFile(skillFile)
@@ -334,10 +344,14 @@ func (s *SkillsExtension) Discover() []Skill {
 			continue
 		}
 		skillsDir := filepath.Join(safeRoot, "skills")
-		if isolated && !isPathWithinDir(skillsDir, cleanCwd) {
-			continue
+		restrictDir := ""
+		if isolated {
+			if !isPathWithinDir(skillsDir, cleanCwd) {
+				continue
+			}
+			restrictDir = cleanCwd
 		}
-		scanSkillsDir(skillsDir, true, byDirName)
+		scanSkillsDirScoped(skillsDir, restrictDir, true, byDirName)
 	}
 
 	discovered := make([]Skill, 0, len(byDirName))

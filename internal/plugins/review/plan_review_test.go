@@ -3,6 +3,8 @@ package review
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -327,5 +329,33 @@ func TestFirstAllFailedLensErrorPreservesHTTPError(t *testing.T) {
 		{ID: "b", Error: httpErr.Error(), callErr: httpErr},
 	}); !errors.Is(rl, httpErr) {
 		t.Fatalf("expected 429 detected on partial failure, got %v", rl)
+	}
+}
+
+func TestRunPlanReviewRedactsLensOutputAndError(t *testing.T) {
+	repo := t.TempDir()
+	planPath := "plan.md"
+	if err := os.WriteFile(filepath.Join(repo, planPath), []byte("# Plan\nEinfacher Plan."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secret := "sk-" + "abcdefghijklmnopqrstuvwxyz1234567890"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeSSETextResponse(w, "Leak: "+secret+"\nUrteil: pass")
+	}))
+	defer srv.Close()
+
+	client := llm.NewClient(nil, core.NewHookRegistry(), srv.Client())
+	rep, err := RunPlanReview(context.Background(), client, PlanReviewRequest{
+		RepoRoot: repo,
+		PlanPath: planPath,
+		Provider: llm.Provider{Name: "openai", URL: srv.URL, API: "openai-responses"},
+		Model:    "gpt-5.4",
+		Lenses:   []PlanLens{{ID: "l1", Title: "L1", Instructions: "check"}},
+	})
+	if err != nil {
+		t.Fatalf("RunPlanReview error: %v", err)
+	}
+	if strings.Contains(rep.Results[0].Output, secret) {
+		t.Fatalf("Secret wurde in Output nicht redigiert: %q", rep.Results[0].Output)
 	}
 }

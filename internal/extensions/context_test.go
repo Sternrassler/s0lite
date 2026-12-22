@@ -57,8 +57,8 @@ func TestContextFilesOrderTrustAndSection(t *testing.T) {
 	writeFile(pCwdDot, "rule-cwd-dot\n")
 	writeFile(pCwdPersonal, "rule-cwd-personal\n")
 
-	hooks := core.NewHookRegistry()
 	cmds := core.NewCommandRegistry()
+	hooks := core.NewHookRegistry()
 	cfg, err := core.NewConfigWithHooks(cwd, "", hooks)
 	if err != nil {
 		t.Fatal(err)
@@ -357,6 +357,54 @@ func TestSkillsIsolationCacheInvalidationAndSymlinkEscape(t *testing.T) {
 	for _, sk := range ext.Skills() {
 		if sk.Name == "global-skill" || sk.Name == "escaped-skill" {
 			t.Fatalf("unexpected skill leaked after isolation toggle: %s", sk.Name)
+		}
+	}
+}
+
+func TestIsolationRejectsSymlinkedSkillAndAgentsFileEscape(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	cwd := filepath.Join(root, "proj")
+	if err := os.MkdirAll(filepath.Join(cwd, ".s0lite", "skills"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "AGENTS.md"), []byte("OUTSIDE_SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "AGENTS.md"), filepath.Join(cwd, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	outSkill := filepath.Join(outside, "esc-skill")
+	if err := os.MkdirAll(outSkill, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outSkill, "SKILL.md"), []byte("---\nname: esc\ndescription: outside\n---\nbody\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outSkill, filepath.Join(cwd, ".s0lite", "skills", "esc-skill")); err != nil {
+		t.Fatal(err)
+	}
+
+	home := t.TempDir()
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("S0LITE_ISOLATE", "1")
+	if err := core.SetTrust(cwd, true); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := core.NewConfig(cwd, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooks := core.NewHookRegistry()
+	ctxExt := NewContextExtension(cfg, hooks)
+	if files := ctxExt.Files(cwd); len(files) != 0 {
+		t.Fatalf("Symlink-AGENTS.md außerhalb cwd hätte verworfen werden müssen: %v", files)
+	}
+	skExt := NewSkillsExtension(cfg, hooks, core.NewPluginRegistry())
+	t.Chdir(cwd)
+	for _, sk := range skExt.Discover() {
+		if sk.Name == "esc" {
+			t.Fatalf("Symlink-Skill außerhalb cwd hätte verworfen werden müssen: %+v", sk)
 		}
 	}
 }
