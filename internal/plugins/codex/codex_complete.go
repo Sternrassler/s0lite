@@ -470,4 +470,3 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 		RateLimits: rateLimits,
 	}, nil
 }
-

@@ -481,4 +481,3 @@ func buildCodexPayload(req llm.Request) map[string]any {
 
 	return payload
 }
-
