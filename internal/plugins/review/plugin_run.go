@@ -278,6 +278,9 @@ func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, 
 					}, nil
 				},
 			})
+			if len(secondRes.CandidatesTried) > 0 {
+				candidatesTried = append(candidatesTried, secondRes.CandidatesTried...)
+			}
 			if secondErr == nil && secondRes.Selected != nil && secondRes.Response != nil {
 				if rev2, ok2 := secondRes.Response.Payload.(ReviewerResult); ok2 {
 					reviewers = append(reviewers, rev2)
