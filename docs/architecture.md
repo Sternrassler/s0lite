@@ -68,9 +68,9 @@ For internal tasks like the review cascade, `s0lite` uses `llm.Client.CompleteIs
 > Interactive Archify diagram: [docs/diagrams/review-gate.html](diagrams/review-gate.html)
 
 - **`review_scope`:** Determines the mandatory stage (0–3), required signals (`selfCheck`, `commitSnapshot`, …), and missing evidence.
-- **`review_run`:** Runs deterministic checks or the independent review cascade via `CompleteIsolated` (with `ApplyTieredReasoning` downgrading `high`/`xhigh` to `medium` on small re-reviews: `round >= 2`, `stage < 3`, no `criticalGlobs` hits), emits `review.usage`, and atomically writes `record.json`, `diff.patch`, and `review-r<N>.md`.
-- **`review_plan`:** Runs extensible, read-only Goldfish plan-review lenses (`comprehension`, `facts_risk`, `readiness` by default; additional lenses via `PlanReviewRequest.Lenses`) in parallel through `CompleteIsolated` with no chat history, bounded repo-scoped file reads, and isolated per-lens error handling.
-- **`review_verify`:** Fails closed unless the overall verdict is `"erfuellt"`, there is no coverage deficit, and the resolved target ref (default: `HEAD`) matches the reviewed snapshot.
+- **`review_run`:** Runs deterministic checks or the independent review cascade via `CompleteIsolated` (with `ApplyTieredReasoning` downgrading `high`/`xhigh` to `medium` on re-reviews with `round >= 2`, `stage < 3`, no `criticalGlobs` hits). On `stage3`, when post-review signals require a second reviewer, it runs a second vendor-distinct cascade pass (`AllowSameVendorDifferentModel: false`, excluding writer and first-reviewer vendors), appends its `CandidatesTried` entries, and marks `coverageDeficit` (`offen`) if unavailable. Emits `review.usage` when reviewer usage is reported and atomically writes `record.json`, `diff.patch`, and `review-r<N>.md`.
+- **`review_plan`:** Advisory pre-implementation check. Reads and redacts plan, context, and objective once into a snapshot (`preparePlanReviewSnapshot`, `os.OpenRoot` + `Lstat`/`IsRegular`, `512 KiB` total budget), then runs extensible read-only Goldfish lenses (`comprehension`, `facts_risk`, `readiness` by default; additional lenses via `PlanReviewRequest.Lenses`) in parallel through `CompleteIsolated` with no chat history, `tools: nil`, isolated per-lens error handling, `sameVendorFallback` flag reporting, and `SanitizeAndScan` redaction of lens `Output`/`Error` and total-failure reasons.
+- **`review_verify`:** Commit-mode only. Fails closed unless the overall verdict is `"erfuellt"`, there is no coverage deficit, Stage-3 second-reviewer requirements count distinct **known** normalized vendors (`distinctReviewerCount`), artifact digests match, and the resolved target ref (default: `HEAD`) matches `reviewedHead` — or, under `recordDir=repo`, a strictly verified artifact-only follow-up commit.
 - **Delivery Guard (`enforce`):** Intercepts recognized external delivery commands (`git push`, `gh pr create|merge|ready`, `gh release ...`) in the `terminal` tool via `Before("tools.invoke")` by running `Verify` against the resolved target ref (fail-closed; opaque scripts or already-mutated PTY state are outside its guarantee).
 
 ---
@@ -78,7 +78,8 @@ For internal tasks like the review cascade, `s0lite` uses `llm.Client.CompleteIs
 ## 5. Trust Boundaries & Security
 
 - **Project Trust:** Project-local `.s0lite/` folders (config, `.env`, extensions, skills) are only loaded once the path has been explicitly approved in `~/.s0lite/trust.json` via `/trust`.
-- **Symlink Containment:** File and Git branch accesses use `os.Root` and canonical path checks against symlink escapes.
+- **Symlink Containment:** Plan/review file reads and Git branch accesses use `os.Root`/`os.OpenRoot`. Context and skill discovery perform canonical path checks (`isPathWithinDir`) against symlink escapes (not an OS sandbox).
+- **Opt-in Discovery Isolation (`S0LITE_ISOLATE` / `context.isolate`):** Skips personal/parent `AGENTS.md` and global/parent skill roots (`~/.agents/skills`), checking only `cwd/AGENTS.md`, `cwd/.s0lite/AGENTS.md`, `cwd/.agents`, and `cwd/.s0lite` (not necessarily repo root). A valid `S0LITE_ISOLATE` env value (including `0`) overrides `context.isolate`; configured plugin skills and `config.json` hierarchy remain loaded.
 - **Secret Protection:** `.env` values are scrubbed in `SpawnPTY` via `core.SanitizedChildEnv`; chat logs are redacted via `internal/redact` before persistence.
 
 ---

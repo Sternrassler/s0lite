@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
-  "receiptId": "e740e501-4365-45b7-856a-bb5b38c785ec",
+  "receiptId": "6300d221-3d97-49ab-b675-0f762c231c70",
   "status": "current",
   "command": "deliver",
   "type": "architecture",
-  "input": "/home/ix/vscode/Agents/s0lite/.archify/architecture-a0lite-extensions-20261221-233000/candidate.json",
+  "input": "/home/ix/vscode/Agents/s0lite/.archify/architecture-a0lite-extensions-20261222/candidate.json",
   "output": "/home/ix/vscode/Agents/s0lite/docs/diagrams/a0lite-extensions.html",
   "specification": {
-    "sha256": "ae1bee19e0c9c7d3f500a8c4b31de86b7ae0041ca650ee4353c3128314ae96fc",
-    "bytes": 5340
+    "sha256": "0bf45afde9f4af4e45a6301fd5fa66cf3eda0ae2dea5e787dd8fa6281445e5fb",
+    "bytes": 9818
   },
   "artifact": {
-    "sha256": "5e14677f8994f06242e47f5609fea64ddc132015e1f3453bc898fd6eee1ab355",
-    "bytes": 1232502
+    "sha256": "49b20094a3ac51a9bb7b0eb591e93a5ef0d26b49a952e39c485f4336123d6580",
+    "bytes": 1253011
   }
 }
