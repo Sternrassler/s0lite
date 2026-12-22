@@ -588,7 +588,7 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 		for _, att := range cascadeRes.CandidatesTried {
 			reasons = append(reasons, fmt.Sprintf("%s=%s(%s)", att.Candidate, att.Outcome, att.Reason))
 		}
-		return failToolResult(fmt.Errorf("review_plan: kein unabhängiger Reviewer erfolgreich: %s", core.SanitizeTerminalText(strings.Join(reasons, "; ")))), nil
+		return failToolResult(fmt.Errorf("review_plan: kein unabhängiger Reviewer erfolgreich: %s", core.SanitizeTerminalText(SanitizeAndScan(strings.Join(reasons, "; ")).Text))), nil
 	}
 	rep, ok := cascadeRes.Response.Payload.(PlanReviewReport)
 	if !ok {

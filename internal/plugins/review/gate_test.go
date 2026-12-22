@@ -498,4 +498,11 @@ func TestDistinctReviewerCountUsesVendors(t *testing.T) {
 	if got := distinctReviewerCount(diffVendor); got != 2 {
 		t.Fatalf("verschiedene Vendoren müssen als 2 zählen, bekam %d", got)
 	}
+	unknownVendor := []ReviewerResult{
+		{ReviewerID: "r1", Provider: "custom-a", Vendor: "", Model: "m1"},
+		{ReviewerID: "r2", Provider: "custom-b", Vendor: "unknown", Model: "m2"},
+	}
+	if got := distinctReviewerCount(unknownVendor); got != 0 {
+		t.Fatalf("unbekannte Vendoren dürfen nicht als unabhängige Vendoren zählen, bekam %d", got)
+	}
 }

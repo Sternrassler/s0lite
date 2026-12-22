@@ -376,14 +376,9 @@ func distinctReviewerCount(reviewers []ReviewerResult) int {
 	for _, rev := range reviewers {
 		key := NormalizeVendor(rev.Vendor)
 		if key == "" || key == "unknown" {
-			key = strings.ToLower(strings.TrimSpace(rev.Provider))
+			continue
 		}
-		if key == "" {
-			key = strings.ToLower(strings.TrimSpace(rev.ReviewerID))
-		}
-		if key != "" {
-			seen[key] = struct{}{}
-		}
+		seen[key] = struct{}{}
 	}
 	return len(seen)
 }
