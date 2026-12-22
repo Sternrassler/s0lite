@@ -168,7 +168,7 @@ func TestReadRepoScopedFileRejectsSymlinkEscape(t *testing.T) {
 func TestRunPlanReviewVerdictReasoningRedactionAndDedup(t *testing.T) {
 	dir := t.TempDir()
 	planPath := "plan.md"
-	secret := "sk-1234567890abcdef1234567890abcdef"
+	secret := "sk-" + "1234567890abcdef1234567890abcdef"
 	if err := os.WriteFile(filepath.Join(dir, planPath), []byte("# Plan\ntoken="+secret+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -268,10 +268,51 @@ func TestParsePlanLensVerdict(t *testing.T) {
 		{"bad\n**Urteil: blocker**", PlanVerdictBlocker},
 		{"unclear\nVerdict: open", PlanVerdictOpen},
 		{"no verdict line", PlanVerdictOpen},
+		{"Urteil: passwort", PlanVerdictOpen},
+		{"Urteil: pass\nnoch ein Nachtrag", PlanVerdictOpen},
+		{"ok\nUrteil: pass\n\n", PlanVerdictPass},
 	}
 	for _, tc := range cases {
 		if got := parsePlanLensVerdict(tc.in); got != tc.want {
 			t.Errorf("parsePlanLensVerdict(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestRunPlanReviewTotalPromptBudget(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "plan.md"), []byte("# Plan\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bigObjective := strings.Repeat("x", maxTotalPlanReviewBytes)
+	cl := newPlanTestClient(t, func(ctx context.Context, req llm.Request) (llm.Response, error) {
+		return llm.Response{Message: llm.Message{Role: "assistant", Content: "Urteil: pass"}}, nil
+	})
+	_, err := RunPlanReview(context.Background(), cl, PlanReviewRequest{
+		RepoRoot:  dir,
+		PlanPath:  "plan.md",
+		Objective: bigObjective,
+		Provider:  llm.Provider{Name: "mock"},
+		Model:     "mock-model",
+	})
+	if err == nil {
+		t.Fatal("expected total prompt budget error for oversized objective")
+	}
+}
+
+func TestFirstAllFailedLensErrorPreservesHTTPError(t *testing.T) {
+	httpErr := &llm.HTTPError{StatusCode: 429, Body: `{"resets_in_seconds":30}`}
+	got := firstAllFailedLensError([]PlanLensResult{
+		{ID: "a", Error: httpErr.Error(), callErr: httpErr},
+		{ID: "b", Error: "other error"},
+	})
+	if !errors.Is(got, httpErr) {
+		t.Fatalf("expected original HTTPError preserved, got %v", got)
+	}
+	if ok := firstAllFailedLensError([]PlanLensResult{
+		{ID: "a", Error: httpErr.Error(), callErr: httpErr},
+		{ID: "b", Verdict: PlanVerdictPass, Output: "ok"},
+	}); ok != nil {
+		t.Fatalf("expected nil when at least one lens succeeded, got %v", ok)
 	}
 }

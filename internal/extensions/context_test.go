@@ -295,3 +295,68 @@ func TestContextAndSkillsIsolation(t *testing.T) {
 		t.Fatalf("untrusted isolated dir expected 0 AGENTS.md files, got %v", got)
 	}
 }
+
+func TestSkillsIsolationCacheInvalidationAndSymlinkEscape(t *testing.T) {
+	tmp := t.TempDir()
+	homeDir := filepath.Join(tmp, "home")
+	s0liteHome := filepath.Join(tmp, "s0lite-home")
+	outsideDir := filepath.Join(tmp, "outside-skills")
+	projDir := filepath.Join(tmp, "repo")
+	t.Setenv("HOME", homeDir)
+	t.Setenv("S0LITE_HOME", s0liteHome)
+	t.Setenv("S0LITE_ISOLATE", "")
+
+	writeFile := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeFile(filepath.Join(homeDir, ".agents", "skills", "global-skill", "SKILL.md"), "---\nname: global-skill\ndescription: g\n---\n")
+	writeFile(filepath.Join(outsideDir, "escaped-skill", "SKILL.md"), "---\nname: escaped-skill\ndescription: e\n---\n")
+	writeFile(filepath.Join(projDir, ".s0lite", "config.json"), `{"context":{"isolate":false}}`)
+	if err := os.Symlink(outsideDir, filepath.Join(projDir, ".s0lite", "skills")); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+	if err := core.SetTrust(projDir, true); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := core.NewConfigWithHooks(projDir, "", core.NewHookRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ext := NewSkillsExtension(cfg, core.NewHookRegistry(), core.NewPluginRegistry())
+
+	// Normal mode caches global skill.
+	if err := ext.onKernelConfigure(nil); err != nil {
+		t.Fatal(err)
+	}
+	hasGlobal := false
+	for _, sk := range ext.Skills() {
+		if sk.Name == "global-skill" {
+			hasGlobal = true
+		}
+	}
+	if !hasGlobal {
+		t.Fatal("expected global-skill cached before isolation toggle")
+	}
+
+	// Flip context.isolate -> true at same cwd/pluginDirs and trigger onKernelConfigure.
+	writeFile(filepath.Join(projDir, ".s0lite", "config.json"), `{"context":{"isolate":true}}`)
+	if err := cfg.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if err := ext.onKernelConfigure(nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, sk := range ext.Skills() {
+		if sk.Name == "global-skill" || sk.Name == "escaped-skill" {
+			t.Fatalf("unexpected skill leaked after isolation toggle: %s", sk.Name)
+		}
+	}
+}

@@ -36,6 +36,7 @@ type SkillsExtension struct {
 	mu             sync.RWMutex
 	discovered     bool
 	lastCwd        string
+	lastIsolated   bool
 	lastPluginDirs []string
 	skills         []Skill
 }
@@ -332,7 +333,11 @@ func (s *SkillsExtension) Discover() []Skill {
 		if !ok {
 			continue
 		}
-		scanSkillsDir(filepath.Join(safeRoot, "skills"), true, byDirName)
+		skillsDir := filepath.Join(safeRoot, "skills")
+		if isolated && !isPathWithinDir(skillsDir, cleanCwd) {
+			continue
+		}
+		scanSkillsDir(skillsDir, true, byDirName)
 	}
 
 	discovered := make([]Skill, 0, len(byDirName))
@@ -350,6 +355,7 @@ func (s *SkillsExtension) Discover() []Skill {
 	s.skills = discovered
 	s.discovered = true
 	s.lastCwd = cwd
+	s.lastIsolated = isolated
 	s.lastPluginDirs = append([]string(nil), pluginSkillDirs...)
 	s.mu.Unlock()
 
@@ -403,15 +409,33 @@ func (s *SkillsExtension) Listing() string {
 }
 
 func (s *SkillsExtension) onKernelConfigure(_ *core.Call) error {
+	cfg := s.config()
 	cwd := s.currentCwd()
-	pluginDirs := s.pluginSkillDirs(s.config())
+	isolated := isContextIsolated(cfg)
+	pluginDirs := s.pluginSkillDirs(cfg)
 	s.mu.RLock()
-	needScan := !s.discovered || s.lastCwd != cwd || !slices.Equal(s.lastPluginDirs, pluginDirs)
+	needScan := !s.discovered || s.lastCwd != cwd || s.lastIsolated != isolated || !slices.Equal(s.lastPluginDirs, pluginDirs)
 	s.mu.RUnlock()
 	if needScan {
 		s.Discover()
 	}
 	return nil
+}
+
+func isPathWithinDir(path, baseDir string) bool {
+	canonBase, err := filepath.EvalSymlinks(baseDir)
+	if err != nil {
+		return false
+	}
+	canonPath, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(canonBase, canonPath)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func (s *SkillsExtension) onPluginsChanged(_ *core.Call) error {

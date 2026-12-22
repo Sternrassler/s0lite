@@ -83,6 +83,7 @@ type PlanLensResult struct {
 	Verdict string `json:"verdict"` // pass | blocker | open
 	Output  string `json:"output,omitempty"`
 	Error   string `json:"error,omitempty"`
+	callErr error
 }
 
 // PlanReviewReport fasst alle Linsen-Ergebnisse zusammen.
@@ -110,11 +111,6 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 	if err != nil {
 		return PlanReviewReport{}, fmt.Errorf("review_plan: Plan-Datei ungültig: %w", err)
 	}
-	totalBytes := int64(len(planText))
-	if totalBytes > maxTotalPlanReviewBytes {
-		return PlanReviewReport{}, fmt.Errorf("review_plan: Gesamtgröße überschreitet Limit (%d > %d Bytes)", totalBytes, maxTotalPlanReviewBytes)
-	}
-
 	var redactedInputs bool
 	sanPlan := SanitizeAndScan(planText)
 	if sanPlan.Redacted {
@@ -129,6 +125,11 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 			redactedInputs = true
 		}
 		sanObjective = so.Text
+	}
+
+	totalBytes := int64(len(sanObjective)) + int64(len(cleanPlanPath)) + int64(len(numberedPlan)) + 64
+	if totalBytes > maxTotalPlanReviewBytes {
+		return PlanReviewReport{}, fmt.Errorf("review_plan: Gesamtgröße überschreitet Limit (%d > %d Bytes)", totalBytes, maxTotalPlanReviewBytes)
 	}
 
 	var contextBlocks []string
@@ -153,16 +154,17 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 		}
 		seenCtx[cleanCP] = struct{}{}
 
-		totalBytes += int64(len(text))
-		if totalBytes > maxTotalPlanReviewBytes {
-			return PlanReviewReport{}, fmt.Errorf("review_plan: Gesamtgröße überschreitet Limit (%d > %d Bytes)", totalBytes, maxTotalPlanReviewBytes)
-		}
 		sanCtx := SanitizeAndScan(text)
 		if sanCtx.Redacted {
 			redactedInputs = true
 		}
+		block := fmt.Sprintf("### %s\n```\n%s\n```", cleanCP, formatWithLineNumbers(sanCtx.Text))
+		totalBytes += int64(len(block)) + 2
+		if totalBytes > maxTotalPlanReviewBytes {
+			return PlanReviewReport{}, fmt.Errorf("review_plan: Gesamtgröße überschreitet Limit (%d > %d Bytes)", totalBytes, maxTotalPlanReviewBytes)
+		}
 		cleanCtxPaths = append(cleanCtxPaths, cleanCP)
-		contextBlocks = append(contextBlocks, fmt.Sprintf("### %s\n```\n%s\n```", cleanCP, formatWithLineNumbers(sanCtx.Text)))
+		contextBlocks = append(contextBlocks, block)
 	}
 
 	lenses := deduplicatePlanLenses(req.Lenses)
@@ -195,6 +197,7 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 			builtReq, buildErr := builder.Build()
 			if buildErr != nil {
 				res.Error = buildErr.Error()
+				res.callErr = buildErr
 				results[idx] = res
 				return
 			}
@@ -204,6 +207,7 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 			resp, callErr := client.CompleteIsolated(ctx, builtReq)
 			if callErr != nil {
 				res.Error = callErr.Error()
+				res.callErr = callErr
 				results[idx] = res
 				return
 			}
@@ -268,30 +272,35 @@ func formatWithLineNumbers(text string) string {
 
 func parsePlanLensVerdict(output string) string {
 	lines := strings.Split(output, "\n")
+	lastNonEmpty := ""
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := strings.TrimSpace(lines[i])
-		line = strings.Trim(line, "*_`# ")
-		lower := strings.ToLower(line)
-		var val string
-		switch {
-		case strings.HasPrefix(lower, "urteil:"):
-			val = strings.TrimSpace(lower[len("urteil:"):])
-		case strings.HasPrefix(lower, "verdict:"):
-			val = strings.TrimSpace(lower[len("verdict:"):])
-		default:
-			continue
-		}
-		val = strings.Trim(val, "*_`.,; ")
-		switch {
-		case strings.HasPrefix(val, PlanVerdictPass):
-			return PlanVerdictPass
-		case strings.HasPrefix(val, PlanVerdictBlocker):
-			return PlanVerdictBlocker
-		case strings.HasPrefix(val, PlanVerdictOpen):
-			return PlanVerdictOpen
+		if line != "" {
+			lastNonEmpty = line
+			break
 		}
 	}
-	return PlanVerdictOpen
+	if lastNonEmpty == "" {
+		return PlanVerdictOpen
+	}
+	line := strings.Trim(lastNonEmpty, "*_`# ")
+	lower := strings.ToLower(line)
+	var val string
+	switch {
+	case strings.HasPrefix(lower, "urteil:"):
+		val = strings.TrimSpace(lower[len("urteil:"):])
+	case strings.HasPrefix(lower, "verdict:"):
+		val = strings.TrimSpace(lower[len("verdict:"):])
+	default:
+		return PlanVerdictOpen
+	}
+	val = strings.Trim(val, "*_`.,; ")
+	switch val {
+	case PlanVerdictPass, PlanVerdictBlocker, PlanVerdictOpen:
+		return val
+	default:
+		return PlanVerdictOpen
+	}
 }
 
 func deduplicatePlanLenses(lenses []PlanLens) []PlanLens {
@@ -346,6 +355,17 @@ func readRepoScopedFile(repoRoot, relPath string, maxBytes int64) (string, strin
 		return "", "", err
 	}
 	defer root.Close()
+
+	linfo, err := root.Lstat(cleaned)
+	if err != nil {
+		return "", "", err
+	}
+	if linfo.IsDir() {
+		return "", "", fmt.Errorf("Pfad %q ist ein Verzeichnis", cleaned)
+	}
+	if !linfo.Mode().IsRegular() {
+		return "", "", fmt.Errorf("Pfad %q ist keine reguläre Datei", cleaned)
+	}
 
 	f, err := root.Open(cleaned)
 	if err != nil {
@@ -460,7 +480,10 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 
 	coreCfg := e.config()
 	repoRoot := e.resolveRepoRoot(ctx)
-	taskID, _ := e.resolveTaskID(ctx, "")
+	taskID, taskErr := e.resolveTaskID(ctx, "")
+	if taskErr != nil {
+		return failToolResult(taskErr), nil
+	}
 	writerSnap := e.tracker().Snapshot(taskID)
 	candidates := e.resolveCandidatesWithFallback(rc, coreCfg, "stage2")
 
@@ -500,6 +523,10 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 				e.recordRateLimitCooldown(cand.Name, runErr, e.now())
 				return CascadeInvokeResult{}, runErr
 			}
+			if allErr := firstAllFailedLensError(rep.Results); allErr != nil {
+				e.recordRateLimitCooldown(cand.Name, allErr, e.now())
+				return CascadeInvokeResult{}, allErr
+			}
 			rep.Reviewer = cand.Name
 			return CascadeInvokeResult{
 				Verdict: rep.Verdict,
@@ -527,6 +554,26 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 	}
 	return tools.Result{
 		Text: encoded,
-		OK:   tools.BoolPtr(!rep.HasErrors && rep.Verdict != PlanVerdictBlocker),
+		OK:   tools.BoolPtr(!rep.HasErrors && rep.Verdict == PlanVerdictPass),
 	}, nil
+}
+
+func firstAllFailedLensError(results []PlanLensResult) error {
+	if len(results) == 0 {
+		return nil
+	}
+	var firstErr error
+	for _, r := range results {
+		if r.Error == "" {
+			return nil
+		}
+		if firstErr == nil {
+			if r.callErr != nil {
+				firstErr = r.callErr
+			} else {
+				firstErr = errors.New(r.Error)
+			}
+		}
+	}
+	return firstErr
 }
