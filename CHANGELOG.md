@@ -3,6 +3,16 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.12] - 2026-12-22
+
+### Changed
+- **Modularization (`< 800` LOC):** Losslessly split all remaining production Go files `> 800` LOC across `cmd/` and `internal/` into focused files strictly `< 800` LOC (#78–#106). No production `.go` file in `cmd/` or `internal/` exceeds 800 LOC.
+  - `internal/plugins/review`: `git.go` (#78), `plugin.go` (#80), `tools.go` (#85), `cascade.go` (#90), `transport.go` (#102), `config.go` (#105)
+  - `internal/extensions`: `progress.go` (#83), `plugins.go` (#87), `session.go` (#93), `steer.go` (#95), `compact.go` (#97), `markdown.go` (#98)
+  - `internal/plugins/*`: `router.go` (#82), `voice.go` (#84), `update.go` (#89), `codex.go` (#91), `kimi/oauth.go` (#92), `anthropic.go` (#94), `anthropic/oauth.go` (#96), `goal.go` (#103), `gemini/oauth.go` (#104)
+  - `internal/*` & `cmd`: `chat/store.go` (#79), `llm/client.go` (#81), `terminal/shell.go` (#86), `core/ui.go` (#88), `core/config.go` (#99), `llm/types.go` (#100), `agent/loop.go` (#101), `cmd/s0lite/main.go` (#106)
+- **Docs:** Removed completed `docs/plans/` and `docs/reviews/s0lite-review-plugin-plan-20261217/` artifacts while retaining the NFR audit record (#77).
+
 ## [0.1.11] - 2026-12-21
 
 ### Added
