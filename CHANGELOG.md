@@ -3,6 +3,17 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.15] - 2026-12-22
+
+### Fixed
+- **Review (Stage 3 second reviewer):** Executed a second vendor-distinct reviewer in `review_run` when Stage 3 post-review signals require it (`!ContradictionResolved || !effIndep || !CoreAssumptionsVerified`), marking `coverageDeficit` and downgrading to `offen` when unavailable (`internal/plugins/review/plugin_run.go`); updated `distinctReviewerCount` in `Verify` to deduplicate by normalized vendor (`internal/plugins/review/gate.go`) (#114).
+- **Review (`review_plan`):** Read plan and context inputs once via `preparePlanReviewSnapshot` before cascade execution, exposed `sameVendorFallback` on `PlanReviewReport`, and redacted lens `Output`/`Error` via `SanitizeAndScan` (`internal/plugins/review/plan_review.go`) (#114).
+- **Review (`delivery_guard`):** Treated unexpected non-nil `terminal.running` hook return types as fail-closed blocks in `enforce` mode (`internal/plugins/review/delivery_guard.go`) (#114).
+- **Isolation:** Extended symlink-escape checks (`isPathWithinDir`) to individual skill directories/`SKILL.md` files and `AGENTS.md`/`.s0lite/AGENTS.md` under active isolation, and clarified `AGENTS.md` scope as a `cwd` discovery filter (`internal/extensions/skills.go`, `internal/extensions/context.go`, `AGENTS.md`) (#114).
+
+### Tests
+- Added `TestDistinctReviewerCountUsesVendors`, `TestRunPlanReviewRedactsLensOutputAndError`, `TestDeliveryGuardRejectsUnexpectedTerminalRunningType`, and `TestIsolationRejectsSymlinkedSkillAndAgentsFileEscape` (#114).
+
 ## [0.1.14] - 2026-12-22
 
 ### Fixed
