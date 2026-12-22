@@ -3,6 +3,11 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.1.14] - 2026-12-22
+
+### Fixed
+- **CLI (`--isolated` with standalone info flags):** Skipped `store.SetIsolated(true)` for single info invocations (`--version`, `-v`, `version`, `--help`, `-h`, `help`) so `s0lite --isolated --version` no longer creates a chat directory or prints a `Resume:` hint (`cmd/s0lite/helpers.go`, `cmd/s0lite/main.go`, `cmd/s0lite/main_test.go`) (#112).
+
 ## [0.1.13] - 2026-12-22
 
 ### Fixed
