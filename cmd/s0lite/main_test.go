@@ -2399,3 +2399,32 @@ func TestConfigureTerminalSpill(t *testing.T) {
 		t.Fatalf("env 0 should disable spill, got %d", got)
 	}
 }
+
+func TestExecuteIsolatedVersionDoesNotCreateChatDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("S0LITE_HOME", home)
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		[]string{"--isolated", "--version"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("--isolated --version Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), core.Version) {
+		t.Fatalf("--isolated --version Ausgabe = %q, erwartet %q", stdout.String(), core.Version)
+	}
+	if strings.Contains(stdout.String(), "Resume:") {
+		t.Fatalf("--isolated --version darf keinen Resume-Hinweis drucken: %q", stdout.String())
+	}
+	if entries, err := os.ReadDir(filepath.Join(home, "chats")); err == nil && len(entries) > 0 {
+		t.Fatalf("--isolated --version darf keinen Chat-Ordner anlegen: %v", entries)
+	}
+}

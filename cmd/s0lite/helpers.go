@@ -88,6 +88,18 @@ func shouldEnterSessionAfterCLI(argv []string) bool {
 	return sub == "continue"
 }
 
+func isStandaloneInfoFlag(argv []string) bool {
+	if len(argv) != 1 {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(argv[0])) {
+	case "--version", "-v", "version", "--help", "-h", "help":
+		return true
+	default:
+		return false
+	}
+}
+
 func isResumeWithID(argv []string) bool {
 	if len(argv) < 2 {
 		return false
