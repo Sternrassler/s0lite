@@ -230,6 +230,9 @@ func TestSkillsFrontmatterParserListingAndSection(t *testing.T) {
 		t.Fatalf("Skill ohne Frontmatter unerwartet: %#v", byDir["plain-folder"])
 	}
 
+	if err := cfg.Save(map[string]any{"skills": map[string]any{"mode": "full"}}, true); err != nil {
+		t.Fatalf("cfg.Save: %v", err)
+	}
 	listing := skillsExt.Listing()
 	for _, wantLine := range []string{
 		pMulti + " | multi-skill | First line second line third line",

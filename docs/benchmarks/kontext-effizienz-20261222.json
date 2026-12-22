@@ -1,0 +1,51 @@
+{
+  "timestamp": "2026-12-22T12:28:43Z",
+  "reps": 1,
+  "results": [
+    {
+      "agent": "s0lite-after",
+      "model": null,
+      "task": "log_pipeline",
+      "rep": 1,
+      "passed": true,
+      "elapsed_s": 20.58,
+      "tools_or_turns": 4,
+      "input_tokens": 31678,
+      "output_tokens": 4017,
+      "cache_read_tokens": 16631,
+      "cache_write_tokens": 0,
+      "cost_usd": 0.053945325,
+      "err": null
+    },
+    {
+      "agent": "s0lite-after",
+      "model": null,
+      "task": "go_bugfix_feature",
+      "rep": 1,
+      "passed": true,
+      "elapsed_s": 41.3,
+      "tools_or_turns": 3,
+      "input_tokens": 21305,
+      "output_tokens": 2763,
+      "cache_read_tokens": 10330,
+      "cache_write_tokens": 0,
+      "cost_usd": 0.03795975,
+      "err": null
+    },
+    {
+      "agent": "s0lite-after",
+      "model": null,
+      "task": "repo_audit_refactor",
+      "rep": 1,
+      "passed": true,
+      "elapsed_s": 24.48,
+      "tools_or_turns": 4,
+      "input_tokens": 27299,
+      "output_tokens": 1883,
+      "cache_read_tokens": 12839,
+      "cache_write_tokens": 0,
+      "cost_usd": 0.07355085,
+      "err": null
+    }
+  ]
+}

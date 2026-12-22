@@ -1,12 +1,12 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark" data-preset="classic">
+<html lang="en" data-theme="dark" data-preset="signal-flow">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark light">
   <meta name="generator" content="archify 3.4.0">
   <meta name="archify-reader-contract" content="declared-wide-v1">
-  <title>s0lite Prompt-Lifecycle &amp; Override-Kette Diagram</title>
+  <title>s0lite Prompt Lifecycle &amp; Override Chain Diagram</title>
   <script>
     // Resolve the theme before first paint so light-preference users don't
     // see a dark flash. The toolbar script below re-applies with UI state.
@@ -7550,19 +7550,19 @@ Licensed under the SIL Open Font License, Version 1.1 (full text above).
            data-preset-badge-blueprint="BLUEPRINT / REV 01"
            data-preset-badge-editorial="EDITORIAL / FIELD NOTE">
         <div class="pulse-dot"></div>
-        <h1>s0lite Prompt-Lifecycle &amp; Override-Kette</h1>
+        <h1>s0lite Prompt Lifecycle &amp; Override Chain</h1>
       </div>
     </div>
 
 
 
-    <script id="archify-source-evidence-data" type="application/json">{"schemaVersion":1,"verified":true,"repository":{"url":"git@github.com:Sternrassler/s0lite","revision":"e6a1577e149f52218ad869c38da3fd73d68c133b","shortRevision":"e6a1577","label":"Sternrassler/s0lite","linkMode":"local-only"},"referenceCount":8,"nodes":{"override":[{"path":"internal/core/config.go","line":1012,"endLine":1040}],"embed":[{"path":"internal/core/config.go","line":1050,"endLine":1065}],"base_sys":[{"path":"internal/agent/prompt.go","line":90,"endLine":105}],"sections":[{"path":"internal/extensions/context.go","line":50,"endLine":62}],"opt_sections":[{"path":"internal/plugins/goal/goal.go","line":300,"endLine":315}],"turn_steer":[{"path":"internal/extensions/steer.go","line":442,"endLine":456}],"compact_run":[{"path":"internal/extensions/compact.go","line":158,"endLine":170}],"compact_wrap":[{"path":"internal/extensions/compact.go","line":501,"endLine":515}]}}</script>
+
     <script id="archify-i18n-data" type="application/json">{"locale":"en","messages":{"viewer.kind.frontend":"Frontend","viewer.kind.backend":"Backend","viewer.kind.database":"Database","viewer.kind.cloud":"Cloud","viewer.kind.security":"Security","viewer.kind.messagebus":"Message bus","viewer.kind.external":"External","viewer.kind.neutral":"Neutral","viewer.kind.node":"Node","viewer.kind.start":"Start","viewer.kind.active":"Active","viewer.kind.waiting":"Waiting","viewer.kind.decision":"Decision","viewer.kind.success":"Success","viewer.kind.failure":"Failure","viewer.toolbar.actions":"Diagram actions","viewer.diagnosis.button":"Code Analysis","viewer.diagnosis.title":"Architecture Diagnosis","viewer.diagnosis.local":"Built into Archify, runs locally","viewer.diagnosis.starMapTitle":"Radial star map","viewer.diagnosis.starMap":"Explore dependencies across files and functions in a radial star map.","viewer.diagnosis.modelTitle":"Rotatable 3D model","viewer.diagnosis.model":"Rotate a 3D model to see how modules connect.","viewer.diagnosis.countsTitle":"Issues per component","viewer.diagnosis.counts":"See issue counts on each component in this diagram, including the most crowded areas, dependency cycles, and dependencies the diagram doesn’t show.","viewer.diagnosis.findingsTitle":"Source and AI fixes","viewer.diagnosis.findings":"Open the source behind each finding and hand it to an AI as a fix task.","viewer.diagnosis.ask":"Ask your AI assistant:","viewer.diagnosis.prompt":"Use Archify to create an architecture diagram for this project and start Architecture Diagnosis.","viewer.diagnosis.copy":"Copy prompt","viewer.theme.toggle.title":"Toggle theme (T)","viewer.theme.toggle":"Toggle color theme","viewer.theme.dark":"Dark","viewer.theme.light":"Light","viewer.preset.choose.title":"Choose visual style (S cycles)","viewer.preset.choose":"Choose visual style","viewer.preset.style":"Style","viewer.preset.menu":"Visual style","viewer.preset.identity":"Visual identity","viewer.preset.cycles":"to cycle","viewer.preset.classic":"Classic","viewer.preset.classic.short":"Classic","viewer.preset.classic.hint":"Stable technical default","viewer.preset.flow":"Signal Flow","viewer.preset.flow.short":"Flow","viewer.preset.flow.hint":"Motion-forward presentation","viewer.preset.blueprint":"Blueprint","viewer.preset.blueprint.hint":"Engineering review","viewer.preset.editorial":"Editorial","viewer.preset.editorial.hint":"Publication and launch notes","viewer.preset.group.technical":"Engineering \u0026 editorial","viewer.preset.group.handdrawn":"Hand-drawn \u0026 illustrated","viewer.preset.sketch":"Sketch","viewer.preset.sketch.hint":"Whiteboard \u0026 chalkboard","viewer.preset.pastel":"Pastel","viewer.preset.pastel.hint":"Soft modern sketch","viewer.preset.playbook":"Playbook","viewer.preset.playbook.hint":"Crisp illustrated cards","viewer.preset.notebook":"Notebook","viewer.preset.notebook.hint":"Graph paper \u0026 ink wash","viewer.preset.badge.signalFlow":"SIGNAL FLOW","viewer.preset.badge.blueprint":"BLUEPRINT / REV 01","viewer.preset.badge.editorial":"EDITORIAL / FIELD NOTE","viewer.preset.badge.editorialPlate":"ARCHIFY / PLATE 04","viewer.preset.current":"Visual style: {style}. Choose visual style","viewer.motion.live":"Live","viewer.motion.still":"Still","viewer.motion.pause":"Pause motion","viewer.motion.resume":"Resume motion","viewer.motion.reduced":"Motion paused by reduced-motion preference","viewer.motion.hidden":"Motion paused while this page is hidden","viewer.motion.yielding":"Pause motion; currently yielding to {owner}","viewer.motion.yielding.title":"Live preview enabled · yielding to {owner}","viewer.owner.route":"Route Probe","viewer.owner.lens":"Semantic Lens","viewer.owner.relationship":"Relationship Preview","viewer.owner.intent":"Intent Trace","viewer.owner.focus":"semantic focus","viewer.owner.legend":"legend preview","viewer.owner.reader":"reader interaction","viewer.present.enter":"Enter presentation stage","viewer.present.enter.title":"Presentation stage (F)","viewer.present.exit":"Exit presentation stage","viewer.present.exit.title":"Exit presentation stage (F or Escape)","viewer.present.present":"Present","viewer.present.exit.label":"Exit","viewer.export.button":"Export","viewer.export.button.title":"Export diagram (E)","viewer.export.diagram":"Export diagram","viewer.export.menu":"Export","viewer.export.subtitle":"Portable, clean outputs","viewer.export.share":"Share","viewer.export.shareCard":"Share Card","viewer.export.routeShareCard":"Route Share Card","viewer.export.reachShareCard":"Reach Share Card","viewer.export.copyDiagram":"Copy diagram","viewer.export.clipboardPng":"PNG to clipboard","viewer.export.raster":"Raster images","viewer.export.image":"Image","viewer.export.lossless":"Lossless image","viewer.export.compact":"Compact image","viewer.export.modern":"Modern image","viewer.export.vectorMotion":"Vector and motion","viewer.export.vectorMotion.heading":"Vector \u0026 motion","viewer.export.editable":"Editable vector","viewer.export.svg.auto":"SVG · Auto","viewer.export.svg.auto.hint":"Matches host theme","viewer.export.svg.light":"SVG · Light","viewer.export.svg.light.hint":"Always light","viewer.export.svg.dark":"SVG · Dark","viewer.export.svg.dark.hint":"Always dark","viewer.export.excalidraw":"Excalidraw (.excalidraw)","viewer.export.excalidraw.hint":"Editable shapes and text","viewer.export.motion6s":"6s motion","viewer.export.unsupported":"Not supported by this browser","viewer.export.clipboardUnsupported":"Clipboard image write not supported by this browser","viewer.export.clipboardUnsupported.short":"Clipboard image write not supported in this browser.","viewer.export.motionUnavailable":"Motion capture unavailable in this browser","viewer.export.webmUnavailable":"WebM unavailable in this browser","viewer.export.failed":"Export failed: {message}","viewer.export.unknownVariant":"Unknown Share Card variant: {variant}","viewer.export.routeRequired":"Trace a route before exporting a Route Share Card","viewer.export.reachRequired":"Trace authored reach before exporting a Reach Share Card","viewer.export.unknown":"unknown","viewer.export.routeFailed":"Route Share Card export failed: {message}","viewer.export.reachFailed":"Reach Share Card export failed: {message}","viewer.export.copyFailed":"Copy failed: {message}","viewer.export.copiedPng":"Copied PNG to clipboard","viewer.export.downloadedRoute":"Downloaded Route Share Card","viewer.export.downloadedReach":"Downloaded Reach Share Card","viewer.export.downloadedWebm":"Downloaded WebM","viewer.export.recording":"Recording 6 seconds of motion…","viewer.export.card.routeSummary.one":"Path: {source} → {target} · {count} step","viewer.export.card.routeSummary.other":"Path: {source} → {target} · {count} steps","viewer.export.card.reachSummary":"Authored {direction} from {origin} · {nodes} · {links} · max {hops}","viewer.export.card.node.one":"{count} node","viewer.export.card.node.other":"{count} nodes","viewer.export.card.link.one":"{count} link","viewer.export.card.link.other":"{count} links","viewer.export.card.hop.one":"{count} hop","viewer.export.card.hop.other":"{count} hops","viewer.export.card.routeBadge":"ARCHIFY · ROUTE · {hops}","viewer.export.card.reachBadge":"ARCHIFY · {direction} REACH","viewer.export.direction.upstream":"Upstream","viewer.export.direction.downstream":"Downstream","viewer.export.error.canvasUnavailable":"Canvas unavailable for {label}","viewer.export.error.contextUnavailable":"2D canvas context unavailable for {label}","viewer.export.error.toBlobUnavailable":"canvas.toBlob unavailable for {label}","viewer.export.error.toBlobNull":"canvas.toBlob returned no data for {label}","viewer.export.error.variantsCombined":"Share Card variants cannot be combined","viewer.export.error.viewerState":"Share Card export could not remove temporary viewer state","viewer.export.error.routeState":"Route Card export could not preserve the resolved route safely","viewer.export.error.reachState":"Reach Card export could not preserve authored reach safely","viewer.export.error.webmRequirements":"WebM motion export requires a trace animation and browser MediaRecorder support","viewer.export.error.mediaRecorder":"MediaRecorder failed","viewer.export.error.emptyWebm":"MediaRecorder produced an empty WebM","viewer.export.error.webmBackground":"SVG background could not be loaded for WebM export","viewer.guide.title":"Explore this system","viewer.focus.selectedNodes":"{count} selected nodes","viewer.guide.eyebrow":"Diagram guide","viewer.guide.close":"Close diagram guide","viewer.guide.inspecting":"Inspecting compiled semantics","viewer.guide.actions":"Diagram exploration actions","viewer.guide.find":"Find any node","viewer.guide.find.hint":"Search labels, responsibilities, kinds, and stable IDs.","viewer.guide.route":"Trace a route","viewer.guide.route.aria":"Trace a directed route","viewer.guide.route.hint":"Ask how two semantic nodes connect in authored direction.","viewer.guide.map":"See the whole system","viewer.guide.map.hint":"Open Semantic Radar with a live viewport and stable nodes.","viewer.guide.lens":"Compare semantic kinds","viewer.guide.lens.hint":"Count roles, reveal their traffic, and compare direct authored links.","viewer.guide.present":"Enter Presentation Stage","viewer.guide.present.hint":"Give the live diagram the viewport without changing export.","viewer.guide.shortcuts":"Additional keyboard shortcuts","viewer.guide.shortcut.export":"Export","viewer.guide.shortcut.theme":"Theme","viewer.guide.shortcut.style":"Style","viewer.guide.shortcut.reset":"Reset","viewer.guide.shortcut.zoomIn":"Zoom in","viewer.guide.shortcut.zoomOut":"Zoom out","viewer.guide.shortcut.close":"Close","viewer.guide.credit":"Find Archify useful? A star on GitHub helps","viewer.guide.star":"Star","viewer.feedback.label":"Feedback and support","viewer.feedback.tagline":"Turn anything you want to understand, plan, or share into an interactive visual.","viewer.feedback.trigger":"Feedback","viewer.feedback.issue":"Open an issue","viewer.feedback.issueHint":"Bug report or suggestion","viewer.feedback.email":"Send email","viewer.feedback.copyEmail":"Copy email address","viewer.feedback.starPrompt":"If Archify helped you","viewer.feedback.star":"Star","viewer.feedback.starLabel":"Star Archify on GitHub","viewer.feedback.starTitle":"Support Archify on GitHub","viewer.feedback.starBody":"Every star helps us keep building and sharing it openly.","viewer.guide.facts":"{nodes} · {relationships}","viewer.guide.fact.node.one":"{count} semantic node","viewer.guide.fact.node.other":"{count} semantic nodes","viewer.guide.fact.relationship.one":"{count} relationship","viewer.guide.fact.relationship.other":"{count} relationships","viewer.guide.open":"Open diagram guide","viewer.finder.title":"Find a node","viewer.finder.close":"Close node finder","viewer.finder.placeholder":"Search labels or IDs","viewer.finder.search":"Search diagram nodes","viewer.finder.results":"Diagram nodes","viewer.finder.empty":"No matching nodes","viewer.finder.result.focus":"Focus {label}","viewer.finder.result.routeStart":"Choose {label} as route start","viewer.finder.result.routeTarget":"Choose {label} as route destination, {links}","viewer.finder.status.empty":"No matching nodes","viewer.finder.status.count.one":"{count} matching node","viewer.finder.status.count.other":"{count} matching nodes","viewer.finder.noun.nodes":"nodes","viewer.finder.link.one":"{count} link","viewer.finder.link.other":"{count} links","viewer.finder.result.focus.one":"Focus {label}, {count} related connection","viewer.finder.result.focus.other":"Focus {label}, {count} related connections","viewer.finder.status.filtered":"{visible} of {available} {noun}","viewer.finder.status.all":"{available} {noun}","viewer.passport.eyebrow":"Semantic passport","viewer.passport.metadata":"Node metadata","viewer.passport.evidence":"Verified source evidence","viewer.passport.verified":"Verified source","viewer.passport.verificationScope":"Verified against local Git at the pinned revision. Remote access has not been checked.","viewer.passport.payload":"Payload","viewer.passport.payload.role.request":"Request","viewer.passport.payload.role.response":"Response","viewer.passport.payload.role.flow":"Flow","viewer.passport.payload.diff":"{added} added · {removed} removed · {modified} changed · {unchanged} unchanged","viewer.passport.payload.unchanged":"{count} unchanged fields","viewer.passport.payload.sample":"Sample payload (read-only)","viewer.passport.payload.after":"Payload after this change (read-only)","viewer.passport.payload.before":"Payload before this change (read-only)","viewer.passport.payload.field.added":"Added {path}: {after}","viewer.passport.payload.field.removed":"Removed {path}: {before}","viewer.passport.payload.field.modified":"Changed {path}: {before} → {after}","viewer.passport.payload.field.unchanged":"{path}: {after}","viewer.passport.reach":"Authored reach","viewer.passport.reach.trace":"Trace authored reachability","viewer.passport.upstream":"Upstream","viewer.passport.downstream":"Downstream","viewer.passport.upstream.trace":"Trace upstream authored reachability","viewer.passport.downstream.trace":"Trace downstream authored reachability","viewer.passport.close":"Close semantic passport","viewer.passport.move":"Move semantic passport. Drag, use arrow keys, or press Home to reset.","viewer.passport.copy":"Copy link","viewer.passport.copy.focus":"Copy link to focused node","viewer.passport.relations":"Relations","viewer.passport.relations.show":"Show connected relationships","viewer.passport.relations.hide":"Hide connected relationships","viewer.passport.relations.list":"Connected relationships","viewer.passport.copyRelation":"Copy relation","viewer.passport.copyNode":"Copy node","viewer.passport.copyPinned":"Copy link to pinned relationship","viewer.passport.copySource":"Copy link to source node","viewer.passport.copy.focused.success":"Focused node link copied","viewer.passport.copy.pinned.success":"Pinned relationship link copied","viewer.passport.copy.focused.failed":"Could not copy focused node link","viewer.passport.copy.pinned.failed":"Could not copy pinned relationship link","viewer.passport.relationship.none":"No connected relationships","viewer.passport.relationship.count.one":"{count} relation","viewer.passport.relationship.count.other":"{count} relations","viewer.passport.relationship.show.one":"Show {count} connected relationship","viewer.passport.relationship.show.other":"Show {count} connected relationships","viewer.passport.relationship.summary":"{out} outgoing · {in} incoming{loops}","viewer.passport.relationship.loops":" · {count} loop","viewer.passport.relationship.explorer":"Direct relationship explorer","viewer.passport.relationship.help":"Use arrow keys to explore relationships. Press Enter or Space to pin details; Escape clears.","viewer.passport.relationship.loopsBack":"loops back","viewer.passport.relationship.connectsTo":"connects to","viewer.passport.relationship.connectsFrom":"connects from","viewer.passport.relationship.pinned":"Pinned relationship · {from} → {to} · {label}","viewer.passport.relationship.inspect":"Inspect relationship {index} of {total}: {from} to {to}, {label}. Press Enter for details.","viewer.passport.relationship.group.out":"Outgoing","viewer.passport.relationship.group.in":"Incoming","viewer.passport.relationship.group.loop":"Self loops","viewer.passport.relationship.row":"{group}: {relationship}, {neighbor}","viewer.passport.relationship.direction.out":"OUT →","viewer.passport.relationship.direction.in":"← IN","viewer.passport.relationship.direction.loop":"LOOP","viewer.passport.sourceCount.one":"{count} verified source reference","viewer.passport.sourceCount.other":"{count} verified source references","viewer.passport.repository.open":"Open verified repository revision {revision}","viewer.passport.source.open":"Open verified source {path} at revision {revision}","viewer.passport.source.openLink":"Open ↗","viewer.passport.reach.upstream.one":"Trace {count} upstream authored node","viewer.passport.reach.upstream.other":"Trace {count} upstream authored nodes","viewer.passport.reach.downstream.one":"Trace {count} downstream authored node","viewer.passport.reach.downstream.other":"Trace {count} downstream authored nodes","viewer.passport.reach.noUpstream":"No upstream authored nodes","viewer.passport.reach.noDownstream":"No downstream authored nodes","viewer.passport.reach.status":"{direction} · {nodes} nodes · {links} links · max {hops} hops","viewer.route.eyebrow":"Path","viewer.route.start":"Click where the path starts","viewer.route.start.find":"Find start","viewer.route.start.find.aria":"Find a route start","viewer.route.copy":"Copy link","viewer.route.copy.aria":"Copy link to traced route","viewer.route.clear":"Clear","viewer.route.clear.aria":"Clear route probe","viewer.route.traced":"Path","viewer.route.pickTwo":"Click two nodes on the diagram","viewer.route.pickOne":"Click a node on the diagram","viewer.route.controls":"Route journey controls","viewer.route.previous":"Previous route position","viewer.route.play":"Play route journey","viewer.route.pause":"Pause route journey","viewer.route.replay":"Replay route journey","viewer.route.next":"Next route position","viewer.route.journey":"Journey","viewer.route.pause.label":"Pause","viewer.route.replay.label":"Replay","viewer.route.overview":"Overview","viewer.route.overview.aria":"Show complete route overview","viewer.route.instructions":"Click a start, then an end. Paths follow the arrows.","viewer.route.destination":"Where does the path from {label} end?","viewer.route.destination.find":"Find target","viewer.route.destination.find.aria":"Find a reachable route destination","viewer.route.differentDestination":"Choose a different destination","viewer.route.distinct":"Pick two different nodes.","viewer.route.unreachable":"Cannot reach {label} from here","viewer.route.unreachable.detail":"{target} cannot be reached from {source} along the arrows. Pick a highlighted node.","viewer.route.start.instructions":"Next, pick the end. Only nodes you can reach will light up.","viewer.route.copy.success":"Traced route link copied","viewer.route.copy.failed":"Could not copy traced route link","viewer.route.position":"Route position {index} of {total}: {label}","viewer.route.step":"Step {index} of {total} · {phase} · {label}","viewer.route.motionRequired":"Automatic journey requires Live motion","viewer.route.trigger.clear":"Clear traced route","viewer.route.overview.status":"{nodes} · {hops} · shortest path","viewer.route.overview.node.one":"{count} node","viewer.route.overview.node.other":"{count} nodes","viewer.route.overview.hop.one":"{count} step","viewer.route.overview.hop.other":"{count} steps","viewer.route.phase.playing":"Playing","viewer.route.phase.complete":"Complete","viewer.route.phase.inspecting":"Inspecting","viewer.route.destination.count.one":"{count} reachable node is highlighted. Click it.","viewer.route.destination.count.other":"{count} reachable nodes are highlighted. Click one.","viewer.route.noOutgoing":"No arrows lead out of this node. Clear it and pick another start.","viewer.route.result.title":"{source} to {target}","viewer.route.finder.source.title":"Choose route start","viewer.route.finder.source.placeholder":"Search route sources","viewer.route.finder.source.empty":"No matching route sources","viewer.route.finder.source.results":"Nodes that can start a route","viewer.route.finder.source.noun":"route sources","viewer.route.finder.source.badge":"start","viewer.route.finder.target.title":"Destination from {label}","viewer.route.finder.target.placeholder":"Search reachable destinations","viewer.route.finder.target.empty":"No matching reachable destinations","viewer.route.finder.target.results":"Reachable route destinations","viewer.route.finder.target.noun":"reachable destinations","viewer.route.hop.one":"{count} hop","viewer.route.hop.other":"{count} hops","viewer.lens.eyebrow":"Semantic lens","viewer.lens.title":"Compare system roles","viewer.lens.close":"Close semantic lens","viewer.lens.instruction":"Choose up to two semantic kinds. One reveals its real traffic; two compare only direct authored relationships.","viewer.lens.kinds":"Semantic kinds","viewer.lens.choose":"Choose a kind to inspect its nodes and touching relationships.","viewer.lens.copy":"Copy link to semantic lens","viewer.lens.clear":"Clear semantic lens","viewer.lens.open":"Open semantic lens","viewer.lens.openActive":"Open active semantic lens","viewer.lens.legend":"Semantic legend","viewer.lens.legend.inspect.one":"Inspect {label}, {count} node","viewer.lens.legend.inspect.other":"Inspect {label}, {count} nodes","viewer.lens.kind.count.one":"{label}, {count} node","viewer.lens.kind.count.other":"{label}, {count} nodes","viewer.lens.compare.one":"{first} → {second}: {forward} · {second} → {first}: {reverse} · {count} direct relationship","viewer.lens.compare.other":"{first} → {second}: {forward} · {second} → {first}: {reverse} · {count} direct relationships","viewer.lens.single":"{nodes} · {relationships} · connected peers remain visible","viewer.lens.node.one":"{count} {label} node","viewer.lens.node.other":"{count} {label} nodes","viewer.lens.relationship.one":"{count} touching relationship","viewer.lens.relationship.other":"{count} touching relationships","viewer.radar.title":"Semantic radar","viewer.radar.building":"Building overview","viewer.radar.openFull":"Open full semantic radar","viewer.radar.open":"Open radar","viewer.radar.close":"Close semantic radar","viewer.radar.surface":"Diagram overview. Click a node to focus it, or use arrow keys to pan.","viewer.radar.click":"Click node","viewer.radar.drag":"Drag to pan","viewer.radar.space":"Semantic radar needs more MAP space.","viewer.radar.nodes":"Semantic diagram radar nodes","viewer.radar.focus":"Focus {label} from Semantic Radar","viewer.radar.status":"{count} nodes · {viewport}","viewer.radar.fullMap":"{count} nodes · full map","viewer.radar.compacted":"Radar compacted to avoid covering the Semantic Passport or MAP controls.","viewer.radar.cancelWaiting":"Cancel semantic radar waiting for more MAP space","viewer.radar.needsSpace":"Semantic radar needs more visible MAP space","viewer.radar.viewport.full":"full map","viewer.radar.viewport.width":"{percent}% width","viewer.radar.viewport.scale":"{percent}% viewport","viewer.nav.controls":"Diagram view controls","viewer.nav.route":"Trace a directed route","viewer.nav.route.title":"Trace route (R)","viewer.nav.route.short":"ROUTE","viewer.nav.radar":"Open semantic radar","viewer.nav.radar.title":"Semantic radar (M)","viewer.nav.radar.short":"MAP","viewer.nav.lens":"Open semantic lens","viewer.nav.lens.title":"Semantic lens (L)","viewer.nav.lens.short":"LENS","viewer.edit.button":"Edit","viewer.edit.hint":"Drag a node, hold Shift to snap, or double-click a label to edit it.","viewer.edit.undo":"Undo","viewer.edit.redo":"Redo","viewer.edit.reset":"Reset","viewer.edit.patch":"Download Patch","viewer.edit.done":"Done","viewer.edit.label":"Edit label","viewer.edit.hide":"Hide label","viewer.edit.show":"Show label","viewer.edit.locked":"Labels editable · Layout locked","viewer.edit.copy":"Copy patch","viewer.edit.import":"Apply patch","viewer.edit.files":"Patch files","viewer.edit.shortcuts":"Keyboard shortcuts","viewer.edit.text":"Edit text","viewer.edit.tone":"Node color","viewer.edit.resetNode":"Reset node","viewer.edit.resetEdge":"Reset edge","viewer.edit.style":"Line style","viewer.edit.dashed":"Dashed","viewer.edit.solid":"Solid","viewer.edit.align":"Align selection","viewer.edit.left":"Align left","viewer.edit.centerX":"Align horizontal centers","viewer.edit.centerY":"Align vertical centers","viewer.edit.distributeX":"Distribute horizontally","viewer.edit.distributeY":"Distribute vertically","viewer.edit.restore":"Restore draft","viewer.edit.discard":"Discard","viewer.edit.move":"Move and snap","viewer.edit.drag":"Drag","viewer.edit.grid":"Snap to 8 px grid","viewer.edit.free":"Move freely","viewer.edit.multi":"Toggle selection","viewer.edit.click":"Click","viewer.edit.marquee":"Select on blank canvas","viewer.edit.nudge":"Nudge 1 or 8 px","viewer.edit.pan":"Pan when zoomed","viewer.edit.space":"Space","viewer.edit.doubleClick":"Double-click","viewer.edit.field":"Next / previous field","viewer.edit.applied":"Patch applied","viewer.edit.invalid":"This patch is invalid or belongs to another diagram.","viewer.nav.find":"Find a node","viewer.nav.find.title":"Find a node (/)","viewer.outline.title":"Node index","viewer.rail.show":"Notes \u0026 index","viewer.rail.controls":"Side panel","viewer.rail.collapse":"Collapse side panel","viewer.rail.bottom":"Move panel below the diagram","viewer.rail.right":"Move panel beside the diagram","viewer.nav.guide":"Open diagram guide","viewer.nav.guide.title":"Diagram guide (?)","viewer.nav.zoomOut":"Zoom out","viewer.nav.zoomOut.title":"Zoom out (-)","viewer.nav.reset":"Reset diagram view","viewer.nav.reset.title":"Reset view (0)","viewer.nav.read":"READ","viewer.nav.zoomIn":"Zoom in","viewer.nav.zoomIn.title":"Zoom in (+)","viewer.nav.camera":"{hint}. Reset diagram view","viewer.nav.camera.title":"{semantic}{hint} · reset view (0)","viewer.nav.camera.semantic":"Semantic camera active · ","viewer.nav.level.map":"MAP","viewer.nav.level.read":"READ","viewer.nav.level.full":"FULL","viewer.nav.level.auto":"AUTO","viewer.nav.detail.map":"Zoom in to reveal relationship labels and node context","viewer.nav.detail.read":"Zoom in again to reveal tags and annotations","viewer.nav.detail.full":"Full diagram detail","viewer.intent.summary":"{label}. {out} outgoing, {in} incoming{loops}. {total} connections. Press Enter for details.","viewer.intent.loops":", {count} self loop","viewer.common.copied":"Copied","viewer.common.copyFailed":"Copy failed","viewer.common.copyLink":"Copy link","viewer.common.clear":"Clear","viewer.common.close":"Close","viewer.passport.explain":"Explain","viewer.passport.explain.show":"Show the explanation for this node","viewer.passport.explanation":"Explanation","viewer.passport.explanation.back":"{label} explanation. Activate to return to the passport","viewer.passport.explanation.backLink":"Back to passport","viewer.passport.drilldowns":"Child diagrams","viewer.passport.drilldowns.list":"Open a child diagram","viewer.passport.drilldowns.hint":"Ctrl+click or double-click opens the first entry","viewer.passport.drilldowns.open":"Open {label}","viewer.passport.back":"Back to parent","viewer.passport.back.aria":"Return to the parent diagram","viewer.nav.back":"Back","viewer.nav.back.title":"Return to the parent diagram"}}</script>
     <!-- Main Diagram -->
     <div class="diagram-container" data-detail-level="read"
          data-preset-badge-editorial-plate="ARCHIFY / PLATE 04">
-      <svg viewBox="0 0 1239 528" data-layout-contract="readable-v2" role="img" lang="en" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-node-ui="">
-        <title id="archify-diagram-title">s0lite Prompt-Lifecycle &amp; Override-Kette</title>
+      <svg viewBox="0 0 1000 534" data-layout-contract="readable-v2" role="img" lang="en" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="signal-flow" data-quality-profile="showcase" data-node-ui="">
+        <title id="archify-diagram-title">s0lite Prompt Lifecycle &amp; Override Chain</title>
         <desc id="archify-diagram-description">A workflow diagram generated by Archify.</desc>
         <!-- Definitions -->
         <defs>
@@ -7620,187 +7620,169 @@ Licensed under the SIL Open Font License, Version 1.1 (full text above).
         <rect width="100%" height="100%" fill="url(#grid)" />
 
         <!-- Swimlanes -->
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-0" x="40" y="52" width="1183" height="104" rx="10" class="c-lane" stroke-width="1"/>
-        <text x="54" y="74" class="t-heading" font-size="10" font-weight="600">01 / Prompt-Auflösung (core.Prompt)</text>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-0" x="40" y="52" width="944" height="106" rx="10" class="c-lane" stroke-width="1"/>
+        <text x="54" y="74" class="t-heading" font-size="10" font-weight="600">01 / Sources &amp; Discovery</text>
 
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-1" x="40" y="176" width="1183" height="104" rx="10" class="c-lane" stroke-width="1"/>
-        <text x="54" y="198" class="t-heading" font-size="10" font-weight="600">02 / 1. System-Prompt-Aufbau</text>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-1" x="40" y="178" width="944" height="106" rx="10" class="c-lane" stroke-width="1"/>
+        <text x="54" y="200" class="t-heading" font-size="10" font-weight="600">02 / Prompt Assembly</text>
 
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-2" x="40" y="300" width="1183" height="104" rx="10" class="c-lane" stroke-width="1"/>
-        <text x="54" y="322" class="t-heading" font-size="10" font-weight="600">03 / 2. Turn &amp; 3. Compaction</text>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="lane" data-composition-frame-id="lane-2" x="40" y="304" width="944" height="106" rx="10" class="c-lane" stroke-width="1"/>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="exception-lane" data-composition-frame-id="lane-2-exception" x="46" y="310" width="932" height="94" rx="8" class="c-security-group" stroke-width="1"/>
+        <text x="54" y="326" class="t-security" font-size="10" font-weight="600">EX / Compaction &amp; Anchor</text>
 
         <!-- Phase headers -->
-        <path d="M 70 35 H 146" class="a-default phase-rule" stroke-width="1" stroke-linecap="round" fill="none"/>
-        <rect x="76.4" y="27" width="63.199999999999996" height="16" rx="8" class="c-mask phase-chip"/>
-        <text x="108" y="38.5" class="t-muted" font-size="8" font-weight="600" text-anchor="middle" letter-spacing=".04em">Auflösung</text>
-        <path d="M 252.39999999999998 35 H 533.5999999999999" class="a-emphasis phase-rule" stroke-width="1" stroke-linecap="round" fill="none"/>
-        <rect x="351.79999999999995" y="27" width="82.4" height="16" rx="8" class="c-mask phase-chip"/>
-        <text x="392.99999999999994" y="38.5" class="t-backend" font-size="8" font-weight="600" text-anchor="middle" letter-spacing=".04em">System-Prompt</text>
-        <path d="M 655.5999999999999 35 H 1172.3999999999999" class="a-dashed phase-rule" stroke-width="1" stroke-linecap="round" fill="none"/>
-        <rect x="853.5999999999999" y="27" width="120.8" height="16" rx="8" class="c-mask phase-chip"/>
-        <text x="913.9999999999999" y="38.5" class="t-messagebus" font-size="8" font-weight="600" text-anchor="middle" letter-spacing=".04em">Laufzeit &amp; Compaction</text>
+        <path d="M 76 35 H 316" class="a-default phase-rule" stroke-width="1" stroke-linecap="round" fill="none"/>
+        <rect x="166.8" y="27" width="58.4" height="16" rx="8" class="c-mask phase-chip"/>
+        <text x="196" y="38.5" class="t-muted" font-size="8" font-weight="600" text-anchor="middle" letter-spacing=".04em">Discover</text>
+        <path d="M 360 35 H 619.6" class="a-emphasis phase-rule" stroke-width="1" stroke-linecap="round" fill="none"/>
+        <rect x="443.8" y="27" width="92" height="16" rx="8" class="c-mask phase-chip"/>
+        <text x="489.8" y="38.5" class="t-backend" font-size="8" font-weight="600" text-anchor="middle" letter-spacing=".04em">Filter &amp; Format</text>
+        <path d="M 707.6 35 H 947.6" class="a-dashed phase-rule" stroke-width="1" stroke-linecap="round" fill="none"/>
+        <rect x="776.8000000000001" y="27" width="101.6" height="16" rx="8" class="c-mask phase-chip"/>
+        <text x="827.6" y="38.5" class="t-messagebus" font-size="8" font-weight="600" text-anchor="middle" letter-spacing=".04em">Deliver &amp; Persist</text>
 
         <!-- Workflow groups -->
 
 
         <!-- Edge paths -->
-        <path data-edge-from="override" data-edge-to="embed" data-edge-label="Fallback" data-edge-key="0" data-edge-id="e1" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="168,119;224.39999999999998,119" d="M 168 119 L 224.39999999999998 119" class="a-default" data-animate="edge" style="--step:0" stroke-width="1.4" marker-start="url(#edge-port-default)" marker-end="url(#arrowhead)"/>
-        <path data-edge-from="embed" data-edge-to="base_sys" data-edge-label="Session-Start" data-edge-key="1" data-edge-id="e2" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="290.4,145;290.4,217" d="M 290.4 145 L 290.4 217" class="a-emphasis" data-animate="edge" style="--step:1" stroke-width="1.8" marker-start="url(#edge-port-emphasis)" marker-end="url(#arrowhead-emphasis)"/>
-        <path data-edge-from="base_sys" data-edge-to="sections" data-edge-label="Sections bauen" data-edge-key="2" data-edge-id="e3" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="344.4,243;429.59999999999997,243" d="M 344.4 243 L 429.59999999999997 243" class="a-emphasis" data-animate="edge" style="--step:2" stroke-width="1.8" marker-start="url(#edge-port-emphasis)" marker-end="url(#arrowhead-emphasis)"/>
-        <path data-edge-from="sections" data-edge-to="opt_sections" data-edge-label="wenn aktiv" data-edge-key="3" data-edge-id="e4" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="561.5999999999999,243;627.5999999999999,243" d="M 561.5999999999999 243 L 627.5999999999999 243" class="a-dashed" data-animate="edge" style="--step:10" stroke-width="1.4" marker-start="url(#edge-port-dashed)" marker-end="url(#arrowhead-dashed)"/>
-        <path data-edge-from="sections" data-edge-to="turn_steer" data-edge-label="Turn läuft" data-edge-key="4" data-edge-id="e5" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="495.59999999999997,269;495.59999999999997,367;629.5999999999999,367" d="M 495.59999999999997 269 L 495.59999999999997 355 Q 495.59999999999997 367 507.59999999999997 367 L 629.5999999999999 367" class="a-emphasis" data-animate="edge" style="--step:3" stroke-width="1.8" marker-start="url(#edge-port-emphasis)" marker-end="url(#arrowhead-emphasis)"/>
-        <path data-edge-from="turn_steer" data-edge-to="compact_run" data-edge-label="Kontext voll" data-edge-key="5" data-edge-id="e6" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="757.5999999999999,367;833.1999999999999,367" d="M 757.5999999999999 367 L 833.1999999999999 367" class="a-dashed" data-animate="edge" style="--step:4" stroke-width="1.4" marker-start="url(#edge-port-dashed)" marker-end="url(#arrowhead-dashed)"/>
-        <path data-edge-from="compact_run" data-edge-to="compact_wrap" data-edge-label="Zusammenfassen" data-edge-key="6" data-edge-id="e7" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="969.1999999999999,367;1054.3999999999999,367" d="M 969.1999999999999 367 L 1054.3999999999999 367" class="a-emphasis" data-animate="edge" style="--step:5" stroke-width="1.8" marker-start="url(#edge-port-emphasis)" marker-end="url(#arrowhead-emphasis)"/>
+        <path data-edge-from="embed" data-edge-to="agents" data-edge-key="0" data-edge-id="e1" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="180,120;212,120" d="M 180 120 L 212 120" class="a-default" data-animate="edge" style="--step:0" stroke-width="1.4" marker-start="url(#edge-port-default)" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="agents" data-edge-to="skills" data-edge-label="context" data-edge-key="1" data-edge-id="e2" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="278,146;278,246;332,246" d="M 278 146 L 278 234 Q 278 246 290 246 L 332 246" class="a-default" data-animate="edge" style="--step:1" stroke-width="1.4" marker-start="url(#edge-port-default)" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="skills" data-edge-to="sysprompt" data-edge-label="listing" data-edge-key="2" data-edge-id="e3" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="464,246;515.6,246" d="M 464 246 L 515.6 246" class="a-emphasis" data-animate="edge" style="--step:2" stroke-width="1.8" marker-start="url(#edge-port-emphasis)" marker-end="url(#arrowhead-emphasis)"/>
+        <path data-edge-from="sysprompt" data-edge-to="send" data-edge-key="3" data-edge-id="e4" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="647.6,246;679.6,246" d="M 647.6 246 L 679.6 246" class="a-emphasis" data-animate="edge" style="--step:3" stroke-width="1.8" marker-start="url(#edge-port-emphasis)" marker-end="url(#arrowhead-emphasis)"/>
+        <path data-edge-from="send" data-edge-to="compact_run" data-edge-label="over limit" data-edge-key="4" data-edge-id="e5" data-composition-routing="workflow-v2-auto" data-edge-role="branch" data-composition-points="745.6,272;745.6,294;581.6,294;581.6,346" d="M 745.6 272 L 745.6 283.44 Q 745.6 294 735.0400000000001 294 L 593.6 294 Q 581.6 294 581.6 306 L 581.6 346" class="a-security" data-animate="edge" style="--step:9" stroke-width="1.4" marker-start="url(#edge-port-security)" marker-end="url(#arrowhead-security)"/>
+        <path data-edge-from="compact_run" data-edge-to="anchor" data-edge-key="5" data-edge-id="e6" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="647.6,372;679.6,372" d="M 647.6 372 L 679.6 372" class="a-default" data-animate="edge" style="--step:10" stroke-width="1.4" marker-start="url(#edge-port-default)" marker-end="url(#arrowhead)"/>
+        <path data-edge-from="anchor" data-edge-to="restart" data-edge-key="6" data-edge-id="e7" data-composition-routing="workflow-v2-auto" data-edge-role="" data-composition-points="811.6,372;843.6,372" d="M 811.6 372 L 843.6 372" class="a-emphasis" data-animate="edge" style="--step:11" stroke-width="1.8" marker-start="url(#edge-port-emphasis)" marker-end="url(#arrowhead-emphasis)"/>
 
         <!-- Nodes -->
-        <g id="node-override" data-node-id="override" data-node-label="Trust-Overrides" tabindex="0" role="button" aria-label="Focus Trust-Overrides, LocalDir → Config, Prompt-Auflösung (core.Prompt) › Auflösung" aria-pressed="false" data-node-kind="security" data-node-sublabel="LocalDir → Config" data-node-context="Prompt-Auflösung (core.Prompt) › Auflösung" data-node-card="">
-          <title>Trust-Overrides · LocalDir → Config · Prompt-Auflösung (core.Prompt) › Auflösung</title>
-          <rect x="48" y="93" width="120" height="52" rx="8" class="c-mask"/>
-          <rect x="48" y="93" width="120" height="52" rx="8" class="c-security" data-animate="node" style="--step:0" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="security" class="semantic-sigil s-security" transform="translate(57 113) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
-            <path d="M8 2.2 13 4v3.5c0 3.1-1.8 5.4-5 6.5-3.2-1.1-5-3.4-5-6.5V4Z"/>
-            <path d="m5.8 8 1.5 1.5 3-3"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="77" y="114.5" class="t-primary" font-size="9.2" font-weight="600" text-anchor="start" data-card-width="85">Trust-Overrides</text>
-          <text data-detail="context" x="77" y="131" class="t-muted" font-size="8" text-anchor="start" data-card-width="85">LocalDir → Config</text>
-        </g>
-
-        <g id="node-embed" data-node-id="embed" data-node-label="embed.FS Fallback" tabindex="0" role="button" aria-label="Focus embed.FS Fallback, assets/prompts/*.md, Prompt-Auflösung (core.Prompt) › System-Prompt" aria-pressed="false" data-node-kind="database" data-node-sublabel="assets/prompts/*.md" data-node-context="Prompt-Auflösung (core.Prompt) › System-Prompt" data-node-card="">
-          <title>embed.FS Fallback · assets/prompts/*.md · Prompt-Auflösung (core.Prompt) › System-Prompt</title>
-          <rect x="224.39999999999998" y="93" width="132" height="52" rx="8" class="c-mask"/>
-          <rect x="224.39999999999998" y="93" width="132" height="52" rx="8" class="c-database" data-animate="node" style="--step:1" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(233.39999999999998 113) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+        <g id="node-embed" data-node-id="embed" data-node-label="Embedded Assets" tabindex="0" role="button" aria-label="Focus Embedded Assets, assets/prompts/*.md, Sources &amp; Discovery › Discover" aria-pressed="false" data-node-kind="database" data-node-sublabel="assets/prompts/*.md" data-node-context="Sources &amp; Discovery › Discover" data-node-card="">
+          <title>Embedded Assets · assets/prompts/*.md · Sources &amp; Discovery › Discover</title>
+          <rect x="48" y="94" width="132" height="52" rx="8" class="c-mask"/>
+          <rect x="48" y="94" width="132" height="52" rx="8" class="c-database" data-animate="node" style="--step:0" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(57 114) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <ellipse cx="8" cy="4" rx="5" ry="2"/>
             <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="253.39999999999998" y="114.5" class="t-primary" font-size="9.3" font-weight="600" text-anchor="start" data-card-width="97">embed.FS Fallback</text>
-          <text data-detail="context" x="253.39999999999998" y="131" class="t-muted" font-size="8" text-anchor="start" data-card-width="97">assets/prompts/*.md</text>
+          <text data-node-label="" data-detail-anchor="" x="77" y="115.5" class="t-primary" font-size="10.1" font-weight="600" text-anchor="start" data-card-width="97">Embedded Assets</text>
+          <text data-detail="context" x="77" y="132" class="t-muted" font-size="8" text-anchor="start" data-card-width="97">assets/prompts/*.md</text>
         </g>
 
-        <g id="node-base_sys" data-node-id="base_sys" data-node-label="Basis-Prompt" tabindex="0" role="button" aria-label="Focus Basis-Prompt, system.md, 1. System-Prompt-Aufbau › System-Prompt" aria-pressed="false" data-node-kind="backend" data-node-sublabel="system.md" data-node-context="1. System-Prompt-Aufbau › System-Prompt" data-node-card="">
-          <title>Basis-Prompt · system.md · 1. System-Prompt-Aufbau › System-Prompt</title>
-          <rect x="236.39999999999998" y="217" width="108" height="52" rx="8" class="c-mask"/>
-          <rect x="236.39999999999998" y="217" width="108" height="52" rx="8" class="c-backend" data-animate="node" style="--step:2" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(245.39999999999998 237) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
-            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="265.4" y="238.5" class="t-primary" font-size="9.4" font-weight="600" text-anchor="start" data-card-width="73">Basis-Prompt</text>
-          <text data-detail="context" x="265.4" y="255" class="t-muted" font-size="8" text-anchor="start" data-card-width="73">system.md</text>
-        </g>
-
-        <g id="node-sections" data-node-id="sections" data-node-label="Standard-Sections" tabindex="0" role="button" aria-label="Focus Standard-Sections, cwd, context, skills…, 1. System-Prompt-Aufbau › System-Prompt" aria-pressed="false" data-node-kind="backend" data-node-sublabel="cwd, context, skills…" data-node-context="1. System-Prompt-Aufbau › System-Prompt" data-node-card="">
-          <title>Standard-Sections · cwd, context, skills… · 1. System-Prompt-Aufbau › System-Prompt</title>
-          <rect x="429.59999999999997" y="217" width="132" height="52" rx="8" class="c-mask"/>
-          <rect x="429.59999999999997" y="217" width="132" height="52" rx="8" class="c-backend" data-animate="node" style="--step:3" stroke-width="1.5"/>
-          <g data-sigil-anchor="" data-detail-anchor=""><g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(438.59999999999997 228.5) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+        <g id="node-agents" data-node-id="agents" data-node-label="AGENTS.md" tabindex="0" role="button" aria-label="Focus AGENTS.md, isolate or warn &gt;150L, Sources &amp; Discovery › Discover" aria-pressed="false" data-node-kind="backend" data-node-sublabel="isolate or warn &gt;150L" data-node-context="Sources &amp; Discovery › Discover" data-node-card="">
+          <title>AGENTS.md · isolate or warn &gt;150L · Sources &amp; Discovery › Discover</title>
+          <rect x="212" y="94" width="132" height="52" rx="8" class="c-mask"/>
+          <rect x="212" y="94" width="132" height="52" rx="8" class="c-backend" data-animate="node" style="--step:1" stroke-width="1.5"/>
+          <g data-sigil-anchor="" data-detail-anchor=""><g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(221 105.5) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g></g>
-          <text data-node-label="" data-detail-anchor="" x="458.59999999999997" y="238.5" class="t-primary" font-size="9.3" font-weight="600" text-anchor="start" data-card-width="97">Standard-Sections</text>
-          <text data-detail="context" x="435.59999999999997" y="255" class="t-muted" font-size="8" text-anchor="start" data-card-width="120">cwd, context, skills…</text>
+          <text data-node-label="" data-detail-anchor="" x="241" y="115.5" class="t-primary" font-size="11" font-weight="600" text-anchor="start" data-card-width="97">AGENTS.md</text>
+          <text data-detail="context" x="218" y="132" class="t-muted" font-size="8" text-anchor="start" data-card-width="120">isolate or warn &gt;150L</text>
         </g>
 
-        <g id="node-opt_sections" data-node-id="opt_sections" data-node-label="Bedingte Sections" tabindex="0" role="button" aria-label="Focus Bedingte Sections, goal.md &amp; tools.md, 1. System-Prompt-Aufbau › Laufzeit &amp; Compaction" aria-pressed="false" data-node-kind="messagebus" data-node-sublabel="goal.md &amp; tools.md" data-node-context="1. System-Prompt-Aufbau › Laufzeit &amp; Compaction" data-node-card="">
-          <title>Bedingte Sections · goal.md &amp; tools.md · 1. System-Prompt-Aufbau › Laufzeit &amp; Compaction</title>
-          <rect x="627.5999999999999" y="217" width="132" height="52" rx="8" class="c-mask"/>
-          <rect x="627.5999999999999" y="217" width="132" height="52" rx="8" class="c-messagebus" data-animate="node" style="--step:11" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="messagebus" class="semantic-sigil s-messagebus" transform="translate(636.5999999999999 237) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
-            <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>
-            <circle cx="5" cy="4.5" r="1" class="sigil-fill"/>
-            <circle cx="10.5" cy="8" r="1" class="sigil-fill"/>
-            <circle cx="7" cy="11.5" r="1" class="sigil-fill"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="656.5999999999999" y="238.5" class="t-primary" font-size="9.3" font-weight="600" text-anchor="start" data-card-width="97">Bedingte Sections</text>
-          <text data-detail="context" x="656.5999999999999" y="255" class="t-muted" font-size="8" text-anchor="start" data-card-width="97">goal.md &amp; tools.md</text>
-        </g>
-
-        <g id="node-turn_steer" data-node-id="turn_steer" data-node-label="Steering im Turn" tabindex="0" role="button" aria-label="Focus Steering im Turn, steer.md im Turn, 2. Turn &amp; 3. Compaction › Laufzeit &amp; Compaction" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="steer.md im Turn" data-node-context="2. Turn &amp; 3. Compaction › Laufzeit &amp; Compaction" data-node-card="">
-          <title>Steering im Turn · steer.md im Turn · 2. Turn &amp; 3. Compaction › Laufzeit &amp; Compaction</title>
-          <rect x="629.5999999999999" y="341" width="128" height="52" rx="8" class="c-mask"/>
-          <rect x="629.5999999999999" y="341" width="128" height="52" rx="8" class="c-frontend" data-animate="node" style="--step:4" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(638.5999999999999 361) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
-            <rect x="2" y="3" width="12" height="10" rx="2"/>
-            <path d="M2 6.5h12"/>
-            <circle cx="4.1" cy="4.8" r=".7" class="sigil-fill"/>
-            <circle cx="6.3" cy="4.8" r=".7" class="sigil-fill"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="658.5999999999999" y="362.5" class="t-primary" font-size="9.5" font-weight="600" text-anchor="start" data-card-width="93">Steering im Turn</text>
-          <text data-detail="context" x="658.5999999999999" y="379" class="t-muted" font-size="8" text-anchor="start" data-card-width="93">steer.md im Turn</text>
-        </g>
-
-        <g id="node-compact_run" data-node-id="compact_run" data-node-label="Compaction-Aufruf" tabindex="0" role="button" aria-label="Focus Compaction-Aufruf, compaction.md, 2. Turn &amp; 3. Compaction › Laufzeit &amp; Compaction" aria-pressed="false" data-node-kind="backend" data-node-sublabel="compaction.md" data-node-context="2. Turn &amp; 3. Compaction › Laufzeit &amp; Compaction" data-node-card="">
-          <title>Compaction-Aufruf · compaction.md · 2. Turn &amp; 3. Compaction › Laufzeit &amp; Compaction</title>
-          <rect x="833.1999999999999" y="341" width="136" height="52" rx="8" class="c-mask"/>
-          <rect x="833.1999999999999" y="341" width="136" height="52" rx="8" class="c-backend" data-animate="node" style="--step:5" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(842.1999999999999 361) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+        <g id="node-skills" data-node-id="skills" data-node-label="Skills Filter" tabindex="0" role="button" aria-label="Focus Skills Filter, include / exclude, Prompt Assembly › Filter &amp; Format" aria-pressed="false" data-node-kind="backend" data-node-sublabel="include / exclude" data-node-tag="mode: compact" data-node-context="Prompt Assembly › Filter &amp; Format" data-node-card="">
+          <title>Skills Filter · include / exclude · Prompt Assembly › Filter &amp; Format · mode: compact</title>
+          <rect x="332" y="212" width="132" height="68" rx="8" class="c-mask"/>
+          <rect x="332" y="212" width="132" height="68" rx="8" class="c-backend" data-animate="node" style="--step:2" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(341 240) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="862.1999999999999" y="362.5" class="t-primary" font-size="9.3" font-weight="600" text-anchor="start" data-card-width="101">Compaction-Aufruf</text>
-          <text data-detail="context" x="862.1999999999999" y="379" class="t-muted" font-size="8" text-anchor="start" data-card-width="101">compaction.md</text>
+          <text data-node-label="" data-detail-anchor="stack" x="361" y="234" class="t-primary" font-size="11" font-weight="600" text-anchor="start" data-card-width="97">Skills Filter</text>
+          <text data-detail="context" data-detail-anchor="stack" x="361" y="250.5" class="t-muted" font-size="8" text-anchor="start" data-card-width="97">include / exclude</text>
+          <text data-detail="fine" x="361" y="264" class="t-backend" font-size="7" text-anchor="start" data-card-width="97">mode: compact</text>
         </g>
 
-        <g id="node-compact_wrap" data-node-id="compact_wrap" data-node-label="Summary &amp; Fortsetzung" tabindex="0" role="button" aria-label="Focus Summary &amp; Fortsetzung, summary &amp; continue, 2. Turn &amp; 3. Compaction › Laufzeit &amp; Compaction" aria-pressed="false" data-node-kind="backend" data-node-sublabel="summary &amp; continue" data-node-context="2. Turn &amp; 3. Compaction › Laufzeit &amp; Compaction" data-node-card="">
-          <title>Summary &amp; Fortsetzung · summary &amp; continue · 2. Turn &amp; 3. Compaction › Laufzeit &amp; Compaction</title>
-          <rect x="1054.3999999999999" y="341" width="160" height="52" rx="8" class="c-mask"/>
-          <rect x="1054.3999999999999" y="341" width="160" height="52" rx="8" class="c-backend" data-animate="node" style="--step:6" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(1063.3999999999999 361) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+        <g id="node-sysprompt" data-node-id="sysprompt" data-node-label="System Prompt" tabindex="0" role="button" aria-label="Focus System Prompt, compact(80)|full|names, Prompt Assembly › Filter &amp; Format" aria-pressed="false" data-node-kind="backend" data-node-sublabel="compact(80)|full|names" data-node-context="Prompt Assembly › Filter &amp; Format" data-node-card="">
+          <title>System Prompt · compact(80)|full|names · Prompt Assembly › Filter &amp; Format</title>
+          <rect x="515.6" y="220" width="132" height="52" rx="8" class="c-mask"/>
+          <rect x="515.6" y="220" width="132" height="52" rx="8" class="c-backend" data-animate="node" style="--step:3" stroke-width="1.5"/>
+          <g data-sigil-anchor="" data-detail-anchor=""><g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(524.6 231.5) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
+          </g></g>
+          <text data-node-label="" data-detail-anchor="" x="544.6" y="241.5" class="t-primary" font-size="11" font-weight="600" text-anchor="start" data-card-width="97">System Prompt</text>
+          <text data-detail="context" x="521.6" y="258" class="t-muted" font-size="8" text-anchor="start" data-card-width="120">compact(80)|full|names</text>
+        </g>
+
+        <g id="node-send" data-node-id="send" data-node-label="LLM Request" tabindex="0" role="button" aria-label="Focus LLM Request, provider + cache key, Prompt Assembly › Deliver &amp; Persist" aria-pressed="false" data-node-kind="cloud" data-node-sublabel="provider + cache key" data-node-context="Prompt Assembly › Deliver &amp; Persist" data-node-card="">
+          <title>LLM Request · provider + cache key · Prompt Assembly › Deliver &amp; Persist</title>
+          <rect x="679.6" y="220" width="132" height="52" rx="8" class="c-mask"/>
+          <rect x="679.6" y="220" width="132" height="52" rx="8" class="c-cloud" data-animate="node" style="--step:4" stroke-width="1.5"/>
+          <g data-sigil-anchor="" data-detail-anchor=""><g aria-hidden="true" data-semantic-sigil="cloud" class="semantic-sigil s-cloud" transform="translate(688.6 231.5) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+            <path d="M4.3 12.5h7.3a2.4 2.4 0 0 0 .2-4.8 4 4 0 0 0-7.5-1.3A3.1 3.1 0 0 0 4.3 12.5Z"/>
+          </g></g>
+          <text data-node-label="" data-detail-anchor="" x="708.6" y="241.5" class="t-primary" font-size="11" font-weight="600" text-anchor="start" data-card-width="97">LLM Request</text>
+          <text data-detail="context" x="685.6" y="258" class="t-muted" font-size="8" text-anchor="start" data-card-width="120">provider + cache key</text>
+        </g>
+
+        <g id="node-compact_run" data-node-id="compact_run" data-node-label="/compact Summary" tabindex="0" role="button" aria-label="Focus /compact Summary, escape &lt;anchor&gt; tags, Compaction &amp; Anchor › Filter &amp; Format" aria-pressed="false" data-node-kind="security" data-node-sublabel="escape &lt;anchor&gt; tags" data-node-context="Compaction &amp; Anchor › Filter &amp; Format" data-node-card="">
+          <title>/compact Summary · escape &lt;anchor&gt; tags · Compaction &amp; Anchor › Filter &amp; Format</title>
+          <rect x="515.6" y="346" width="132" height="52" rx="8" class="c-mask"/>
+          <rect x="515.6" y="346" width="132" height="52" rx="8" class="c-security" data-animate="node" style="--step:10" stroke-width="1.5"/>
+          <g data-sigil-anchor="" data-detail-anchor=""><g aria-hidden="true" data-semantic-sigil="security" class="semantic-sigil s-security" transform="translate(524.6 357.5) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+            <path d="M8 2.2 13 4v3.5c0 3.1-1.8 5.4-5 6.5-3.2-1.1-5-3.4-5-6.5V4Z"/>
+            <path d="m5.8 8 1.5 1.5 3-3"/>
+          </g></g>
+          <text data-node-label="" data-detail-anchor="" x="544.6" y="367.5" class="t-primary" font-size="9" font-weight="600" text-anchor="start" data-card-width="97" textLength="97" lengthAdjust="spacingAndGlyphs">/compact Summary</text>
+          <text data-detail="context" x="521.6" y="384" class="t-muted" font-size="8" text-anchor="start" data-card-width="120">escape &lt;anchor&gt; tags</text>
+        </g>
+
+        <g id="node-anchor" data-node-id="anchor" data-node-label="Anchor Builder" tabindex="0" role="button" aria-label="Focus Anchor Builder, redact -&gt; truncate, Compaction &amp; Anchor › Deliver &amp; Persist" aria-pressed="false" data-node-kind="database" data-node-sublabel="redact -&gt; truncate" data-node-tag="git 2048B/20L" data-node-context="Compaction &amp; Anchor › Deliver &amp; Persist" data-node-card="">
+          <title>Anchor Builder · redact -&gt; truncate · Compaction &amp; Anchor › Deliver &amp; Persist · git 2048B/20L</title>
+          <rect x="679.6" y="338" width="132" height="68" rx="8" class="c-mask"/>
+          <rect x="679.6" y="338" width="132" height="68" rx="8" class="c-database" data-animate="node" style="--step:11" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(688.6 366) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+            <ellipse cx="8" cy="4" rx="5" ry="2"/>
+            <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="1083.3999999999999" y="362.5" class="t-primary" font-size="9.4" font-weight="600" text-anchor="start" data-card-width="125">Summary &amp; Fortsetzung</text>
-          <text data-detail="context" x="1083.3999999999999" y="379" class="t-muted" font-size="8" text-anchor="start" data-card-width="125">summary &amp; continue</text>
+          <text data-node-label="" data-detail-anchor="stack" x="708.6" y="360" class="t-primary" font-size="11" font-weight="600" text-anchor="start" data-card-width="97">Anchor Builder</text>
+          <text data-detail="context" data-detail-anchor="stack" x="708.6" y="376.5" class="t-muted" font-size="8" text-anchor="start" data-card-width="97">redact -&gt; truncate</text>
+          <text data-detail="fine" x="708.6" y="390" class="t-database" font-size="7" text-anchor="start" data-card-width="97">git 2048B/20L</text>
+        </g>
+
+        <g id="node-restart" data-node-id="restart" data-node-label="agent.Restart" tabindex="0" role="button" aria-label="Focus agent.Restart, persist initial_task, Compaction &amp; Anchor › Deliver &amp; Persist" aria-pressed="false" data-node-kind="backend" data-node-sublabel="persist initial_task" data-node-context="Compaction &amp; Anchor › Deliver &amp; Persist" data-node-card="">
+          <title>agent.Restart · persist initial_task · Compaction &amp; Anchor › Deliver &amp; Persist</title>
+          <rect x="843.6" y="346" width="132" height="52" rx="8" class="c-mask"/>
+          <rect x="843.6" y="346" width="132" height="52" rx="8" class="c-backend" data-animate="node" style="--step:12" stroke-width="1.5"/>
+          <g data-sigil-anchor="" data-detail-anchor=""><g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(852.6 357.5) scale(0.75)"><rect class="sigil-badge" x="-4" y="-4" width="24" height="24" rx="6.5"/>
+            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
+          </g></g>
+          <text data-node-label="" data-detail-anchor="" x="872.6" y="367.5" class="t-primary" font-size="11" font-weight="600" text-anchor="start" data-card-width="97">agent.Restart</text>
+          <text data-detail="context" x="849.6" y="384" class="t-muted" font-size="8" text-anchor="start" data-card-width="120">persist initial_task</text>
         </g>
 
         <!-- Edge labels -->
-        <g data-detail="context" data-edge-from="override" data-edge-to="embed" data-edge-label="Fallback" data-edge-key="0" data-edge-id="e1">
-          <rect x="172" y="99" width="48.4" height="14" rx="7" class="c-mask c-pill c-pill-default"/>
-          <text x="196.2" y="109" class="t-muted" font-size="8" text-anchor="middle">Fallback</text>
+
+        <g data-detail="context" data-edge-from="agents" data-edge-to="skills" data-edge-label="context" data-edge-key="1" data-edge-id="e2">
+          <rect x="283.2" y="226" width="43.6" height="14" rx="7" class="c-mask c-pill c-pill-default"/>
+          <text x="305" y="236" class="t-muted" font-size="8" text-anchor="middle">context</text>
         </g>
-        <g data-detail="context" data-edge-from="embed" data-edge-to="base_sys" data-edge-label="Session-Start" data-edge-key="1" data-edge-id="e2">
-          <rect x="254.2" y="171" width="72.4" height="14" rx="7" class="c-mask c-pill c-pill-emphasis"/>
-          <text x="290.4" y="181" class="t-edge-emphasis" font-size="8" text-anchor="middle">Session-Start</text>
+        <g data-detail="context" data-edge-from="skills" data-edge-to="sysprompt" data-edge-label="listing" data-edge-key="2" data-edge-id="e3">
+          <rect x="468" y="224" width="43.6" height="14" rx="7" class="c-mask c-pill c-pill-emphasis"/>
+          <text x="489.8" y="234" class="t-edge-emphasis" font-size="8" text-anchor="middle">listing</text>
         </g>
-        <g data-detail="context" data-edge-from="base_sys" data-edge-to="sections" data-edge-label="Sections bauen" data-edge-key="2" data-edge-id="e3">
-          <rect x="348.4" y="221" width="77.2" height="14" rx="7" class="c-mask c-pill c-pill-emphasis"/>
-          <text x="387" y="231" class="t-edge-emphasis" font-size="8" text-anchor="middle">Sections bauen</text>
+
+        <g data-detail="context" data-edge-from="send" data-edge-to="compact_run" data-edge-label="over limit" data-edge-key="4" data-edge-id="e5">
+          <rect x="649.6" y="274" width="58" height="14" rx="7" class="c-mask c-pill c-pill-security"/>
+          <text x="678.6" y="284" class="t-edge-security" font-size="8" text-anchor="middle">over limit</text>
         </g>
-        <g data-detail="context" data-edge-from="sections" data-edge-to="opt_sections" data-edge-label="wenn aktiv" data-edge-key="3" data-edge-id="e4">
-          <rect x="565.5999999999999" y="223" width="58" height="14" rx="7" class="c-mask c-pill c-pill-dashed"/>
-          <text x="594.5999999999999" y="233" class="t-edge-dashed" font-size="8" text-anchor="middle">wenn aktiv</text>
-        </g>
-        <g data-detail="context" data-edge-from="sections" data-edge-to="turn_steer" data-edge-label="Turn läuft" data-edge-key="4" data-edge-id="e5">
-          <rect x="533.5999999999999" y="347" width="58" height="14" rx="7" class="c-mask c-pill c-pill-emphasis"/>
-          <text x="562.5999999999999" y="357" class="t-edge-emphasis" font-size="8" text-anchor="middle">Turn läuft</text>
-        </g>
-        <g data-detail="context" data-edge-from="turn_steer" data-edge-to="compact_run" data-edge-label="Kontext voll" data-edge-key="5" data-edge-id="e6">
-          <rect x="761.5999999999999" y="347" width="67.6" height="14" rx="7" class="c-mask c-pill c-pill-dashed"/>
-          <text x="795.3999999999999" y="357" class="t-edge-dashed" font-size="8" text-anchor="middle">Kontext voll</text>
-        </g>
-        <g data-detail="context" data-edge-from="compact_run" data-edge-to="compact_wrap" data-edge-label="Zusammenfassen" data-edge-key="6" data-edge-id="e7">
-          <rect x="973.1999999999999" y="345" width="77.2" height="14" rx="7" class="c-mask c-pill c-pill-emphasis"/>
-          <text x="1011.8" y="355" class="t-edge-emphasis" font-size="8" text-anchor="middle">Zusammenfassen</text>
-        </g>
+
+
 
         <!-- Legend -->
         <g data-legend="" data-legend-bridge="">
-          <text x="20" y="428" class="t-primary" font-size="12" font-weight="650">Legend</text>
-          <g data-legend-semantic-kind="frontend" data-legend-kind="frontend" data-legend-label="User UI" data-legend-x="20" data-legend-baseline="448" data-legend-width="76">
-            <rect x="20" y="440" width="14" height="9" rx="2" class="c-frontend" stroke-width="1"/>
-            <text x="42" y="448" class="t-muted" font-size="7.5" font-weight="500">User UI</text>
+          <text x="20" y="434" class="t-primary" font-size="12" font-weight="650">Legend</text>
+          <g data-legend-semantic-kind="backend" data-legend-kind="backend" data-legend-label="Logic" data-legend-x="20" data-legend-baseline="454" data-legend-width="67">
+            <rect x="20" y="446" width="14" height="9" rx="2" class="c-backend" stroke-width="1"/>
+            <text x="42" y="454" class="t-muted" font-size="7.5" font-weight="500">Logic</text>
           </g>
-          <g data-legend-semantic-kind="backend" data-legend-kind="backend" data-legend-label="Logic" data-legend-x="103" data-legend-baseline="448" data-legend-width="67">
-            <rect x="103" y="440" width="14" height="9" rx="2" class="c-backend" stroke-width="1"/>
-            <text x="125" y="448" class="t-muted" font-size="7.5" font-weight="500">Logic</text>
+          <g data-legend-semantic-kind="security" data-legend-kind="security" data-legend-label="Gate / error" data-legend-x="94" data-legend-baseline="454" data-legend-width="99">
+            <rect x="94" y="446" width="14" height="9" rx="2" class="c-security" stroke-width="1"/>
+            <text x="116" y="454" class="t-muted" font-size="7.5" font-weight="500">Gate / error</text>
           </g>
-          <g data-legend-semantic-kind="security" data-legend-kind="security" data-legend-label="Gate / error" data-legend-x="177" data-legend-baseline="448" data-legend-width="99">
-            <rect x="177" y="440" width="14" height="9" rx="2" class="c-security" stroke-width="1"/>
-            <text x="199" y="448" class="t-muted" font-size="7.5" font-weight="500">Gate / error</text>
+          <g data-legend-semantic-kind="database" data-legend-kind="database" data-legend-label="Data / state" data-legend-x="200" data-legend-baseline="454" data-legend-width="99">
+            <rect x="200" y="446" width="14" height="9" rx="2" class="c-database" stroke-width="1"/>
+            <text x="222" y="454" class="t-muted" font-size="7.5" font-weight="500">Data / state</text>
           </g>
-          <g data-legend-semantic-kind="messagebus" data-legend-kind="messagebus" data-legend-label="Event / action" data-legend-x="283" data-legend-baseline="448" data-legend-width="109">
-            <rect x="283" y="440" width="14" height="9" rx="2" class="c-messagebus" stroke-width="1"/>
-            <text x="305" y="448" class="t-muted" font-size="7.5" font-weight="500">Event / action</text>
-          </g>
-          <g data-legend-semantic-kind="database" data-legend-kind="database" data-legend-label="Data / state" data-legend-x="399" data-legend-baseline="448" data-legend-width="99">
-            <rect x="399" y="440" width="14" height="9" rx="2" class="c-database" stroke-width="1"/>
-            <text x="421" y="448" class="t-muted" font-size="7.5" font-weight="500">Data / state</text>
+          <g data-legend-semantic-kind="cloud" data-legend-kind="cloud" data-legend-label="Cloud service" data-legend-x="306" data-legend-baseline="454" data-legend-width="104">
+            <rect x="306" y="446" width="14" height="9" rx="2" class="c-cloud" stroke-width="1"/>
+            <text x="328" y="454" class="t-muted" font-size="7.5" font-weight="500">Cloud service</text>
           </g>
         </g>
       </svg>
@@ -8017,7 +7999,41 @@ Licensed under the SIL Open Font License, Version 1.1 (full text above).
     </div>
     <!-- Info Cards -->
     <div class="cards">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot emerald"></div>
+          <h3>Skills Footprint</h3>
+        </div>
+        <ul>
+          <li>Default skills.mode=compact truncates at 80 runes</li>
+          <li>include/exclude filter both global and local skills</li>
+          <li>max_description_chars=0 renders path | name</li>
+        </ul>
+      </div>
 
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot amber"></div>
+          <h3>AGENTS.md Hygiene</h3>
+        </div>
+        <ul>
+          <li>S0LITE_ISOLATE=1 skips parent/global AGENTS.md</li>
+          <li>/context warns inline when any file exceeds 150 lines</li>
+          <li>Zero silent truncation of project instructions</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot cyan"></div>
+          <h3>Deterministic Anchor</h3>
+        </div>
+        <ul>
+          <li>initial_task redacted, escaped, saved after Restart</li>
+          <li>Recent user messages bounded (default 4, 300 runes)</li>
+          <li>Git snapshot line-safe capped at 2048 bytes / 20 lines</li>
+        </ul>
+      </div>
     </div>
     <nav class="node-outline no-print" id="node-outline" hidden aria-labelledby="node-outline-title">
       <div class="node-outline-head">
