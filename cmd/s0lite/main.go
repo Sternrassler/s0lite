@@ -125,7 +125,7 @@ func executeWithSignalStop(
 
 	store := chat.NewStore(nil, hooks, cmds, ui)
 	var initialCfg *core.Config
-	if isolated && !isResumeWithID(runArgv) {
+	if isolated && !isResumeWithID(runArgv) && !isStandaloneInfoFlag(runArgv) {
 		if err := store.SetIsolated(true); err != nil {
 			ui.Fail(err)
 			return 1
