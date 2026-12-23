@@ -3,6 +3,19 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-23
+
+### Added
+- **Decoupled long-term memory plugin (`internal/plugins/memory/`):** Opt-in (`memory.enabled: false`) MCP-backed memory subsystem with `recall`, `remember`, `forget`, `list`, `get`, and optional `update`, `consolidate` (`dry_run: true`), and `health` tools (#120).
+- **MCP server reservation (`internal/plugins/mcp/`):** `ReserveServer`, `IsReserved`, and `ResolveReservedServer` isolate the configured `memory.server` from the generic MCP bridge (HTTP `403`), even when `memory.enabled` is `false` (#120).
+- **Markdown reference MCP adapter (`examples/memory-mcp-markdown/`):** Standalone, dependency-free Stdio JSON-RPC 2.0 adapter with a single writable central brain (`--root`) and repeatable read-only legacy sources (`--source`) (#120).
+- **Tests:** `internal/plugins/mcp/reserve_test.go`, `internal/plugins/memory/{memory_test,client_test,tools_test,t27_test}.go`, and `examples/memory-mcp-markdown/main_test.go` (#120).
+- **Repo config:** Tracked repo-local `.s0lite/config.json` (`context.isolate: true`) (#122).
+
+### Changed
+- **Lifecycle wiring (`cmd/s0lite/main.go`):** Wired `memory` plugin reservation, startup, tool registration, and optional read-only `agent.sections` hints (`Preload` + `ShouldShowDreamReminder`) (#120).
+- **Docs:** Added `docs/memory-design.md`, `docs/memory-spec-v1.md`, `docs/plans/memory-v1-plan.md`, and documented `memory` and discovery isolation (`S0LITE_ISOLATE=1` / `context.isolate: true`) in `README.md`, `docs/configuration.md`, and `docs/user-guide.md` (#120, #121).
+
 ## [0.1.17] - 2026-12-22
 
 ### Added
