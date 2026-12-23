@@ -13,6 +13,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/redact"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
@@ -727,4 +728,52 @@ func (e *Extension) RegisterCommand(cmds *core.CommandRegistry) {
 			return 0, nil
 		},
 	})
+}
+
+// RecordSessionSummary schreibt beim sauberen Session-Ende optional einen
+// kompakten episodic-Eintrag im project-Scope (nur bei enabled=true,
+// session_summary=true, write_policy=auto und mindestens einem Tool-Aufruf).
+func (e *Extension) RecordSessionSummary(ctx context.Context, sessionID, title string, toolCalls int, now time.Time) (bool, error) {
+	if e == nil || !e.Config.Enabled || !e.Config.SessionSummary || e.Config.WritePolicy != WritePolicyAuto || e.Client == nil {
+		return false, nil
+	}
+	if toolCalls <= 0 || !e.Client.HasTool("remember") {
+		return false, nil
+	}
+	scope, pid, err := e.resolveScope("remember", map[string]any{"scope": ScopeProject})
+	if err != nil {
+		return false, err
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	date := now.UTC().Format("2006-01-02")
+	sid := strings.TrimSpace(sessionID)
+	if len(sid) > 12 {
+		sid = sid[:12]
+	}
+	if sid == "" {
+		sid = "unknown"
+	}
+	cleanTitle := strings.TrimSpace(redact.Text(title))
+	cleanTitle = strings.ReplaceAll(cleanTitle, "\n", " ")
+	if runes := []rune(cleanTitle); len(runes) > 140 {
+		cleanTitle = string(runes[:137]) + "..."
+	}
+	if cleanTitle == "" {
+		cleanTitle = "(untitled session)"
+	}
+	content := fmt.Sprintf("Session %s (%s): %s (tool_calls=%d).", date, sid, cleanTitle, toolCalls)
+	args := map[string]any{
+		"scope":      scope,
+		"project_id": pid,
+		"kind":       "episodic",
+		"tags":       []string{"session-end", "episodic"},
+		"source":     "session-end",
+		"content":    content,
+	}
+	if _, err := e.Client.CallTool(ctx, "remember", args); err != nil {
+		return false, err
+	}
+	return true, nil
 }

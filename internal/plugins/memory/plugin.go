@@ -56,6 +56,7 @@ func LoadConfig(cfg *core.Config, cwd string) Config {
 						out.Preload.TokenBudget = mcfg.Preload.TokenBudget
 					}
 					out.PreCompactionHint = mcfg.PreCompactionHint
+					out.SessionSummary = mcfg.SessionSummary
 					if mcfg.ConsolidateReminderDays > 0 {
 						out.ConsolidateReminderDays = mcfg.ConsolidateReminderDays
 					}

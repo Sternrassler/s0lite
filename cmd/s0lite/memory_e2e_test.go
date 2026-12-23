@@ -745,3 +745,89 @@ func TestMemoryE2ESmokeHarnessPreloadAndORRecall(t *testing.T) {
 		t.Fatalf("expected OR-scored recall hit, got %+v", rec)
 	}
 }
+
+func TestMemoryE2ESmokeSessionEndSummary(t *testing.T) {
+	adapterBin := buildMemoryMarkdownAdapter(t)
+	home := t.TempDir()
+	root := filepath.Join(t.TempDir(), "brain")
+	work := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("S0LITE_ISOLATE", "0")
+	t.Chdir(work)
+
+	cfgDir := filepath.Join(home, "config", ".s0lite")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeJSONFile(t, filepath.Join(home, "mcp.json"), map[string]any{
+		"servers": []map[string]any{
+			{
+				"name":      "memory",
+				"transport": "stdio",
+				"command":   adapterBin,
+				"args":      []string{"--root", root},
+			},
+		},
+	})
+	writeJSONFile(t, filepath.Join(cfgDir, "config.json"), map[string]any{
+		"memory": map[string]any{
+			"enabled":         true,
+			"server":          "memory",
+			"write_policy":    "auto",
+			"session_summary": true,
+			"preload": map[string]any{
+				"enabled":      true,
+				"token_budget": 1000,
+			},
+		},
+	})
+
+	ui := core.NewUI(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, nil)
+	hooks := core.NewHookRegistry()
+	cfg, err := core.NewConfigWithHooks(work, "", hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcpExt := mcpplugin.NewExtension(cfg, hooks, core.NewCommandRegistry(), ui)
+	memCfg := memory.LoadConfig(cfg, work)
+	if !memCfg.SessionSummary {
+		t.Fatalf("expected session_summary=true, got %+v", memCfg)
+	}
+	memExt := memory.NewExtension(memCfg, mcpExt, ui, false)
+	memExt.CwdFunc = func() string { return work }
+	memExt.Reserve()
+	if err := mcpExt.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = mcpExt.Close(context.Background()) }()
+	if err := memExt.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = memExt.Close() }()
+
+	reg := tools.NewRegistry(hooks)
+	memExt.RegisterTools(reg)
+	memExt.RegisterHooks(hooks)
+
+	ok, err := memExt.RecordSessionSummary(context.Background(), "sess-e2e-1234", "Session End E2E", 2, time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC))
+	if err != nil || !ok {
+		t.Fatalf("RecordSessionSummary failed: ok=%v err=%v", ok, err)
+	}
+
+	// Abrufbar per memory_recall im project-Scope
+	rec, rawRec := runToolJSON(t, reg, "memory_recall", map[string]any{
+		"scope": "project",
+		"query": "Session End E2E",
+	})
+	items, _ := rec["items"].([]any)
+	if len(items) == 0 {
+		t.Fatalf("expected episodic summary in recall, got %s", rawRec)
+	}
+
+	// Nicht im procedural-Preload enthalten
+	hints := memExt.StartupHints(context.Background(), nil)
+	if strings.Contains(hints, "Session End E2E") {
+		t.Fatalf("episodic session summary must not leak into procedural preload: %q", hints)
+	}
+}

@@ -257,3 +257,54 @@ func TestRegisterHooksEmitsHarnessEvenWhenPreloadDisabled(t *testing.T) {
 		t.Fatalf("expected harness section even with preload disabled, got %+v", sections)
 	}
 }
+
+func TestRecordSessionSummary(t *testing.T) {
+	now := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+
+	t.Run("skips when disabled or confirm or zero tool calls", func(t *testing.T) {
+		called := false
+		ext, _ := newTestExtension(t, []string{"recall", "remember", "forget", "list", "get", "health"}, func(name string, args map[string]any) (any, error) {
+			called = true
+			return map[string]any{}, nil
+		})
+		ext.Config.WritePolicy = WritePolicyAuto
+		if ok, err := ext.RecordSessionSummary(context.Background(), "sess-1", "test", 3, now); err != nil || ok {
+			t.Fatalf("expected skip when SessionSummary=false, got ok=%v err=%v", ok, err)
+		}
+		ext.Config.SessionSummary = true
+		ext.Config.WritePolicy = WritePolicyConfirm
+		if ok, err := ext.RecordSessionSummary(context.Background(), "sess-1", "test", 3, now); err != nil || ok {
+			t.Fatalf("expected skip when WritePolicy=confirm, got ok=%v err=%v", ok, err)
+		}
+		ext.Config.WritePolicy = WritePolicyAuto
+		if ok, err := ext.RecordSessionSummary(context.Background(), "sess-1", "test", 0, now); err != nil || ok {
+			t.Fatalf("expected skip when toolCalls=0, got ok=%v err=%v", ok, err)
+		}
+		if called {
+			t.Fatal("adapter should not have been called")
+		}
+	})
+
+	t.Run("writes compact episodic entry in project scope", func(t *testing.T) {
+		var got map[string]any
+		ext, _ := newTestExtension(t, []string{"recall", "remember", "forget", "list", "get", "health"}, func(name string, args map[string]any) (any, error) {
+			if name == "remember" {
+				got = args
+			}
+			return map[string]any{"id": "mem-1", "scope": "project", "created_at": now.Format(time.RFC3339)}, nil
+		})
+		ext.Config.SessionSummary = true
+		ext.Config.WritePolicy = WritePolicyAuto
+		ok, err := ext.RecordSessionSummary(context.Background(), "abcdef1234567890", "Memory harness & release", 4, now)
+		if err != nil || !ok {
+			t.Fatalf("expected write success, got ok=%v err=%v", ok, err)
+		}
+		if got["kind"] != "episodic" || got["scope"] != "project" || got["source"] != "session-end" {
+			t.Fatalf("unexpected remember args: %+v", got)
+		}
+		content, _ := got["content"].(string)
+		if !strings.Contains(content, "Session 2026-12-23 (abcdef123456): Memory harness & release (tool_calls=4).") {
+			t.Fatalf("unexpected content: %q", content)
+		}
+	})
+}
