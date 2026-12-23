@@ -158,10 +158,10 @@ func TestStatsCLIE2E(t *testing.T) {
 				"plugin:s0lite/voice":        {Count: 3, Errors: 0, DurationMs: 900},
 				"mcp:google-workspace/gmail": {Count: 2, Errors: 0, DurationMs: 400},
 			},
-			prevYear+"-11": {
+			prevYear + "-11": {
 				"tool:terminal": {Count: 10, Errors: 2, DurationMs: 1000},
 			},
-			prevYear+"-12": {
+			prevYear + "-12": {
 				"plugin:s0lite/goal": {Count: 4, Errors: 0, DurationMs: 40},
 			},
 		},

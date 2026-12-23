@@ -11,8 +11,8 @@ import (
 	"runtime"
 	"sort"
 	"strings"
-	"time"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/Sternrassler/s0lite/internal/agent"

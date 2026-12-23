@@ -247,100 +247,100 @@ func (s *Store) Query(period, kindFilter string) (label string, rows []Row, err 
 		if err := s.loadLocked(); err != nil {
 			return err
 		}
-	now := s.now().UTC()
-	if s.rollupLocked(now) {
-		_ = s.saveLocked()
-	}
+		now := s.now().UTC()
+		if s.rollupLocked(now) {
+			_ = s.saveLocked()
+		}
 
-	kindFilter = strings.TrimSpace(strings.ToLower(kindFilter))
-	period = strings.TrimSpace(period)
-	if period == "" {
-		period = now.Format("2006-01")
-	}
+		kindFilter = strings.TrimSpace(strings.ToLower(kindFilter))
+		period = strings.TrimSpace(period)
+		if period == "" {
+			period = now.Format("2006-01")
+		}
 
-	agg := make(Bucket)
-	switch {
-	case strings.Contains(period, ".."):
-		parts := strings.SplitN(period, "..", 2)
-		start, end := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
-		isYearRange := len(start) == 4 && len(end) == 4
-		isMonthRange := len(start) == 7 && start[4] == '-' && len(end) == 7 && end[4] == '-'
-		if (!isYearRange && !isMonthRange) || start > end {
-			return fmt.Errorf("invalid range %q (expected YYYY-MM..YYYY-MM or YYYY..YYYY)", period)
-		}
-		for mk, b := range s.data.Monthly {
-			cmp := mk
-			if len(start) == 4 && len(end) == 4 {
-				cmp = mk[:4]
+		agg := make(Bucket)
+		switch {
+		case strings.Contains(period, ".."):
+			parts := strings.SplitN(period, "..", 2)
+			start, end := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+			isYearRange := len(start) == 4 && len(end) == 4
+			isMonthRange := len(start) == 7 && start[4] == '-' && len(end) == 7 && end[4] == '-'
+			if (!isYearRange && !isMonthRange) || start > end {
+				return fmt.Errorf("invalid range %q (expected YYYY-MM..YYYY-MM or YYYY..YYYY)", period)
 			}
-			if cmp >= start && cmp <= end {
-				mergeBucket(agg, b)
-			}
-		}
-		for yr, b := range s.data.Yearly {
-			cmpStart, cmpEnd := start, end
-			if len(cmpStart) >= 4 {
-				cmpStart = cmpStart[:4]
-			}
-			if len(cmpEnd) >= 4 {
-				cmpEnd = cmpEnd[:4]
-			}
-			if yr >= cmpStart && yr <= cmpEnd && len(start) == 4 && len(end) == 4 {
-				mergeBucket(agg, b)
-			}
-		}
-		if len(start) == 7 && len(end) == 7 {
-			for yr := range s.data.Yearly {
-				if yr >= start[:4] && yr <= end[:4] {
-					return fmt.Errorf("month range %s includes rolled-up year %s; query year range %s..%s instead", period, yr, start[:4], end[:4])
+			for mk, b := range s.data.Monthly {
+				cmp := mk
+				if len(start) == 4 && len(end) == 4 {
+					cmp = mk[:4]
+				}
+				if cmp >= start && cmp <= end {
+					mergeBucket(agg, b)
 				}
 			}
-		}
-		label = start + ".." + end
-	case len(period) == 4:
-		if b, ok := s.data.Yearly[period]; ok {
-			mergeBucket(agg, b)
-		}
-		for mk, b := range s.data.Monthly {
-			if strings.HasPrefix(mk, period+"-") {
+			for yr, b := range s.data.Yearly {
+				cmpStart, cmpEnd := start, end
+				if len(cmpStart) >= 4 {
+					cmpStart = cmpStart[:4]
+				}
+				if len(cmpEnd) >= 4 {
+					cmpEnd = cmpEnd[:4]
+				}
+				if yr >= cmpStart && yr <= cmpEnd && len(start) == 4 && len(end) == 4 {
+					mergeBucket(agg, b)
+				}
+			}
+			if len(start) == 7 && len(end) == 7 {
+				for yr := range s.data.Yearly {
+					if yr >= start[:4] && yr <= end[:4] {
+						return fmt.Errorf("month range %s includes rolled-up year %s; query year range %s..%s instead", period, yr, start[:4], end[:4])
+					}
+				}
+			}
+			label = start + ".." + end
+		case len(period) == 4:
+			if b, ok := s.data.Yearly[period]; ok {
 				mergeBucket(agg, b)
 			}
+			for mk, b := range s.data.Monthly {
+				if strings.HasPrefix(mk, period+"-") {
+					mergeBucket(agg, b)
+				}
+			}
+			label = period
+		case len(period) == 7 && period[4] == '-':
+			if b, ok := s.data.Monthly[period]; ok {
+				mergeBucket(agg, b)
+			} else if _, rolled := s.data.Yearly[period[:4]]; rolled {
+				return fmt.Errorf("month %s has already been rolled up into year %s; query %s instead", period, period[:4], period[:4])
+			}
+			label = period
+		default:
+			return fmt.Errorf("invalid period %q (expected YYYY-MM, YYYY, or START..END)", period)
 		}
-		label = period
-	case len(period) == 7 && period[4] == '-':
-		if b, ok := s.data.Monthly[period]; ok {
-			mergeBucket(agg, b)
-		} else if _, rolled := s.data.Yearly[period[:4]]; rolled {
-			return fmt.Errorf("month %s has already been rolled up into year %s; query %s instead", period, period[:4], period[:4])
-		}
-		label = period
-	default:
-		return fmt.Errorf("invalid period %q (expected YYYY-MM, YYYY, or START..END)", period)
-	}
 
-	for key, c := range agg {
-		kind, name, _ := strings.Cut(key, ":")
-		if kindFilter != "" && kind != kindFilter {
-			continue
+		for key, c := range agg {
+			kind, name, _ := strings.Cut(key, ":")
+			if kindFilter != "" && kind != kindFilter {
+				continue
+			}
+			rows = append(rows, Row{
+				Kind:       kind,
+				Name:       name,
+				Count:      c.Count,
+				Errors:     c.Errors,
+				DurationMs: c.DurationMs,
+				LastUsedAt: c.LastUsedAt,
+			})
 		}
-		rows = append(rows, Row{
-			Kind:       kind,
-			Name:       name,
-			Count:      c.Count,
-			Errors:     c.Errors,
-			DurationMs: c.DurationMs,
-			LastUsedAt: c.LastUsedAt,
+		sort.Slice(rows, func(i, j int) bool {
+			if rows[i].Count != rows[j].Count {
+				return rows[i].Count > rows[j].Count
+			}
+			if rows[i].Kind != rows[j].Kind {
+				return rows[i].Kind < rows[j].Kind
+			}
+			return rows[i].Name < rows[j].Name
 		})
-	}
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].Count != rows[j].Count {
-			return rows[i].Count > rows[j].Count
-		}
-		if rows[i].Kind != rows[j].Kind {
-			return rows[i].Kind < rows[j].Kind
-		}
-		return rows[i].Name < rows[j].Name
-	})
 		qLabel = label
 		qRows = rows
 		return nil
