@@ -174,6 +174,9 @@ func (e *Extension) attachPart(ctx context.Context, part llm.ContentPart) error 
 }
 
 func (e *Extension) runImageCommand(ctx context.Context, args string) (int, error) {
+	if h := e.hooks(); h != nil {
+		_, _ = h.Invoke("stats.record", nil, "plugin", PluginName, true, 0)
+	}
 	var rawPath string
 	if rawArgs, ok := core.CommandArgsFromContext(ctx); ok {
 		rawPath = strings.TrimSpace(strings.Join(rawArgs, " "))

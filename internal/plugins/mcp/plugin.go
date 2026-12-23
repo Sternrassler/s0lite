@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/Sternrassler/s0lite/internal/agent"
@@ -92,6 +93,11 @@ func NewExtension(cfg *core.Config, hooks *core.HookRegistry, cmds *core.Command
 	}
 	ext.Bridge.EnsureFresh = ext.ensureFresh
 	ext.Bridge.IsReserved = ext.IsReserved
+	ext.Bridge.RecordUsage = func(server, tool string, ok bool, dur time.Duration) {
+		if ext.Hooks != nil {
+			_, _ = ext.Hooks.Invoke("stats.record", nil, "mcp", server+"/"+tool, ok, dur)
+		}
+	}
 	ext.registerHooks()
 	ext.registerCommands()
 	return ext

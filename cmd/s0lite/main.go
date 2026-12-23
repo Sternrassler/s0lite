@@ -31,6 +31,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/plugins/pipe"
 	"github.com/Sternrassler/s0lite/internal/plugins/review"
 	"github.com/Sternrassler/s0lite/internal/plugins/router"
+	"github.com/Sternrassler/s0lite/internal/plugins/stats"
 	"github.com/Sternrassler/s0lite/internal/plugins/tips"
 	"github.com/Sternrassler/s0lite/internal/plugins/transcript"
 	"github.com/Sternrassler/s0lite/internal/plugins/update"
@@ -183,6 +184,7 @@ func executeWithSignalStop(
 	transcriptExt := transcript.NewExtension(initialCfg, kernel.Hooks, store, inputExt, ui)
 	imageExt := image.NewExtension(initialCfg, kernel.Hooks, store, ag, llmClient, ui)
 	healExt := heal.NewExtension(initialCfg, kernel.Hooks, llmClient)
+	statsExt := stats.NewExtension(initialCfg, kernel.Hooks, ui)
 	tipsExt := tips.NewExtension(initialCfg, kernel.Hooks, kernel.Plugins, ui)
 	updateExt := update.NewExtension(initialCfg, kernel.Hooks, kernel, store, ag, inputExt, ui)
 	voiceExt := voice.NewExtension(initialCfg, kernel.Hooks, kernel, ag, inputExt, ui)
@@ -313,6 +315,7 @@ func executeWithSignalStop(
 			transcriptExt.Config = kernel.Config
 			imageExt.Config = kernel.Config
 			healExt.Config = kernel.Config
+			statsExt.SetConfig(kernel.Config)
 			tipsExt.Config = kernel.Config
 			updateExt.Config = kernel.Config
 			voiceExt.Config = kernel.Config
@@ -491,6 +494,7 @@ func executeWithSignalStop(
 	kernel.Plugins.RegisterBundled(transcriptExt.Plugin())
 	kernel.Plugins.RegisterBundled(imageExt.Plugin())
 	kernel.Plugins.RegisterBundled(healExt.Plugin())
+	kernel.Plugins.RegisterBundled(statsExt.Plugin())
 	kernel.Plugins.RegisterBundled(tipsExt.Plugin())
 	kernel.Plugins.RegisterBundled(updateExt.Plugin())
 	kernel.Plugins.RegisterBundled(websearchExt.Plugin())
