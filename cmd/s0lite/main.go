@@ -252,13 +252,13 @@ func executeWithSignalStop(
 		return nil
 	})
 	defer func() {
-		recordSessionSummary()
-		_ = memExt.Close()
-	}()
-	defer func() {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer closeCancel()
 		_ = mcpExt.Close(closeCtx)
+	}()
+	defer func() {
+		recordSessionSummary()
+		_ = memExt.Close()
 	}()
 	cmdsExt.Header = headerExt
 
