@@ -1,5 +1,7 @@
 # Developer Guide
 
+> **Scope note:** This document focuses on the `s0lite` core runtime. For individual bundled plugins and MCP integrations (Architecture, Usage, Setup & Configuration), see [`docs/plugins/README.md`](plugins/README.md).
+
 This guide covers building, verification, plugin/extension conventions, maintaining embedded assets and pricing tables, and extending `s0lite` without recompiling.
 
 ---
