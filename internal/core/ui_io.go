@@ -634,13 +634,7 @@ func (u *UI) RefreshBottomBar(extraArgs ...any) bool {
 		return false
 	}
 	if n <= 0 {
-		if u.bottomBarRows > 0 {
-			_, _ = io.WriteString(w, "\x1b7\x1b[r\x1b8")
-			u.bottomBarRows = 0
-			u.bottomBarCols = 0
-			u.bottomBarTermR = 0
-			u.bottomBarLines = nil
-		}
+		u.resetBottomBarLocked(w, rows)
 		return false
 	}
 
@@ -672,6 +666,11 @@ func (u *UI) RefreshBottomBar(extraArgs ...any) bool {
 	sb.WriteString("\x1b7")
 	if regionChanged {
 		fmt.Fprintf(&sb, "\x1b[1;%dr", scrollEnd)
+		if u.bottomBarTermR == rows && u.bottomBarRows > n {
+			for r := rows - u.bottomBarRows + 1; r <= scrollEnd; r++ {
+				fmt.Fprintf(&sb, "\x1b[%d;1H\x1b[2K", r)
+			}
+		}
 	}
 	for i := 0; i < n; i++ {
 		if regionChanged || i >= len(u.bottomBarLines) || u.bottomBarLines[i] != cutLines[i] {
@@ -737,11 +736,42 @@ func (u *UI) InvalidateBottomBar() {
 	u.bottomBarLines = nil
 }
 
-// ResetBottomBar setzt eine gesetzte DECSTBM-Scroll-Region zurück.
+func (u *UI) resetBottomBarLocked(w io.Writer, curRows int) {
+	if u.bottomBarRows <= 0 {
+		return
+	}
+	if w != nil {
+		termRows := u.bottomBarTermR
+		if curRows > 0 && (termRows <= 0 || termRows > curRows) {
+			termRows = curRows
+		}
+		var sb strings.Builder
+		sb.WriteString("\x1b7\x1b[r")
+		if termRows > 0 {
+			start := termRows - u.bottomBarRows + 1
+			if start < 1 {
+				start = 1
+			}
+			for r := start; r <= termRows; r++ {
+				fmt.Fprintf(&sb, "\x1b[%d;1H\x1b[2K", r)
+			}
+		}
+		sb.WriteString("\x1b8")
+		_, _ = io.WriteString(w, sb.String())
+	}
+	u.bottomBarRows = 0
+	u.bottomBarCols = 0
+	u.bottomBarTermR = 0
+	u.bottomBarLines = nil
+}
+
+// ResetBottomBar setzt eine gesetzte DECSTBM-Scroll-Region zurück und löscht
+// die zuletzt reservierten Bottom-Bar-Zeilen.
 func (u *UI) ResetBottomBar() {
 	if u == nil || !u.TTY() {
 		return
 	}
+	_, curRows := u.Size()
 	u.writeMu.Lock()
 	defer u.writeMu.Unlock()
 	u.mu.Lock()
@@ -750,11 +780,5 @@ func (u *UI) ResetBottomBar() {
 	if f, ok := stdoutFileLocked(rawOut); ok {
 		rawOut = f
 	}
-	if u.bottomBarRows > 0 && rawOut != nil {
-		_, _ = io.WriteString(rawOut, "\x1b7\x1b[r\x1b8")
-		u.bottomBarRows = 0
-		u.bottomBarCols = 0
-		u.bottomBarTermR = 0
-		u.bottomBarLines = nil
-	}
+	u.resetBottomBarLocked(rawOut, curRows)
 }

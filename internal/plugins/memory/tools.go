@@ -12,6 +12,7 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
@@ -568,6 +569,92 @@ func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
 		}
 		return nil
 	})
+	hooks.After("extensions.info.info", 0, func(c *core.Call) error {
+		for _, arg := range c.Args {
+			if dst, ok := arg.(*[]extensions.InfoSection); ok && dst != nil {
+				*dst = append(*dst, e.infoSection())
+				return nil
+			}
+		}
+		return nil
+	})
+}
+
+func (e *Extension) activeToolNames() []string {
+	if e == nil || !e.Config.Enabled || e.Client == nil {
+		return nil
+	}
+	var out []string
+	for _, name := range []string{"recall", "remember", "forget", "list", "get", "update", "consolidate", "health"} {
+		if e.Client.HasTool(name) {
+			out = append(out, "memory_"+name)
+		}
+	}
+	return out
+}
+
+func (e *Extension) infoSection() extensions.InfoSection {
+	lines := []string{
+		fmt.Sprintf("Enabled: %v", e.Config.Enabled),
+	}
+	if server := strings.TrimSpace(e.Config.Server); server != "" {
+		lines = append(lines, "Server: "+server)
+	}
+	if policy := strings.TrimSpace(string(e.Config.WritePolicy)); policy != "" {
+		lines = append(lines, "Write policy: "+policy)
+	}
+	lines = append(lines, fmt.Sprintf("Isolate: %v", e.Isolate))
+	if e.StartErr != nil {
+		lines = append(lines, "Error: "+e.StartErr.Error())
+	}
+	if toolsList := e.activeToolNames(); len(toolsList) > 0 {
+		lines = append(lines, "Tools: "+strings.Join(toolsList, ", "))
+	}
+	if e.MCPExt != nil && strings.TrimSpace(e.Config.Server) != "" {
+		if scfg, ok, _ := e.MCPExt.ResolveReservedServer(e.Config.Server); ok && len(scfg.Args) > 0 {
+			if dirs := memoryDirLines(scfg.Args); len(dirs) > 0 {
+				lines = append(lines, "Directories:")
+				lines = append(lines, dirs...)
+			}
+		}
+	}
+	return extensions.InfoSection{Title: "Memory", Lines: lines}
+}
+
+func memoryDirLines(args []string) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case (arg == "--root" || arg == "-root") && i+1 < len(args):
+			i++
+			if dir := strings.TrimSpace(args[i]); dir != "" {
+				out = append(out, "  "+dir+" (read-write)")
+			}
+		case strings.HasPrefix(arg, "--root="):
+			if dir := strings.TrimSpace(strings.TrimPrefix(arg, "--root=")); dir != "" {
+				out = append(out, "  "+dir+" (read-write)")
+			}
+		case strings.HasPrefix(arg, "-root="):
+			if dir := strings.TrimSpace(strings.TrimPrefix(arg, "-root=")); dir != "" {
+				out = append(out, "  "+dir+" (read-write)")
+			}
+		case (arg == "--source" || arg == "-source") && i+1 < len(args):
+			i++
+			if dir := strings.TrimSpace(args[i]); dir != "" {
+				out = append(out, "  "+dir+" (read-only)")
+			}
+		case strings.HasPrefix(arg, "--source="):
+			if dir := strings.TrimSpace(strings.TrimPrefix(arg, "--source=")); dir != "" {
+				out = append(out, "  "+dir+" (read-only)")
+			}
+		case strings.HasPrefix(arg, "-source="):
+			if dir := strings.TrimSpace(strings.TrimPrefix(arg, "-source=")); dir != "" {
+				out = append(out, "  "+dir+" (read-only)")
+			}
+		}
+	}
+	return out
 }
 
 // RegisterCommand registriert den Slash-Command /memory zur Status- und Tool-Anzeige.
@@ -586,15 +673,14 @@ func (e *Extension) RegisterCommand(cmds *core.CommandRegistry) {
 			stdout, _ := out.Writers()
 			fmt.Fprintf(stdout, "memory: enabled=%v server=%s write_policy=%s isolate=%v\n",
 				e.Config.Enabled, e.Config.Server, e.Config.WritePolicy, e.Isolate)
+			if e.StartErr != nil {
+				fmt.Fprintf(stdout, "error: %v\n", e.StartErr)
+				return 0, nil
+			}
 			if !e.Config.Enabled || e.Client == nil {
 				return 0, nil
 			}
-			var toolsList []string
-			for _, name := range []string{"recall", "remember", "forget", "list", "get", "update", "consolidate", "health"} {
-				if e.Client.HasTool(name) {
-					toolsList = append(toolsList, "memory_"+name)
-				}
-			}
+			toolsList := e.activeToolNames()
 			if len(toolsList) > 0 {
 				fmt.Fprintf(stdout, "tools: %s\n", strings.Join(toolsList, ", "))
 			}

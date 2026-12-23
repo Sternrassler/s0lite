@@ -58,7 +58,7 @@ go build -o ~/.s0lite/bin/s0lite ./cmd/s0lite
 3. The bottom status bar displays context usage (`⊞ 82K (41%)`), cache hit rate (`⟲ 64M (93%)`), costs (`¤ <session>/<review>`), and provider rate limits.
 4. **Runtime tip:** `s0lite` runs without Python, but having `python3` available on the target machine saves tokens and round trips on data processing and complex file edits (see [User Guide](docs/user-guide.md#1-installation--startup)).
 5. **Discovery isolation (opt-in):** Personal/parent `AGENTS.md` and global skills (`~/.agents/skills`) are loaded by default; set `S0LITE_ISOLATE=1` or `context.isolate: true` to restrict discovery to `cwd` (see [Configuration](docs/configuration.md#3-chat-persistence-privacy--context)).
-6. **Long-term memory (opt-in):** Decoupled MCP-backed memory plugin (`internal/plugins/memory`, disabled by default). Configure `memory.*` in `~/.s0lite/config.json` and pair with any compliant MCP adapter such as `examples/memory-mcp-markdown` (see [Configuration](docs/configuration.md#memory-memory)).
+6. **Long-term memory (opt-in):** Decoupled MCP-backed memory plugin (`internal/plugins/memory`, disabled by default). Configure `memory.*` in `~/.s0lite/config/.s0lite/config.json` and pair with any compliant MCP adapter such as `examples/memory-mcp-markdown` (see [Configuration](docs/configuration.md#memory-memory)).
 
 ---
 

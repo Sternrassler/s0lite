@@ -26,6 +26,7 @@ type Extension struct {
 	UI          *core.UI
 	MCPExt      *mcpplugin.Extension
 	CwdFunc     func() string
+	StartErr    error
 }
 
 // LoadConfig liest den memory-Abschnitt aus core.Config und löst write_policy
@@ -64,8 +65,8 @@ func LoadConfig(cfg *core.Config, cwd string) Config {
 	}
 
 	var globalRaw, repoRaw []byte
-	if home := core.Home(); strings.TrimSpace(home) != "" {
-		globalRaw, _ = os.ReadFile(filepath.Join(home, "config.json"))
+	if personal := core.Personal(""); strings.TrimSpace(personal) != "" {
+		globalRaw, _ = os.ReadFile(filepath.Join(personal, "config.json"))
 	}
 	if strings.TrimSpace(cwd) != "" {
 		repoRaw, _ = os.ReadFile(filepath.Join(cwd, ".s0lite", "config.json"))
@@ -96,32 +97,40 @@ func (e *Extension) Reserve() {
 	if e == nil || e.MCPExt == nil || strings.TrimSpace(e.Config.Server) == "" {
 		return
 	}
-	e.MCPExt.ReserveServer(e.Config.Server)
+	e.MCPExt.ReserveServerFor(e.Config.Server, "memory")
 }
 
 // Start startet den reservierten Memory-Adapter ausschließlich bei enabled=true
 // und respektiert das bestehende /trust-Gate für projektlokale Definitionen.
 func (e *Extension) Start(ctx context.Context) error {
-	if e == nil || !e.Config.Enabled {
+	if e == nil {
 		return nil
+	}
+	e.StartErr = nil
+	if !e.Config.Enabled {
+		return nil
+	}
+	fail := func(err error) error {
+		e.StartErr = err
+		return err
 	}
 	serverName := strings.TrimSpace(e.Config.Server)
 	if serverName == "" {
-		return &Error{Code: ErrUnavailable, Message: "memory.server is empty"}
+		return fail(&Error{Code: ErrUnavailable, Message: "memory.server is empty"})
 	}
 	if e.MCPExt == nil {
-		return &Error{Code: ErrUnavailable, Message: "mcp extension unavailable"}
+		return fail(&Error{Code: ErrUnavailable, Message: "mcp extension unavailable"})
 	}
 
 	scfg, ok, err := e.MCPExt.ResolveReservedServer(serverName)
 	if err != nil {
-		return &Error{Code: ErrUnavailable, Message: fmt.Sprintf("resolve reserved server %q: %v", serverName, err)}
+		return fail(&Error{Code: ErrUnavailable, Message: fmt.Sprintf("resolve reserved server %q: %v", serverName, err)})
 	}
 	if !ok {
-		return &Error{Code: ErrUnavailable, Message: fmt.Sprintf("memory server %q not found in mcp.json", serverName)}
+		return fail(&Error{Code: ErrUnavailable, Message: fmt.Sprintf("memory server %q not found in mcp.json", serverName)})
 	}
 	if scfg.ProjectLocal && !scfg.Trusted {
-		return &Error{Code: ErrPermissionDenied, Message: fmt.Sprintf("project-local memory server %q requires /trust", serverName)}
+		return fail(&Error{Code: ErrPermissionDenied, Message: fmt.Sprintf("project-local memory server %q requires /trust", serverName)})
 	}
 
 	var transport mcpclient.Transport
@@ -131,18 +140,21 @@ func (e *Extension) Start(ctx context.Context) error {
 	case mcpclient.TransportHTTP:
 		transport, err = mcpclient.NewHTTPTransport(scfg.URL, scfg.Headers, nil, nil)
 	default:
-		return &Error{Code: ErrUnavailable, Message: fmt.Sprintf("unsupported memory transport %q", scfg.Transport)}
+		return fail(&Error{Code: ErrUnavailable, Message: fmt.Sprintf("unsupported memory transport %q", scfg.Transport)})
 	}
 	if err != nil {
-		return &Error{Code: ErrUnavailable, Message: fmt.Sprintf("start memory adapter %q: %v", serverName, err)}
+		return fail(&Error{Code: ErrUnavailable, Message: fmt.Sprintf("start memory adapter %q: %v", serverName, err)})
 	}
 
 	cli, err := mcpclient.NewClient(transport)
 	if err != nil {
 		_ = transport.Close()
-		return &Error{Code: ErrUnavailable, Message: fmt.Sprintf("create memory mcp client: %v", err)}
+		return fail(&Error{Code: ErrUnavailable, Message: fmt.Sprintf("create memory mcp client: %v", err)})
 	}
-	return e.Client.Connect(ctx, cli)
+	if err := e.Client.Connect(ctx, cli); err != nil {
+		return fail(err)
+	}
+	return nil
 }
 
 // Close beendet den exklusiven Memory-Adapter sauber.

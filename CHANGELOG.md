@@ -3,6 +3,17 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.2] - 2026-12-23
+
+### Added
+- **Memory E2E tests (`cmd/s0lite/memory_e2e_test.go`):** End-to-end tests for memory plugin integration and slash command behavior.
+- **MCP reservation ownership (`internal/plugins/mcp/plugin.go`):** Added `ReserveServerFor(name, owner)` and `reservedEntries()` to track reservation ownership.
+- **Memory status section & helpers (`internal/plugins/memory/tools.go`, `internal/plugins/memory/plugin.go`):** Added `activeToolNames()`, `infoSection()`, and `memoryDirLines()` for richer `/memory` and status output.
+
+### Changed
+- **Terminal UI bottom-bar reset (`internal/core/ui_io.go`, `internal/core/ui_test.go`):** Extracted `resetBottomBarLocked` and updated UI tests.
+- **CLI & docs (`cmd/s0lite/main.go`, `examples/memory-mcp-markdown/`, `README.md`, `docs/configuration.md`, `docs/user-guide.md`):** Updated memory wiring, markdown reference adapter docs, and configuration/user-guide documentation.
+
 ## [0.2.1] - 2026-12-23
 
 ### Added

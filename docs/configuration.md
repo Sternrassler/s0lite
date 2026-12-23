@@ -196,7 +196,7 @@ Optional, decoupled long-term memory subsystem backed by a user-provided MCP ada
 |---|---|---|---|
 | `memory.enabled` | `bool` | `false` | Enables the memory plugin and starts the reserved MCP adapter. |
 | `memory.server` | `string` | `"memory"` | Name of the reserved MCP server in `mcp.json`. Filtered from the generic MCP bridge even when `enabled` is `false`. |
-| `memory.write_policy` | `string` | `"confirm"` | `"confirm"` (default) or `"auto"`. `"auto"` is only accepted from global `~/.s0lite/config.json`; repo configs may only tighten to `"confirm"`. |
+| `memory.write_policy` | `string` | `"confirm"` | `"confirm"` (default) or `"auto"`. `"auto"` is only accepted from global `~/.s0lite/config/.s0lite/config.json`; repo configs may only tighten to `"confirm"`. |
 | `memory.timeout_seconds` | `int` | `10` | Per-call timeout for MCP adapter requests. |
 | `memory.consolidate_reminder_days` | `int` | `0` | Optional read-only dreaming reminder interval in days (`0` disables). Requires adapter `health` returning `last_consolidated_at`. |
 | `memory.preload.enabled` | `bool` | `false` | Opt-in session-start preload using read-only `recall`. |
