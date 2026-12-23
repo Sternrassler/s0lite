@@ -25,6 +25,7 @@ const maxBridgeRequestBytes = 2 << 20 // 2 MiB
 type BridgeServer struct {
 	Manager     *mcpclient.Manager
 	EnsureFresh func() error
+	IsReserved  func(name string) bool
 
 	mu      sync.Mutex
 	srv     *http.Server
@@ -187,6 +188,9 @@ func (b *BridgeServer) handleListServers(w http.ResponseWriter, r *http.Request)
 	}
 	views := make([]serverView, 0, len(servers))
 	for _, s := range servers {
+		if b.IsReserved != nil && b.IsReserved(s.Name) {
+			continue
+		}
 		views = append(views, serverView{
 			Name:         s.Name,
 			Transport:    s.Transport,
@@ -208,6 +212,10 @@ func (b *BridgeServer) handleServerAction(w http.ResponseWriter, r *http.Request
 	serverName := parts[0]
 	action := parts[1]
 
+	if b.IsReserved != nil && b.IsReserved(serverName) {
+		writeJSONError(w, http.StatusForbidden, "server reserved")
+		return
+	}
 	if b.Manager == nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "mcp manager unavailable")
 		return

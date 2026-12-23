@@ -46,10 +46,12 @@ type Extension struct {
 	Bridge        *BridgeServer
 	BrowserOpener func(url string) error
 
-	loadMu      sync.Mutex
-	cfgMu       sync.Mutex
-	lastCwd     string
-	lastTrusted bool
+	loadMu          sync.Mutex
+	cfgMu           sync.Mutex
+	lastCwd         string
+	lastTrusted     bool
+	reserved        map[string]bool
+	reservedConfigs map[string]mcpclient.ServerConfig
 }
 
 type mcpFileConfig struct {
@@ -88,6 +90,7 @@ func NewExtension(cfg *core.Config, hooks *core.HookRegistry, cmds *core.Command
 		},
 	}
 	ext.Bridge.EnsureFresh = ext.ensureFresh
+	ext.Bridge.IsReserved = ext.IsReserved
 	ext.registerHooks()
 	ext.registerCommands()
 	return ext
@@ -228,8 +231,22 @@ func (e *Extension) loadConfigsLocked() error {
 		}
 	}
 
+	e.cfgMu.Lock()
+	reservedCopy := make(map[string]bool, len(e.reserved))
+	for k, v := range e.reserved {
+		if v {
+			reservedCopy[k] = true
+		}
+	}
+	e.cfgMu.Unlock()
+
 	finalList := make([]mcpclient.ServerConfig, 0, len(order))
+	reservedCfgs := make(map[string]mcpclient.ServerConfig, len(reservedCopy))
 	for _, name := range order {
+		if reservedCopy[name] {
+			reservedCfgs[name] = byName[name]
+			continue
+		}
 		finalList = append(finalList, byName[name])
 	}
 	if err := e.MCP.ReplaceAll(finalList); err != nil {
@@ -238,6 +255,7 @@ func (e *Extension) loadConfigsLocked() error {
 	e.cfgMu.Lock()
 	e.lastCwd = cwd
 	e.lastTrusted = trusted
+	e.reservedConfigs = reservedCfgs
 	e.cfgMu.Unlock()
 	return nil
 }
@@ -541,4 +559,56 @@ func defaultOpenBrowser(targetURL string) error {
 		cmd = exec.Command("xdg-open", targetURL)
 	}
 	return cmd.Start()
+}
+
+// ReserveServer schließt einen Servernamen aus dem generischen MCP-Lifecycle und
+// der Code-Mode-Bridge aus, sodass er exklusiv von einem Spezial-Plugin (z. B. memory)
+// verwaltet werden kann.
+func (e *Extension) ReserveServer(name string) {
+	if e == nil {
+		return
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return
+	}
+	e.cfgMu.Lock()
+	if e.reserved == nil {
+		e.reserved = make(map[string]bool)
+	}
+	e.reserved[name] = true
+	e.cfgMu.Unlock()
+}
+
+// IsReserved meldet, ob name für ein Spezial-Plugin reserviert ist.
+func (e *Extension) IsReserved(name string) bool {
+	if e == nil {
+		return false
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false
+	}
+	e.cfgMu.Lock()
+	defer e.cfgMu.Unlock()
+	return e.reserved[name]
+}
+
+// ResolveReservedServer liefert die zuletzt aufgelöste ServerConfig eines reservierten
+// Servernamens (inkl. ProjectLocal und Trusted) ohne generische Registrierung.
+func (e *Extension) ResolveReservedServer(name string) (mcpclient.ServerConfig, bool, error) {
+	if e == nil {
+		return mcpclient.ServerConfig{}, false, nil
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return mcpclient.ServerConfig{}, false, nil
+	}
+	if err := e.ensureFresh(); err != nil {
+		return mcpclient.ServerConfig{}, false, err
+	}
+	e.cfgMu.Lock()
+	defer e.cfgMu.Unlock()
+	cfg, ok := e.reservedConfigs[name]
+	return cfg, ok, nil
 }

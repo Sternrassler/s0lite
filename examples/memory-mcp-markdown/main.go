@@ -1,0 +1,489 @@
+package main
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+type multiFlag []string
+
+func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
+
+type MemoryItem struct {
+	ID        string   `json:"id"`
+	Scope     string   `json:"scope"`
+	ProjectID string   `json:"project_id,omitempty"`
+	Kind      string   `json:"kind,omitempty"`
+	Content   string   `json:"content"`
+	Tags      []string `json:"tags,omitempty"`
+	Source    string   `json:"source,omitempty"`
+	CreatedAt string   `json:"created_at"`
+	UpdatedAt string   `json:"updated_at,omitempty"`
+	ReadOnly  bool     `json:"read_only,omitempty"`
+	Path      string   `json:"-"`
+}
+
+type Store struct {
+	mu      sync.Mutex
+	root    string
+	sources []string
+}
+
+func NewStore(root string, sources []string) (*Store, error) {
+	if strings.TrimSpace(root) == "" {
+		return nil, fmt.Errorf("--root is required")
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Join(absRoot, "global"), 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Join(absRoot, "projects"), 0o700); err != nil {
+		return nil, err
+	}
+	var absSources []string
+	for _, s := range sources {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		a, err := filepath.Abs(s)
+		if err == nil {
+			absSources = append(absSources, a)
+		}
+	}
+	return &Store{root: absRoot, sources: absSources}, nil
+}
+
+func stableID(prefix, rel string) string {
+	sum := sha256.Sum256([]byte(prefix + ":" + rel))
+	return hex.EncodeToString(sum[:8])
+}
+
+func (s *Store) scanRoot(dir, scope, projectID string, readOnly bool) []MemoryItem {
+	var items []MemoryItem
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return items
+	}
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if name == ".git" || name == "node_modules" || name == ".venv" || name == "vendor" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(dir, path)
+		id := strings.TrimSuffix(filepath.Base(path), ".md")
+		if readOnly {
+			id = "ro-" + stableID(dir, rel)
+		}
+		items = append(items, MemoryItem{
+			ID:        id,
+			Scope:     scope,
+			ProjectID: projectID,
+			Content:   string(data),
+			Source:    rel,
+			CreatedAt: fi.ModTime().UTC().Format(time.RFC3339),
+			ReadOnly:  readOnly,
+			Path:      path,
+		})
+		return nil
+	})
+	return items
+}
+
+func (s *Store) allItems(scope, projectID string) []MemoryItem {
+	var out []MemoryItem
+	if scope == "global" || scope == "all" || scope == "" {
+		out = append(out, s.scanRoot(filepath.Join(s.root, "global"), "global", "", false)...)
+		for _, src := range s.sources {
+			out = append(out, s.scanRoot(src, "global", "", true)...)
+		}
+	}
+	if scope == "project" || scope == "all" || scope == "" {
+		if projectID != "" {
+			out = append(out, s.scanRoot(filepath.Join(s.root, "projects", projectID), "project", projectID, false)...)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].CreatedAt != out[j].CreatedAt {
+			return out[i].CreatedAt > out[j].CreatedAt
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+func (s *Store) scopeDir(scope, projectID string) (string, error) {
+	switch scope {
+	case "global":
+		return filepath.Join(s.root, "global"), nil
+	case "project":
+		if projectID == "" || strings.ContainsAny(projectID, `/\..`) {
+			return "", fmt.Errorf("invalid project_id")
+		}
+		return filepath.Join(s.root, "projects", projectID), nil
+	default:
+		return "", fmt.Errorf("invalid scope %q", scope)
+	}
+}
+
+func (s *Store) Recall(query, scope, projectID string, limit int) map[string]any {
+	if limit <= 0 {
+		limit = 10
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	terms := strings.Fields(q)
+	var hits []MemoryItem
+	for _, it := range s.allItems(scope, projectID) {
+		if len(terms) == 0 {
+			hits = append(hits, it)
+			continue
+		}
+		hay := strings.ToLower(it.Content + " " + it.Source + " " + it.ID)
+		matched := true
+		for _, t := range terms {
+			if !strings.Contains(hay, t) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			hits = append(hits, it)
+		}
+	}
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	if hits == nil {
+		hits = []MemoryItem{}
+	}
+	return map[string]any{"items": hits}
+}
+
+func (s *Store) List(scope, projectID string, limit, offset int) map[string]any {
+	if limit <= 0 {
+		limit = 20
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	all := s.allItems(scope, projectID)
+	total := len(all)
+	if offset >= total {
+		return map[string]any{"items": []MemoryItem{}, "total": total, "offset": offset}
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	return map[string]any{"items": all[offset:end], "total": total, "offset": offset}
+}
+
+func (s *Store) Get(id, scope, projectID string) (map[string]any, error) {
+	for _, it := range s.allItems(scope, projectID) {
+		if it.ID == id {
+			return map[string]any{"item": it}, nil
+		}
+	}
+	return nil, fmt.Errorf("not_found: %s", id)
+}
+
+func (s *Store) Remember(content, scope, projectID, kind, source string) (map[string]any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir, err := s.scopeDir(scope, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	id := fmt.Sprintf("mem-%d-%s", now.Unix(), stableID(scope, content)[:8])
+	p := filepath.Join(dir, id+".md")
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"item": MemoryItem{
+			ID:        id,
+			Scope:     scope,
+			ProjectID: projectID,
+			Kind:      kind,
+			Content:   content,
+			Source:    source,
+			CreatedAt: now.Format(time.RFC3339),
+		},
+	}, nil
+}
+
+func (s *Store) Update(id, scope, projectID, content string) (map[string]any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if strings.HasPrefix(id, "ro-") {
+		return nil, fmt.Errorf("permission_denied: read-only source item cannot be updated")
+	}
+	dir, err := s.scopeDir(scope, projectID)
+	if err != nil {
+		return nil, err
+	}
+	p := filepath.Join(dir, id+".md")
+	if _, err := os.Stat(p); err != nil {
+		return nil, fmt.Errorf("not_found: %s", id)
+	}
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	return map[string]any{
+		"item": MemoryItem{
+			ID:        id,
+			Scope:     scope,
+			ProjectID: projectID,
+			Content:   content,
+			CreatedAt: now,
+			UpdatedAt: now,
+		},
+	}, nil
+}
+
+func (s *Store) Forget(id, scope, projectID string) (map[string]any, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if strings.HasPrefix(id, "ro-") {
+		return nil, fmt.Errorf("permission_denied: read-only source item cannot be deleted")
+	}
+	dir, err := s.scopeDir(scope, projectID)
+	if err != nil {
+		return nil, err
+	}
+	p := filepath.Join(dir, id+".md")
+	if err := os.Remove(p); err != nil {
+		return nil, fmt.Errorf("not_found: %s", id)
+	}
+	_, gitErr := os.Stat(filepath.Join(s.root, ".git"))
+	return map[string]any{
+		"id":               id,
+		"deleted":          true,
+		"history_retained": gitErr == nil,
+	}, nil
+}
+
+func (s *Store) Consolidate(scope, projectID string) map[string]any {
+	items := s.allItems(scope, projectID)
+	roCount := 0
+	for _, it := range items {
+		if it.ReadOnly {
+			roCount++
+		}
+	}
+	return map[string]any{
+		"dry_run":            true,
+		"total_items":        len(items),
+		"read_only_sources":  len(s.sources),
+		"read_only_items":    roCount,
+		"proposals":          []string{},
+	}
+}
+
+func (s *Store) Health() map[string]any {
+	return map[string]any{
+		"ok":                true,
+		"backend":           "memory-mcp-markdown",
+		"version":           "0.1.0",
+		"root":              s.root,
+		"read_only_sources": len(s.sources),
+	}
+}
+
+// --- Minimal JSON-RPC 2.0 MCP Stdio Server ---
+
+type rpcReq struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type rpcResp struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Result  any             `json:"result,omitempty"`
+	Error   *rpcErr         `json:"error,omitempty"`
+}
+
+type rpcErr struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+func toolDef(name, desc string) map[string]any {
+	return map[string]any{
+		"name":        name,
+		"description": desc,
+		"inputSchema": map[string]any{"type": "object"},
+	}
+}
+
+func strOf(m map[string]any, k string) string {
+	v, _ := m[k].(string)
+	return strings.TrimSpace(v)
+}
+
+func intOf(m map[string]any, k string, def int) int {
+	if f, ok := m[k].(float64); ok {
+		return int(f)
+	}
+	return def
+}
+
+func handleRequest(store *Store, req rpcReq) *rpcResp {
+	if len(req.ID) == 0 {
+		return nil
+	}
+	switch req.Method {
+	case "initialize":
+		return &rpcResp{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"protocolVersion": "2024-11-05",
+				"capabilities":    map[string]any{"tools": map[string]any{}},
+				"serverInfo":      map[string]any{"name": "memory-mcp-markdown", "version": "0.1.0"},
+			},
+		}
+	case "tools/list":
+		return &rpcResp{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"tools": []map[string]any{
+					toolDef("recall", "Search memories across central brain and read-only sources"),
+					toolDef("remember", "Write a new memory into the central brain"),
+					toolDef("forget", "Remove a memory from the central brain"),
+					toolDef("list", "List memories across central brain and read-only sources"),
+					toolDef("get", "Get a single memory by ID"),
+					toolDef("update", "Update a writable memory in the central brain"),
+					toolDef("consolidate", "Read-only consolidation report (dry_run: true)"),
+					toolDef("health", "Report adapter status and configured read-only sources"),
+				},
+			},
+		}
+	case "tools/call":
+		var p struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &p); err != nil {
+			return &rpcResp{JSONRPC: "2.0", ID: req.ID, Error: &rpcErr{Code: -32602, Message: err.Error()}}
+		}
+		var out any
+		var err error
+		scope := strOf(p.Arguments, "scope")
+		pid := strOf(p.Arguments, "project_id")
+		switch p.Name {
+		case "recall":
+			out = store.Recall(strOf(p.Arguments, "query"), scope, pid, intOf(p.Arguments, "limit", 10))
+		case "list":
+			out = store.List(scope, pid, intOf(p.Arguments, "limit", 20), intOf(p.Arguments, "offset", 0))
+		case "get":
+			out, err = store.Get(strOf(p.Arguments, "id"), scope, pid)
+		case "remember":
+			out, err = store.Remember(strOf(p.Arguments, "content"), scope, pid, strOf(p.Arguments, "kind"), strOf(p.Arguments, "source"))
+		case "update":
+			out, err = store.Update(strOf(p.Arguments, "id"), scope, pid, strOf(p.Arguments, "content"))
+		case "forget":
+			out, err = store.Forget(strOf(p.Arguments, "id"), scope, pid)
+		case "consolidate":
+			out = store.Consolidate(scope, pid)
+		case "health":
+			out = store.Health()
+		default:
+			err = fmt.Errorf("unknown tool %q", p.Name)
+		}
+		if err != nil {
+			return &rpcResp{JSONRPC: "2.0", ID: req.ID, Error: &rpcErr{Code: -32000, Message: err.Error()}}
+		}
+		b, _ := json.Marshal(out)
+		return &rpcResp{
+			JSONRPC: "2.0",
+			ID:      req.ID,
+			Result: map[string]any{
+				"content": []map[string]any{{"type": "text", "text": string(b)}},
+			},
+		}
+	default:
+		return &rpcResp{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}
+	}
+}
+
+func serve(store *Store, r io.Reader, w io.Writer) error {
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	enc := json.NewEncoder(w)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var req rpcReq
+		if err := json.Unmarshal([]byte(line), &req); err != nil {
+			continue
+		}
+		if resp := handleRequest(store, req); resp != nil {
+			if err := enc.Encode(resp); err != nil {
+				return err
+			}
+		}
+	}
+	return sc.Err()
+}
+
+func main() {
+	root := flag.String("root", "", "Central writable brain directory")
+	var sources multiFlag
+	flag.Var(&sources, "source", "Additional read-only brain/wiki directory (repeatable)")
+	flag.Parse()
+
+	store, err := NewStore(*root, sources)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "memory-mcp-markdown: %v\n", err)
+		os.Exit(1)
+	}
+	if err := serve(store, os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintf(os.Stderr, "memory-mcp-markdown: %v\n", err)
+		os.Exit(1)
+	}
+}
