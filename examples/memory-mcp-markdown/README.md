@@ -5,7 +5,7 @@ Eigenständiger, dependency-freier Referenz-MCP-Adapter (Go stdlib, Stdio JSON-R
 ## Zielbild: Zentrales Brain + Alt-Quellen (Brain & Repo-Wikis)
 
 - **Zentrales Brain (`--root /home/ix/vscode/memory`):** Einziger Schreibort für `remember`, `update` und `forget` (Markdown-Dateien unter `<root>/global/` und `<root>/projects/<project_id>/`).
-- **Zusätzliche Read-Only-Quellen (`--source`, mehrfach angebbar):**
+- **Zusätzliche Read-Only-Quellen (`--source`, mehrfach angebbar; Verzeichnisse oder einzelne `.md`-Dateien):**
   - `/home/ix/vscode/brain`
   - `/home/ix/vscode/eveonline/docs/wiki`
   - `/home/ix/vscode/Spiele/epic-auto-towers/wiki`

@@ -139,10 +139,47 @@ func parseFrontmatter(raw string) (kind, source string, tags []string, body stri
 	return kind, source, tags, body
 }
 
+func readMarkdownItem(path, baseDir, rel, scope, projectID string, fi fs.FileInfo, readOnly bool) (MemoryItem, bool) {
+	if !strings.HasSuffix(strings.ToLower(fi.Name()), ".md") {
+		return MemoryItem{}, false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return MemoryItem{}, false
+	}
+	id := strings.TrimSuffix(filepath.Base(path), ".md")
+	if readOnly {
+		id = "ro-" + stableID(baseDir, rel)
+	}
+	kind, fmSource, tags, body := parseFrontmatter(string(data))
+	srcName := rel
+	if fmSource != "" {
+		srcName = fmSource
+	}
+	return MemoryItem{
+		ID:        id,
+		Scope:     scope,
+		ProjectID: projectID,
+		Kind:      kind,
+		Content:   body,
+		Tags:      tags,
+		Source:    srcName,
+		CreatedAt: fi.ModTime().UTC().Format(time.RFC3339),
+		ReadOnly:  readOnly,
+		Path:      path,
+	}, true
+}
+
 func (s *Store) scanRoot(dir, scope, projectID string, readOnly bool) []MemoryItem {
 	var items []MemoryItem
 	info, err := os.Stat(dir)
-	if err != nil || !info.IsDir() {
+	if err != nil {
+		return items
+	}
+	if !info.IsDir() {
+		if item, ok := readMarkdownItem(dir, filepath.Dir(dir), info.Name(), scope, projectID, info, readOnly); ok {
+			items = append(items, item)
+		}
 		return items
 	}
 	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -156,39 +193,14 @@ func (s *Store) scanRoot(dir, scope, projectID string, readOnly bool) []MemoryIt
 			}
 			return nil
 		}
-		if !strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
-			return nil
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil
-		}
 		fi, err := d.Info()
 		if err != nil {
 			return nil
 		}
 		rel, _ := filepath.Rel(dir, path)
-		id := strings.TrimSuffix(filepath.Base(path), ".md")
-		if readOnly {
-			id = "ro-" + stableID(dir, rel)
+		if item, ok := readMarkdownItem(path, dir, rel, scope, projectID, fi, readOnly); ok {
+			items = append(items, item)
 		}
-		kind, fmSource, tags, body := parseFrontmatter(string(data))
-		srcName := rel
-		if fmSource != "" {
-			srcName = fmSource
-		}
-		items = append(items, MemoryItem{
-			ID:        id,
-			Scope:     scope,
-			ProjectID: projectID,
-			Kind:      kind,
-			Content:   body,
-			Tags:      tags,
-			Source:    srcName,
-			CreatedAt: fi.ModTime().UTC().Format(time.RFC3339),
-			ReadOnly:  readOnly,
-			Path:      path,
-		})
 		return nil
 	})
 	return items
@@ -594,7 +606,7 @@ func serve(store *Store, r io.Reader, w io.Writer) error {
 func main() {
 	root := flag.String("root", "", "Central writable brain directory")
 	var sources multiFlag
-	flag.Var(&sources, "source", "Additional read-only brain/wiki directory (repeatable)")
+	flag.Var(&sources, "source", "Additional read-only brain/wiki directory or markdown file (repeatable)")
 	flag.Parse()
 
 	store, err := NewStore(*root, sources)
