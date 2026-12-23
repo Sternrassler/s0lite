@@ -3,6 +3,11 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.5] - 2026-12-23
+
+### Changed
+- **Episodic session summary on `chat.end` (`cmd/s0lite/main.go`):** Extracted `recordSessionSummary()` using `sessionToolCalls.Swap(0)` and hooked it into `kernel.Hooks.Before("chat.end", 0, ...)` so an episodic memory entry is written on `/clear`, `/new`, and chat switches while resetting the counter and avoiding duplicate writes on process exit (#130).
+
 ## [0.2.4] - 2026-12-23
 
 ### Added
