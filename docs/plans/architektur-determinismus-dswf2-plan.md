@@ -46,7 +46,7 @@ Vor dem Start von `dswf run` müssen folgende Vorbedingungen als Operator-Schrit
 3. **Verifizierbare `OP-0`-Abnahme vor Queue-Freigabe:**
    - `git status --porcelain` leer, `HEAD == origin/main`.
    - `dswf doctor` ohne `stack_tools`-Warnung (`go` + `gofmt` im Sandbox-Profil verfügbar, Branch-Protection auf `main` aktiv, Provider-CLIs bereit).
-   - Sandbox-/Gate-Probelauf von `.dswf/checks.sh` schließt deutlich innerhalb von `gate_timeout_seconds = 300` mit Exit `0` ab.
+   - Sandbox-/Gate-Probelauf von `.dswf/checks.sh` schließt deutlich innerhalb von `gate_timeout_seconds = 300` mit Exit `0` ab (verifiziert am 2026-12-23: `dswf doctor` meldet `[PASS] builder_sandbox`, `[PASS] builder_commands`, `[PASS] stack_tools`; `./.dswf/checks.sh` läuft in `15 s` mit Exit `0`).
 
 ---
 
@@ -72,15 +72,16 @@ Vor dem Start von `dswf run` müssen folgende Vorbedingungen als Operator-Schrit
           └──► I-09 (H4: Kosten-Observability review.usage in review_plan)
 ```
 
-### Tranche 2 — Strukturelle Architektur-Hebel (`H1`, `H2`, `H5`) *(freigegeben, 10 kleine Issues, konfliktfrei geordnet)*
+### Tranche 2 — Strukturelle Architektur-Hebel (`H1`, `H2`, `H5`) *(freigegeben, 11 kleine Issues, konfliktfrei geordnet)*
 
 ```text
-I-02 ──► I-10 (H1a: Cross-Plugin-Import memory -> plugins/mcp auflösen; Cross-Plugin-Ratchet 1 -> 0)
-           └──► I-11 (H1b: Model-/Reasoning-/Ask-Ports in core; anthropic, codex, gemini entkoppeln; Ratchet 14 -> 11)
-                  └──► I-12 (H1c: kimi, memory, tips von extensions entkoppeln; Ratchet 11 -> 8)
-                         └──► I-13 (H1d: Statusline-/Box-Ports; goal, update, voice, transcript entkoppeln; Ratchet 8 -> 4)
+I-01 + I-02 ──► I-10 (H1a: Cross-Plugin-Import memory -> plugins/mcp auflösen; Cross-Plugin-Ratchet 1 -> 0)
+                  └──► I-11 (H1b: Model-/Reasoning-/Ask-Ports in core; anthropic, codex, gemini entkoppeln; Ratchet 14 -> 11)
+                         └──► I-12 (H1c: kimi, memory, tips von extensions entkoppeln; Ratchet 11 -> 8)
+                                └──► I-13a (H1d-1: Statusline-/Box-Ports in core; goal & update entkoppeln; Ratchet 8 -> 6)
+                                       └──► I-13b (H1d-2: voice & transcript von extensions entkoppeln; Ratchet 6 -> 4)
 
-I-08 + I-13 ──► I-14 (H2a: Generische typisierte Hook-Helfer in core + Migration heal & router)
+I-08 + I-13b ──► I-14 (H2a: Generische typisierte Hook-Helfer in core + Migration heal & router)
                   └──► I-15 (H1e: Session-/Dialog-Ports; pipe, acp, router entkoppeln; Ratchet 4 -> 1)
 I-09 + I-15 ─────────► I-16 (H1f: review von extensions entkoppeln; Plugin->Extensions-Ratchet 1 -> 0)
 I-01 + I-04 + I-05 + I-16 ──► I-17 (H2b: Explizite Dependency Injection statt stiller nil-Globals in agent/tools/main)
@@ -159,7 +160,7 @@ I-01 + I-15 ──► I-18a (H5a: Darwin-FD-Dup für pipe/acp + Bereinigung unn�
   - Schlägt `ValidateArgs` fehl, kehrt `Registry.Run` exakt wie beim Ungültiges-JSON-Pfad sofort mit `Result{Text: Shorten(fmt.Sprintf("Error: invalid arguments for tool %q: %v", matched.Name, err), MaxOutputChars), OK: BoolPtr(false)}, nil` zurück (`0` Handler-Aufrufe, `0` `tools.start`/`tools.invoke`-Seiteneffekte).
 - **Akzeptanzkriterien:**
   - [ ] Ungültige Tool-Argumente werden in `Registry.Run` vor `tools.title`, `tools.start` und `tools.invoke` abgewiesen; weder Tool-Handler noch Start-/Invoke-Hooks feuern.
-  - [ ] Gültige Aufrufe erhalten in `args` weiterhin exakt dieselben Go-Laufzeittypen wie unter `json.Unmarshal` (`float64` für Zahlen), sodass bestehende Tool-Handler unverändert funktionieren.
+  - [ ] Gültige Aufrufe erhalten in `args` weiterhin exakt dieselben Go-Werttypen wie unter `json.Unmarshal` (`float64` für Zahlen), sodass bestehende Tool-Handler unverändert funktionieren.
   - [ ] Tools ohne `Parameters`-Schema (`nil` oder leer) behalten ihr bisheriges Verhalten bei.
 - **Gezielter Testbefehl:** `go test -race ./internal/tools/...`
 
@@ -269,16 +270,17 @@ I-01 + I-15 ──► I-18a (H5a: Darwin-FD-Dup für pipe/acp + Bereinigung unn�
 
 Tranche 2 ist in kleine, dateikonfliktfreie Einheiten (`≤ 4` Produktionsbereiche je Issue) zerlegt:
 
-1. **`I-10` (`H1a`, `depends_on: #<I-02>`):** Schmalen `ServerReserver`-Vertrag in `internal/mcp` ergänzen, `internal/plugins/mcp` & `internal/plugins/memory` sowie `cmd/s0lite/main.go` darauf umstellen und Cross-Plugin-Ratchet in `internal/integration/architecture_test.go` von `{"memory -> mcp"}` auf `{}` senken. *(Dateien: `internal/mcp/...`, `internal/plugins/mcp/plugin.go`, `internal/plugins/memory/plugin.go`, `cmd/s0lite/main.go`, `internal/integration/architecture_test.go` — falls nötig in `I-10a` Port + `I-10b` Migration/Ratchet teilbar).*
+1. **`I-10` (`H1a`, `depends_on: #<I-01>, #<I-02>`):** Schmalen `ServerReserver`-Vertrag in `internal/mcp` ergänzen, `internal/plugins/mcp` & `internal/plugins/memory` sowie `cmd/s0lite/main.go` darauf umstellen und Cross-Plugin-Ratchet in `internal/integration/architecture_test.go` von `{"memory -> mcp"}` auf `{}` senken. *(Dateien: `internal/mcp/...`, `internal/plugins/mcp/plugin.go`, `internal/plugins/memory/plugin.go`, `cmd/s0lite/main.go`, `internal/integration/architecture_test.go` — falls nötig in `I-10a` Port + `I-10b` Migration/Ratchet teilbar).*
 2. **`I-11` (`H1b`, `depends_on: #<I-10>`):** Schmale OAuth-/Prompt-/Model-Ports in `internal/core` bereitstellen und `anthropic`, `codex`, `gemini` von `internal/extensions` entkoppeln; Ratchet in `architecture_test.go` von `14` auf `11` senken.
 3. **`I-12` (`H1c`, `depends_on: #<I-11>`):** `kimi`, `memory`, `tips` auf `internal/core`-Ports umstellen; Ratchet in `architecture_test.go` von `11` auf `8` senken.
-4. **`I-13` (`H1d`, `depends_on: #<I-12>`):** Statusline-/Box-Verträge in `internal/core` schneiden; `goal`, `update`, `voice`, `transcript` von `internal/extensions` entkoppeln; Ratchet von `8` auf `4` senken.
-5. **`I-14` (`H2a`, `depends_on: #<I-08>, #<I-13>`):** Generische Paketfunktionen (`core.BeforeTyped`, `core.AfterTyped`, `core.WrapTyped` — Go-konform als generische Funktionen auf `*HookRegistry`, volle `[]any`-Abwärtskompatibilität) in `internal/core/hooks_typed.go` einführen und `internal/plugins/heal` + `internal/plugins/router` darauf migrieren.
-6. **`I-15` (`H1e`, `depends_on: #<I-14>`):** Session-/Dialog-/Input-Ports in `internal/core` schneiden; `pipe`, `acp`, `router` von `internal/extensions` entkoppeln; Ratchet von `4` auf `1` senken.
-7. **`I-16` (`H1f`, `depends_on: #<I-09>, #<I-15>`):** `internal/plugins/review` auf `internal/core`-Ports umstellen; Plugin-zu-Extensions-Ratchet in `architecture_test.go` von `1` auf `0` schließen.
-8. **`I-17` (`H2b`, `depends_on: #<I-01>, #<I-04>, #<I-05>, #<I-16>`):** Stille globale `nil`-Fallbacks (`core.Hooks`, `tools.DefaultRegistry`, `llm.DefaultClient`) in `internal/agent` und `internal/tools` durch explizite Pflicht-Injection in `cmd/s0lite` und Tests ablösen.
-9. **`I-18a` (`H5a`, `depends_on: #<I-01>, #<I-15>`):** OS-spezifischen FD-Redirect-Helfer (`syscall.Dup3` auf Linux, `syscall.Dup2` auf macOS/Darwin) für `internal/plugins/pipe` und `internal/plugins/acp` einführen sowie unnötige `//go:build linux`-Tags aus OS-agnostischen Dateien (`internal/terminal/spill.go`, `internal/terminal/commands.go`, `internal/extensions/background.go` samt Tests) entfernen.
-10. **`I-18b` (`H5b`, `depends_on: #<I-18a>`):** `internal/terminal/pty_darwin.go` (`/dev/ptmx` mit `TIOCPTYGRANT`/`TIOCPTYUNLK`/`TIOCPTYGNAME` und `TIOCGETA`/`TIOCSETA`) ergänzen, ADR `docs/adr/0001-platform-support.md` (offizieller Support: Linux + macOS `amd64`/`arm64`) anlegen und Cross-Compile-Test (`GOOS=darwin GOARCH=arm64` & `amd64`) in `internal/integration/platform_build_test.go` verankern.
+4. **`I-13a` (`H1d-1`, `depends_on: #<I-12>`):** Statusline-/Box-Verträge in `internal/core` schneiden; `goal` und `update` von `internal/extensions` entkoppeln (max. 3–4 Produktionsdateien; `architecture_test.go` ist `*_test.go`); Ratchet von `8` auf `6` senken.
+5. **`I-13b` (`H1d-2`, `depends_on: #<I-13a>`):** `voice` und `transcript` auf `internal/core`-Ports umstellen (max. 3–4 Produktionsdateien); Ratchet von `6` auf `4` senken.
+6. **`I-14` (`H2a`, `depends_on: #<I-08>, #<I-13b>`):** Generische Paketfunktionen (`core.BeforeTyped`, `core.AfterTyped`, `core.WrapTyped` — Go-konform als generische Funktionen auf `*HookRegistry`, volle `[]any`-Abwärtskompatibilität) in `internal/core/hooks_typed.go` einführen und `internal/plugins/heal` + `internal/plugins/router` darauf migrieren.
+7. **`I-15` (`H1e`, `depends_on: #<I-14>`):** Session-/Dialog-/Input-Ports in `internal/core` schneiden; `pipe`, `acp`, `router` von `internal/extensions` entkoppeln; Ratchet von `4` auf `1` senken.
+8. **`I-16` (`H1f`, `depends_on: #<I-09>, #<I-15>`):** `internal/plugins/review` auf `internal/core`-Ports umstellen; Plugin-zu-Extensions-Ratchet in `architecture_test.go` von `1` auf `0` schließen.
+9. **`I-17` (`H2b`, `depends_on: #<I-01>, #<I-04>, #<I-05>, #<I-16>`):** Stille globale `nil`-Fallbacks (`core.Hooks`, `tools.DefaultRegistry`, `llm.DefaultClient`) in `internal/agent` und `internal/tools` durch explizite Pflicht-Injection in `cmd/s0lite` und Tests ablösen.
+10. **`I-18a` (`H5a`, `depends_on: #<I-01>, #<I-15>`):** OS-spezifischen FD-Redirect-Helfer (`syscall.Dup3` auf Linux, `syscall.Dup2` auf macOS/Darwin) für `internal/plugins/pipe` und `internal/plugins/acp` einführen sowie unnötige `//go:build linux`-Tags aus OS-agnostischen Dateien (`internal/terminal/spill.go`, `internal/terminal/commands.go`, `internal/extensions/background.go` samt Tests) entfernen.
+11. **`I-18b` (`H5b`, `depends_on: #<I-18a>`):** `internal/terminal/pty_darwin.go` (`/dev/ptmx` mit `TIOCPTYGRANT`/`TIOCPTYUNLK`/`TIOCPTYGNAME` und `TIOCGETA`/`TIOCSETA`) ergänzen, ADR `docs/adr/0001-platform-support.md` (offizieller Support: Linux + macOS `amd64`/`arm64`) anlegen und Cross-Compile-Test (`GOOS=darwin GOARCH=arm64` & `amd64`) in `internal/integration/platform_build_test.go` verankern.
 
 ---
 
