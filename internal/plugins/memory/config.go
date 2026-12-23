@@ -9,10 +9,10 @@ const (
 	WritePolicyConfirm = "confirm"
 	WritePolicyAuto    = "auto"
 
-	DefaultTimeoutSeconds       = 5
-	DefaultPreloadQuery         = "architecture decisions conventions"
-	DefaultPreloadLimit         = 5
-	DefaultPreloadTokenBudget   = 800
+	DefaultTimeoutSeconds     = 5
+	DefaultPreloadQuery       = "architecture decisions conventions"
+	DefaultPreloadLimit       = 5
+	DefaultPreloadTokenBudget = 800
 )
 
 // PreloadConfig steuert den optionalen Session-Start-Preload.
@@ -25,13 +25,13 @@ type PreloadConfig struct {
 
 // Config beschreibt den memory-Abschnitt aus config.json.
 type Config struct {
-	Enabled                bool          `json:"enabled"`
-	Server                 string        `json:"server"`
-	TimeoutSeconds         int           `json:"timeout_seconds"`
-	WritePolicy            string        `json:"write_policy"`
-	Preload                PreloadConfig `json:"preload"`
-	PreCompactionHint      bool          `json:"pre_compaction_hint"`
-	ConsolidateReminderDays int          `json:"consolidate_reminder_days"`
+	Enabled                 bool          `json:"enabled"`
+	Server                  string        `json:"server"`
+	TimeoutSeconds          int           `json:"timeout_seconds"`
+	WritePolicy             string        `json:"write_policy"`
+	Preload                 PreloadConfig `json:"preload"`
+	PreCompactionHint       bool          `json:"pre_compaction_hint"`
+	ConsolidateReminderDays int           `json:"consolidate_reminder_days"`
 }
 
 // DefaultConfig liefert die sicheren Opt-in-Standardwerte.

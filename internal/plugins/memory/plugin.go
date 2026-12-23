@@ -37,24 +37,24 @@ func LoadConfig(cfg *core.Config, cwd string) Config {
 			if raw, err := json.Marshal(mv); err == nil {
 				var mcfg Config
 				if err := json.Unmarshal(raw, &mcfg); err == nil {
-				out.Enabled = mcfg.Enabled
-				out.Server = strings.TrimSpace(mcfg.Server)
-				if mcfg.TimeoutSeconds > 0 {
-					out.TimeoutSeconds = mcfg.TimeoutSeconds
-				}
-				if mcfg.Preload.Enabled {
-					out.Preload.Enabled = true
-				}
-				if strings.TrimSpace(mcfg.Preload.Query) != "" {
-					out.Preload.Query = strings.TrimSpace(mcfg.Preload.Query)
-				}
-				if mcfg.Preload.Limit > 0 {
-					out.Preload.Limit = mcfg.Preload.Limit
-				}
-				if mcfg.Preload.TokenBudget > 0 {
-					out.Preload.TokenBudget = mcfg.Preload.TokenBudget
-				}
-				out.PreCompactionHint = mcfg.PreCompactionHint
+					out.Enabled = mcfg.Enabled
+					out.Server = strings.TrimSpace(mcfg.Server)
+					if mcfg.TimeoutSeconds > 0 {
+						out.TimeoutSeconds = mcfg.TimeoutSeconds
+					}
+					if mcfg.Preload.Enabled {
+						out.Preload.Enabled = true
+					}
+					if strings.TrimSpace(mcfg.Preload.Query) != "" {
+						out.Preload.Query = strings.TrimSpace(mcfg.Preload.Query)
+					}
+					if mcfg.Preload.Limit > 0 {
+						out.Preload.Limit = mcfg.Preload.Limit
+					}
+					if mcfg.Preload.TokenBudget > 0 {
+						out.Preload.TokenBudget = mcfg.Preload.TokenBudget
+					}
+					out.PreCompactionHint = mcfg.PreCompactionHint
 					if mcfg.ConsolidateReminderDays > 0 {
 						out.ConsolidateReminderDays = mcfg.ConsolidateReminderDays
 					}

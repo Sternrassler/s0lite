@@ -23,10 +23,10 @@ type Client struct {
 	Timeout time.Duration
 	Grace   time.Duration
 
-	mu       sync.Mutex
-	mcpCli   *mcpclient.Client
-	tools    map[string]bool
-	closed   bool
+	mu     sync.Mutex
+	mcpCli *mcpclient.Client
+	tools  map[string]bool
+	closed bool
 }
 
 // NewClient erzeugt einen neuen Memory-Client mit begrenztem Timeout.

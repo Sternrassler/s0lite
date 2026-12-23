@@ -310,11 +310,11 @@ func (s *Store) Consolidate(scope, projectID string) map[string]any {
 		}
 	}
 	return map[string]any{
-		"dry_run":            true,
-		"total_items":        len(items),
-		"read_only_sources":  len(s.sources),
-		"read_only_items":    roCount,
-		"proposals":          []string{},
+		"dry_run":           true,
+		"total_items":       len(items),
+		"read_only_sources": len(s.sources),
+		"read_only_items":   roCount,
+		"proposals":         []string{},
 	}
 }
 
