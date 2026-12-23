@@ -96,3 +96,45 @@ func TestStoreFrontmatterKindFilterAndORScoring(t *testing.T) {
 		t.Fatalf("expected OR-scored hit for procedural rule, got %+v", hits)
 	}
 }
+
+func TestStoreSingleMarkdownFileSource(t *testing.T) {
+	root := t.TempDir()
+	docsDir := t.TempDir()
+	target := filepath.Join(docsDir, "wissenssammlung.md")
+	sibling := filepath.Join(docsDir, "sibling.md")
+	nonMD := filepath.Join(docsDir, "notes.txt")
+
+	if err := os.WriteFile(target, []byte("# Architektur\nPACELC und Outbox Muster"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sibling, []byte("Sollte nicht indexiert werden PACELC"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(nonMD, []byte("Kein Markdown PACELC"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := NewStore(root, []string{target, nonMD})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec := store.Recall("PACELC", "global", "", "", 10)
+	items := rec["items"].([]MemoryItem)
+	if len(items) != 1 {
+		t.Fatalf("expected exactly 1 item from single-file source, got %d: %+v", len(items), items)
+	}
+	if !items[0].ReadOnly || !strings.HasPrefix(items[0].ID, "ro-") || items[0].Source != "wissenssammlung.md" {
+		t.Fatalf("unexpected single-file item metadata: %+v", items[0])
+	}
+
+	if _, err := store.Get(items[0].ID, "global", ""); err != nil {
+		t.Fatalf("expected Get to find single-file source item: %v", err)
+	}
+	if _, err := store.Update(items[0].ID, "global", "", "mutated"); err == nil {
+		t.Fatal("expected read-only update error for single-file source")
+	}
+	if _, err := store.Forget(items[0].ID, "global", ""); err == nil {
+		t.Fatal("expected read-only forget error for single-file source")
+	}
+}
