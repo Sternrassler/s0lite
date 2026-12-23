@@ -109,3 +109,13 @@ trusted_actors = []
 
 [web]
 auto_resume_on_feedback = true
+
+[builder]
+commands = [["go", "build"], ["go", "test"], ["go", "vet"], ["gofmt", "-l"], ["gofmt", "-w"], ["grep"]]
+quick_checks = [["go", "vet", "./..."]]
+native_tools_retry_on_denied = true
+
+[sandbox]
+tool_dirs = ["~/.local/go/bin", "~/go/bin"]
+ro_paths = ["~/.local/go", "~/go/pkg/mod"]
+cache_env = ["GOCACHE"]
