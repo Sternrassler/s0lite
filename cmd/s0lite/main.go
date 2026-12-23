@@ -212,6 +212,7 @@ func executeWithSignalStop(
 		}
 		memExt.RegisterTools(toolsReg)
 		memExt.RegisterHooks(kernel.Hooks)
+		memExt.RegisterCommand(kernel.Commands)
 	}
 	defer func() { _ = memExt.Close() }()
 	defer func() {

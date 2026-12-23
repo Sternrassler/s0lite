@@ -569,3 +569,41 @@ func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
 		return nil
 	})
 }
+
+// RegisterCommand registriert den Slash-Command /memory zur Status- und Tool-Anzeige.
+func (e *Extension) RegisterCommand(cmds *core.CommandRegistry) {
+	if e == nil || cmds == nil {
+		return
+	}
+	cmds.Register(core.Command{
+		Name:        "memory",
+		Description: "Memory-Plugin-Status und aktive Tools anzeigen",
+		Run: func(ctx context.Context, args string) (int, error) {
+			var out = e.UI
+			if out == nil {
+				return 0, nil
+			}
+			stdout, _ := out.Writers()
+			fmt.Fprintf(stdout, "memory: enabled=%v server=%s write_policy=%s isolate=%v\n",
+				e.Config.Enabled, e.Config.Server, e.Config.WritePolicy, e.Isolate)
+			if !e.Config.Enabled || e.Client == nil {
+				return 0, nil
+			}
+			var toolsList []string
+			for _, name := range []string{"recall", "remember", "forget", "list", "get", "update", "consolidate", "health"} {
+				if e.Client.HasTool(name) {
+					toolsList = append(toolsList, "memory_"+name)
+				}
+			}
+			if len(toolsList) > 0 {
+				fmt.Fprintf(stdout, "tools: %s\n", strings.Join(toolsList, ", "))
+			}
+			if e.Client.HasTool("health") {
+				if raw, err := e.Client.CallTool(ctx, "health", map[string]any{}); err == nil {
+					fmt.Fprintf(stdout, "health: %s\n", strings.TrimSpace(string(raw)))
+				}
+			}
+			return 0, nil
+		},
+	})
+}

@@ -3,6 +3,11 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-12-23
+
+### Added
+- **Slash command `/memory` (`internal/plugins/memory/tools.go`, `cmd/s0lite/main.go`):** Displays `memory` plugin status (`enabled`, `server`, `write_policy`, `isolate`), active `memory_*` tools, and adapter `health` output.
+
 ## [0.2.0] - 2026-12-23
 
 ### Added
