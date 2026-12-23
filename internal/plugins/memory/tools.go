@@ -492,6 +492,8 @@ func (e *Extension) ShouldShowDreamReminder(ctx context.Context, nowFunc func() 
 	return fmt.Sprintf("Memory-Hinweis: Letzte Konsolidierung am %s (Intervall: %d Tage).", h.LastConsolidatedAt, e.Config.ConsolidateReminderDays), true
 }
 
+const memoryHarnessText = `Long-term memory is active. Before pushes, PRs, merges, releases, deployments, or project-specific workflows, check relevant rules and context via memory_recall (short keywords) or memory_list (kind: "procedural"). After authorized pushes, PR merges, or releases, follow any remembered CI/CD monitoring rules proactively without waiting to be asked again.`
+
 // StartupHints liefert optionale, strikt read-only Start-Hinweise (Truth-Tier,
 // Preload mit token_budget*4 Runen-Limit und ggf. Dreaming-Erinnerung).
 func (e *Extension) StartupHints(ctx context.Context, nowFunc func() time.Time) string {
@@ -500,30 +502,60 @@ func (e *Extension) StartupHints(ctx context.Context, nowFunc func() time.Time) 
 	}
 	var parts []string
 	if e.Config.Preload.Enabled {
-		scope, pid, err := e.resolveScope("recall", nil)
+		var scopeArgs map[string]any
+		if !e.Isolate {
+			scopeArgs = map[string]any{"scope": ScopeAll}
+		}
+		scope, pid, err := e.resolveScope("recall", scopeArgs)
 		if err == nil {
-			q := strings.TrimSpace(e.Config.Preload.Query)
-			if q == "" {
-				q = "project context decisions preferences"
-			}
 			lim := e.Config.Preload.Limit
 			if lim <= 0 {
-				lim = 10
+				lim = DefaultPreloadLimit
 			}
-			callArgs := map[string]any{
-				"query": q,
-				"scope": scope,
-				"limit": lim,
+			budget := e.Config.Preload.TokenBudget
+			if budget <= 0 {
+				budget = DefaultPreloadTokenBudget
 			}
-			if pid != "" {
-				callArgs["project_id"] = pid
-			}
-			if raw, err := e.Client.CallTool(ctx, "recall", callArgs); err == nil {
-				if res, err := UnmarshalResult[RecallResult](raw); err == nil && ValidateRecallResult(scope, pid, res) == nil {
-					if block := FormatPreload(res.Items, e.Config.Preload.TokenBudget); block != "" {
-						parts = append(parts, block)
+			maxRunes := budget * 4
+
+			var items []RecallItem
+			q := strings.TrimSpace(e.Config.Preload.Query)
+			if q == "" && e.Client.HasTool("recall") {
+				procArgs := map[string]any{
+					"query": "",
+					"scope": scope,
+					"kind":  "procedural",
+					"limit": lim,
+				}
+				if pid != "" {
+					procArgs["project_id"] = pid
+				}
+				if raw, err := e.Client.CallTool(ctx, "recall", procArgs); err == nil {
+					if res, err := UnmarshalResult[RecallResult](raw); err == nil && ValidateRecallResult(scope, pid, res) == nil {
+						items = res.Items
 					}
 				}
+			}
+			if len(items) == 0 && e.Client.HasTool("recall") {
+				if q == "" {
+					q = DefaultPreloadQuery
+				}
+				callArgs := map[string]any{
+					"query": q,
+					"scope": scope,
+					"limit": lim,
+				}
+				if pid != "" {
+					callArgs["project_id"] = pid
+				}
+				if raw, err := e.Client.CallTool(ctx, "recall", callArgs); err == nil {
+					if res, err := UnmarshalResult[RecallResult](raw); err == nil && ValidateRecallResult(scope, pid, res) == nil {
+						items = res.Items
+					}
+				}
+			}
+			if block := FormatPreload(items, maxRunes); block != "" {
+				parts = append(parts, block)
 			}
 		}
 	}
@@ -536,8 +568,9 @@ func (e *Extension) StartupHints(ctx context.Context, nowFunc func() time.Time) 
 	return strings.Join(parts, "\n\n")
 }
 
-// RegisterHooks registriert den optionalen, strikt read-only Start-Hinweis
-// (Preload + Dreaming-Reminder) einmalig pro Session in agent.sections.
+// RegisterHooks registriert den Memory-Workflow-Harness sowie den optionalen,
+// strikt read-only Start-Hinweis (Preload + Dreaming-Reminder) einmalig pro
+// Session in agent.sections.
 func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
 	if e == nil || hooks == nil || !e.Config.Enabled || e.Client == nil {
 		return
@@ -561,12 +594,14 @@ func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
 			defer cancel()
 			cached = e.StartupHints(ctx, nil)
 		})
+		text := memoryHarnessText
 		if cached != "" {
-			*dst = append(*dst, agent.Section{
-				Name: "memory",
-				Text: cached,
-			})
+			text = text + "\n\nPreloaded memory:\n" + cached
 		}
+		*dst = append(*dst, agent.Section{
+			Name: "memory",
+			Text: text,
+		})
 		return nil
 	})
 	hooks.After("extensions.info.info", 0, func(c *core.Call) error {

@@ -25,7 +25,7 @@ func TestStoreReadOnlySourcesAndCentralWrites(t *testing.T) {
 	}
 
 	// Recall findet Read-Only-Quellen
-	res := store.Recall("Architekturwissen", "global", "", 10)
+	res := store.Recall("Architekturwissen", "global", "", "", 10)
 	items := res["items"].([]MemoryItem)
 	if len(items) != 1 || !items[0].ReadOnly || !strings.HasPrefix(items[0].ID, "ro-") {
 		t.Fatalf("expected 1 read-only item from oldBrain, got %+v", items)
@@ -41,7 +41,7 @@ func TestStoreReadOnlySourcesAndCentralWrites(t *testing.T) {
 	}
 
 	// Remember schreibt nur ins zentrale Brain
-	rem, err := store.Remember("Neue zentrale Entscheidung", "global", "", "semantic", "test")
+	rem, err := store.Remember("Neue zentrale Entscheidung", "global", "", "semantic", "test", []string{"decision"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,5 +60,39 @@ func TestStoreReadOnlySourcesAndCentralWrites(t *testing.T) {
 	fres, err := store.Forget(item.ID, "global", "")
 	if err != nil || fres["deleted"] != true {
 		t.Fatalf("expected forget success, got %v err=%v", fres, err)
+	}
+}
+
+func TestStoreFrontmatterKindFilterAndORScoring(t *testing.T) {
+	root := t.TempDir()
+	store, err := NewStore(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Remember("Nach jedem Push CI/CD und Release automatisch überwachen", "global", "", "procedural", "user", []string{"ci", "release"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Remember("Bevorzugt einfache Go-Single-Binaries", "global", "", "semantic", "user", []string{"golang"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// List filtert nach kind=procedural und liefert Body ohne Frontmatter
+	procList := store.List("global", "", "procedural", 10, 0)
+	items := procList["items"].([]MemoryItem)
+	if len(items) != 1 || items[0].Kind != "procedural" {
+		t.Fatalf("expected 1 procedural item, got %+v", items)
+	}
+	if strings.HasPrefix(items[0].Content, "---\n") {
+		t.Fatalf("frontmatter should be stripped from content: %q", items[0].Content)
+	}
+	if len(items[0].Tags) != 2 || items[0].Tags[0] != "ci" {
+		t.Fatalf("unexpected tags: %+v", items[0].Tags)
+	}
+
+	// OR-Scoring: nur Teilbegriffe vorhanden -> trotzdem Treffer, höhere Überlappung zuerst
+	rec := store.Recall("überwachung release unbekannteswort", "global", "", "", 10)
+	hits := rec["items"].([]MemoryItem)
+	if len(hits) != 1 || !strings.Contains(hits[0].Content, "CI/CD") {
+		t.Fatalf("expected OR-scored hit for procedural rule, got %+v", hits)
 	}
 }

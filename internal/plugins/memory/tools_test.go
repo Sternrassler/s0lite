@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Sternrassler/s0lite/internal/agent"
+	"github.com/Sternrassler/s0lite/internal/core"
 	mcpclient "github.com/Sternrassler/s0lite/internal/mcp"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
@@ -183,5 +185,75 @@ func TestShouldShowDreamReminder(t *testing.T) {
 				t.Fatal("expected non-empty reminder message")
 			}
 		})
+	}
+}
+
+func TestRegisterHooksEmitsHarnessAndPreloadsProcedural(t *testing.T) {
+	var listKind string
+	ext, _ := newTestExtension(t, []string{"recall", "remember", "forget", "list", "get", "health"}, func(name string, args map[string]any) (any, error) {
+		if name == "recall" {
+			if k, ok := args["kind"].(string); ok && k != "" {
+				listKind = k
+			}
+			return map[string]any{
+				"items": []map[string]any{
+					{
+						"id":         "mem-1",
+						"scope":      "global",
+						"kind":       "procedural",
+						"content":    "Nach jedem Push CI automatisch überwachen.",
+						"created_at": "2026-12-23T08:00:00Z",
+					},
+				},
+			}, nil
+		}
+		return map[string]any{"items": []any{}}, nil
+	})
+	ext.Config.Preload.Enabled = true
+	ext.Config.Preload.Query = ""
+	ext.Config.Preload.TokenBudget = 100
+
+	hooks := core.NewHookRegistry()
+	ext.RegisterHooks(hooks)
+
+	var sections []agent.Section
+	if err := func() error {
+		_, err := hooks.Invoke("agent.sections", func(*core.Call) (any, error) { return nil, nil }, &sections)
+		return err
+	}(); err != nil {
+		t.Fatal(err)
+	}
+	if len(sections) != 1 || sections[0].Name != "memory" {
+		t.Fatalf("expected 1 memory section, got %+v", sections)
+	}
+	if listKind != "procedural" {
+		t.Fatalf("expected preload list kind=procedural, got %q", listKind)
+	}
+	if !strings.Contains(sections[0].Text, "Long-term memory is active.") {
+		t.Fatalf("missing harness text: %q", sections[0].Text)
+	}
+	if !strings.Contains(sections[0].Text, "CI automatisch überwachen") {
+		t.Fatalf("missing preloaded procedural rule: %q", sections[0].Text)
+	}
+}
+
+func TestRegisterHooksEmitsHarnessEvenWhenPreloadDisabled(t *testing.T) {
+	ext, _ := newTestExtension(t, []string{"recall", "remember", "forget", "list", "get", "health"}, func(name string, args map[string]any) (any, error) {
+		return map[string]any{"items": []any{}}, nil
+	})
+	ext.Config.Preload.Enabled = false
+
+	hooks := core.NewHookRegistry()
+	ext.RegisterHooks(hooks)
+
+	var sections []agent.Section
+	if err := func() error {
+		_, err := hooks.Invoke("agent.sections", func(*core.Call) (any, error) { return nil, nil }, &sections)
+		return err
+	}(); err != nil {
+		t.Fatal(err)
+	}
+	if len(sections) != 1 || sections[0].Name != "memory" || !strings.Contains(sections[0].Text, "Long-term memory is active.") {
+		t.Fatalf("expected harness section even with preload disabled, got %+v", sections)
 	}
 }

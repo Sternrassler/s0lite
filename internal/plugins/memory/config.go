@@ -42,7 +42,7 @@ func DefaultConfig() Config {
 		WritePolicy:    WritePolicyConfirm,
 		Preload: PreloadConfig{
 			Enabled:     false,
-			Query:       DefaultPreloadQuery,
+			Query:       "",
 			Limit:       DefaultPreloadLimit,
 			TokenBudget: DefaultPreloadTokenBudget,
 		},
