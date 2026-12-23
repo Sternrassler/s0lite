@@ -1,0 +1,571 @@
+package memory
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"sync"
+
+	"github.com/Sternrassler/s0lite/internal/agent"
+	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/tools"
+)
+
+func boolPtr(b bool) *bool { return &b }
+
+func errResult(err error) tools.Result {
+	var merr *Error
+	if !errors.As(err, &merr) {
+		merr = &Error{Code: ErrUnavailable, Message: err.Error()}
+	}
+	b, _ := json.Marshal(merr)
+	return tools.Result{Text: string(b), OK: boolPtr(false)}
+}
+
+func okResult(raw []byte) tools.Result {
+	return tools.Result{Text: string(raw), OK: boolPtr(true)}
+}
+
+func strArg(args map[string]any, key string) string {
+	v, ok := args[key]
+	if !ok || v == nil {
+		return ""
+	}
+	s, _ := v.(string)
+	return strings.TrimSpace(s)
+}
+
+func intArg(args map[string]any, key string, def, minV, maxV int) int {
+	v, ok := args[key]
+	if !ok || v == nil {
+		return def
+	}
+	var n int
+	switch t := v.(type) {
+	case float64:
+		n = int(t)
+	case int:
+		n = t
+	default:
+		return def
+	}
+	if n < minV {
+		return minV
+	}
+	if n > maxV {
+		return maxV
+	}
+	return n
+}
+
+func previewText(s string, maxRunes int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= maxRunes {
+		return string(r)
+	}
+	if maxRunes <= 3 {
+		return string(r[:maxRunes])
+	}
+	return string(r[:maxRunes-3]) + "..."
+}
+
+func (e *Extension) resolveScope(toolName string, args map[string]any) (string, string, error) {
+	reqScope := strArg(args, "scope")
+	var projectID string
+	if reqScope == "" || reqScope == ScopeProject || reqScope == ScopeAll {
+		var err error
+		projectID, err = ResolveProjectID(e.cwd())
+		if err != nil {
+			return "", "", err
+		}
+	}
+	return ValidateAndBindScope(toolName, reqScope, e.Isolate, projectID)
+}
+
+func (e *Extension) cwd() string {
+	if e.CwdFunc != nil {
+		if d := strings.TrimSpace(e.CwdFunc()); d != "" {
+			return d
+		}
+	}
+	return "."
+}
+
+// RegisterTools registriert die 5 Pflicht-Tools sowie alle vom Adapter
+// angebotenen optionalen Tools (update, consolidate, health).
+func (e *Extension) RegisterTools(reg *tools.Registry) {
+	if e == nil || reg == nil || e.Client == nil || !e.Config.Enabled {
+		return
+	}
+
+	reg.Register(tools.Tool{
+		Name:        "memory_recall",
+		Description: "Suche relevante Langzeiterinnerungen im konfigurierten Memory-Adapter.",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"query": map[string]any{"type": "string"},
+				"scope": map[string]any{"type": "string", "enum": []string{ScopeProject, ScopeGlobal, ScopeAll}},
+				"kind":  map[string]any{"type": "string", "enum": []string{"semantic", "episodic", "procedural"}},
+				"tags":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50},
+			},
+			"required": []string{"query"},
+		},
+		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
+			query := strArg(args, "query")
+			if query == "" {
+				return errResult(&Error{Code: ErrInvalidArgument, Message: "query is required"}), nil
+			}
+			scope, pid, err := e.resolveScope("recall", args)
+			if err != nil {
+				return errResult(err), nil
+			}
+			callArgs := map[string]any{
+				"query": query,
+				"scope": scope,
+				"limit": intArg(args, "limit", 10, 1, 50),
+			}
+			if pid != "" {
+				callArgs["project_id"] = pid
+			}
+			if k := strArg(args, "kind"); k != "" {
+				callArgs["kind"] = k
+			}
+			if tags, ok := args["tags"]; ok && tags != nil {
+				callArgs["tags"] = tags
+			}
+			raw, err := e.Client.CallTool(ctx, "recall", callArgs)
+			if err != nil {
+				return errResult(err), nil
+			}
+			res, err := UnmarshalResult[RecallResult](raw)
+			if err != nil {
+				return errResult(err), nil
+			}
+			if err := ValidateRecallResult(scope, pid, res); err != nil {
+				return errResult(err), nil
+			}
+			return okResult(raw), nil
+		},
+	})
+
+	reg.Register(tools.Tool{
+		Name:        "memory_remember",
+		Description: "Speichert eine neue Langzeiterinnerung (erfordert standardmäßig Nutzerbestätigung).",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"content": map[string]any{"type": "string"},
+				"scope":   map[string]any{"type": "string", "enum": []string{ScopeProject, ScopeGlobal}},
+				"kind":    map[string]any{"type": "string", "enum": []string{"semantic", "episodic", "procedural"}},
+				"tags":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"source":  map[string]any{"type": "string"},
+			},
+			"required": []string{"content"},
+		},
+		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
+			content := strArg(args, "content")
+			if content == "" {
+				return errResult(&Error{Code: ErrInvalidArgument, Message: "content is required"}), nil
+			}
+			scope, pid, err := e.resolveScope("remember", args)
+			if err != nil {
+				return errResult(err), nil
+			}
+			kind := strArg(args, "kind")
+			if err := CheckWriteGate(e.Config.WritePolicy, e.Interactive, e.Confirm, WriteRequest{
+				Operation: "remember",
+				Scope:     scope,
+				Kind:      kind,
+				Preview:   previewText(content, 160),
+			}); err != nil {
+				return errResult(err), nil
+			}
+			callArgs := map[string]any{
+				"content": content,
+				"scope":   scope,
+			}
+			if pid != "" {
+				callArgs["project_id"] = pid
+			}
+			if kind != "" {
+				callArgs["kind"] = kind
+			}
+			if tags, ok := args["tags"]; ok && tags != nil {
+				callArgs["tags"] = tags
+			}
+			if src := strArg(args, "source"); src != "" {
+				callArgs["source"] = src
+			}
+			raw, err := e.Client.CallTool(ctx, "remember", callArgs)
+			if err != nil {
+				return errResult(err), nil
+			}
+			return okResult(raw), nil
+		},
+	})
+
+	reg.Register(tools.Tool{
+		Name:        "memory_forget",
+		Description: "Entfernt eine Erinnerung anhand ihrer ID aus dem aktiven Bestand.",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id":    map[string]any{"type": "string"},
+				"scope": map[string]any{"type": "string", "enum": []string{ScopeProject, ScopeGlobal}},
+			},
+			"required": []string{"id"},
+		},
+		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
+			id := strArg(args, "id")
+			if id == "" {
+				return errResult(&Error{Code: ErrInvalidArgument, Message: "id is required"}), nil
+			}
+			scope, pid, err := e.resolveScope("forget", args)
+			if err != nil {
+				return errResult(err), nil
+			}
+			if err := CheckWriteGate(e.Config.WritePolicy, e.Interactive, e.Confirm, WriteRequest{
+				Operation: "forget",
+				Scope:     scope,
+				TargetID:  id,
+			}); err != nil {
+				return errResult(err), nil
+			}
+			callArgs := map[string]any{"id": id, "scope": scope}
+			if pid != "" {
+				callArgs["project_id"] = pid
+			}
+			raw, err := e.Client.CallTool(ctx, "forget", callArgs)
+			if err != nil {
+				return errResult(err), nil
+			}
+			res, err := UnmarshalResult[ForgetResult](raw)
+			if err != nil {
+				return errResult(err), nil
+			}
+			if err := ValidateForgetResult(id, res); err != nil {
+				return errResult(err), nil
+			}
+			return okResult(raw), nil
+		},
+	})
+
+	reg.Register(tools.Tool{
+		Name:        "memory_list",
+		Description: "Listet Erinnerungen stabil paginiert (created_at DESC, id ASC).",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"scope":  map[string]any{"type": "string", "enum": []string{ScopeProject, ScopeGlobal, ScopeAll}},
+				"kind":   map[string]any{"type": "string", "enum": []string{"semantic", "episodic", "procedural"}},
+				"tags":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
+				"offset": map[string]any{"type": "integer", "minimum": 0},
+			},
+		},
+		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
+			scope, pid, err := e.resolveScope("list", args)
+			if err != nil {
+				return errResult(err), nil
+			}
+			offset := intArg(args, "offset", 0, 0, 1<<30)
+			callArgs := map[string]any{
+				"scope":  scope,
+				"limit":  intArg(args, "limit", 20, 1, 100),
+				"offset": offset,
+			}
+			if pid != "" {
+				callArgs["project_id"] = pid
+			}
+			if k := strArg(args, "kind"); k != "" {
+				callArgs["kind"] = k
+			}
+			if tags, ok := args["tags"]; ok && tags != nil {
+				callArgs["tags"] = tags
+			}
+			raw, err := e.Client.CallTool(ctx, "list", callArgs)
+			if err != nil {
+				return errResult(err), nil
+			}
+			res, err := UnmarshalResult[ListResult](raw)
+			if err != nil {
+				return errResult(err), nil
+			}
+			if err := ValidateListResult(scope, pid, offset, res); err != nil {
+				return errResult(err), nil
+			}
+			return okResult(raw), nil
+		},
+	})
+
+	reg.Register(tools.Tool{
+		Name:        "memory_get",
+		Description: "Lädt eine einzelne Erinnerung vollständig anhand ihrer ID.",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id":    map[string]any{"type": "string"},
+				"scope": map[string]any{"type": "string", "enum": []string{ScopeProject, ScopeGlobal}},
+			},
+			"required": []string{"id"},
+		},
+		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
+			id := strArg(args, "id")
+			if id == "" {
+				return errResult(&Error{Code: ErrInvalidArgument, Message: "id is required"}), nil
+			}
+			scope, pid, err := e.resolveScope("get", args)
+			if err != nil {
+				return errResult(err), nil
+			}
+			callArgs := map[string]any{"id": id, "scope": scope}
+			if pid != "" {
+				callArgs["project_id"] = pid
+			}
+			raw, err := e.Client.CallTool(ctx, "get", callArgs)
+			if err != nil {
+				return errResult(err), nil
+			}
+			res, err := UnmarshalResult[GetResult](raw)
+			if err != nil {
+				return errResult(err), nil
+			}
+			if err := ValidateIDItem(id, scope, pid, res.Item); err != nil {
+				return errResult(err), nil
+			}
+			return okResult(raw), nil
+		},
+	})
+
+	if e.Client.HasTool("update") {
+		reg.Register(tools.Tool{
+			Name:        "memory_update",
+			Description: "Aktualisiert eine bestehende Erinnerung anhand ihrer ID.",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id":      map[string]any{"type": "string"},
+					"scope":   map[string]any{"type": "string", "enum": []string{ScopeProject, ScopeGlobal}},
+					"content": map[string]any{"type": "string"},
+					"kind":    map[string]any{"type": "string", "enum": []string{"semantic", "episodic", "procedural"}},
+					"tags":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				},
+				"required": []string{"id"},
+			},
+			Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
+				id := strArg(args, "id")
+				if id == "" {
+					return errResult(&Error{Code: ErrInvalidArgument, Message: "id is required"}), nil
+				}
+				content := strArg(args, "content")
+				kind := strArg(args, "kind")
+				tags, hasTags := args["tags"]
+				if content == "" && kind == "" && !hasTags {
+					return errResult(&Error{Code: ErrInvalidArgument, Message: "at least one field (content, kind, tags) is required"}), nil
+				}
+				scope, pid, err := e.resolveScope("update", args)
+				if err != nil {
+					return errResult(err), nil
+				}
+				if err := CheckWriteGate(e.Config.WritePolicy, e.Interactive, e.Confirm, WriteRequest{
+					Operation: "update",
+					Scope:     scope,
+					Kind:      kind,
+					TargetID:  id,
+					Preview:   previewText(content, 160),
+				}); err != nil {
+					return errResult(err), nil
+				}
+				callArgs := map[string]any{"id": id, "scope": scope}
+				if pid != "" {
+					callArgs["project_id"] = pid
+				}
+				if content != "" {
+					callArgs["content"] = content
+				}
+				if kind != "" {
+					callArgs["kind"] = kind
+				}
+				if hasTags && tags != nil {
+					callArgs["tags"] = tags
+				}
+				raw, err := e.Client.CallTool(ctx, "update", callArgs)
+				if err != nil {
+					return errResult(err), nil
+				}
+				res, err := UnmarshalResult[UpdateResult](raw)
+				if err != nil {
+					return errResult(err), nil
+				}
+				if err := ValidateIDItem(id, scope, pid, res.Item); err != nil {
+					return errResult(err), nil
+				}
+				return okResult(raw), nil
+			},
+		})
+	}
+
+	if e.Client.HasTool("consolidate") {
+		reg.Register(tools.Tool{
+			Name:        "memory_consolidate",
+			Description: "Erzeugt ein read-only Konsolidierungs-/Dreaming-Protokoll mit Vorschlägen (dry_run: true).",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"scope": map[string]any{"type": "string", "enum": []string{ScopeProject, ScopeGlobal}},
+				},
+			},
+			Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
+				scope, pid, err := e.resolveScope("consolidate", args)
+				if err != nil {
+					return errResult(err), nil
+				}
+				callArgs := map[string]any{"scope": scope, "dry_run": true}
+				if pid != "" {
+					callArgs["project_id"] = pid
+				}
+				raw, err := e.Client.CallTool(ctx, "consolidate", callArgs)
+				if err != nil {
+					return errResult(err), nil
+				}
+				return okResult(raw), nil
+			},
+		})
+	}
+
+	if e.Client.HasTool("health") {
+		reg.Register(tools.Tool{
+			Name:        "memory_health",
+			Description: "Prüft Status und Metadaten des konfigurierten Memory-Adapters (auch im Isolationsmodus).",
+			Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
+			Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
+				raw, err := e.Client.CallTool(ctx, "health", map[string]any{})
+				if err != nil {
+					return errResult(err), nil
+				}
+				if _, err := UnmarshalResult[HealthResult](raw); err != nil {
+					return errResult(err), nil
+				}
+				return okResult(raw), nil
+			},
+		})
+	}
+}
+
+// ShouldShowDreamReminder prüft die optionale Dreaming-Erinnerung (read-only).
+// Die Erinnerung erscheint nur, wenn last_consolidated_at strikt älter als
+// ConsolidateReminderDays * 24h ist.
+func (e *Extension) ShouldShowDreamReminder(ctx context.Context, nowFunc func() time.Time) (string, bool) {
+	if e == nil || !e.Config.Enabled || e.Config.ConsolidateReminderDays <= 0 || e.Client == nil || !e.Client.HasTool("health") {
+		return "", false
+	}
+	raw, err := e.Client.CallTool(ctx, "health", map[string]any{})
+	if err != nil {
+		return "", false
+	}
+	h, err := UnmarshalResult[HealthResult](raw)
+	if err != nil || !h.OK || strings.TrimSpace(h.LastConsolidatedAt) == "" {
+		return "", false
+	}
+	last, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(h.LastConsolidatedAt))
+	if err != nil {
+		last, err = time.Parse(time.RFC3339, strings.TrimSpace(h.LastConsolidatedAt))
+		if err != nil {
+			return "", false
+		}
+	}
+	now := time.Now().UTC()
+	if nowFunc != nil {
+		now = nowFunc().UTC()
+	}
+	interval := time.Duration(e.Config.ConsolidateReminderDays) * 24 * time.Hour
+	if now.Sub(last) <= interval {
+		return "", false
+	}
+	return fmt.Sprintf("Memory-Hinweis: Letzte Konsolidierung am %s (Intervall: %d Tage).", h.LastConsolidatedAt, e.Config.ConsolidateReminderDays), true
+}
+
+// StartupHints liefert optionale, strikt read-only Start-Hinweise (Truth-Tier,
+// Preload mit token_budget*4 Runen-Limit und ggf. Dreaming-Erinnerung).
+func (e *Extension) StartupHints(ctx context.Context, nowFunc func() time.Time) string {
+	if e == nil || !e.Config.Enabled || e.Client == nil {
+		return ""
+	}
+	var parts []string
+	if e.Config.Preload.Enabled {
+		scope, pid, err := e.resolveScope("recall", nil)
+		if err == nil {
+			q := strings.TrimSpace(e.Config.Preload.Query)
+			if q == "" {
+				q = "project context decisions preferences"
+			}
+			lim := e.Config.Preload.Limit
+			if lim <= 0 {
+				lim = 10
+			}
+			callArgs := map[string]any{
+				"query": q,
+				"scope": scope,
+				"limit": lim,
+			}
+			if pid != "" {
+				callArgs["project_id"] = pid
+			}
+			if raw, err := e.Client.CallTool(ctx, "recall", callArgs); err == nil {
+				if res, err := UnmarshalResult[RecallResult](raw); err == nil && ValidateRecallResult(scope, pid, res) == nil {
+					if block := FormatPreload(res.Items, e.Config.Preload.TokenBudget); block != "" {
+						parts = append(parts, block)
+					}
+				}
+			}
+		}
+	}
+	if reminder, ok := e.ShouldShowDreamReminder(ctx, nowFunc); ok {
+		parts = append(parts, reminder)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// RegisterHooks registriert den optionalen, strikt read-only Start-Hinweis
+// (Preload + Dreaming-Reminder) einmalig pro Session in agent.sections.
+func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
+	if e == nil || hooks == nil || !e.Config.Enabled || e.Client == nil {
+		return
+	}
+	var once sync.Once
+	var cached string
+	hooks.After("agent.sections", 0, func(call *core.Call) error {
+		if call == nil || len(call.Args) == 0 {
+			return nil
+		}
+		dst, ok := call.Args[0].(*[]agent.Section)
+		if !ok || dst == nil {
+			return nil
+		}
+		once.Do(func() {
+			timeout := time.Duration(e.Config.TimeoutSeconds) * time.Second
+			if timeout <= 0 {
+				timeout = DefaultTimeoutSeconds * time.Second
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
+			defer cancel()
+			cached = e.StartupHints(ctx, nil)
+		})
+		if cached != "" {
+			*dst = append(*dst, agent.Section{
+				Name: "memory",
+				Text: cached,
+			})
+		}
+		return nil
+	})
+}

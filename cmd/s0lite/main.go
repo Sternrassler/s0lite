@@ -27,6 +27,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/plugins/image"
 	"github.com/Sternrassler/s0lite/internal/plugins/kimi"
 	mcpplugin "github.com/Sternrassler/s0lite/internal/plugins/mcp"
+	"github.com/Sternrassler/s0lite/internal/plugins/memory"
 	"github.com/Sternrassler/s0lite/internal/plugins/pipe"
 	"github.com/Sternrassler/s0lite/internal/plugins/review"
 	"github.com/Sternrassler/s0lite/internal/plugins/router"
@@ -191,10 +192,28 @@ func executeWithSignalStop(
 	reviewExt.TerminalCwdFunc = mgr.SessionCwd
 	reviewExt.TerminalBusyFunc = func() bool { return mgr.RunningCount() > 0 }
 	mcpExt := mcpplugin.NewExtension(initialCfg, kernel.Hooks, kernel.Commands, ui)
+	memCwd, _ := os.Getwd()
+	memCfg := memory.LoadConfig(initialCfg, memCwd)
+	memExt := memory.NewExtension(memCfg, mcpExt, ui, os.Getenv("S0LITE_ISOLATE") == "1")
+	memExt.Reserve()
 	if err := mcpExt.Start(); err != nil {
 		_, stderr := ui.Writers()
 		fmt.Fprintf(stderr, "Warnung: MCP-Bridge konnte nicht gestartet werden: %v\n", err)
 	}
+	if err := memExt.Start(context.Background()); err != nil {
+		_, stderr := ui.Writers()
+		fmt.Fprintf(stderr, "Warnung: Memory-Adapter konnte nicht gestartet werden: %v\n", err)
+	} else {
+		memExt.CwdFunc = func() string {
+			if d, ok := mgr.SessionCwd(0); ok && d != "" {
+				return d
+			}
+			return memCwd
+		}
+		memExt.RegisterTools(toolsReg)
+		memExt.RegisterHooks(kernel.Hooks)
+	}
+	defer func() { _ = memExt.Close() }()
 	defer func() {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer closeCancel()

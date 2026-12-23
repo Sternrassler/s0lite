@@ -36,6 +36,7 @@ Base directory is `$S0LITE_HOME` (default: `~/.s0lite`).
 - **`chat.redact_secrets`** (`bool`, default `true`): Redacts detected API keys, tokens, JWTs, PEM keys, and secret assignments to `[REDACTED]` before writing `messages.jsonl`, `scrollback.jsonl`, `inputs.json`, and `meta.json`.
 - **`chat.retention_days`** (`int`, optional, `> 0`): Automatically cleans up older inactive chat folders on startup (`kernel.start`).
 - **Context & Skills:** `AGENTS.md` (via `context`) and `skills/<name>/SKILL.md` (via `skills`) are discovered along the same trust-gated hierarchy. Mid-session edits are reloaded by `agent.Renew` without mutating the initial system prompt.
+- **Opt-in discovery isolation (`S0LITE_ISOLATE` / `context.isolate`):** By default, personal and parent `AGENTS.md` files as well as global (`~/.agents/skills`) and parent skill roots are discovered. Set `S0LITE_ISOLATE=1` or `context.isolate: true` to skip them and check only `cwd/AGENTS.md`, `cwd/.s0lite/AGENTS.md`, `cwd/.agents`, and `cwd/.s0lite` (not necessarily repo root). A valid `S0LITE_ISOLATE` env value (`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`) overrides `context.isolate`; configured plugin skills and `config.json` hierarchy remain loaded. Distinct from the `--isolated` CLI flag, which only isolates chat config/env.
 
 ---
 
@@ -157,6 +158,7 @@ The following defaults are active out of the box (explicit `false` or `0` values
 |---|---|---|---|
 | `context.anchor` | `bool` | `true` | Appends a deterministic `<anchor>` block (initial task from store metadata, recent user messages, bounded Git snapshot) to the summary after `/compact`. |
 | `context.anchor_messages` | `int` | `4` | Number of recent user messages included in the anchor (`0` = initial task and Git only). |
+| `context.isolate` | `bool` | `false` | Opt-in discovery filter skipping personal/parent `AGENTS.md` and global/parent skill roots (overridden by valid `S0LITE_ISOLATE`). |
 | `context.tool_warn_threshold` | `int` | `10` | Threshold for a single non-blocking tip in `agent.more` after many tool calls in the same turn (`0` disables the brake). |
 | `skills.mode` | `string` | `"compact"` | Format of the `<skills>` prompt listing: `"compact"`, `"full"`, or `"names"`. |
 | `skills.max_description_chars` | `int` | `80` | Maximum description length (in runes) in `"compact"` mode (`0` renders like `"names"`). |
@@ -167,3 +169,39 @@ The following defaults are active out of the box (explicit `false` or `0` values
 | `router.cache_guard.allow_on_cold_cache` | `bool` | `true` | Allows model switches when cache telemetry is cold or unknown. |
 
 Note for `skills.mode: "compact"`: trigger words at the end of long skill descriptions may be truncated; set `skills.mode: "full"` to opt out.
+
+## Memory (`memory`)
+
+Optional, decoupled long-term memory subsystem backed by a user-provided MCP adapter (`internal/plugins/memory`). Disabled by default.
+
+```json
+{
+  "memory": {
+    "enabled": false,
+    "server": "memory",
+    "write_policy": "confirm",
+    "timeout_seconds": 10,
+    "consolidate_reminder_days": 0,
+    "preload": {
+      "enabled": false,
+      "query": "project context decisions preferences",
+      "limit": 10,
+      "token_budget": 500
+    }
+  }
+}
+```
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `memory.enabled` | `bool` | `false` | Enables the memory plugin and starts the reserved MCP adapter. |
+| `memory.server` | `string` | `"memory"` | Name of the reserved MCP server in `mcp.json`. Filtered from the generic MCP bridge even when `enabled` is `false`. |
+| `memory.write_policy` | `string` | `"confirm"` | `"confirm"` (default) or `"auto"`. `"auto"` is only accepted from global `~/.s0lite/config.json`; repo configs may only tighten to `"confirm"`. |
+| `memory.timeout_seconds` | `int` | `10` | Per-call timeout for MCP adapter requests. |
+| `memory.consolidate_reminder_days` | `int` | `0` | Optional read-only dreaming reminder interval in days (`0` disables). Requires adapter `health` returning `last_consolidated_at`. |
+| `memory.preload.enabled` | `bool` | `false` | Opt-in session-start preload using read-only `recall`. |
+| `memory.preload.query` | `string` | `""` | Query string for session-start preload recall. |
+| `memory.preload.limit` | `int` | `10` | Maximum number of items requested during preload. |
+| `memory.preload.token_budget` | `int` | `500` | Approximate preload budget (enforced as `token_budget * 4` runes). |
+
+Note: `memory_consolidate` is strictly read-only (`dry_run: true`). Truth-Tier hierarchy: `Sourcecode > Repo-Doku > Memory`.
