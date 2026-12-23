@@ -223,41 +223,12 @@ func executeWithSignalStop(
 		memExt.RegisterTools(toolsReg)
 		memExt.RegisterHooks(kernel.Hooks)
 	}
-	var sessionToolCalls atomic.Int64
-	kernel.Hooks.After("tools.execute", 0, func(_ *core.Call) error {
-		sessionToolCalls.Add(1)
-		return nil
-	})
-	recordSessionSummary := func() {
-		if !memExt.Config.Enabled || !memExt.Config.SessionSummary {
-			return
-		}
-		calls := int(sessionToolCalls.Swap(0))
-		if calls <= 0 {
-			return
-		}
-		sumTimeout := time.Duration(memExt.Config.TimeoutSeconds) * time.Second
-		if sumTimeout <= 0 || sumTimeout > 5*time.Second {
-			sumTimeout = 5 * time.Second
-		}
-		sumCtx, sumCancel := context.WithTimeout(context.Background(), sumTimeout)
-		defer sumCancel()
-		if _, err := memExt.RecordSessionSummary(sumCtx, store.ID(), store.Title(), calls, time.Now().UTC()); err != nil {
-			_, stderr := ui.Writers()
-			fmt.Fprintf(stderr, "Warnung: Memory-Session-Summary konnte nicht gespeichert werden: %v\n", err)
-		}
-	}
-	kernel.Hooks.Before("chat.end", 0, func(_ *core.Call) error {
-		recordSessionSummary()
-		return nil
-	})
 	defer func() {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer closeCancel()
 		_ = mcpExt.Close(closeCtx)
 	}()
 	defer func() {
-		recordSessionSummary()
 		_ = memExt.Close()
 	}()
 	cmdsExt.Header = headerExt

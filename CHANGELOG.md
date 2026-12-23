@@ -3,6 +3,14 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.6] - 2026-12-23
+
+### Added
+- **Local build script (`scripts/build-local.sh`):** Adds a helper script to build `s0lite` with version ldflags and atomically install to `/home/ix/.s0lite/bin/s0lite`.
+
+### Removed
+- **Automatic episodic session summary hooks (`cmd/s0lite/main.go`):** Removed the `/exit` (`defer`) and `/clear` (`chat.end`) hooks and `sessionToolCalls` counter that called `RecordSessionSummary` automatically.
+
 ## [0.2.5] - 2026-12-23
 
 ### Changed

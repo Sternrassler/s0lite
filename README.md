@@ -43,9 +43,8 @@ go install github.com/Sternrassler/s0lite/cmd/s0lite@latest
 ```
 
 ```bash
-# Option 3: Build from a local checkout
-mkdir -p ~/.s0lite/bin
-go build -o ~/.s0lite/bin/s0lite ./cmd/s0lite
+# Option 3: Build from a local checkout (sets version ldflags and updates ~/.s0lite/bin/s0lite + ./s0lite atomically)
+./scripts/build-local.sh
 ```
 
 ```bash

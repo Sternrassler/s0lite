@@ -11,9 +11,8 @@ The currently supported target platform is **Linux (`amd64`/`arm64`)** (prebuilt
 > **Tip for reducing tokens and cost (`python3`):** `s0lite` works on systems without Python (the model falls back automatically to standard shell tools like `awk`, `sed`, `grep`, or `jq`). However, when `python3` is available on the target machine, the agent can perform data filtering, JSON processing, and complex multi-line file edits in a single script block rather than multiple error-prone shell attempts — cutting round trips, lowering token consumption, and avoiding raw data dumps in context. `s0lite` also automatically offloads large `terminal` outputs above `4000` characters to a session temp file (spill-to-file), keeping only a compact preview and file path in context; temp files are automatically removed at session end (configurable via `terminal.spillChars` / `S0LITE_TERMINAL_SPILL_CHARS`).
 
 ```bash
-# Build into ~/.s0lite/bin for self-update detection (Kind() == "binary"):
-mkdir -p ~/.s0lite/bin
-go build -o ~/.s0lite/bin/s0lite ./cmd/s0lite
+# Build into ~/.s0lite/bin (and ./s0lite) with version ldflags for self-update detection:
+./scripts/build-local.sh
 
 # Or install directly into $GOBIN:
 go install ./cmd/s0lite
