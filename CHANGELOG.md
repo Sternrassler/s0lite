@@ -3,6 +3,13 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.4] - 2026-12-23
+
+### Added
+- **Session-end episodic summary hook (`internal/plugins/memory/config.go`, `internal/plugins/memory/plugin.go`, `internal/plugins/memory/tools.go`, `cmd/s0lite/main.go`):** Opt-in `memory.session_summary` (default `false`) writes a compact, redacted `kind: "episodic"` entry (`scope: "project"`, `source: "session-end"`, `tags: ["session-end", "episodic"]`) on exit when `memory.enabled: true`, `write_policy: "auto"`, and at least one tool call occurred (#128).
+- **Tests:** Added `TestRecordSessionSummary` and `TestMemoryE2ESmokeSessionEndSummary` verifying opt-in gating, redaction, project-scope persistence, and exclusion from procedural preload (#128).
+- **Docs:** Documented `memory.session_summary` in `docs/configuration.md` (#128).
+
 ## [0.2.3] - 2026-12-23
 
 ### Added
