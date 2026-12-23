@@ -31,13 +31,15 @@ s0lite [flags] [command [args...]]
 | Flag / Invocation | Effect |
 |---|---|
 | `s0lite` | Starts an interactive session in the current working directory |
-| `s0lite --isolated` | Starts an isolated chat with its own local `config.json` and `.env` |
+| `s0lite --isolated` | Starts an isolated chat with its own local `config.json` and `.env` (does **not** isolate `AGENTS.md` or global skill discovery) |
 | `s0lite --session=<id>` | Sends commands to a running session via Unix domain socket IPC |
 | `s0lite resume <id> [cmd]` | Resumes a saved chat |
 | `s0lite -v` / `--version` | Prints the version |
 | `s0lite -h` / `--help` | Prints CLI flags and all registered commands |
 
 Single commands also work non-interactively, e.g., `s0lite info`, `s0lite update check`, `s0lite pipe --check`, `s0lite acp`, or `s0lite message "Hello"`.
+
+> **Discovery isolation (opt-in):** To skip personal/parent `AGENTS.md` files and global/parent skill roots (`~/.agents/skills`), start with `S0LITE_ISOLATE=1` or set `context.isolate: true` in `config.json`. See [Configuration Reference](configuration.md#3-chat-persistence-privacy--context).
 
 ---
 
@@ -183,3 +185,13 @@ Which prompt loads in which phase is described in the [Architecture Prompt Lifec
 - **`/compact` anchor:** Compaction preserves the initial user prompt (`anchor_initial_task` in store metadata, redacted before truncation), recent user messages, and a bounded Git snapshot inside an `<anchor>` block.
 - **`/context` header:** Displays active `skills <mode> (<count>)`, `tool-warn <threshold>`, and warns inline when a loaded `AGENTS.md` file exceeds 150 lines.
 - **Configuration:** See [Configuration Reference](configuration.md#context--token-efficiency-context-skills-routercache_guard) to tune or opt out of `context.*`, `skills.*`, or `router.cache_guard.*`.
+
+## Long-Term Memory (Opt-In)
+
+`s0lite` includes a decoupled, opt-in long-term memory subsystem (`internal/plugins/memory`) backed by any interchangeable MCP adapter. It is disabled by default (`memory.enabled: false`).
+
+- **MCP server reservation:** The configured `memory.server` (default `"memory"`) is reserved for the memory plugin and filtered out of the generic MCP bridge (HTTP `403`), even when `memory.enabled` is `false`.
+- **Tools:** Required adapter tools are registered as `memory_recall`, `memory_remember`, `memory_forget`, `memory_list`, and `memory_get`. Optional tools (`memory_update`, `memory_consolidate`, `memory_health`) are registered only when advertised by the adapter.
+- **Write gate & safety:** `write_policy` defaults to `"confirm"`; `"auto"` is accepted only from global `~/.s0lite/config.json` (repo configs may only tighten to `"confirm"`). `memory_consolidate` is strictly read-only (`dry_run: true`). Truth-Tier hierarchy: `Sourcecode > Repo-Doku > Memory`.
+- **Reference adapter:** A standalone, dependency-free Markdown MCP adapter supporting a writable central brain (`--root`) plus repeatable read-only legacy sources (`--source`) lives under `examples/memory-mcp-markdown/`.
+- **Details:** See [Configuration Reference](configuration.md#memory-memory), [Design](memory-design.md), [v1 Spec](memory-spec-v1.md), and [Implementation Plan](plans/memory-v1-plan.md).
