@@ -92,6 +92,9 @@ func (e *Extension) updateStateCommandLocked(newState, msg string) (int, error) 
 }
 
 func (e *Extension) runGoalCommand(ctx context.Context, args string) (int, error) {
+	if h := e.hooks(); h != nil {
+		_, _ = h.Invoke("stats.record", nil, "plugin", PluginName, true, 0)
+	}
 	if e == nil || e.Store == nil {
 		return 1, errors.New("kein aktiver Chat-Store verfügbar")
 	}

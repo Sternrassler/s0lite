@@ -31,6 +31,7 @@ Core runtime components (`internal/core`, `internal/agent`, `internal/llm`, `int
 | Pipe | `s0lite/pipe` | CLI / IO | Enabled | Non-interactive stdin/stdout pipe mode | [pipe.md](pipe.md) |
 | Review | `s0lite/review` | Governance | Enabled (assist) | Isolated multi-stage code review gate & delivery guard | [review.md](review.md) |
 | Router | `s0lite/router` | Orchestration | Opt-in / configurable | Ephemeral auto-model tiering & cache-guard switching | [router.md](router.md) |
+| Stats | `s0lite/stats` | Observability | Enabled (`stats.enabled: true`) | Content-free plugin, tool, and MCP usage counters with monthly/yearly rollup | [stats.md](stats.md) |
 | Tips | `s0lite/tips` | UX | Enabled | Contextual usage tips in progress rows and `/tips` | [tips.md](tips.md) |
 | Transcript | `s0lite/transcript` | Session | Enabled | Timestamped transcript rendering and `/transcript` viewer | [transcript.md](transcript.md) |
 | Update | `s0lite/update` | Maintenance | Enabled | Self-update checker and SHA-256 verified binary updater (`/update`) | [update.md](update.md) |
@@ -39,12 +40,13 @@ Core runtime components (`internal/core`, `internal/agent`, `internal/llm`, `int
 
 ## Disabling Bundled Plugins
 
-Bundled plugins can be disabled in `config.json` (global `<S0LITE_HOME>/config/.s0lite/config.json` — default `~/.s0lite/config/.s0lite/config.json` — or project `.s0lite/config.json`) under `plugins.disabled`:
+Bundled plugins can be disabled in `config.json` (global `<S0LITE_HOME>/config/.s0lite/config.json` — default `~/.s0lite/config/.s0lite/config.json` — or project `.s0lite/config.json`) by setting the plugin ID to `false` (or `{"disabled": true}`):
 
 ```json
 {
   "plugins": {
-    "disabled": ["s0lite/voice", "s0lite/tips"]
+    "s0lite/acp": false,
+    "s0lite/tips": false
   }
 }
 ```

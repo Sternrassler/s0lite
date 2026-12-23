@@ -606,6 +606,9 @@ func (e *Extension) setMode(mode string) (int, error) {
 }
 
 func (e *Extension) runUpdateCommand(ctx context.Context, args string) (int, error) {
+	if h := e.hooks(); h != nil {
+		_, _ = h.Invoke("stats.record", nil, "plugin", PluginName, true, 0)
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}

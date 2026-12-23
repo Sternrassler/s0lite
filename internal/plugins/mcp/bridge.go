@@ -26,6 +26,7 @@ type BridgeServer struct {
 	Manager     *mcpclient.Manager
 	EnsureFresh func() error
 	IsReserved  func(name string) bool
+	RecordUsage func(server, tool string, ok bool, dur time.Duration)
 
 	mu      sync.Mutex
 	srv     *http.Server
@@ -262,7 +263,11 @@ func (b *BridgeServer) handleServerAction(w http.ResponseWriter, r *http.Request
 			writeJSONError(w, http.StatusBadRequest, "tool is required")
 			return
 		}
+		startedAt := time.Now()
 		res, err := b.Manager.CallTool(r.Context(), serverName, req.Tool, req.Arguments)
+		if b.RecordUsage != nil && !errors.Is(err, mcpclient.ErrUnknownServer) {
+			b.RecordUsage(serverName, sanitizeMetricToolName(req.Tool, err == nil), err == nil, time.Since(startedAt))
+		}
 		if err != nil {
 			writeMCPError(w, err)
 			return
@@ -272,6 +277,23 @@ func (b *BridgeServer) handleServerAction(w http.ResponseWriter, r *http.Request
 	default:
 		writeJSONError(w, http.StatusNotFound, "unknown action")
 	}
+}
+
+func sanitizeMetricToolName(name string, ok bool) string {
+	if !ok {
+		return "_error"
+	}
+	name = strings.TrimSpace(name)
+	if name == "" || len(name) > 64 {
+		return "_unknown"
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.') {
+			return "_unknown"
+		}
+	}
+	return name
 }
 
 func writeMCPError(w http.ResponseWriter, err error) {

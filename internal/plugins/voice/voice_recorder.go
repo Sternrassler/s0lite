@@ -411,6 +411,9 @@ func killRecorder(rec Recorder) {
 }
 
 func (e *Extension) startRecording(box *extensions.Box, cfg Config) {
+	if h := e.hooks(); h != nil {
+		_, _ = h.Invoke("stats.record", nil, "plugin", PluginName, true, time.Duration(0))
+	}
 	draft := box.Text
 	prefix := computePrefix(draft)
 
