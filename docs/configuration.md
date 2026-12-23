@@ -199,6 +199,7 @@ Optional, decoupled long-term memory subsystem backed by a user-provided MCP ada
 | `memory.write_policy` | `string` | `"confirm"` | `"confirm"` (default) or `"auto"`. `"auto"` is only accepted from global `~/.s0lite/config/.s0lite/config.json`; repo configs may only tighten to `"confirm"`. |
 | `memory.timeout_seconds` | `int` | `10` | Per-call timeout for MCP adapter requests. |
 | `memory.consolidate_reminder_days` | `int` | `0` | Optional read-only dreaming reminder interval in days (`0` disables). Requires adapter `health` returning `last_consolidated_at`. |
+| `memory.session_summary` | `bool` | `false` | Opt-in session-end hook that writes a compact redacted `kind: "episodic"` entry (`scope: "project"`, `source: "session-end"`) when `write_policy` is `"auto"` and at least one tool call occurred. |
 | `memory.preload.enabled` | `bool` | `false` | Opt-in session-start preload using read-only `recall` (`scope: "all"` when not isolated, `scope: "project"` when isolated). |
 | `memory.preload.query` | `string` | `""` | Query string for session-start preload recall. When empty, prefers `kind: "procedural"` entries and falls back to `DefaultPreloadQuery` (`"architecture decisions conventions"`) if none exist. |
 | `memory.preload.limit` | `int` | `10` | Maximum number of items requested during preload. |

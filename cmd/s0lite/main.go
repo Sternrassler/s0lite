@@ -223,7 +223,26 @@ func executeWithSignalStop(
 		memExt.RegisterTools(toolsReg)
 		memExt.RegisterHooks(kernel.Hooks)
 	}
-	defer func() { _ = memExt.Close() }()
+	var sessionToolCalls atomic.Int64
+	kernel.Hooks.After("tools.execute", 0, func(_ *core.Call) error {
+		sessionToolCalls.Add(1)
+		return nil
+	})
+	defer func() {
+		if memExt.Config.Enabled && memExt.Config.SessionSummary {
+			sumTimeout := time.Duration(memExt.Config.TimeoutSeconds) * time.Second
+			if sumTimeout <= 0 || sumTimeout > 5*time.Second {
+				sumTimeout = 5 * time.Second
+			}
+			sumCtx, sumCancel := context.WithTimeout(context.Background(), sumTimeout)
+			defer sumCancel()
+			if _, err := memExt.RecordSessionSummary(sumCtx, store.ID(), store.Title(), int(sessionToolCalls.Load()), time.Now().UTC()); err != nil {
+				_, stderr := ui.Writers()
+				fmt.Fprintf(stderr, "Warnung: Memory-Session-Summary konnte nicht gespeichert werden: %v\n", err)
+			}
+		}
+		_ = memExt.Close()
+	}()
 	defer func() {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer closeCancel()

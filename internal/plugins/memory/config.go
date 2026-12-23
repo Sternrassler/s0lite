@@ -31,6 +31,7 @@ type Config struct {
 	WritePolicy             string        `json:"write_policy"`
 	Preload                 PreloadConfig `json:"preload"`
 	PreCompactionHint       bool          `json:"pre_compaction_hint"`
+	SessionSummary          bool          `json:"session_summary"`
 	ConsolidateReminderDays int           `json:"consolidate_reminder_days"`
 }
 
@@ -47,6 +48,7 @@ func DefaultConfig() Config {
 			TokenBudget: DefaultPreloadTokenBudget,
 		},
 		PreCompactionHint:       false,
+		SessionSummary:          false,
 		ConsolidateReminderDays: 0,
 	}
 }
