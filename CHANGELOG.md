@@ -3,6 +3,19 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.7] - 2026-12-23
+
+### Added
+- **Usage statistics plugin (`s0lite/stats`, #136):** New bundled plugin under `internal/plugins/stats` collecting content-free plugin, tool, and MCP usage counters under `<S0LITE_HOME>/stats/counters.json` (`0600`, atomic `CreateTemp + Sync + Rename`, cross-process `syscall.Flock`). Supports monthly accumulation, automatic yearly rollup, default current-month view, and `/stats` / `s0lite stats` queries by month, year, or range (`--kind`, `--json`, `reset`).
+- **Hook emitters (`internal/plugins/mcp`, `voice`, `goal`, `update`, `image`, #136):** Emits `stats.record` for MCP bridge calls (sanitizing tool names and skipping `ErrUnknownServer`) and key non-tool plugin invocations; regular tool calls are captured automatically via `tools.finish`.
+- **Per-plugin documentation (`docs/plugins/`, #134):** Added 18 standalone English plugin docs (`Architecture`, `Usage`, `Setup & Configuration`) plus a central catalog at `docs/plugins/README.md`, and deduplicated redundant plugin sections from `docs/architecture.md`, `docs/user-guide.md`, and `docs/configuration.md`.
+
+### Changed
+- **Slim root `README.md` (#135):** Trimmed to highlights, `a0lite` credit/delimitation, compact quickstart, and documentation index.
+
+### Fixed
+- **Plugin disable documentation (`docs/plugins/README.md`, #136):** Corrected the documented disable syntax to `"plugins": { "<id>": false }` and updated `docs/plugins/acp.md` with `s0lite acp [worker]` details.
+
 ## [0.2.6] - 2026-12-23
 
 ### Added
