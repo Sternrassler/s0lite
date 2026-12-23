@@ -46,9 +46,21 @@ Aktivierung in `~/.s0lite/config/.s0lite/config.json`:
     "enabled": true,
     "server": "memory",
     "write_policy": "confirm",
-    "timeout_seconds": 10
+    "timeout_seconds": 10,
+    "preload": {
+      "enabled": true,
+      "query": "",
+      "limit": 10,
+      "token_budget": 1000
+    }
   }
 }
 ```
 
 Prüfung nach dem Start: `/memory` zeigt Status (`enabled`, `server`, `write_policy`, `isolate`), aktive `memory_*`-Tools und `health`-Ausgabe (bzw. `error:` bei Startfehlern).
+
+## Frontmatter, Filter & Suche
+
+- `remember` schreibt optionales Frontmatter (`kind`, `source`, `tags`) an den Dateianfang, sobald eines der Felder gesetzt ist; beim Einlesen trennt `scanRoot` das Frontmatter sauber vom Body (`content`). Bestehende Markdown-Dateien ohne Frontmatter bleiben unverändert lesbar.
+- `list` und `recall` unterstützen optionales Filtern nach `kind` (z. B. `procedural`).
+- `recall` nutzt OR-Token-Scoring (sortiert nach Trefferanzahl, dann `created_at` DESC, dann `id` ASC) statt strikter UND-Verknüpfung.
