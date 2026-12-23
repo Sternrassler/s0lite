@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	mcpplugin "github.com/Sternrassler/s0lite/internal/plugins/mcp"
@@ -630,5 +631,117 @@ func TestMemoryE2ESmokeInfoAndMCPServersVisibility(t *testing.T) {
 		if !strings.Contains(mcpOut, want) {
 			t.Fatalf("missing %q in /mcp servers output:\n%s", want, mcpOut)
 		}
+	}
+}
+
+func TestMemoryE2ESmokeHarnessPreloadAndORRecall(t *testing.T) {
+	adapterBin := buildMemoryMarkdownAdapter(t)
+	home := t.TempDir()
+	root := filepath.Join(t.TempDir(), "brain")
+	work := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("S0LITE_ISOLATE", "0")
+	t.Chdir(work)
+
+	cfgDir := filepath.Join(home, "config", ".s0lite")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeJSONFile(t, filepath.Join(home, "mcp.json"), map[string]any{
+		"servers": []map[string]any{
+			{
+				"name":      "memory",
+				"transport": "stdio",
+				"command":   adapterBin,
+				"args":      []string{"--root", root},
+			},
+		},
+	})
+	writeJSONFile(t, filepath.Join(cfgDir, "config.json"), map[string]any{
+		"memory": map[string]any{
+			"enabled":      true,
+			"server":       "memory",
+			"write_policy": "auto",
+			"preload": map[string]any{
+				"enabled":      true,
+				"token_budget": 1000,
+			},
+		},
+	})
+
+	ui := core.NewUI(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{}, nil)
+	hooks := core.NewHookRegistry()
+	cfg, err := core.NewConfigWithHooks(work, "", hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcpExt := mcpplugin.NewExtension(cfg, hooks, core.NewCommandRegistry(), ui)
+	memCfg := memory.LoadConfig(cfg, work)
+	if !memCfg.Preload.Enabled {
+		t.Fatalf("expected preload enabled, got %+v", memCfg)
+	}
+	memExt := memory.NewExtension(memCfg, mcpExt, ui, false)
+	memExt.CwdFunc = func() string { return work }
+	memExt.Reserve()
+	if err := mcpExt.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = mcpExt.Close(context.Background()) }()
+	if err := memExt.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = memExt.Close() }()
+
+	reg := tools.NewRegistry(hooks)
+	memExt.RegisterTools(reg)
+	memExt.RegisterHooks(hooks)
+
+	// Speichere prozedurale CI/CD-Regel mit Tags
+	rem, rawRem := runToolJSON(t, reg, "memory_remember", map[string]any{
+		"scope":   "global",
+		"kind":    "procedural",
+		"tags":    []string{"ci", "release"},
+		"content": "Nach jedem autorisierten Push, PR-Merge oder Release die CI-Checks selbststaendig bis zum Abschluss ueberwachen.",
+	})
+	if rem == nil || rem["item"] == nil {
+		t.Fatalf("memory_remember failed: %s", rawRem)
+	}
+
+	// Hook muss <memory>-Harness + vorab geladene prozedurale Regel enthalten
+	var sections []agent.Section
+	if err := func() error {
+		_, err := hooks.Invoke("agent.sections", func(*core.Call) (any, error) { return nil, nil }, &sections)
+		return err
+	}(); err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, s := range sections {
+		if s.Name == "memory" {
+			found = true
+			if !strings.Contains(s.Text, "Long-term memory is active.") {
+				t.Fatalf("missing harness text in memory section: %q", s.Text)
+			}
+			if !strings.Contains(s.Text, "CI-Checks selbststaendig") {
+				t.Fatalf("missing preloaded procedural rule in memory section: %q", s.Text)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("memory section missing: %+v", sections)
+	}
+
+	// Multi-Word-OR-Recall findet die Regel auch bei nicht exakt passender Query
+	rec, rawRec := runToolJSON(t, reg, "memory_recall", map[string]any{
+		"scope": "global",
+		"query": "ueberwachen release unbekannt",
+	})
+	if rec == nil || rec["items"] == nil {
+		t.Fatalf("memory_recall failed: %s", rawRec)
+	}
+	items, _ := rec["items"].([]any)
+	if len(items) == 0 {
+		t.Fatalf("expected OR-scored recall hit, got %+v", rec)
 	}
 }

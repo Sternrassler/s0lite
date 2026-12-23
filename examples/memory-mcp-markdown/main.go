@@ -75,6 +75,70 @@ func stableID(prefix, rel string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
+func formatFrontmatter(kind, source string, tags []string, content string) string {
+	var meta []string
+	if k := strings.TrimSpace(kind); k != "" {
+		meta = append(meta, "kind: "+k)
+	}
+	if s := strings.TrimSpace(source); s != "" {
+		meta = append(meta, "source: "+s)
+	}
+	var cleanTags []string
+	for _, t := range tags {
+		if tt := strings.TrimSpace(t); tt != "" {
+			cleanTags = append(cleanTags, tt)
+		}
+	}
+	if len(cleanTags) > 0 {
+		meta = append(meta, "tags: "+strings.Join(cleanTags, ", "))
+	}
+	if len(meta) == 0 {
+		return content
+	}
+	return "---\n" + strings.Join(meta, "\n") + "\n---\n" + content
+}
+
+func parseFrontmatter(raw string) (kind, source string, tags []string, body string) {
+	if !strings.HasPrefix(raw, "---\n") {
+		return "", "", nil, raw
+	}
+	rest := raw[4:]
+	idx := strings.Index(rest, "\n---\n")
+	if idx < 0 {
+		return "", "", nil, raw
+	}
+	header := rest[:idx]
+	body = rest[idx+5:]
+	valid := false
+	for _, line := range strings.Split(header, "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		switch k {
+		case "kind":
+			kind = v
+			valid = true
+		case "source":
+			source = v
+			valid = true
+		case "tags":
+			for _, part := range strings.Split(v, ",") {
+				if tt := strings.TrimSpace(part); tt != "" {
+					tags = append(tags, tt)
+				}
+			}
+			valid = true
+		}
+	}
+	if !valid {
+		return "", "", nil, raw
+	}
+	return kind, source, tags, body
+}
+
 func (s *Store) scanRoot(dir, scope, projectID string, readOnly bool) []MemoryItem {
 	var items []MemoryItem
 	info, err := os.Stat(dir)
@@ -108,12 +172,19 @@ func (s *Store) scanRoot(dir, scope, projectID string, readOnly bool) []MemoryIt
 		if readOnly {
 			id = "ro-" + stableID(dir, rel)
 		}
+		kind, fmSource, tags, body := parseFrontmatter(string(data))
+		srcName := rel
+		if fmSource != "" {
+			srcName = fmSource
+		}
 		items = append(items, MemoryItem{
 			ID:        id,
 			Scope:     scope,
 			ProjectID: projectID,
-			Content:   string(data),
-			Source:    rel,
+			Kind:      kind,
+			Content:   body,
+			Tags:      tags,
+			Source:    srcName,
 			CreatedAt: fi.ModTime().UTC().Format(time.RFC3339),
 			ReadOnly:  readOnly,
 			Path:      path,
@@ -159,40 +230,54 @@ func (s *Store) scopeDir(scope, projectID string) (string, error) {
 	}
 }
 
-func (s *Store) Recall(query, scope, projectID string, limit int) map[string]any {
+func (s *Store) Recall(query, scope, projectID, kind string, limit int) map[string]any {
 	if limit <= 0 {
 		limit = 10
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
 	terms := strings.Fields(q)
-	var hits []MemoryItem
+	kindFilter := strings.ToLower(strings.TrimSpace(kind))
+	type scoredItem struct {
+		item  MemoryItem
+		score int
+	}
+	var scored []scoredItem
 	for _, it := range s.allItems(scope, projectID) {
-		if len(terms) == 0 {
-			hits = append(hits, it)
+		if kindFilter != "" && !strings.EqualFold(it.Kind, kindFilter) {
 			continue
 		}
-		hay := strings.ToLower(it.Content + " " + it.Source + " " + it.ID)
-		matched := true
+		if len(terms) == 0 {
+			scored = append(scored, scoredItem{item: it, score: 1})
+			continue
+		}
+		hay := strings.ToLower(it.Content + " " + it.Source + " " + it.ID + " " + it.Kind + " " + strings.Join(it.Tags, " "))
+		score := 0
 		for _, t := range terms {
-			if !strings.Contains(hay, t) {
-				matched = false
-				break
+			if strings.Contains(hay, t) {
+				score++
 			}
 		}
-		if matched {
-			hits = append(hits, it)
+		if score > 0 {
+			scored = append(scored, scoredItem{item: it, score: score})
 		}
 	}
-	if len(hits) > limit {
-		hits = hits[:limit]
-	}
-	if hits == nil {
-		hits = []MemoryItem{}
+	sort.SliceStable(scored, func(i, j int) bool {
+		if scored[i].score != scored[j].score {
+			return scored[i].score > scored[j].score
+		}
+		if scored[i].item.CreatedAt != scored[j].item.CreatedAt {
+			return scored[i].item.CreatedAt > scored[j].item.CreatedAt
+		}
+		return scored[i].item.ID < scored[j].item.ID
+	})
+	hits := make([]MemoryItem, 0, min(len(scored), limit))
+	for i := 0; i < len(scored) && i < limit; i++ {
+		hits = append(hits, scored[i].item)
 	}
 	return map[string]any{"items": hits}
 }
 
-func (s *Store) List(scope, projectID string, limit, offset int) map[string]any {
+func (s *Store) List(scope, projectID, kind string, limit, offset int) map[string]any {
 	if limit <= 0 {
 		limit = 20
 	}
@@ -200,6 +285,15 @@ func (s *Store) List(scope, projectID string, limit, offset int) map[string]any 
 		offset = 0
 	}
 	all := s.allItems(scope, projectID)
+	if kindFilter := strings.ToLower(strings.TrimSpace(kind)); kindFilter != "" {
+		filtered := make([]MemoryItem, 0, len(all))
+		for _, it := range all {
+			if strings.EqualFold(it.Kind, kindFilter) {
+				filtered = append(filtered, it)
+			}
+		}
+		all = filtered
+	}
 	total := len(all)
 	if offset >= total {
 		return map[string]any{"items": []MemoryItem{}, "total": total, "offset": offset}
@@ -224,7 +318,7 @@ func (s *Store) Get(id, scope, projectID string) (map[string]any, error) {
 	return nil, fmt.Errorf("not_found: %s", id)
 }
 
-func (s *Store) Remember(content, scope, projectID, kind, source string) (map[string]any, error) {
+func (s *Store) Remember(content, scope, projectID, kind, source string, tags []string) (map[string]any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	dir, err := s.scopeDir(scope, projectID)
@@ -237,7 +331,8 @@ func (s *Store) Remember(content, scope, projectID, kind, source string) (map[st
 	now := time.Now().UTC()
 	id := fmt.Sprintf("mem-%d-%s", now.Unix(), stableID(scope, content)[:8])
 	p := filepath.Join(dir, id+".md")
-	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+	data := formatFrontmatter(kind, source, tags, content)
+	if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
 		return nil, err
 	}
 	return map[string]any{
@@ -247,6 +342,7 @@ func (s *Store) Remember(content, scope, projectID, kind, source string) (map[st
 			ProjectID: projectID,
 			Kind:      kind,
 			Content:   content,
+			Tags:      tags,
 			Source:    source,
 			CreatedAt: now.Format(time.RFC3339),
 		},
@@ -361,6 +457,26 @@ func toolDef(name, desc string) map[string]any {
 	}
 }
 
+func strSliceOf(m map[string]any, key string) []string {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return nil
+	}
+	arr, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, it := range arr {
+		if s, ok := it.(string); ok {
+			if ss := strings.TrimSpace(s); ss != "" {
+				out = append(out, ss)
+			}
+		}
+	}
+	return out
+}
+
 func strOf(m map[string]any, k string) string {
 	v, _ := m[k].(string)
 	return strings.TrimSpace(v)
@@ -419,13 +535,13 @@ func handleRequest(store *Store, req rpcReq) *rpcResp {
 		pid := strOf(p.Arguments, "project_id")
 		switch p.Name {
 		case "recall":
-			out = store.Recall(strOf(p.Arguments, "query"), scope, pid, intOf(p.Arguments, "limit", 10))
+			out = store.Recall(strOf(p.Arguments, "query"), scope, pid, strOf(p.Arguments, "kind"), intOf(p.Arguments, "limit", 10))
 		case "list":
-			out = store.List(scope, pid, intOf(p.Arguments, "limit", 20), intOf(p.Arguments, "offset", 0))
+			out = store.List(scope, pid, strOf(p.Arguments, "kind"), intOf(p.Arguments, "limit", 20), intOf(p.Arguments, "offset", 0))
 		case "get":
 			out, err = store.Get(strOf(p.Arguments, "id"), scope, pid)
 		case "remember":
-			out, err = store.Remember(strOf(p.Arguments, "content"), scope, pid, strOf(p.Arguments, "kind"), strOf(p.Arguments, "source"))
+			out, err = store.Remember(strOf(p.Arguments, "content"), scope, pid, strOf(p.Arguments, "kind"), strOf(p.Arguments, "source"), strSliceOf(p.Arguments, "tags"))
 		case "update":
 			out, err = store.Update(strOf(p.Arguments, "id"), scope, pid, strOf(p.Arguments, "content"))
 		case "forget":
