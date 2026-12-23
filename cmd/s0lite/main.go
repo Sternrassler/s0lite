@@ -193,9 +193,19 @@ func executeWithSignalStop(
 	reviewExt.TerminalBusyFunc = func() bool { return mgr.RunningCount() > 0 }
 	mcpExt := mcpplugin.NewExtension(initialCfg, kernel.Hooks, kernel.Commands, ui)
 	memCwd, _ := os.Getwd()
-	memCfg := memory.LoadConfig(initialCfg, memCwd)
+	memCoreCfg := initialCfg
+	if memCoreCfg == nil {
+		var cfgErr error
+		memCoreCfg, cfgErr = core.NewConfigWithHooks(memCwd, "", kernel.Hooks)
+		if cfgErr != nil {
+			_, stderr := ui.Writers()
+			fmt.Fprintf(stderr, "Warnung: Memory-Konfiguration konnte nicht geladen werden: %v\n", cfgErr)
+		}
+	}
+	memCfg := memory.LoadConfig(memCoreCfg, memCwd)
 	memExt := memory.NewExtension(memCfg, mcpExt, ui, os.Getenv("S0LITE_ISOLATE") == "1")
 	memExt.Reserve()
+	memExt.RegisterCommand(kernel.Commands)
 	if err := mcpExt.Start(); err != nil {
 		_, stderr := ui.Writers()
 		fmt.Fprintf(stderr, "Warnung: MCP-Bridge konnte nicht gestartet werden: %v\n", err)
@@ -212,7 +222,6 @@ func executeWithSignalStop(
 		}
 		memExt.RegisterTools(toolsReg)
 		memExt.RegisterHooks(kernel.Hooks)
-		memExt.RegisterCommand(kernel.Commands)
 	}
 	defer func() { _ = memExt.Close() }()
 	defer func() {
@@ -516,6 +525,7 @@ func executeWithSignalStop(
 		}
 	}
 
+	ui.ResetBottomBar()
 	if interrupted.Load() {
 		store.End()
 		store.Farewell()

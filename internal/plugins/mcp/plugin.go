@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"unicode"
@@ -50,7 +51,7 @@ type Extension struct {
 	cfgMu           sync.Mutex
 	lastCwd         string
 	lastTrusted     bool
-	reserved        map[string]bool
+	reserved        map[string]string
 	reservedConfigs map[string]mcpclient.ServerConfig
 }
 
@@ -234,7 +235,7 @@ func (e *Extension) loadConfigsLocked() error {
 	e.cfgMu.Lock()
 	reservedCopy := make(map[string]bool, len(e.reserved))
 	for k, v := range e.reserved {
-		if v {
+		if v != "" {
 			reservedCopy[k] = true
 		}
 	}
@@ -459,21 +460,37 @@ func (e *Extension) runCommand(ctx context.Context, args string) (int, error) {
 		return 0, nil
 
 	case "servers":
-		if e.MCP == nil {
+		var list []mcpclient.ServerConfig
+		if e.MCP != nil {
+			list = e.MCP.ListServers()
+		}
+		reserved := e.reservedEntries()
+		if len(list) == 0 && len(reserved) == 0 {
 			e.writeLine("Keine MCP-Server konfiguriert.")
 			return 0, nil
 		}
-		list := e.MCP.ListServers()
-		if len(list) == 0 {
-			e.writeLine("Keine MCP-Server konfiguriert.")
-			return 0, nil
-		}
+		seen := make(map[string]bool, len(list))
 		for _, s := range list {
+			seen[s.Name] = true
 			trustLabel := "trusted"
 			if s.ProjectLocal && !s.Trusted {
 				trustLabel = "untrusted (/trust erforderlich)"
 			}
 			e.writeLine(fmt.Sprintf("- %s (%s, %s)", s.Name, s.Transport, trustLabel))
+		}
+		for _, r := range reserved {
+			if seen[r.name] {
+				continue
+			}
+			label := "reserved"
+			if r.owner != "" && r.owner != "reserved" {
+				label = "reserved: " + r.owner
+			}
+			if scfg, ok, _ := e.ResolveReservedServer(r.name); ok && scfg.Transport != "" {
+				e.writeLine(fmt.Sprintf("- %s (%s, %s)", r.name, scfg.Transport, label))
+			} else {
+				e.writeLine(fmt.Sprintf("- %s (%s)", r.name, label))
+			}
 		}
 		return 0, nil
 
@@ -561,10 +578,40 @@ func defaultOpenBrowser(targetURL string) error {
 	return cmd.Start()
 }
 
+type reservedEntry struct {
+	name  string
+	owner string
+}
+
+func (e *Extension) reservedEntries() []reservedEntry {
+	if e == nil {
+		return nil
+	}
+	e.cfgMu.Lock()
+	defer e.cfgMu.Unlock()
+	if len(e.reserved) == 0 {
+		return nil
+	}
+	out := make([]reservedEntry, 0, len(e.reserved))
+	for name, owner := range e.reserved {
+		if owner != "" {
+			out = append(out, reservedEntry{name: name, owner: owner})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	return out
+}
+
 // ReserveServer schließt einen Servernamen aus dem generischen MCP-Lifecycle und
 // der Code-Mode-Bridge aus, sodass er exklusiv von einem Spezial-Plugin (z. B. memory)
 // verwaltet werden kann.
 func (e *Extension) ReserveServer(name string) {
+	e.ReserveServerFor(name, "reserved")
+}
+
+// ReserveServerFor schließt einen Servernamen für einen benannten Eigentümer (z. B. "memory")
+// aus dem generischen MCP-Lifecycle aus und macht die Zuordnung in /mcp servers sichtbar.
+func (e *Extension) ReserveServerFor(name, owner string) {
 	if e == nil {
 		return
 	}
@@ -572,11 +619,15 @@ func (e *Extension) ReserveServer(name string) {
 	if name == "" {
 		return
 	}
+	owner = strings.TrimSpace(owner)
+	if owner == "" {
+		owner = "reserved"
+	}
 	e.cfgMu.Lock()
 	if e.reserved == nil {
-		e.reserved = make(map[string]bool)
+		e.reserved = make(map[string]string)
 	}
-	e.reserved[name] = true
+	e.reserved[name] = owner
 	e.cfgMu.Unlock()
 }
 
@@ -591,7 +642,7 @@ func (e *Extension) IsReserved(name string) bool {
 	}
 	e.cfgMu.Lock()
 	defer e.cfgMu.Unlock()
-	return e.reserved[name]
+	return e.reserved[name] != ""
 }
 
 // ResolveReservedServer liefert die zuletzt aufgelöste ServerConfig eines reservierten

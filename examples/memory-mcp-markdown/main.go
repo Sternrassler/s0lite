@@ -208,7 +208,11 @@ func (s *Store) List(scope, projectID string, limit, offset int) map[string]any 
 	if end > total {
 		end = total
 	}
-	return map[string]any{"items": all[offset:end], "total": total, "offset": offset}
+	res := map[string]any{"items": all[offset:end], "total": total, "offset": offset}
+	if end < total {
+		res["next_offset"] = end
+	}
+	return res
 }
 
 func (s *Store) Get(id, scope, projectID string) (map[string]any, error) {

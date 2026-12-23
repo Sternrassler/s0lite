@@ -959,14 +959,30 @@ func TestRefreshAndResetBottomBar(t *testing.T) {
 		t.Fatalf("unveränderte Bottom-Bar darf nichts neu zeichnen, bekam: %q", stdout.String())
 	}
 
-	// ResetBottomBar setzt DECSTBM zurück und leert den Cache für erneutes Zeichnen.
+	// ResetBottomBar setzt DECSTBM zurück, löscht reservierte Zeilen und leert den Cache.
 	ui.ResetBottomBar()
-	if got := stdout.String(); !strings.Contains(got, "[r") {
-		t.Fatalf("ResetBottomBar hätte \x1b[r schreiben müssen, bekam: %q", got)
+	if got := stdout.String(); !strings.Contains(got, "\x1b[r") || !strings.Contains(got, "\x1b[23;1H\x1b[2K") || !strings.Contains(got, "\x1b[24;1H\x1b[2K") {
+		t.Fatalf("ResetBottomBar hätte \\x1b[r und Zeilen-Clear (23,24) schreiben müssen, bekam: %q", got)
 	}
 	stdout.Reset()
 	ui.RefreshBottomBar()
-	if !strings.Contains(stdout.String(), "[1;22r") {
+	if !strings.Contains(stdout.String(), "\x1b[1;22r") {
 		t.Fatalf("RefreshBottomBar nach Reset hätte neu zeichnen müssen, bekam: %q", stdout.String())
+	}
+
+	// Beim Schrumpfen (2 -> 1 Zeile) wird die freigegebene Zeile gelöscht.
+	lines = []string{"status-only"}
+	stdout.Reset()
+	ui.RefreshBottomBar()
+	if got := stdout.String(); !strings.Contains(got, "\x1b[1;23r") || !strings.Contains(got, "\x1b[23;1H\x1b[2K") {
+		t.Fatalf("RefreshBottomBar beim Schrumpfen hätte Zeile 23 löschen müssen, bekam: %q", got)
+	}
+
+	// Beim vollständigen Entfernen (1 -> 0 Zeilen) wird DECSTBM zurückgesetzt und die Zeile gelöscht.
+	lines = nil
+	stdout.Reset()
+	ui.RefreshBottomBar()
+	if got := stdout.String(); !strings.Contains(got, "\x1b[r") || !strings.Contains(got, "\x1b[24;1H\x1b[2K") {
+		t.Fatalf("RefreshBottomBar mit 0 Zeilen hätte \\x1b[r und Zeilen-Clear (24) schreiben müssen, bekam: %q", got)
 	}
 }

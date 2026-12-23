@@ -16,13 +16,16 @@ Eigenständiger, dependency-freier Referenz-MCP-Adapter (Go stdlib, Stdio JSON-R
 
 ## Beispielkonfiguration in `mcp.json`
 
+`s0lite` erwartet Server im `servers`-Array mit explizitem `name` und `transport` (kein `mcpServers`-Objekt):
+
 ```json
 {
-  "mcpServers": {
-    "memory": {
-      "command": "go",
+  "servers": [
+    {
+      "name": "memory",
+      "transport": "stdio",
+      "command": "/home/ix/.s0lite/bin/memory-mcp-markdown",
       "args": [
-        "run", "./examples/memory-mcp-markdown",
         "--root", "/home/ix/vscode/memory",
         "--source", "/home/ix/vscode/brain",
         "--source", "/home/ix/vscode/eveonline/docs/wiki",
@@ -31,6 +34,21 @@ Eigenständiger, dependency-freier Referenz-MCP-Adapter (Go stdlib, Stdio JSON-R
         "--source", "/home/ix/vscode/Spiele/tower-dominion/wiki"
       ]
     }
+  ]
+}
+```
+
+Aktivierung in `~/.s0lite/config/.s0lite/config.json`:
+
+```json
+{
+  "memory": {
+    "enabled": true,
+    "server": "memory",
+    "write_policy": "confirm",
+    "timeout_seconds": 10
   }
 }
 ```
+
+Prüfung nach dem Start: `/memory` zeigt Status (`enabled`, `server`, `write_policy`, `isolate`), aktive `memory_*`-Tools und `health`-Ausgabe (bzw. `error:` bei Startfehlern).
