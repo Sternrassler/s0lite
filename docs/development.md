@@ -10,11 +10,9 @@ This guide covers building, verification, plugin/extension conventions, maintain
 - **Dependencies:** Strict zero-dependency policy — `go.mod` must use only the Go standard library with no external Go modules.
 
 ```bash
-# Build and test inside the repo:
-go build ./cmd/s0lite
-
-# Update the installed binary:
-go build -o ~/.s0lite/bin/s0lite ./cmd/s0lite
+# Build once with version ldflags and atomically update ~/.s0lite/bin/s0lite and ./s0lite
+# (pass custom target paths as arguments to override defaults):
+./scripts/build-local.sh
 go install ./cmd/s0lite
 ```
 
