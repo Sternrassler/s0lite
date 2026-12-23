@@ -3,6 +3,18 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.3] - 2026-12-23
+
+### Added
+- **Memory workflow harness (`internal/plugins/memory/tools.go`):** Always injects a compact `<memory>` section into `agent.sections` when `memory.enabled` is `true`, instructing the agent to consult relevant rules before pushes, PRs, merges, releases, and project-specific workflows (#126).
+- **Frontmatter & `kind` filtering (`examples/memory-mcp-markdown/main.go`):** `remember` persists optional `kind`, `source`, and `tags` frontmatter (parsed cleanly on read without breaking plain Markdown files), and `list`/`recall` support optional `kind` filtering (#126).
+- **Tests:** Added `TestStoreFrontmatterKindFilterAndORScoring`, `TestRegisterHooksEmitsHarnessAndPreloadsProcedural`, `TestRegisterHooksEmitsHarnessEvenWhenPreloadDisabled`, and `TestMemoryE2ESmokeHarnessPreloadAndORRecall` (#126).
+
+### Changed
+- **Procedural preload & budget fix (`internal/plugins/memory/tools.go`, `internal/plugins/memory/config.go`):** `StartupHints` now passes `token_budget * 4` runes to `FormatPreload`, queries `scope: "all"` when not isolated, clears `DefaultConfig().Preload.Query` to `""`, and prefers `kind: "procedural"` entries (falling back to `DefaultPreloadQuery` if empty) (#126).
+- **OR token-overlap recall (`examples/memory-mcp-markdown/main.go`):** Switched `Store.Recall` from strict AND matching to OR token-overlap scoring sorted by match count DESC, `created_at` DESC, `id` ASC (#126).
+- **Docs:** Updated `docs/configuration.md` and `examples/memory-mcp-markdown/README.md` for `<memory>` harness injection, procedural preload, frontmatter, `kind` filtering, and OR recall scoring.
+
 ## [0.2.2] - 2026-12-23
 
 ### Added
