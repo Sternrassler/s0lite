@@ -1,5 +1,7 @@
 # s0lite User Guide
 
+> **Scope note:** This document focuses on the `s0lite` core runtime. For individual bundled plugins and MCP integrations (Architecture, Usage, Setup & Configuration), see [`docs/plugins/README.md`](plugins/README.md).
+
 `s0lite` is a lean, extensible terminal agent for LLM-assisted software development. This guide covers installation, initial setup, everyday commands, the status bar, voice dictation, MCP Code-Mode, and common troubleshooting steps.
 
 ---
@@ -133,15 +135,7 @@ Order and visibility can be customized via `/statusline` or `status.order` / `st
 
 ## 5. Voice Dictation (`s0lite/voice`)
 
-Requires a local transcription server (background setup: [docs/voice-server.md](voice-server.md); optional desktop status and control helper: [System Tray Applet](voice-server.md#6-system-tray-applet-status-start-stop-restart) at `scripts/s0lite-voice-applet.py`).
-
-Inside the interactive prompt (outside `KeysOnly` dialogs and active turns):
-
-- **`F5` (idle):** Saves current draft, starts PCM recording (`16000 Hz`, mono), and streams transcription live into the input box.
-- **`F5` or `Enter` (recording active):** Cleanly ends recording, finalizes with `beam=3`, and places the text into the input box without immediately submitting (`400 ms` Enter guard).
-- **`Esc` or `Ctrl+C`:** Cancels recording/transcription and restores the previous draft.
-
----
+Local push-to-talk voice dictation is documented in [`docs/plugins/voice.md`](plugins/voice.md) (server setup: [`docs/voice-server.md`](voice-server.md)).
 
 ## 6. Customizing Prompts
 
@@ -166,31 +160,15 @@ Which prompt loads in which phase is described in the [Architecture Prompt Lifec
 
 ## 8. Using MCP Servers & Code-Mode
 
-1. **Configure:** Add servers globally in `~/.s0lite/mcp.json` (`0600`) or project-locally in `.s0lite/mcp.json` (requires `/trust`). For long-running tools, set an optional per-server `timeout_seconds` (default `60s`; timeouts return HTTP `504`). Run `/reload` after edits in an active session.
-2. **Inspect status & tools:**
-   - `/mcp status` — displays status and URL of the local bridge (`127.0.0.1`).
-   - `/mcp servers` — lists configured servers with trust status (`trusted` / `untrusted`).
-   - `/mcp tools <server>` — fetches the available tools for that server.
-3. **OAuth2 login (for HTTP servers with an `oauth` block):**
-   - `/mcp login <server>` opens the browser for PKCE login; `/mcp logout <server>` deletes the local token.
-4. **Code-Mode in `terminal`:** `S0LITE_BRIDGE_URL` and `S0LITE_BRIDGE_TOKEN` are available inside the `terminal` tool, e.g.:
-   ```bash
-   curl -sS -H "Authorization: Bearer $S0LITE_BRIDGE_TOKEN" \
-     "$S0LITE_BRIDGE_URL/mcp/servers/<server>/tools"
-   ```
+Configuring and calling external MCP servers via the Code-Mode bridge is documented in [`docs/plugins/mcp.md`](plugins/mcp.md).
 
 ## Context & Token Efficiency
 
 - **`/compact` anchor:** Compaction preserves the initial user prompt (`anchor_initial_task` in store metadata, redacted before truncation), recent user messages, and a bounded Git snapshot inside an `<anchor>` block.
 - **`/context` header:** Displays active `skills <mode> (<count>)`, `tool-warn <threshold>`, and warns inline when a loaded `AGENTS.md` file exceeds 150 lines.
-- **Configuration:** See [Configuration Reference](configuration.md#context--token-efficiency-context-skills-routercache_guard) to tune or opt out of `context.*`, `skills.*`, or `router.cache_guard.*`.
+- **Configuration:** See [Configuration Reference](configuration.md#context--token-efficiency-context-skills) for `context.*` and `skills.*`, and [`docs/plugins/router.md`](plugins/router.md) for `router.cache_guard.*`.
 
 ## Long-Term Memory (Opt-In)
 
-`s0lite` includes a decoupled, opt-in long-term memory subsystem (`internal/plugins/memory`) backed by any interchangeable MCP adapter. It is disabled by default (`memory.enabled: false`).
+Long-term memory commands, tools, and opt-in setup are documented in [`docs/plugins/memory.md`](plugins/memory.md).
 
-- **MCP server reservation:** The configured `memory.server` (default `"memory"`) is reserved for the memory plugin and filtered out of the generic MCP bridge (HTTP `403`), even when `memory.enabled` is `false`.
-- **Tools:** Required adapter tools are registered as `memory_recall`, `memory_remember`, `memory_forget`, `memory_list`, and `memory_get`. Optional tools (`memory_update`, `memory_consolidate`, `memory_health`) are registered only when advertised by the adapter.
-- **Write gate & safety:** `write_policy` defaults to `"confirm"`; `"auto"` is accepted only from global `~/.s0lite/config/.s0lite/config.json` (repo configs may only tighten to `"confirm"`). `memory_consolidate` is strictly read-only (`dry_run: true`). Truth-Tier hierarchy: `Sourcecode > Repo-Doku > Memory`.
-- **Reference adapter:** A standalone, dependency-free Markdown MCP adapter supporting a writable central brain (`--root`) plus repeatable read-only legacy sources (`--source`) lives under `examples/memory-mcp-markdown/`.
-- **Details:** See [Configuration Reference](configuration.md#memory-memory), [Design](memory-design.md), [v1 Spec](memory-spec-v1.md), and [Implementation Plan](plans/memory-v1-plan.md).

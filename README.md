@@ -67,7 +67,8 @@ go install github.com/Sternrassler/s0lite/cmd/s0lite@latest
 |---|---|
 | [User Guide](docs/user-guide.md) | Installation, CLI flags, provider setup, slash commands, status bar, voice dictation, troubleshooting |
 | [Configuration Reference](docs/configuration.md) | `~/.s0lite` & `.s0lite`, trust hierarchy, `.env` security, `router`, `review`, `pricing`, `update`, `voice`, `websearch` |
-| [System Architecture](docs/architecture.md) | Package layout, agent/hook lifecycle, tool execution, MCP Code-Mode bridge, security model |
+| [System Architecture](docs/architecture.md) | Core package layout, agent/hook lifecycle, tool execution, security model |
+| [Plugins & Extensions](docs/plugins/README.md) | Dedicated per-plugin documentation (Architecture, Usage, Setup & Configuration) for all 18 bundled plugins & MCP integrations |
 | [Extensions vs. a0lite](docs/a0lite-erweiterungen.md) | Detailed breakdown of what changed, what was added, and why compared to upstream `a0lite` |
 | [Developer Guide](docs/development.md) | Build, `./scripts/quality-gate.sh`, extension/plugin development, zero-rebuild path, maintaining `assets/` |
 | [Voice Server](docs/voice-server.md) | Setting up the local transcription server (`faster-whisper`) as a `systemd --user` service & optional tray applet |

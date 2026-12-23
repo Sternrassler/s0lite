@@ -1,6 +1,8 @@
 # s0lite Architecture
 
-`s0lite` is structured as a single-binary Go application (`go1.26+`, standard library only). Its core is a lean kernel consisting of `HookRegistry`, `PluginRegistry`, `Config`, and `UI`, to which all 30 core extensions and 17 `s0lite/*` plugins are loosely coupled.
+> **Scope note:** This document focuses on the `s0lite` core runtime. For individual bundled plugins and MCP integrations (Architecture, Usage, Setup & Configuration), see [`docs/plugins/README.md`](plugins/README.md).
+
+`s0lite` is structured as a single-binary Go application (`go1.26+`, standard library only). Its core is a lean kernel consisting of `HookRegistry`, `PluginRegistry`, `Config`, and `UI`, to which all 30 core extensions and 18 `s0lite/*` plugins are loosely coupled.
 
 ---
 
@@ -26,7 +28,7 @@
 | `internal/extensions/` | 30 core extensions (Chat, Input, Usage, Statusline, Compact, Trust, Steer, …) |
 | `internal/auth/` | Central OAuth2-PKCE (`S256`) & token-refresh manager, `FileTokenStore` (`0600`, `core.Locked`) |
 | `internal/mcp/` | Zero-dependency MCP client (`StdioTransport`, `HTTPTransport` JSON/SSE), `Manager` with lazy connect & `ReplaceAll` |
-| `internal/plugins/` | 17 `s0lite/*` plugins (provider adapters, `mcp`, `router`, `review`, `goal`, `update`, `voice`, `websearch`, `acp`, `pipe`, …) |
+| `internal/plugins/` | 18 `s0lite/*` plugins (provider adapters, `mcp`, `router`, `review`, `goal`, `update`, `voice`, `websearch`, `acp`, `pipe`, …) |
 | `assets/` | Embedded defaults (`config.json`, `prices.json`, `tips.txt`, `prompts/*.md`) via `embed.FS` |
 
 ---
@@ -63,17 +65,7 @@ For internal tasks like the review cascade, `s0lite` uses `llm.Client.CompleteIs
 
 ## 4. Review Gate & Delivery Guard
 
-![s0lite Review Gate & Delivery Guard](diagrams/review-gate.svg)
-
-> Interactive Archify diagram: [docs/diagrams/review-gate.html](diagrams/review-gate.html)
-
-- **`review_scope`:** Determines the mandatory stage (0–3), required signals (`selfCheck`, `commitSnapshot`, …), and missing evidence.
-- **`review_run`:** Runs deterministic checks or the independent review cascade via `CompleteIsolated` (with `ApplyTieredReasoning` downgrading `high`/`xhigh` to `medium` on re-reviews with `round >= 2`, `stage < 3`, no `criticalGlobs` hits). On `stage3`, when post-review signals require a second reviewer, it runs a second vendor-distinct cascade pass (`AllowSameVendorDifferentModel: false`, excluding writer and first-reviewer vendors), appends its `CandidatesTried` entries, and marks `coverageDeficit` (`offen`) if unavailable. Emits `review.usage` when reviewer usage is reported and atomically writes `record.json`, `diff.patch`, and `review-r<N>.md`.
-- **`review_plan`:** Advisory pre-implementation check. Reads and redacts plan, context, and objective once into a snapshot (`preparePlanReviewSnapshot`, `os.OpenRoot` + `Lstat`/`IsRegular`, `512 KiB` total budget), then runs extensible read-only Goldfish lenses (`comprehension`, `facts_risk`, `readiness` by default; additional lenses via `PlanReviewRequest.Lenses`) in parallel through `CompleteIsolated` with no chat history, `tools: nil`, isolated per-lens error handling, `sameVendorFallback` flag reporting, and `SanitizeAndScan` redaction of lens `Output`/`Error` and total-failure reasons.
-- **`review_verify`:** Commit-mode only. Fails closed unless the overall verdict is `"erfuellt"`, there is no coverage deficit, Stage-3 second-reviewer requirements count distinct **known** normalized vendors (`distinctReviewerCount`), artifact digests match, and the resolved target ref (default: `HEAD`) matches `reviewedHead` — or, under `recordDir=repo`, a strictly verified artifact-only follow-up commit.
-- **Delivery Guard (`enforce`):** Intercepts recognized external delivery commands (`git push`, `gh pr create|merge|ready`, `gh release ...`) in the `terminal` tool via `Before("tools.invoke")` by running `Verify` against the resolved target ref (fail-closed; opaque scripts or already-mutated PTY state are outside its guarantee).
-
----
+The isolated multi-stage code review gate and fail-closed verification flow are provided by the `s0lite/review` plugin. See [`docs/plugins/review.md`](plugins/review.md) and the diagram `docs/diagrams/review-gate.svg`.
 
 ## 5. Trust Boundaries & Security
 
@@ -102,13 +94,7 @@ All 13 prompt templates live under `assets/prompts/` (via `embed.FS`) and can be
 
 ## 7. MCP Client, OAuth2 & Code-Mode Bridge
 
-![s0lite MCP Client, OAuth2 & Code-Mode Bridge](diagrams/mcp-code-mode.svg)
-
-> Interactive Archify diagram: [docs/diagrams/mcp-code-mode.html](diagrams/mcp-code-mode.html)
-
-- **Design Principle (Code-Mode):** MCP tool schemas are not injected up front into the system prompt. Instead, `s0lite/mcp` exposes a local loopback HTTP proxy (`127.0.0.1`, ephemeral `S0LITE_BRIDGE_TOKEN` verified with `subtle.ConstantTimeCompare`), called by scripts in the `terminal` tool via `S0LITE_BRIDGE_URL`.
-- **Token Isolation:** OAuth2 access and refresh tokens reside under `~/.s0lite/tokens/<ProviderID>.json` (`0600`) and never leave the `s0lite` process; terminal subprocesses only see `S0LITE_BRIDGE_URL` and `S0LITE_BRIDGE_TOKEN`.
-- **Trust Gate & Fail-Closed Reload:** Global servers from `~/.s0lite/mcp.json` are trusted by default. Project-local `.s0lite/mcp.json` files require `/trust`; `EnsureFresh()` synchronizes trust updates on every bridge/`/mcp` call and fails closed with `HTTP 503` on reload errors.
+MCP server integration, OAuth2-PKCE, and the local loopback Code-Mode HTTP bridge are provided by the `s0lite/mcp` plugin. See [`docs/plugins/mcp.md`](plugins/mcp.md) and [`docs/mcp-code-mode-design.md`](mcp-code-mode-design.md).
 
 ## Context & Cache-Guard Hook Edges
 
