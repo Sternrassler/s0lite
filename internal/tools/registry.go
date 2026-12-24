@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -271,6 +273,68 @@ func formatErrorResult(res Result, err error) Result {
 	return res
 }
 
+// parseToolArgs dekodiert JSON-Argumente mit UseNumber für präzisionssichere
+// Schema-Validierung, lehnt Trailing-Tokens ab und normalisiert leere/null-Argumente.
+func parseToolArgs(rawArgs string) (map[string]any, error) {
+	trimmed := strings.TrimSpace(rawArgs)
+	if trimmed == "" {
+		return make(map[string]any), nil
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	var args map[string]any
+	if err := dec.Decode(&args); err != nil {
+		return nil, err
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return nil, errors.New("unexpected trailing JSON token")
+		}
+		return nil, err
+	}
+	if args == nil {
+		args = make(map[string]any)
+	}
+	return args, nil
+}
+
+// normalizeJSONNumbers wandelt alle json.Number-Werte rekursiv in float64 um,
+// damit Hooks und Tool-Handler json.Unmarshal-kompatible Zahlentypen erhalten.
+func normalizeJSONNumbers(val any) (any, error) {
+	switch v := val.(type) {
+	case json.Number:
+		f, err := v.Float64()
+		if err != nil {
+			return nil, err
+		}
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil, fmt.Errorf("number %q out of float64 range", v)
+		}
+		return f, nil
+	case map[string]any:
+		for k, elem := range v {
+			norm, err := normalizeJSONNumbers(elem)
+			if err != nil {
+				return nil, err
+			}
+			v[k] = norm
+		}
+		return v, nil
+	case []any:
+		for i, elem := range v {
+			norm, err := normalizeJSONNumbers(elem)
+			if err != nil {
+				return nil, err
+			}
+			v[i] = norm
+		}
+		return v, nil
+	default:
+		return val, nil
+	}
+}
+
 // Run führt call innerhalb eines Step-Lifecycles über die Hooks tools.run,
 // tools.list, tools.title, tools.group, tools.start, tools.invoke und tools.finish aus.
 // Unbehandelte Go-Fehler werden niemals nach außen bzw. ans Modell weitergereicht.
@@ -322,18 +386,24 @@ func (r *Registry) Run(ctx context.Context, call llm.ToolCall) (out Result) {
 			}, nil
 		}
 
-		var args map[string]any
-		rawArgs := strings.TrimSpace(activeCall.Function.Arguments)
-		if rawArgs == "" {
-			args = make(map[string]any)
-		} else if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
+		args, err := parseToolArgs(activeCall.Function.Arguments)
+		if err != nil {
 			return Result{
 				Text: Shorten(fmt.Sprintf("Error: invalid JSON arguments for tool %q: %v", matched.Name, err), MaxOutputChars),
 				OK:   BoolPtr(false),
 			}, nil
 		}
-		if args == nil {
-			args = make(map[string]any)
+		if err := ValidateArgs(matched.Parameters, args); err != nil {
+			return Result{
+				Text: Shorten(fmt.Sprintf("Error: invalid arguments for tool %q: %v", matched.Name, err), MaxOutputChars),
+				OK:   BoolPtr(false),
+			}, nil
+		}
+		if _, err := normalizeJSONNumbers(args); err != nil {
+			return Result{
+				Text: Shorten(fmt.Sprintf("Error: invalid JSON arguments for tool %q: %v", matched.Name, err), MaxOutputChars),
+				OK:   BoolPtr(false),
+			}, nil
 		}
 
 		step := &Step{
