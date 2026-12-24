@@ -1,8 +1,8 @@
 # s0lite — Umsetzungsplan mit `dswf-2`: Architektur-Härtung & Deterministisches Handling
 
 **Status:** Freigegeben (Tranche 1 + Tranche 2 aktiv; H5 mit Linux + macOS/Darwin-Unterstützung)  
-**Datum:** 2026-12-23  
-**Grundlage:** [`docs/reviews/s0lite-architektur-determinismus-review-20261223.md`](../reviews/s0lite-architektur-determinismus-review-20261223.md) (Code-Snapshot `v0.2.7` / `10f6603`)  
+**Datum:** 2026-12-23 (aktualisiert 2026-12-24 nach `v0.2.8` / `#141`)  
+**Grundlage:** [`docs/reviews/s0lite-architektur-determinismus-review-20261223.md`](../reviews/s0lite-architektur-determinismus-review-20261223.md) (Code-Snapshot `v0.2.7` / `10f6603`; abgeglichen gegen `v0.2.8` / `f383230`)  
 **Ausführung:** Deterministische Software-Factory `dswf-2` (`.dswf/config.toml`: `base_branch = "main"`, `queue_label = "factory"`, `concurrency = 1`, `agent_timeout_seconds = 900`, `gate_timeout_seconds = 300`, `[merge] policy = "auto"`)
 
 ---
@@ -32,17 +32,16 @@ Damit weder der Builder-/Reviewer-Lauf (`900 s`) noch das Sandbox-Gate (`300 s`,
 Vor dem Start von `dswf run` müssen folgende Vorbedingungen als Operator-Schritte hergestellt und verifiziert werden:
 
 1. **Haupt-Checkout sauber & mit `origin/main` synchron (`base_sync_dirty`-Schutz):**
-   - Aktuell existieren lokale Änderungen in `examples/memory-mcp-markdown/{README.md,main.go,main_test.go}`. Gemäß Nutzerentscheidung werden diese vorab per separatem PR gemergt oder per `git stash` gesichert (`git status --porcelain` außerhalb `.dswf/` muss leer sein).
-2. **Go-Toolchain im `bwrap`-Sandbox-Profil verankern & Gate gegen `300 s` prüfen:**
-   - Auf dem Host liegt `go` (`go1.26.8`) unter `/home/ix/.local/go/bin/go`; `dswf doctor` meldet aktuell `[WARN] stack_tools: 'go' ist im Builder-Profil nicht verfügbar`.
-   - Da `.dswf/**` ein geschützter Operator-Pfad ist und `main` Branch-Protection hat, wird vorab per Operator-PR nach `main` in `.dswf/config.toml` ergänzt:
+   - Die früheren lokalen Änderungen in `examples/memory-mcp-markdown/{README.md,main.go,main_test.go}` sind per PR `#139` auf `main` gemergt. Vor `dswf run` muss `git status --porcelain` außerhalb `.dswf/` leer sein (inkl. gemergtem Plan-Update nach `v0.2.8`).
+2. **Go-Toolchain im `bwrap`-Sandbox-Profil verankern & Gate gegen `300 s` prüfen *(erledigt in PR `#140`)*:**
+   - Auf dem Host liegt `go` (`go1.26.8`) unter `/home/ix/.local/go/bin/go`.
+   - Per Operator-PR `#140` wurden `.dswf/config.toml` (`[sandbox]` mit `tool_dirs`, `ro_paths`, `cache_env`) sowie diese Plan-Datei auf `main` aufgenommen:
      ```toml
      [sandbox]
      tool_dirs = ["~/.local/go/bin", "~/go/bin"]
      ro_paths = ["~/.local/go", "~/go/pkg/mod"]
      cache_env = ["GOCACHE"]
      ```
-   - Derselbe Operator-PR nimmt diese Plan-Datei (`docs/plans/architektur-determinismus-dswf2-plan.md`) auf `main` auf.
 3. **Verifizierbare `OP-0`-Abnahme vor Queue-Freigabe:**
    - `git status --porcelain` leer, `HEAD == origin/main`.
    - `dswf doctor` ohne `stack_tools`-Warnung (`go` + `gofmt` im Sandbox-Profil verfügbar, Branch-Protection auf `main` aktiv, Provider-CLIs bereit).
@@ -57,7 +56,7 @@ Vor dem Start von `dswf run` müssen folgende Vorbedingungen als Operator-Schrit
 ```text
 [OP-0: Arbeitsbaum sauber + .dswf/config.toml Sandbox-Profil auf main verifiziert]
    │
-   ├──► I-01 (D1: Terminal Spill-Lifecycle ResetSessions für /clear & /cd)
+   ├──► I-01 (D1-Rest nach #141: Terminal Spill-Lifecycle ResetSession für /cd & spillSeq-Reset)
    │
    └──► I-02 (D5: Architektur-Fitness-Functions in internal/integration/architecture_test.go)
           │
@@ -95,27 +94,28 @@ I-01 + I-15 ──► I-18a (H5a: Darwin-FD-Dup für pipe/acp + Bereinigung unn�
 
 ## 4. Issue-Spezifikationen — Tranche 1 (`I-01` bis `I-09`)
 
-### `I-01` — `D1`: Spill-to-File-Lifecycle nach `/clear` und `/cd` reparieren (`ResetSessions`)
-- **Abhängigkeiten:** keine (`OP-0` abgeschlossen)
+### `I-01` — `D1`: Verbleibenden Spill-to-File-Lifecycle für `/cd` und `spillSeq` vervollständigen (`ResetSession`)
+- **Abhängigkeiten:** keine Issue-Abhängigkeiten (setzt `OP-0`-Abnahme vor Queue-Freigabe voraus)
+- **Vorarbeit auf `main` (`v0.2.8` / PR `#141`):** `Manager.ResetSession()` (`closeShells(false)`) in `internal/terminal/shell_manager.go` sowie die `After("chat.end")`-Anbindung (`/clear`, `/new`, `/resume`) in `internal/terminal/commands.go` samt Basis-Tests in `internal/terminal/spill_test.go` sind bereits umgesetzt. Die eingeführte Methodensignatur `ResetSession()` (Singular) wird beibehalten.
 - **Betroffene Dateien (4):**
   - `internal/terminal/shell_manager.go`
-  - `internal/terminal/commands.go`
   - `cmd/s0lite/main.go`
   - `internal/terminal/spill_test.go`
+  - `cmd/s0lite/main_test.go`
 - **Vertrag:**
-  - `Manager.ResetSessions()` beendet alle aktiven PTY-Sessions, löscht ein vorhandenes `m.spillDir`, leert `m.spillDir = ""` und setzt `m.spillSeq = 0`. Ist der Manager bereits final geschlossen (`m.closed == true`), bleibt `m.closed == true` unverändert (ein geschlossener Manager darf durch `ResetSessions()` niemals wieder geöffnet werden).
-  - `After("chat.end")` (`/clear`, `internal/terminal/commands.go`) und `cwdExt.ReloadFunc` (`/cd`, `cmd/s0lite/main.go`) rufen `mgr.ResetSessions()` statt `mgr.CloseAll()` auf.
+  - `Manager.ResetSession()` (`closeShells(false)` in `internal/terminal/shell_manager.go`) setzt beim Session-Reset zusätzlich `m.spillSeq = 0` zurück, sodass eine Folgesession im frischen `spillDir` deterministisch wieder bei `out-1.txt` beginnt. Ist der Manager bereits final geschlossen (`m.closed == true`), bleibt `m.closed == true` unverändert (ein geschlossener Manager darf durch `ResetSession()` niemals wieder geöffnet werden).
+  - `cwdExt.ReloadFunc` (`/cd`, `cmd/s0lite/main.go`) ruft `mgr.ResetSession()` statt `mgr.CloseAll()` auf (analog zu `After("chat.end")` in `internal/terminal/commands.go`).
   - `mgr.CloseAll()` bleibt der endgültige Shutdown-Pfad beim Prozessende (`cmd/s0lite/main.go`) und hält `ensureSpillDirLocked()` danach fail-closed.
 - **Akzeptanzkriterien:**
-  - [ ] Nach großem Output (`> DefaultSpillThresholdChars`) löscht `ResetSessions()` das bisherige `spillDir`, und der nächste große Output legt fehlerfrei ein frisches `spillDir` ohne `[spill failed: terminal manager closed]` an.
-  - [ ] Sowohl der `/clear`-Hook (`chat.end`) als auch der `/cd`-Reload-Pfad nutzen `ResetSessions()` statt `CloseAll()`.
-  - [ ] Die Sequenz `CloseAll()` gefolgt von `ResetSessions()` öffnet den Manager nicht wieder; `ensureSpillDirLocked()` schlägt danach weiterhin fehl.
+  - [ ] Nach großem Output (`> DefaultSpillThresholdChars`) löscht `ResetSession()` das bisherige `spillDir`, setzt `spillSeq` auf `0` zurück, und der nächste große Output legt fehlerfrei `out-1.txt` in einem frischen `spillDir` ohne `[spill failed: terminal manager closed]` an.
+  - [ ] Der `/cd`-Reload-Pfad (`cwdExt.ReloadFunc` in `cmd/s0lite/main.go`) nutzt `ResetSession()` statt `CloseAll()`, sodass Spill-to-File auch nach einem Verzeichniswechsel aktiv bleibt.
+  - [ ] Die Sequenz `CloseAll()` gefolgt von `ResetSession()` öffnet den Manager nicht wieder; `ensureSpillDirLocked()` schlägt danach weiterhin fehl.
 - **Gezielter Testbefehl:** `go test -race ./internal/terminal/... ./cmd/s0lite/...`
 
 ---
 
 ### `I-02` — `D5`: Automatisierte Architektur-Fitness-Functions in `internal/integration`
-- **Abhängigkeiten:** keine (`OP-0` abgeschlossen)
+- **Abhängigkeiten:** keine Issue-Abhängigkeiten (setzt `OP-0`-Abnahme vor Queue-Freigabe voraus)
 - **Betroffene Dateien (1):**
   - `internal/integration/architecture_test.go` *(neu; läuft automatisch in `.dswf/checks.sh` und `scripts/quality-gate.sh` über `go test ./...` ohne doppelte Testausführung)*
 - **Vertrag:**
@@ -286,7 +286,7 @@ Tranche 2 ist in kleine, dateikonfliktfreie Einheiten (`≤ 4` Produktionsbereic
 
 ## 6. Einspeise- & Überwachungsablauf
 
-1. **Operator-Vorbereitung (`OP-0`):** Arbeitsbaum bereinigen, `.dswf/config.toml` (`[sandbox]`) + diesen Plan per PR auf `main` mergen, `dswf doctor` & Gate-Lauf prüfen.
+1. **Operator-Vorbereitung (`OP-0`):** Nach `#139`/`#140` aktualisierten Plan-Stand per PR auf `main` mergen, sauberen Haupt-Checkout (`git status --porcelain` leer, `HEAD == origin/main`) sowie `dswf doctor` & Gate-Lauf bestätigen.
 2. **Validierte Einspeisung:** Freigegebene Tranche topologisch ohne `factory`-Label auf GitHub anlegen → echte `#<id>` in `depends_on:` einsetzen → jeden finalen Issue-Text mit `dswf issue check` (Exit `0`) prüfen → Label `factory` setzen → `dswf queue --sync`.
 3. **Fabrik-Start & Monitoring:** `dswf run` für `s0lite` starten und ereignisgesteuert via `dswf watch --repo /home/ix/vscode/Agents/s0lite --until attention --until terminal` sowie GitHub-CI-Checks nach jedem Merge überwachen.
 4. **Operator-Eingriff bei Bedarf:** Bei `needs-human` (Review-Rückfrage, Gate-Fehler, Provider-Limit/Token-Ablauf) `.dswf/jobs/issue-<N>/events.jsonl` und `review_last.json` auswerten, gezieltes `dswf job feedback` geben bzw. nach Auth-/Token-Erneuerung `dswf job resume` auslösen.
