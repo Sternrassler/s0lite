@@ -3,6 +3,21 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.2.8] - 2026-12-24
+
+### Added
+- **Single-file `--source` support in `memory-mcp-markdown` (`examples/memory-mcp-markdown/`, #139):** Allows passing individual Markdown files in addition to directories as read-only `--source` inputs.
+- **DSWF-2 sandbox profile & architecture review (`docs/reviews/`, `docs/plans/`, #138, #140):** Added Go sandbox/builder profile, architecture & determinism assessment, and DSWF-2 implementation plan.
+- **Configurable LLM response-header timeout (`llm.response_header_timeout_seconds`, #141):** Configurable response-header timeout alongside `llm.sse_idle_timeout_seconds`, `llm.max_retry_attempts`, and `llm.max_retry_duration_seconds`, using cached pooled `*http.Client` instances across all streaming adapters.
+
+### Changed
+- **Reasoning timeout & retry budget defaults (`internal/llm/`, `internal/plugins/gemini/`, #141):** Raised default `DefaultSSEIdleTimeout` and `DefaultResponseHeaderTimeout` from `120s` to `300s`, set default `Patient()` retry budget to `15m` / `8` attempts, and automatically enable `"includeThoughts": true` on Gemini requests with an active `thinkingConfig` unless explicitly configured.
+
+### Fixed
+- **Timeout classification & 429 fail-fast (`internal/llm/`, `internal/plugins/{gemini,codex,anthropic}/`, #141):** Introduced `ErrLocalTimeout` so pre-first-token timeouts (including after metadata-only SSE events such as Anthropic `message_start`) remain `ErrUnavailable+ErrLocalTimeout` with bounded fast retries (`0s`, `5s`) instead of `ErrStreamLost` or multi-hour backoff. Added overflow-safe `Retry-After` (seconds & HTTP-Date) and permanent quota fail-fast while waiting through windowed quota resets (`daily`/`weekly limit`, `exceeded your current quota`) with jitter floor protection.
+- **TUI visibility & interruptibility during `llm.waiting` (`internal/extensions/progress*`, `steer*`, #141):** Surfaces a live retry countdown in progress output and `input.notes`, and lets `Enter` interrupt the retry sleep immediately.
+- **Terminal spill-to-file after session reset (`internal/terminal/`, #141):** Added `ShellManager.ResetSession()` for `chat.end` (`/new`, `/resume`) to atomically detach and clean up `spillDir` without permanently closing the manager (`CloseAll()` keeps permanent shutdown semantics).
+
 ## [0.2.7] - 2026-12-23
 
 ### Added
