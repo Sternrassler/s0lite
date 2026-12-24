@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 )
 
 const (
@@ -141,19 +140,7 @@ func BuildWorkerEnv(cfg *core.Config) []string {
 }
 
 func isValidSessionID(id string) bool {
-	if id == "" || id == "." || id == ".." || len(id) > 64 {
-		return false
-	}
-	if strings.TrimSpace(id) != id || strings.ContainsAny(id, `/\:`+"\x00") || filepath.Base(id) != id {
-		return false
-	}
-	for i := 0; i < len(id); i++ {
-		c := id[i]
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
-			return false
-		}
-	}
-	return true
+	return core.IsValidSessionChatID(id)
 }
 
 func (r *Router) resolveWorkerCwd(requested string) (string, error) {
@@ -374,7 +361,7 @@ func extractSessionIDFromParams(rawParams json.RawMessage) string {
 }
 
 func forwardOverSocket(ctx context.Context, sessionID string, rawLine []byte, msg rpcMessage, lw *lineWriter) error {
-	sockPath, err := extensions.SessionSocketPath(sessionID)
+	sockPath, err := core.SessionSocketPath(sessionID)
 	if err != nil {
 		return err
 	}
@@ -430,7 +417,7 @@ func forwardOverSocket(ctx context.Context, sessionID string, rawLine []byte, ms
 					sawIDResponse = true
 				}
 			} else {
-				var sResp extensions.SessionResponse
+				var sResp core.SessionResponse
 				if jErr := json.Unmarshal(trimmed, &sResp); jErr == nil && !sResp.OK && sResp.Error != "" {
 					ipcErr = sResp.Error
 				}

@@ -56,58 +56,10 @@ func (p *ParamsExtension) config() *core.Config {
 	return cfg
 }
 
-func cloneParamValue(v any) any {
-	switch val := v.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(val))
-		for k, item := range val {
-			out[k] = cloneParamValue(item)
-		}
-		return out
-	case []any:
-		out := make([]any, len(val))
-		for i, item := range val {
-			out[i] = cloneParamValue(item)
-		}
-		return out
-	default:
-		return val
-	}
-}
-
-func cleanParamsMap(m map[string]any) map[string]any {
-	if len(m) == 0 {
-		return nil
-	}
-	out := make(map[string]any, len(m))
-	for k, v := range m {
-		if v == nil {
-			continue
-		}
-		if sub, ok := v.(map[string]any); ok {
-			cleaned := cleanParamsMap(sub)
-			if len(cleaned) == 0 {
-				continue
-			}
-			out[k] = cleaned
-			continue
-		}
-		out[k] = cloneParamValue(v)
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
 // CleanParams entfernt rekursiv alle nil/null-Werte sowie leere Objekte ({})
 // aus einer Parameter-Map und gibt eine bereinigte Kopie zurück.
 func CleanParams(m map[string]any) map[string]any {
-	cleaned := cleanParamsMap(m)
-	if cleaned == nil {
-		return map[string]any{}
-	}
-	return cleaned
+	return core.CleanParams(m)
 }
 
 func mapAtPath(cfg *core.Config, path ...string) map[string]any {
@@ -151,33 +103,7 @@ func ActiveProviderAndModel(cfg *core.Config) (string, string) {
 }
 
 func activeProviderAndModel(cfg *core.Config) (string, string) {
-	if cfg == nil {
-		return "", ""
-	}
-	var provName, modelID string
-	if v, ok := cfg.Get("provider"); ok {
-		if s, ok := v.(string); ok {
-			provName = strings.TrimSpace(s)
-		}
-	}
-	if v, ok := cfg.Get("model"); ok {
-		switch val := v.(type) {
-		case string:
-			modelID = strings.TrimSpace(val)
-		case map[string]any:
-			if name, ok := val["name"].(string); ok {
-				modelID = strings.TrimSpace(name)
-			}
-		}
-	}
-	if modelID == "" && provName != "" {
-		if v, ok := cfg.Get("providers", provName, "model"); ok {
-			if s, ok := v.(string); ok {
-				modelID = strings.TrimSpace(s)
-			}
-		}
-	}
-	return provName, modelID
+	return core.ActiveProviderAndModel(cfg)
 }
 
 func (p *ParamsExtension) resolveCurrent(ctx context.Context) (llm.Current, error) {
@@ -276,20 +202,7 @@ func SplitSlashPath(path string) ([]string, error) {
 }
 
 func splitSlashPath(path string) ([]string, error) {
-	trimmed := strings.Trim(strings.TrimSpace(path), "/")
-	if trimmed == "" {
-		return nil, errors.New("Parameter-Pfad darf nicht leer sein")
-	}
-	rawParts := strings.Split(trimmed, "/")
-	parts := make([]string, 0, len(rawParts))
-	for _, seg := range rawParts {
-		s := strings.TrimSpace(seg)
-		if s == "" {
-			return nil, fmt.Errorf("ungültiger Parameter-Pfad %q", path)
-		}
-		parts = append(parts, s)
-	}
-	return parts, nil
+	return core.SplitSlashPath(path)
 }
 
 func resolveParamTargetPath(rawPath, activeProvider, activeModel string) ([]string, error) {
@@ -335,14 +248,7 @@ func BuildNestedPatch(path []string, val any) map[string]any {
 }
 
 func buildNestedPatch(path []string, val any) map[string]any {
-	if len(path) == 0 {
-		return nil
-	}
-	cur := map[string]any{path[len(path)-1]: val}
-	for i := len(path) - 2; i >= 0; i-- {
-		cur = map[string]any{path[i]: cur}
-	}
-	return cur
+	return core.BuildNestedPatch(path, val)
 }
 
 func (p *ParamsExtension) runParamsCommand(ctx context.Context, args string) (int, error) {

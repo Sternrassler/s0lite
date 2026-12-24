@@ -12,7 +12,7 @@ import (
 )
 
 // DefaultReasoningField ist der Standard-Feldpfad im Modell-Body für Reasoning-Stufen.
-const DefaultReasoningField = "reasoning_effort"
+const DefaultReasoningField = core.DefaultReasoningField
 
 // DefaultReasoningLevels listet die unterstützten Reasoning-Optionen.
 var DefaultReasoningLevels = []string{
@@ -110,11 +110,7 @@ func ReasoningFieldPath(prov llm.Provider) ([]string, error) {
 }
 
 func reasoningFieldPath(prov llm.Provider) ([]string, error) {
-	field := strings.TrimSpace(prov.Reasoning.Field)
-	if field == "" {
-		field = DefaultReasoningField
-	}
-	return splitSlashPath(field)
+	return core.ReasoningFieldPath(prov.Reasoning.Field)
 }
 
 // AllowedReasoningLevels liefert die zulässigen Reasoning-Stufen für prov inklusive "default".
@@ -143,20 +139,7 @@ func CurrentReasoningLevel(cfg *core.Config, provName, modelID string, fieldPath
 }
 
 func currentReasoningLevel(cfg *core.Config, provName, modelID string, fieldPath []string) string {
-	if cfg == nil || provName == "" || modelID == "" {
-		return "default"
-	}
-	fullPath := make([]string, 0, 5+len(fieldPath))
-	fullPath = append(fullPath, "providers", provName, "models", modelID, "body")
-	fullPath = append(fullPath, fieldPath...)
-	val, ok := cfg.Get(fullPath...)
-	if !ok || val == nil {
-		return "default"
-	}
-	if s, ok := val.(string); ok && strings.TrimSpace(s) != "" {
-		return strings.TrimSpace(s)
-	}
-	return fmt.Sprint(val)
+	return core.CurrentReasoningLevel(cfg, provName, modelID, fieldPath)
 }
 
 func (r *ReasoningExtension) runReasoningCommand(ctx context.Context, args string) (int, error) {

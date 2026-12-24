@@ -15,7 +15,6 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
@@ -141,7 +140,7 @@ type Extension struct {
 	Kernel *core.Kernel
 	Agent  *agent.Agent
 	Tools  *tools.Registry
-	Input  *extensions.InputExtension
+	Input  core.InputPort
 	UI     *core.UI
 
 	registeredAsPlugin atomic.Bool
@@ -172,7 +171,7 @@ func NewExtension(
 	kernel *core.Kernel,
 	ag *agent.Agent,
 	toolsReg *tools.Registry,
-	inp *extensions.InputExtension,
+	inp core.InputPort,
 	ui *core.UI,
 ) *Extension {
 	if hooks == nil {
@@ -494,7 +493,7 @@ func (e *Extension) LoadConfig() RouterConfig {
 	var baseProv string
 	var tierMap map[string]TierSpec
 	if cfg != nil {
-		baseProv, _ = extensions.ActiveProviderAndModel(cfg)
+		baseProv, _ = core.ActiveProviderAndModel(cfg)
 		tierMap, _ = tiersForProvider(out, baseProv)
 	}
 

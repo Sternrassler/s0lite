@@ -13,7 +13,6 @@ import (
 	"sync"
 
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
@@ -141,33 +140,7 @@ func (e *Extension) takeStepCallID(step *tools.Step) string {
 }
 
 func (e *Extension) activeProviderAndModel() (provName, modelID string) {
-	cfg := e.config()
-	if cfg == nil {
-		return "", ""
-	}
-	if v, ok := cfg.Get("provider"); ok {
-		if s, ok := v.(string); ok {
-			provName = strings.TrimSpace(s)
-		}
-	}
-	if v, ok := cfg.Get("model"); ok {
-		switch val := v.(type) {
-		case string:
-			modelID = strings.TrimSpace(val)
-		case map[string]any:
-			if name, ok := val["name"].(string); ok {
-				modelID = strings.TrimSpace(name)
-			}
-		}
-	}
-	if modelID == "" && provName != "" {
-		if v, ok := cfg.Get("providers", provName, "model"); ok {
-			if s, ok := v.(string); ok {
-				modelID = strings.TrimSpace(s)
-			}
-		}
-	}
-	return provName, modelID
+	return core.ActiveProviderAndModel(e.config())
 }
 
 func (e *Extension) configOptions() []map[string]any {
@@ -230,22 +203,7 @@ func (e *Extension) configOptions() []map[string]any {
 }
 
 func resolveProviderInConfig(cfg *core.Config, input string) (string, bool) {
-	if cfg == nil {
-		return "", false
-	}
-	trimmed := strings.TrimSpace(input)
-	if trimmed == "" {
-		return "", false
-	}
-	if _, ok := cfg.Provider(trimmed); ok {
-		return trimmed, true
-	}
-	for name := range cfg.Providers() {
-		if strings.EqualFold(name, trimmed) {
-			return name, true
-		}
-	}
-	return "", false
+	return core.ResolveProviderKey(cfg, input)
 }
 
 func opened(mctx *MethodContext) (any, error) {
@@ -393,7 +351,7 @@ func prompt(mctx *MethodContext) (any, error) {
 	}
 	defer ext.promptMu.Unlock()
 
-	promptCtx := extensions.WithAskingSuppressed(mctx.Context)
+	promptCtx := core.WithAskingSuppressed(mctx.Context)
 	if wCtx := ext.currentWorkerCtx(); wCtx != nil {
 		var cancelCtx context.CancelFunc
 		promptCtx, cancelCtx = context.WithCancel(promptCtx)
@@ -578,7 +536,7 @@ func (e *Extension) onSessionReceive(call *core.Call) error {
 		return nil
 	}
 
-	call.SetResult(extensions.SessionResponse{OK: true, Code: 0})
+	call.SetResult(core.SessionResponse{OK: true, Code: 0})
 
 	var connOut io.Writer
 	if len(call.Args) > 1 {
