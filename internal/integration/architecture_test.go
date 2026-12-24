@@ -1,0 +1,460 @@
+package integration
+
+import (
+	"bytes"
+	"fmt"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+const (
+	modulePrefix                  = "github.com/Sternrassler/s0lite"
+	internalPrefix                = modulePrefix + "/internal"
+	cmdPrefix                     = modulePrefix + "/cmd"
+	pluginsImportPrefix           = internalPrefix + "/plugins/"
+	extensionsImportPath          = internalPrefix + "/extensions"
+	defaultMaxProductionFileLines = 1000
+)
+
+var (
+	frozenCrossPluginEdges = map[string]struct{}{
+		"memory -> mcp": {},
+	}
+
+	frozenExtensionPlugins = map[string]struct{}{
+		"acp":        {},
+		"anthropic":  {},
+		"codex":      {},
+		"gemini":     {},
+		"goal":       {},
+		"kimi":       {},
+		"memory":     {},
+		"pipe":       {},
+		"review":     {},
+		"router":     {},
+		"tips":       {},
+		"transcript": {},
+		"update":     {},
+		"voice":      {},
+	}
+
+	// Explicit allowlist of production Go files permitted to exceed
+	// defaultMaxProductionFileLines (kept empty unless justified).
+	productionFileLineExceptions = map[string]int{}
+)
+
+type productionGoFile struct {
+	relPath string
+	imports []string
+	lines   int
+}
+
+func scanProductionGoFiles(root string) ([]productionGoFile, error) {
+	var files []productionGoFile
+	fset := token.NewFileSet()
+
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return fmt.Errorf("relative path for %s: %w", path, err)
+		}
+		relSlash := filepath.ToSlash(rel)
+
+		if d.IsDir() {
+			name := d.Name()
+			if relSlash != "." && (strings.HasPrefix(name, ".") || name == "vendor" || name == "testdata") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+
+		name := d.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", relSlash, err)
+		}
+
+		parsed, err := parser.ParseFile(fset, path, src, parser.ImportsOnly)
+		if err != nil {
+			return fmt.Errorf("parse imports in %s: %w", relSlash, err)
+		}
+
+		imports := make([]string, 0, len(parsed.Imports))
+		for _, imp := range parsed.Imports {
+			unquoted, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				return fmt.Errorf("unquote import %s in %s: %w", imp.Path.Value, relSlash, err)
+			}
+			imports = append(imports, unquoted)
+		}
+
+		files = append(files, productionGoFile{
+			relPath: relSlash,
+			imports: imports,
+			lines:   countLines(src),
+		})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	slices.SortFunc(files, func(a, b productionGoFile) int {
+		return strings.Compare(a.relPath, b.relPath)
+	})
+	return files, nil
+}
+
+func countLines(data []byte) int {
+	if len(data) == 0 {
+		return 0
+	}
+	lines := bytes.Count(data, []byte{'\n'})
+	if data[len(data)-1] != '\n' {
+		lines++
+	}
+	return lines
+}
+
+func matchesPackagePrefix(importPath, prefix string) bool {
+	return importPath == prefix || strings.HasPrefix(importPath, prefix+"/")
+}
+
+func pluginNameFromRelPath(relPath string) (string, bool) {
+	rest, ok := strings.CutPrefix(relPath, "internal/plugins/")
+	if !ok {
+		return "", false
+	}
+	plugin, _, hasSlash := strings.Cut(rest, "/")
+	if !hasSlash || plugin == "" {
+		return "", false
+	}
+	return plugin, true
+}
+
+func compareRatchetSet(kind string, observed, allowed map[string]struct{}) error {
+	var unexpected []string
+	for item := range observed {
+		if _, ok := allowed[item]; !ok {
+			unexpected = append(unexpected, item)
+		}
+	}
+	var stale []string
+	for item := range allowed {
+		if _, ok := observed[item]; !ok {
+			stale = append(stale, item)
+		}
+	}
+	slices.Sort(unexpected)
+	slices.Sort(stale)
+
+	if len(unexpected) == 0 && len(stale) == 0 {
+		return nil
+	}
+
+	var problems []string
+	if len(unexpected) > 0 {
+		problems = append(problems, fmt.Sprintf("unexpected %s: %s", kind, strings.Join(unexpected, ", ")))
+	}
+	if len(stale) > 0 {
+		problems = append(problems, fmt.Sprintf("stale %s allowlist entries (remove obsolete entries): %s", kind, strings.Join(stale, ", ")))
+	}
+	return fmt.Errorf("%s ratchet mismatch: %s", kind, strings.Join(problems, "; "))
+}
+
+func checkKernelPurity(files []productionGoFile) error {
+	var violations []string
+	for _, f := range files {
+		if !strings.HasPrefix(f.relPath, "internal/core/") {
+			continue
+		}
+		for _, imp := range f.imports {
+			if matchesPackagePrefix(imp, internalPrefix) || matchesPackagePrefix(imp, cmdPrefix) {
+				violations = append(violations, fmt.Sprintf("%s imports %q", f.relPath, imp))
+			}
+		}
+	}
+	slices.Sort(violations)
+	if len(violations) > 0 {
+		return fmt.Errorf("internal/core kernel purity violations: %s", strings.Join(violations, "; "))
+	}
+	return nil
+}
+
+func checkCrossPluginRatchet(files []productionGoFile, allowed map[string]struct{}) error {
+	observed := make(map[string]struct{})
+	for _, f := range files {
+		sourcePlugin, ok := pluginNameFromRelPath(f.relPath)
+		if !ok {
+			continue
+		}
+		for _, imp := range f.imports {
+			targetRest, ok := strings.CutPrefix(imp, pluginsImportPrefix)
+			if !ok {
+				continue
+			}
+			targetPlugin, _, _ := strings.Cut(targetRest, "/")
+			if targetPlugin == "" || targetPlugin == sourcePlugin {
+				continue
+			}
+			edge := sourcePlugin + " -> " + targetPlugin
+			observed[edge] = struct{}{}
+		}
+	}
+	return compareRatchetSet("cross-plugin edges", observed, allowed)
+}
+
+func checkPluginExtensionsRatchet(files []productionGoFile, allowed map[string]struct{}) error {
+	observed := make(map[string]struct{})
+	for _, f := range files {
+		plugin, ok := pluginNameFromRelPath(f.relPath)
+		if !ok {
+			continue
+		}
+		for _, imp := range f.imports {
+			if matchesPackagePrefix(imp, extensionsImportPath) {
+				observed[plugin] = struct{}{}
+			}
+		}
+	}
+	return compareRatchetSet("plugin-to-extensions imports", observed, allowed)
+}
+
+func checkProductionFileLineBudget(files []productionGoFile, defaultLimit int, exceptions map[string]int) error {
+	var violations []string
+	for _, f := range files {
+		limit := defaultLimit
+		if override, ok := exceptions[f.relPath]; ok {
+			limit = override
+		}
+		if f.lines > limit {
+			violations = append(violations, fmt.Sprintf("%s has %d lines (budget %d)", f.relPath, f.lines, limit))
+		}
+	}
+	slices.Sort(violations)
+	if len(violations) > 0 {
+		return fmt.Errorf("production file line budget exceeded: %s", strings.Join(violations, "; "))
+	}
+	return nil
+}
+
+func loadRepoProductionFiles(t *testing.T) []productionGoFile {
+	t.Helper()
+	root := findRepoRoot(t)
+	files, err := scanProductionGoFiles(root)
+	if err != nil {
+		t.Fatalf("scan repository Go files: %v", err)
+	}
+	if len(files) == 0 {
+		t.Fatalf("expected production Go files under %s, got none", root)
+	}
+	return files
+}
+
+func TestArchitectureKernelPurity(t *testing.T) {
+	files := loadRepoProductionFiles(t)
+	if err := checkKernelPurity(files); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestArchitectureCrossPluginRatchet(t *testing.T) {
+	files := loadRepoProductionFiles(t)
+	if err := checkCrossPluginRatchet(files, frozenCrossPluginEdges); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestArchitecturePluginExtensionsRatchet(t *testing.T) {
+	files := loadRepoProductionFiles(t)
+	if err := checkPluginExtensionsRatchet(files, frozenExtensionPlugins); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestArchitectureProductionFileLineBudget(t *testing.T) {
+	files := loadRepoProductionFiles(t)
+	if err := checkProductionFileLineBudget(files, defaultMaxProductionFileLines, productionFileLineExceptions); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeSyntheticGoFile(t *testing.T, root, relPath, content string) {
+	t.Helper()
+	fullPath := filepath.Join(root, filepath.FromSlash(relPath))
+	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+		t.Fatalf("mkdir for %s: %v", relPath, err)
+	}
+	if err := os.WriteFile(fullPath, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", relPath, err)
+	}
+}
+
+func TestArchitectureRatchetHelpersDeterministicFailure(t *testing.T) {
+	t.Run("cross-plugin ratchet rejects new edge", func(t *testing.T) {
+		dir := t.TempDir()
+		writeSyntheticGoFile(t, dir, "internal/plugins/memory/p.go", `package memory
+import _ "github.com/Sternrassler/s0lite/internal/plugins/mcp"
+`)
+		writeSyntheticGoFile(t, dir, "internal/plugins/alpha/a.go", `//go:build windows
+
+package alpha
+import _ "github.com/Sternrassler/s0lite/internal/plugins/beta"
+`)
+		// Test files must be ignored by production ratchet checks.
+		writeSyntheticGoFile(t, dir, "internal/plugins/gamma/g_test.go", `package gamma
+import _ "github.com/Sternrassler/s0lite/internal/plugins/delta"
+`)
+
+		files, err := scanProductionGoFiles(dir)
+		if err != nil {
+			t.Fatalf("scan synthetic repo: %v", err)
+		}
+		err = checkCrossPluginRatchet(files, map[string]struct{}{"memory -> mcp": {}})
+		if err == nil {
+			t.Fatal("expected error for new cross-plugin edge alpha -> beta, got nil")
+		}
+		if !strings.Contains(err.Error(), "alpha -> beta") {
+			t.Fatalf("expected error to mention alpha -> beta, got: %v", err)
+		}
+		if strings.Contains(err.Error(), "gamma -> delta") {
+			t.Fatalf("expected test file edge gamma -> delta to be ignored, got: %v", err)
+		}
+	})
+
+	t.Run("cross-plugin ratchet rejects stale allowlist entry", func(t *testing.T) {
+		dir := t.TempDir()
+		writeSyntheticGoFile(t, dir, "internal/plugins/memory/p.go", `package memory
+`)
+		files, err := scanProductionGoFiles(dir)
+		if err != nil {
+			t.Fatalf("scan synthetic repo: %v", err)
+		}
+		err = checkCrossPluginRatchet(files, map[string]struct{}{"memory -> mcp": {}})
+		if err == nil {
+			t.Fatal("expected error for stale allowlist entry memory -> mcp, got nil")
+		}
+		if !strings.Contains(err.Error(), "memory -> mcp") {
+			t.Fatalf("expected error to mention stale entry memory -> mcp, got: %v", err)
+		}
+	})
+
+	t.Run("plugin-to-extensions ratchet rejects new plugin and stale entry", func(t *testing.T) {
+		dir := t.TempDir()
+		writeSyntheticGoFile(t, dir, "internal/plugins/alpha/a.go", `//go:build darwin
+
+package alpha
+import _ "github.com/Sternrassler/s0lite/internal/extensions"
+`)
+		writeSyntheticGoFile(t, dir, "internal/plugins/beta/b.go", `package beta
+import _ "github.com/Sternrassler/s0lite/internal/extensions"
+`)
+
+		files, err := scanProductionGoFiles(dir)
+		if err != nil {
+			t.Fatalf("scan synthetic repo: %v", err)
+		}
+
+		// New plugin "beta" not in allowlist, and "retired" stale in allowlist.
+		err = checkPluginExtensionsRatchet(files, map[string]struct{}{
+			"alpha":   {},
+			"retired": {},
+		})
+		if err == nil {
+			t.Fatal("expected bidirectional ratchet failure, got nil")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "unexpected plugin-to-extensions imports: beta") {
+			t.Fatalf("expected unexpected beta in error, got: %s", msg)
+		}
+		if !strings.Contains(msg, "stale plugin-to-extensions imports allowlist entries (remove obsolete entries): retired") {
+			t.Fatalf("expected stale retired in error, got: %s", msg)
+		}
+	})
+
+	t.Run("kernel purity rejects internal and cmd imports regardless of build tags", func(t *testing.T) {
+		dir := t.TempDir()
+		writeSyntheticGoFile(t, dir, "internal/core/ok.go", `package core
+import _ "github.com/Sternrassler/s0lite/assets"
+`)
+		writeSyntheticGoFile(t, dir, "internal/core/bad_internal.go", `//go:build windows
+
+package core
+import _ "github.com/Sternrassler/s0lite/internal/tools"
+`)
+		writeSyntheticGoFile(t, dir, "internal/core/bad_cmd.go", `package core
+import _ "github.com/Sternrassler/s0lite/cmd/s0lite"
+`)
+		writeSyntheticGoFile(t, dir, "internal/core/ok_test.go", `package core
+import _ "github.com/Sternrassler/s0lite/internal/tools"
+`)
+
+		files, err := scanProductionGoFiles(dir)
+		if err != nil {
+			t.Fatalf("scan synthetic repo: %v", err)
+		}
+		err = checkKernelPurity(files)
+		if err == nil {
+			t.Fatal("expected kernel purity error, got nil")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "internal/core/bad_internal.go") || !strings.Contains(msg, "internal/core/bad_cmd.go") {
+			t.Fatalf("expected both bad_internal.go and bad_cmd.go in error, got: %s", msg)
+		}
+		if strings.Contains(msg, "ok_test.go") || strings.Contains(msg, "ok.go") {
+			t.Fatalf("unexpected file reported in kernel purity error: %s", msg)
+		}
+	})
+}
+
+func TestArchitectureFileLineBudgetDetectsExceedingFiles(t *testing.T) {
+	dir := t.TempDir()
+
+	// Exactly 1000 lines (package + 999 comment lines) -> must pass.
+	writeSyntheticGoFile(t, dir, "internal/sample/exact.go", "package sample\n"+strings.Repeat("// line\n", 999))
+
+	// 1001 lines with a non-native build tag -> must fail.
+	writeSyntheticGoFile(t, dir, "internal/sample/over.go", "//go:build customtag\npackage sample\n"+strings.Repeat("// line\n", 999))
+
+	// 1500-line test file -> must be ignored.
+	writeSyntheticGoFile(t, dir, "internal/sample/ignored_test.go", "package sample\n"+strings.Repeat("// line\n", 1499))
+
+	// 1050-line file explicitly permitted via exception map.
+	writeSyntheticGoFile(t, dir, "internal/sample/exempt.go", "package sample\n"+strings.Repeat("// line\n", 1049))
+
+	files, err := scanProductionGoFiles(dir)
+	if err != nil {
+		t.Fatalf("scan synthetic repo: %v", err)
+	}
+
+	exceptions := map[string]int{
+		"internal/sample/exempt.go": 1050,
+	}
+	err = checkProductionFileLineBudget(files, defaultMaxProductionFileLines, exceptions)
+	if err == nil {
+		t.Fatal("expected line budget violation for internal/sample/over.go, got nil")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "internal/sample/over.go has 1001 lines (budget 1000)") {
+		t.Fatalf("expected 1001-line violation for over.go, got: %s", msg)
+	}
+	for _, allowedFile := range []string{"exact.go", "ignored_test.go", "exempt.go"} {
+		if strings.Contains(msg, allowedFile) {
+			t.Fatalf("expected %s to pass budget check, got: %s", allowedFile, msg)
+		}
+	}
+}
