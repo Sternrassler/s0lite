@@ -526,6 +526,7 @@ func (m *Manager) closeShells(permanent bool) {
 	}
 	oldSpillDir := m.spillDir
 	m.spillDir = ""
+	m.spillSeq = 0
 	shells := make([]*Shell, 0, len(m.shells))
 	for id, sh := range m.shells {
 		shells = append(shells, sh)

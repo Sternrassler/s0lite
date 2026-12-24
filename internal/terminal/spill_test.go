@@ -249,3 +249,125 @@ func TestSpillOutput_ResetSessionDetachesOldDirBeforeCleanup(t *testing.T) {
 		t.Fatalf("altes spillDir %q wurde nicht gelöscht (stat err=%v)", oldDir, err)
 	}
 }
+
+func extractSpillPathForTest(t *testing.T, output string) string {
+	t.Helper()
+	const prefix = "[Output spilled to file: "
+	if !strings.HasPrefix(output, prefix) {
+		t.Fatalf("erwartet Spill-Header, bekam: %q", output[:min(len(output), 160)])
+	}
+	rest := strings.TrimPrefix(output, prefix)
+	end := strings.Index(rest, " (")
+	if end <= 0 {
+		t.Fatalf("Spill-Pfad nicht parsbar aus: %q", output[:min(len(output), 160)])
+	}
+	return rest[:end]
+}
+
+func TestSpillOutput_ResetSessionResetsSpillSeq(t *testing.T) {
+	mgr := NewManager(nil, nil)
+	defer mgr.CloseAll()
+
+	large := "HEAD\n" + strings.Repeat("line-0123456789\n", 400) + "TAIL"
+	got1 := mgr.maybeSpillOutput(large)
+	path1 := extractSpillPathForTest(t, got1)
+	if filepath.Base(path1) != "out-1.txt" {
+		t.Fatalf("erster Spill-Dateiname = %q, erwartet out-1.txt", filepath.Base(path1))
+	}
+	got2 := mgr.maybeSpillOutput(large)
+	path2 := extractSpillPathForTest(t, got2)
+	if filepath.Base(path2) != "out-2.txt" {
+		t.Fatalf("zweiter Spill-Dateiname = %q, erwartet out-2.txt", filepath.Base(path2))
+	}
+
+	mgr.mu.Lock()
+	dir1 := mgr.spillDir
+	seqBeforeReset := mgr.spillSeq
+	mgr.mu.Unlock()
+	if dir1 == "" {
+		t.Fatal("erwartet gesetztes spillDir vor ResetSession")
+	}
+	if seqBeforeReset != 2 {
+		t.Fatalf("spillSeq vor ResetSession = %d, erwartet 2", seqBeforeReset)
+	}
+
+	mgr.ResetSession()
+
+	if _, err := os.Stat(dir1); !os.IsNotExist(err) {
+		t.Fatalf("altes spillDir %q wurde durch ResetSession nicht gelöscht (stat err=%v)", dir1, err)
+	}
+	mgr.mu.Lock()
+	seqAfterReset := mgr.spillSeq
+	dirAfterReset := mgr.spillDir
+	closedAfterReset := mgr.closed
+	mgr.mu.Unlock()
+	if dirAfterReset != "" {
+		t.Fatalf("spillDir nach ResetSession = %q, erwartet \"\"", dirAfterReset)
+	}
+	if seqAfterReset != 0 {
+		t.Fatalf("spillSeq nach ResetSession = %d, erwartet 0", seqAfterReset)
+	}
+	if closedAfterReset {
+		t.Fatal("Manager darf nach ResetSession nicht geschlossen sein")
+	}
+
+	got3 := mgr.maybeSpillOutput(large)
+	if strings.HasPrefix(got3, "[spill failed:") {
+		t.Fatalf("Spill nach ResetSession fehlgeschlagen: %q", got3[:min(len(got3), 160)])
+	}
+	path3 := extractSpillPathForTest(t, got3)
+	if filepath.Base(path3) != "out-1.txt" {
+		t.Fatalf("Spill-Dateiname nach ResetSession = %q, erwartet out-1.txt", filepath.Base(path3))
+	}
+	if filepath.Dir(path3) == dir1 {
+		t.Fatalf("erwartet frisches spillDir nach ResetSession, bekam erneut %q", dir1)
+	}
+	data3, err := os.ReadFile(path3)
+	if err != nil {
+		t.Fatalf("neue Spill-Datei %q lesen fehlgeschlagen: %v", path3, err)
+	}
+	if string(data3) != large {
+		t.Fatalf("Inhalt von %q stimmt nicht überein (len=%d, erwartet %d)", path3, len(data3), len(large))
+	}
+}
+
+func TestSpillOutput_CloseAllThenResetSessionStaysClosed(t *testing.T) {
+	mgr := NewManager(nil, nil)
+	mgr.CloseAll()
+	mgr.ResetSession()
+
+	mgr.mu.Lock()
+	closed := mgr.closed
+	spillDir := mgr.spillDir
+	spillSeq := mgr.spillSeq
+	dir, err := mgr.ensureSpillDirLocked()
+	mgr.mu.Unlock()
+
+	if !closed {
+		t.Fatal("m.closed muss nach CloseAll() -> ResetSession() true bleiben")
+	}
+	if spillDir != "" {
+		t.Fatalf("spillDir nach CloseAll() -> ResetSession() = %q, erwartet \"\"", spillDir)
+	}
+	if spillSeq != 0 {
+		t.Fatalf("spillSeq nach CloseAll() -> ResetSession() = %d, erwartet 0", spillSeq)
+	}
+	if err == nil || err.Error() != "terminal manager closed" {
+		t.Fatalf("ensureSpillDirLocked() Fehler = %v, erwartet \"terminal manager closed\"", err)
+	}
+	if dir != "" {
+		t.Fatalf("ensureSpillDirLocked() lieferte unerwartetes dir %q", dir)
+	}
+
+	large := strings.Repeat("x", DefaultSpillThresholdChars+500)
+	got := mgr.maybeSpillOutput(large)
+	if !strings.HasPrefix(got, "[spill failed: terminal manager closed]") {
+		t.Fatalf("erwartet Fallback mit Präfix \"[spill failed: terminal manager closed]\", bekam: %q", got[:min(len(got), 160)])
+	}
+	mgr.mu.Lock()
+	afterDir := mgr.spillDir
+	mgr.mu.Unlock()
+	if afterDir != "" {
+		t.Fatalf("nach CloseAll() -> ResetSession() darf kein spillDir angelegt werden, bekam %q", afterDir)
+	}
+}
