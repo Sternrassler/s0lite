@@ -1483,3 +1483,107 @@ func TestProcessKeyNonVoiceHookCompatibilityWithKeyMap(t *testing.T) {
 		t.Fatalf("Event-Reihenfolge = %v, erwartet %v", events, want)
 	}
 }
+
+func TestInputExtensionCoreDialogBoxCompatibility(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+
+	var out bytes.Buffer
+	ui := core.NewUI(r, &out, io.Discard, func() bool { return true })
+	ui.IsStdinTTY = func() bool { return true }
+	hooks := core.NewHookRegistry()
+	inp := NewInputExtension(nil, hooks, core.NewCommandRegistry(), nil, nil, ui)
+	inp.RegisterHooks(hooks)
+
+	// 1. Auswahl per core.RunDialog -> InputExtension.onRun führt *core.DialogBox aus.
+	dlg := core.NewBox()
+	dlg.Label = "Auth"
+	dlg.Note = "Loading..."
+	dlg.Choices = []core.Choice{
+		{Value: "keep", Label: "keep"},
+		{Value: "new", Label: "new", Current: true},
+	}
+	go func() {
+		time.Sleep(25 * time.Millisecond)
+		dlg.SetUpdate([]core.Choice{
+			{Value: "keep", Label: "keep"},
+			{Value: "new", Label: "new", Current: true},
+		}, "Ready")
+		time.Sleep(25 * time.Millisecond)
+		_, _ = w.Write([]byte("\r"))
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	chosen, cancelled, dlgErr := core.RunDialog(ctx, hooks, ui, dlg)
+	if dlgErr != nil || cancelled || chosen != "new" {
+		t.Fatalf("core.RunDialog(*core.DialogBox) = (%q, %v, %v), erwartet (\"new\", false, nil)", chosen, cancelled, dlgErr)
+	}
+
+	// 2. Esc-Abbruch auf *core.DialogBox via UI.RunDialogFunc (hooks == nil) -> cancelled=true.
+	ui.SetRunDialogFunc(inp.RunDialog)
+	go func() {
+		time.Sleep(25 * time.Millisecond)
+		_, _ = w.Write([]byte{0x1b})
+	}()
+	escBox := core.NewBox()
+	escBox.Label = "EscTest"
+	escBox.KeysOnly = true
+	res, escCancelled, escErr := core.RunDialog(ctx, nil, ui, escBox)
+	if escErr != nil || !escCancelled || res != "" {
+		t.Fatalf("core.RunDialog(Esc, hooks=nil) = (%q, %v, %v), erwartet (\"\", true, nil)", res, escCancelled, escErr)
+	}
+
+	// 3. Bei hooks != nil ohne input.run-Hook darf UI.RunDialogFunc nicht umgangen werden.
+	hooks.Clear("input.run")
+	res, escCancelled, escErr = core.RunDialog(ctx, hooks, ui, escBox)
+	if escErr != nil || !escCancelled || res != "" {
+		t.Fatalf("core.RunDialog(hooks!=nil ohne Handler) = (%q, %v, %v), erwartet (\"\", true, nil)", res, escCancelled, escErr)
+	}
+	extNoHook := NewBox()
+	extNoHook.Label = "ExtNoHook"
+	res, escCancelled, escErr = RunDialog(ctx, hooks, ui, extNoHook)
+	if escErr != nil || !escCancelled || res != "" {
+		t.Fatalf("extensions.RunDialog(hooks!=nil ohne Handler) = (%q, %v, %v), erwartet (\"\", true, nil)", res, escCancelled, escErr)
+	}
+
+	// 4. toCoreDialog koppelt spätere SetUpdate/SetText-Aufrufe live an den laufenden Dialog (hooks == nil).
+	liveExtBox := NewBox()
+	liveExtBox.Label = "LiveBridge\x1b[31m"
+	liveExtBox.Note = "Loading\x07..."
+	go func() {
+		time.Sleep(25 * time.Millisecond)
+		liveExtBox.SetUpdate([]Choice{
+			{Value: "first", Label: "First\x1b[32m"},
+			{Value: "second", Label: "Second", Current: true},
+		}, "Ready\x1b[33m")
+		time.Sleep(25 * time.Millisecond)
+		_, _ = w.Write([]byte("\r"))
+	}()
+	chosenBridge, bridgeCancelled, bridgeErr := RunDialog(ctx, nil, ui, liveExtBox)
+	if bridgeErr != nil || bridgeCancelled || chosenBridge != "second" {
+		t.Fatalf("extensions.RunDialog(hooks=nil, live SetUpdate) = (%q, %v, %v), erwartet (\"second\", false, nil)", chosenBridge, bridgeCancelled, bridgeErr)
+	}
+
+	// 5. Abwärtskompatibilität & Sanitizing in boxFromCoreDialog / DialogLabel.
+	dirtyCore := core.NewBox()
+	dirtyCore.Label = "Dirty\x1b[31mLabel"
+	dirtyCore.Note = "Note\x1b]0;evil\x07Text"
+	dirtyCore.Text = "Init\x1b[31m\tText"
+	dirtyCore.Choices = []core.Choice{{Value: "v1", Label: "L\x1b[31m1", Description: "D\x071"}}
+	converted := boxFromCoreDialog(dirtyCore)
+	if converted.Label != "DirtyLabel" || converted.Note != "NoteText" || converted.Text != "Init    Text" ||
+		len(converted.Choices) != 1 || converted.Choices[0].Label != "L1" || converted.Choices[0].Description != "D1" {
+		t.Fatalf("boxFromCoreDialog Sanitizing unerwartet: %+v", converted)
+	}
+
+	extBox := NewBox()
+	extBox.Label = "Compat\x1b[31m"
+	if lbl, ok := any(extBox).(core.DialogLabeler); !ok || lbl.DialogLabel() != "Compat" {
+		t.Fatalf("*extensions.Box erfüllt core.DialogLabeler nicht korrekt: ok=%v label=%q", ok, extBox.DialogLabel())
+	}
+}

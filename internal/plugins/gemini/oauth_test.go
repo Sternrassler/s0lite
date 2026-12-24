@@ -526,6 +526,21 @@ func TestGeminiOAuthBearerVsAPIKeyHeaders(t *testing.T) {
 	}
 }
 
+func testGeminiDialogInfo(t *testing.T, arg any) (label string, choices []core.Choice, note string, ok bool) {
+	t.Helper()
+	switch b := arg.(type) {
+	case *core.Box:
+		ch, n := b.Snapshot()
+		return b.DialogLabel(), ch, n, true
+	case *extensions.Box:
+		ch, n := b.Snapshot()
+		return b.DialogLabel(), ch, n, true
+	default:
+		t.Errorf("unerwarteter Dialog-Typ %T", arg)
+		return "", nil, "", false
+	}
+}
+
 func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testing.T) {
 	fakeNow := time.Unix(1_750_000_000, 0)
 	var tokenHits atomic.Int32
@@ -586,12 +601,14 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 	var seenNote string
 	var cbErr atomic.Value
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		box := c.Args[0].(*extensions.Box)
-		if box.Label == "Provider" {
+		label, _, note, ok := testGeminiDialogInfo(t, c.Args[0])
+		if !ok {
+			return core.ErrDialogCancelled
+		}
+		if label == "Provider" {
 			c.SetResult(OAuthPresetName)
 			return nil
 		}
-		_, note := box.Snapshot()
 		noteMu.Lock()
 		seenNote = note
 		noteMu.Unlock()
@@ -669,17 +686,20 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 	hooks.Clear("input.run")
 	var sawKeepChoice atomic.Bool
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		box := c.Args[0].(*extensions.Box)
-		if box.Label == "Provider" {
+		label, choices, _, ok := testGeminiDialogInfo(t, c.Args[0])
+		if !ok {
+			return core.ErrDialogCancelled
+		}
+		if label == "Provider" {
 			c.SetResult(OAuthPresetName)
 			return nil
 		}
-		if len(box.Choices) == 2 && box.Choices[0].Value == "keep" && box.Choices[1].Value == "new" {
+		if len(choices) == 2 && choices[0].Value == "keep" && choices[1].Value == "new" {
 			sawKeepChoice.Store(true)
 			c.SetResult("keep")
 			return nil
 		}
-		return extensions.ErrDialogCancelled
+		return core.ErrDialogCancelled
 	})
 	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
 		t.Fatalf("/provider keep Fehler (%d, %v)", code, err)
@@ -694,16 +714,19 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 	}
 	hooks.Clear("input.run")
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		box := c.Args[0].(*extensions.Box)
-		if box.Label == "Provider" {
+		label, choices, _, ok := testGeminiDialogInfo(t, c.Args[0])
+		if !ok {
+			return core.ErrDialogCancelled
+		}
+		if label == "Provider" {
 			c.SetResult(OAuthPresetName)
 			return nil
 		}
-		if len(box.Choices) == 2 && box.Choices[0].Value == "keep" {
+		if len(choices) == 2 && choices[0].Value == "keep" {
 			c.SetResult("new")
 			return nil
 		}
-		return extensions.ErrDialogCancelled
+		return core.ErrDialogCancelled
 	})
 	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
 		t.Fatalf("Esc-Abbruch während Login hätte (0, nil) liefern müssen, bekam (%d, %v)", code, err)
@@ -718,12 +741,15 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 	// 6. Esc direkt im keep/new-Dialog bricht ebenfalls ohne Provider-Wechsel ab.
 	hooks.Clear("input.run")
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		box := c.Args[0].(*extensions.Box)
-		if box.Label == "Provider" {
+		label, _, _, ok := testGeminiDialogInfo(t, c.Args[0])
+		if !ok {
+			return core.ErrDialogCancelled
+		}
+		if label == "Provider" {
 			c.SetResult(OAuthPresetName)
 			return nil
 		}
-		return extensions.ErrDialogCancelled
+		return core.ErrDialogCancelled
 	})
 	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
 		t.Fatalf("Esc im keep/new-Dialog hätte (0, nil) liefern müssen, bekam (%d, %v)", code, err)
@@ -850,7 +876,7 @@ func TestGeminiOAuthErrorPathsExpiryClientIDSuppressionAndCallback(t *testing.T)
 		t.Fatalf("Refresh-Fehler hätte Ursache und Re-Login-Hinweis enthalten müssen, bekam: %v", err)
 	}
 
-	// 8. WithAskingSuppressed unterdrückt interaktiven OAuth-Dialog (extensions.Asking).
+	// 8. WithAskingSuppressed unterdrückt interaktiven OAuth-Dialog (core.Asking).
 	hooks.After("input.asking", 0, func(c *core.Call) error {
 		c.Result = true
 		return nil
@@ -858,11 +884,11 @@ func TestGeminiOAuthErrorPathsExpiryClientIDSuppressionAndCallback(t *testing.T)
 	var dialogRan atomic.Bool
 	hooks.Before("input.run", 0, func(_ *core.Call) error {
 		dialogRan.Store(true)
-		return extensions.ErrDialogCancelled
+		return core.ErrDialogCancelled
 	})
 	var stdout, stderr bytes.Buffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return true })
-	suppressedCtx := extensions.WithAskingSuppressed(context.Background())
+	suppressedCtx := core.WithAskingSuppressed(context.Background())
 	res, err := hooks.InvokeContext(suppressedCtx, "model.choose_provider", func(_ context.Context, _ *core.Call) (any, error) {
 		return OAuthPresetName, nil
 	}, llm.ListProviders(cfg), cfg, hooks, ui)

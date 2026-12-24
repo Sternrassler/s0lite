@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
@@ -562,43 +561,6 @@ func (a *Adapter) pollDeviceToken(ctx context.Context, httpClient *http.Client, 
 	}
 }
 
-func askingDialog(ctx context.Context, hooks *core.HookRegistry, ui *core.UI) bool {
-	if hooks == nil {
-		return ui != nil && ui.TTY() && ui.StdinIsTTY()
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	res, err := hooks.InvokeContext(ctx, "input.asking", func(_ context.Context, _ *core.Call) (any, error) {
-		return false, nil
-	}, ui)
-	if err != nil {
-		return false
-	}
-	b, _ := res.(bool)
-	return b
-}
-
-func runBoxDialog(ctx context.Context, hooks *core.HookRegistry, ui *core.UI, box *extensions.Box) (string, bool, error) {
-	if hooks == nil || box == nil {
-		return "", false, nil
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	res, err := hooks.InvokeContext(ctx, "input.run", func(_ context.Context, _ *core.Call) (any, error) {
-		return "", extensions.ErrDialogCancelled
-	}, box, ui)
-	if err != nil {
-		if errors.Is(err, extensions.ErrDialogCancelled) || errors.Is(err, io.EOF) {
-			return "", true, nil
-		}
-		return "", false, err
-	}
-	s, _ := res.(string)
-	return s, false, nil
-}
-
 func (a *Adapter) onChooseProvider(call *core.Call) error {
 	if call == nil || call.Err != nil {
 		return nil
@@ -635,20 +597,20 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 		ui = core.DefaultUI
 	}
 
-	if !askingDialog(ctx, hooks, ui) {
+	if !core.Asking(ctx, hooks, ui) {
 		return nil
 	}
 
 	accessToken, refreshToken := readTokensFromEnv(cfg)
 	if accessToken != "" || refreshToken != "" {
-		choiceBox := extensions.NewBox()
+		choiceBox := core.NewBox()
 		choiceBox.Label = "OpenAI Codex Login"
 		choiceBox.Note = core.SanitizeTerminalText("Bestehender Codex-Login gefunden")
-		choiceBox.Choices = []extensions.Choice{
+		choiceBox.Choices = []core.Choice{
 			{Value: "keep", Label: "keep", Description: "Bestehenden Login beibehalten", Current: true},
 			{Value: "new", Label: "new", Description: "Mit neuem Device-Code anmelden"},
 		}
-		act, cancelled, dlgErr := runBoxDialog(ctx, hooks, ui, choiceBox)
+		act, cancelled, dlgErr := core.RunDialog(ctx, hooks, ui, choiceBox)
 		if dlgErr != nil {
 			return dlgErr
 		}
@@ -665,13 +627,16 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 	httpClient := a.authHTTPClient(nil)
 	deviceAuthID, userCode, verifyURL, interval, err := a.requestDeviceCode(ctx, httpClient)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("Codex-Device-Code-Anfrage fehlgeschlagen: %w", context.DeadlineExceeded)
+		}
 		return fmt.Errorf("Codex-Device-Code-Anfrage fehlgeschlagen: %s", core.SanitizeTerminalText(err.Error()))
 	}
 
 	safeURL := core.SanitizeTerminalText(verifyURL)
 	safeCode := core.SanitizeTerminalText(userCode)
 
-	box := extensions.NewBox()
+	box := core.NewBox()
 	box.Label = "OpenAI Codex Device Login"
 	box.KeysOnly = true
 	box.Note = core.SanitizeTerminalText(fmt.Sprintf(
@@ -706,7 +671,7 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 		dialogCancel()
 	}()
 
-	_, cancelled, dlgErr := runBoxDialog(dialogCtx, hooks, ui, box)
+	_, cancelled, dlgErr := core.RunDialog(dialogCtx, hooks, ui, box)
 	pollCancel()
 	<-pollDone
 	if cancelled {
@@ -723,6 +688,9 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 		if errors.Is(loginErr, context.Canceled) && ctx.Err() == nil {
 			call.SetResult("")
 			return nil
+		}
+		if errors.Is(loginErr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("Codex-Login fehlgeschlagen: %w", context.DeadlineExceeded)
 		}
 		return fmt.Errorf("Codex-Login fehlgeschlagen: %s", core.SanitizeTerminalText(loginErr.Error()))
 	}

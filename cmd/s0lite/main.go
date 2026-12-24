@@ -169,6 +169,18 @@ func executeWithSignalStop(
 	headerExt := extensions.NewHeaderExtension(initialCfg, kernel.Hooks, kernel.Plugins, ui, contextExt, skillsExt)
 	infoExt := extensions.NewInfoExtension(initialCfg, kernel.Hooks, kernel.Plugins, store, llmClient, ui, headerExt, contextExt, skillsExt, modelExt)
 	inputExt := extensions.NewInputExtension(initialCfg, kernel.Hooks, kernel.Commands, kernel, store, ui)
+	ui.SetAskingFunc(func() bool {
+		if !isPluginLoaded(kernel.Plugins, "input") {
+			return false
+		}
+		return inputExt.Asking()
+	})
+	ui.SetRunDialogFunc(func(callCtx context.Context, box *core.DialogBox) (string, error) {
+		if !isPluginLoaded(kernel.Plugins, "input") {
+			return "", core.ErrDialogCancelled
+		}
+		return inputExt.RunDialog(callCtx, box)
+	})
 	pasteExt := extensions.NewPasteExtension(initialCfg, kernel.Hooks, store, ag, ui)
 	mdExt := extensions.NewMarkdownExtension(kernel.Hooks, ui)
 	progressExt := extensions.NewProgressExtension(initialCfg, kernel.Hooks, store, llmClient, inputExt, ui)

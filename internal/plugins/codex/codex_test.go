@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -397,6 +398,21 @@ func TestCodexResponsesPayloadStreamingReasoningRoundtripAndCodexOnly(t *testing
 	}
 }
 
+func testCodexDialogInfo(t *testing.T, arg any) (label string, choices []core.Choice, note string, ok bool) {
+	t.Helper()
+	switch b := arg.(type) {
+	case *core.Box:
+		ch, n := b.Snapshot()
+		return b.DialogLabel(), ch, n, true
+	case *extensions.Box:
+		ch, n := b.Snapshot()
+		return b.DialogLabel(), ch, n, true
+	default:
+		t.Errorf("unerwarteter Dialog-Typ %T", arg)
+		return "", nil, "", false
+	}
+}
+
 func TestCodexDeviceLoginDialogKeepEscAndCLINoLogin(t *testing.T) {
 	fakeNow := time.Unix(1_750_000_000, 0)
 	loginJWT := makeTestJWT(t, fakeNow.Add(1*time.Hour).Unix(), "acct-login")
@@ -478,12 +494,15 @@ func TestCodexDeviceLoginDialogKeepEscAndCLINoLogin(t *testing.T) {
 	})
 	var seenNote string
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		box := c.Args[0].(*extensions.Box)
-		if box.Label == "Provider" {
+		label, _, note, ok := testCodexDialogInfo(t, c.Args[0])
+		if !ok {
+			return core.ErrDialogCancelled
+		}
+		if label == "Provider" {
 			c.SetResult("codex")
 			return nil
 		}
-		_, seenNote = box.Snapshot()
+		seenNote = note
 		<-c.Context.Done()
 		return c.Context.Err()
 	})
@@ -515,17 +534,20 @@ func TestCodexDeviceLoginDialogKeepEscAndCLINoLogin(t *testing.T) {
 	hooks.Clear("input.run")
 	var sawExistingChoice bool
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		box := c.Args[0].(*extensions.Box)
-		if box.Label == "Provider" {
+		label, choices, _, ok := testCodexDialogInfo(t, c.Args[0])
+		if !ok {
+			return core.ErrDialogCancelled
+		}
+		if label == "Provider" {
 			c.SetResult("codex")
 			return nil
 		}
-		if len(box.Choices) == 2 && box.Choices[0].Value == "keep" {
+		if len(choices) == 2 && choices[0].Value == "keep" {
 			sawExistingChoice = true
 			c.SetResult("keep")
 			return nil
 		}
-		return extensions.ErrDialogCancelled
+		return core.ErrDialogCancelled
 	})
 	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
 		t.Fatalf("/provider codex keep Fehler (%d, %v)", code, err)
@@ -541,22 +563,74 @@ func TestCodexDeviceLoginDialogKeepEscAndCLINoLogin(t *testing.T) {
 	cancelAfterFirstPoll.Store(true)
 	hooks.Clear("input.run")
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		box := c.Args[0].(*extensions.Box)
-		if box.Label == "Provider" {
+		label, choices, _, ok := testCodexDialogInfo(t, c.Args[0])
+		if !ok {
+			return core.ErrDialogCancelled
+		}
+		if label == "Provider" {
 			c.SetResult("codex")
 			return nil
 		}
-		if len(box.Choices) == 2 && box.Choices[0].Value == "keep" {
+		if len(choices) == 2 && choices[0].Value == "keep" {
 			c.SetResult("new")
 			return nil
 		}
-		return extensions.ErrDialogCancelled
+		return core.ErrDialogCancelled
 	})
 	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
 		t.Fatalf("Esc-Abbruch hätte (0, nil) liefern müssen, bekam (%d, %v)", code, err)
 	}
 	if prov, _ := modelExt.ActiveSelection(); prov != "openai" {
 		t.Fatalf("Nach Esc-Abbruch darf aktiver Provider nicht geändert werden: %q", prov)
+	}
+
+	// 5. WithAskingSuppressed unterdrückt interaktiven Codex-Dialog.
+	hooks.Clear("input.run")
+	var suppressedDialogRan atomic.Bool
+	hooks.Before("input.run", 0, func(_ *core.Call) error {
+		suppressedDialogRan.Store(true)
+		return core.ErrDialogCancelled
+	})
+	suppressedCtx := core.WithAskingSuppressed(context.Background())
+	res, err := hooks.InvokeContext(suppressedCtx, "model.choose_provider", func(_ context.Context, _ *core.Call) (any, error) {
+		return PresetName, nil
+	}, llm.ListProviders(cfg), cfg, hooks, ui)
+	if err != nil || res != PresetName || suppressedDialogRan.Load() {
+		t.Fatalf("WithAskingSuppressed hätte Codex-Dialog unterdrücken müssen: res=%v err=%v ran=%v", res, err, suppressedDialogRan.Load())
+	}
+
+	// 6. Timeout während Device-Code-Polling liefert deterministisch context.DeadlineExceeded
+	// (Deadline startet erst im Device-Login-Dialog, nicht vor dem HTTP-Device-Code-Request).
+	hooks.Clear("input.run")
+	var sawDeviceDialog atomic.Bool
+	hooks.Before("input.run", 0, func(c *core.Call) error {
+		label, choices, _, ok := testCodexDialogInfo(t, c.Args[0])
+		if !ok {
+			return core.ErrDialogCancelled
+		}
+		if label == "Provider" {
+			c.SetResult("codex")
+			return nil
+		}
+		if len(choices) == 2 && choices[0].Value == "keep" {
+			c.SetResult("new")
+			return nil
+		}
+		sawDeviceDialog.Store(true)
+		dlgTimeoutCtx, dlgTimeoutCancel := context.WithTimeout(c.Context, 5*time.Millisecond)
+		defer dlgTimeoutCancel()
+		<-dlgTimeoutCtx.Done()
+		return dlgTimeoutCtx.Err()
+	})
+	timeoutCtx, timeoutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer timeoutCancel()
+	if _, err := hooks.InvokeContext(timeoutCtx, "model.choose_provider", func(_ context.Context, _ *core.Call) (any, error) {
+		return PresetName, nil
+	}, llm.ListProviders(cfg), cfg, hooks, ui); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Timeout hätte context.DeadlineExceeded liefern müssen, bekam: %v", err)
+	}
+	if !sawDeviceDialog.Load() {
+		t.Fatal("Timeout-Test hätte den Device-Login-Dialog erreichen müssen")
 	}
 }
 

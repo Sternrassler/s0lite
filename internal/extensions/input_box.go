@@ -10,12 +10,8 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 )
 
-type Choice struct {
-	Value       string
-	Label       string
-	Description string
-	Current     bool
-}
+// Choice ist ein Abwärtskompatibilitäts-Alias für core.Choice.
+type Choice = core.Choice
 
 type undoSnapshot struct {
 	text   string
@@ -43,6 +39,8 @@ type Box struct {
 	Validate   func(value string) string
 
 	mu                sync.Mutex
+	coreBox           *core.DialogBox
+	bridgeCoreBox     *core.DialogBox
 	refreshCh         chan struct{}
 	pendingChoiceSync bool
 	pendingText       string
@@ -122,8 +120,12 @@ func (b *Box) SetText(text string) {
 	b.pendingText = clean
 	b.hasPendingText = true
 	ch := b.refreshCh
+	bridge := b.bridgeCoreBox
 	b.mu.Unlock()
 
+	if bridge != nil {
+		bridge.SetText(clean)
+	}
 	if ch != nil {
 		select {
 		case ch <- struct{}{}:
@@ -171,8 +173,12 @@ func (b *Box) SetUpdate(choices []Choice, note string) {
 	b.validationActive = false
 	b.savedNote = ""
 	ch := b.refreshCh
+	bridge := b.bridgeCoreBox
 	b.mu.Unlock()
 
+	if bridge != nil {
+		bridge.SetUpdate(choices, note)
+	}
 	if ch != nil {
 		select {
 		case ch <- struct{}{}:
@@ -229,6 +235,17 @@ func (b *Box) syncPendingChoices() {
 			break
 		}
 	}
+}
+
+// DialogLabel liefert das bereinigte Label der Box threadsicher.
+func (b *Box) DialogLabel() string {
+	if b == nil {
+		return ""
+	}
+	b.mu.Lock()
+	label := b.Label
+	b.mu.Unlock()
+	return sanitizeBoxText(label)
 }
 
 // Snapshot liefert eine threadsichere Kopie von Choices und Note.
@@ -752,6 +769,111 @@ func FilterChoices(choices []Choice, query string) []Choice {
 		}
 	}
 	return out
+}
+
+func sanitizeBoxChoices(choices []Choice) []Choice {
+	if len(choices) == 0 {
+		return nil
+	}
+	out := make([]Choice, len(choices))
+	for i, ch := range choices {
+		ch.Label = sanitizeBoxText(ch.Label)
+		ch.Description = sanitizeBoxText(ch.Description)
+		out[i] = ch
+	}
+	return out
+}
+
+func boxFromCoreDialog(src *core.DialogBox) *Box {
+	if src == nil {
+		return nil
+	}
+	choices, note := src.Snapshot()
+	clean := sanitizeBoxText(src.ConsumeInitialText())
+	box := NewBox()
+	box.Label = sanitizeBoxText(src.DialogLabel())
+	box.Text = clean
+	box.Pos = utf8.RuneCountInString(clean)
+	box.Secret = src.Secret
+	box.KeysOnly = src.KeysOnly
+	box.AllowEmpty = src.AllowEmpty
+	box.AnyKey = src.AnyKey
+	box.FreeInput = src.FreeInput
+	box.Choices = sanitizeBoxChoices(choices)
+	box.Note = sanitizeBoxText(note)
+	box.Validate = src.Validate
+	box.coreBox = src
+	return box
+}
+
+func (b *Box) toCoreDialog() *core.DialogBox {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	if b.coreBox != nil {
+		dlg := b.coreBox
+		b.mu.Unlock()
+		return dlg
+	}
+	if b.bridgeCoreBox != nil {
+		dlg := b.bridgeCoreBox
+		b.mu.Unlock()
+		return dlg
+	}
+	label := sanitizeBoxText(b.Label)
+	text := b.Text
+	if b.hasPendingText {
+		text = b.pendingText
+	}
+	choices := sanitizeBoxChoices(b.Choices)
+	note := sanitizeBoxText(b.Note)
+	dlg := core.NewDialogBox()
+	dlg.Label = label
+	dlg.Text = sanitizeBoxText(text)
+	dlg.Secret = b.Secret
+	dlg.KeysOnly = b.KeysOnly
+	dlg.AllowEmpty = b.AllowEmpty
+	dlg.AnyKey = b.AnyKey
+	dlg.FreeInput = b.FreeInput
+	dlg.Choices = choices
+	dlg.Note = note
+	dlg.Validate = b.Validate
+	b.bridgeCoreBox = dlg
+	b.mu.Unlock()
+	return dlg
+}
+
+func (b *Box) syncCoreBox() {
+	if b == nil || b.coreBox == nil {
+		return
+	}
+	if choices, note, ok := b.coreBox.ConsumePendingChoices(); ok {
+		cleanChoices := sanitizeBoxChoices(choices)
+		cleanNote := sanitizeBoxText(note)
+		b.mu.Lock()
+		b.Choices = cleanChoices
+		b.pendingChoiceSync = true
+		b.Note = cleanNote
+		b.validationActive = false
+		b.savedNote = ""
+		b.mu.Unlock()
+	} else {
+		_, note := b.coreBox.Snapshot()
+		cleanNote := sanitizeBoxText(note)
+		b.mu.Lock()
+		if !b.validationActive && b.Note != cleanNote {
+			b.Note = cleanNote
+		}
+		b.mu.Unlock()
+	}
+	if text, ok := b.coreBox.ConsumePendingText(); ok {
+		clean := sanitizeBoxText(text)
+		b.mu.Lock()
+		b.pendingText = clean
+		b.hasPendingText = true
+		b.mu.Unlock()
+	}
 }
 
 // Screen verwaltet das flickerfreie Scrollback-only-Rendering am unteren Terminalrand

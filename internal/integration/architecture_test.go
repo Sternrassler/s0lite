@@ -28,9 +28,6 @@ var (
 
 	frozenExtensionPlugins = map[string]struct{}{
 		"acp":        {},
-		"anthropic":  {},
-		"codex":      {},
-		"gemini":     {},
 		"goal":       {},
 		"kimi":       {},
 		"memory":     {},

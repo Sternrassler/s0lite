@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 )
 
 func generateRandomURLSafe(numBytes int) (string, error) {
@@ -263,20 +262,20 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 		ui = core.DefaultUI
 	}
 
-	if !extensions.Asking(ctx, hooks, ui) {
+	if !core.Asking(ctx, hooks, ui) {
 		return nil
 	}
 
 	toks := readTokensFromEnv(cfg)
 	if toks.accessToken != "" || toks.refreshToken != "" {
-		choiceBox := extensions.NewBox()
+		choiceBox := core.NewBox()
 		choiceBox.Label = "Google Gemini OAuth Login"
 		choiceBox.Note = core.SanitizeTerminalText("Bestehender Google-OAuth-Login gefunden")
-		choiceBox.Choices = []extensions.Choice{
+		choiceBox.Choices = []core.Choice{
 			{Value: "keep", Label: "keep", Description: "Bestehenden Login beibehalten", Current: true},
 			{Value: "new", Label: "new", Description: "Neuen Google-OAuth-Login starten"},
 		}
-		act, cancelled, dlgErr := extensions.RunDialog(ctx, hooks, ui, choiceBox)
+		act, cancelled, dlgErr := core.RunDialog(ctx, hooks, ui, choiceBox)
 		if dlgErr != nil {
 			return dlgErr
 		}
@@ -301,7 +300,7 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 		ui.Write(fmt.Sprintf("Google-OAuth-Anmeldung im Browser öffnen:\n%s\n", safeURL), core.WriteOptions{})
 	}
 
-	box := extensions.NewBox()
+	box := core.NewBox()
 	box.Label = "Google Gemini OAuth Login"
 	box.KeysOnly = true
 	box.Note = core.SanitizeTerminalText(fmt.Sprintf(
@@ -330,7 +329,7 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 		dialogCancel()
 	}()
 
-	_, cancelled, dlgErr := extensions.RunDialog(dialogCtx, hooks, ui, box)
+	_, cancelled, dlgErr := core.RunDialog(dialogCtx, hooks, ui, box)
 	loginCancel()
 	sess.close()
 	<-loginDone
