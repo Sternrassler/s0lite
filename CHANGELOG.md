@@ -3,7 +3,7 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-24
 
 ### Added
 - **AST architecture fitness & 4-target platform gates (`internal/integration/`, #165, #183):** Added stdlib `go/parser` fitness tests enforcing core kernel purity, `0` cross-plugin imports, `0` plugin-to-extension imports, and a `1000`-line production Go file budget, plus `CGO_ENABLED=0` cross-compile checks for `linux/{amd64,arm64}` and `darwin/{amd64,arm64}`.
@@ -13,6 +13,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - **Typed hook helpers & macOS/Darwin PTY support (`internal/core/`, `internal/terminal/`, `docs/adr/0001-platform-support.md`, #178, #182, #183):** Added generic typed hook adapters (`hooks_typed.go`), portable `core.DupFD`, and pure-stdlib macOS/Darwin PTY allocation (`pty_darwin.go`).
 
 ### Changed
+- **Documentation & Archify diagram refresh (`docs/`, `README.md`, #184):** Updated architecture, configuration, developer, user, and plugin docs (including `plugins.<id>: false` disabling syntax) and regenerated English Archify `architecture` and `turn-and-hooks` diagrams.
 - **Zero-coupling plugin architecture & explicit DI (`internal/core/`, `internal/mcp/`, `internal/plugins/*`, `internal/agent/`, `internal/tools/`, #173–#181):** Extracted UI, dialog, info, TUI, session, model-config, and `mcp.ServerReserver` ports so all 19 plugins have zero imports of `internal/extensions` or sibling plugins, and removed silent global `nil` fallbacks in `internal/agent` and `internal/tools`.
 
 ### Fixed
