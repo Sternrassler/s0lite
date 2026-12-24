@@ -8,7 +8,7 @@
 
 ## 1. Installation & Startup
 
-The currently supported target platform is **Linux (`amd64`/`arm64`)** (prebuilt release binaries via GitHub Releases or `scripts/install.sh`). Building from source requires **Go 1.26+** (zero external module dependencies); at runtime, the compiled binary only requires a shell (`bash`).
+Supported platforms are **Linux (`amd64`/`arm64`)** and **macOS (`darwin/amd64`, `darwin/arm64`)** (`CGO_ENABLED=0`; see [ADR 0001](adr/0001-platform-support.md)). Prebuilt GitHub Release binaries and `scripts/install.sh` currently target Linux (`amd64`/`arm64`); on macOS (or any supported target), build directly from source with **Go 1.26+** (zero external module dependencies). At runtime, the compiled binary only requires a POSIX shell (`bash`/`zsh`).
 
 > **Tip for reducing tokens and cost (`python3`):** `s0lite` works on systems without Python (the model falls back automatically to standard shell tools like `awk`, `sed`, `grep`, or `jq`). However, when `python3` is available on the target machine, the agent can perform data filtering, JSON processing, and complex multi-line file edits in a single script block rather than multiple error-prone shell attempts — cutting round trips, lowering token consumption, and avoiding raw data dumps in context. `s0lite` also automatically offloads large `terminal` outputs above `4000` characters to a session temp file (spill-to-file), keeping only a compact preview and file path in context; temp files are automatically removed at session end (configurable via `terminal.spillChars` / `S0LITE_TERMINAL_SPILL_CHARS`).
 
@@ -81,7 +81,7 @@ Single commands also work non-interactively, e.g., `s0lite info`, `s0lite update
 
 | Command | Purpose |
 |---|---|
-| `/router [<subcmd>]` | Control ephemeral auto-model tiering (`status`, `auto`, `hint`, `off`, `set <tier>`, `reset`, `statusline on\|off`) |
+| `/router [<subcmd>]` | Control ephemeral auto-model tiering (`status`, `auto`, `hint`, `off`, `set <tier>`, `reset`, `statusline on\|off`, `check`, `test <prompt>`) |
 | `/review [<subcmd>]` | Control code review gate (`status`, `mode assist\|enforce\|off`, `cascade`, `run`, `verify`, `approve`) |
 | `/goal [<args>]` | Set and run autonomous goal loops (`<text>`, `pause`, `resume`, `finish`, `fail`, `clear`, `edit`, `limit <n>`) |
 | `/trust [off]` | Trust or revoke trust for project-local `.s0lite/` folders from CWD upward |
@@ -112,7 +112,7 @@ Single commands also work non-interactively, e.g., `s0lite info`, `s0lite update
 
 - **Context & History:** `/context`, `/title`, `/redraw`, `/transcript`, `/cleanup [<days>]`
 - **Control & Tools:** `/message [--queue] <t>`, `/params [<k>=<v>]`, `/wait <min>`, `/terminals [kill ...]`, `/image <path>`, `/search <query>`
-- **Display & Automation:** `/verbosity`, `/statusline`, `/tips`, `/sessions`, `/acp`, `/pipe`, `/init [shared]`, `/reload`
+- **Display, Telemetry & Automation:** `/verbosity`, `/statusline`, `/stats`, `/tips`, `/sessions`, `/acp`, `/pipe`, `/init [shared]`, `/reload`
 
 ---
 

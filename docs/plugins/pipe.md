@@ -19,4 +19,4 @@ echo "Summarize git diff" | s0lite
 ## Setup & Configuration
 
 - **Default State:** Enabled as a bundled plugin.
-- **Disabling:** Add `"s0lite/pipe"` to `plugins.disabled` in `config.json`.
+- **Disabling:** Set `"plugins": { "s0lite/pipe": false }` in `config.json`.

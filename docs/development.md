@@ -8,7 +8,8 @@ This guide covers building, verification, plugin/extension conventions, maintain
 
 ## 1. Prerequisites & Build
 
-- **Go:** `go1.26+`
+- **Go:** `go1.26+` (`CGO_ENABLED=0`)
+- **Supported Targets:** `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64` (verified in CI via `internal/integration/platform_build_test.go`; see [ADR 0001](adr/0001-platform-support.md)).
 - **Dependencies:** Strict zero-dependency policy — `go.mod` must use only the Go standard library with no external Go modules.
 
 ```bash
@@ -50,9 +51,13 @@ Overall architecture and hook lifecycle are documented in [docs/architecture.md]
 
 ### `s0lite/*` Plugin (`internal/plugins/<name>/`)
 1. Create a package under `internal/plugins/<name>/` exporting `Plugin() core.Plugin`.
-2. Wire tools or slash commands via `PluginRegistrar` (`RegisterCommand`, `Before`, `After`, `Wrap`).
-3. For external LLM/HTTP calls inside plugins that must not mutate chat history, use `llm.Client.CompleteIsolated` (and emit dedicated hooks such as `review.usage` when applicable).
-4. Register as a bundled plugin in `cmd/s0lite/main.go`.
+2. **Strict package boundaries (AST-enforced in `internal/integration/architecture_test.go`):**
+   - Never import `internal/extensions` or another `internal/plugins/*` package (`0` allowed edges).
+   - Use `internal/core` contracts for dialogs (`ui_dialog.go`), info tables (`ui_info.go`), statusline/input/reload ports (`ports_tui.go`), session IPC (`ports_session.go`), model/reasoning resolution (`model_config.go`), and typed hooks (`hooks_typed.go`), or domain ports such as `mcp.ServerReserver`.
+   - Inject dependencies (`HookRegistry`, `CommandRegistry`, `tools.Registry`, `llm.Client`) explicitly; do not rely on global `nil` fallbacks. Keep production `.go` files within the `1000`-line file budget.
+3. Wire tools (with JSON-Schema `Parameters` validated automatically via `tools.ValidateArgs` prior to hooks/handlers) or slash commands via `PluginRegistrar` (`RegisterCommand`, `Before`/`After`/`Wrap` or `core.Registrar*Typed`).
+4. For external LLM/HTTP calls inside plugins that must not mutate chat history, use `llm.Client.CompleteIsolated` (and emit dedicated hooks such as `review.usage` deterministically).
+5. Register as a bundled plugin in `cmd/s0lite/main.go` and run `go test ./internal/integration/...` to verify architecture and cross-platform build gates.
 
 ---
 

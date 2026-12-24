@@ -3,6 +3,22 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **AST architecture fitness & 4-target platform gates (`internal/integration/`, #165, #183):** Added stdlib `go/parser` fitness tests enforcing core kernel purity, `0` cross-plugin imports, `0` plugin-to-extension imports, and a `1000`-line production Go file budget, plus `CGO_ENABLED=0` cross-compile checks for `linux/{amd64,arm64}` and `darwin/{amd64,arm64}`.
+- **Deterministic pre-hook JSON-Schema tool validation (`internal/tools/`, #166, #167):** Added `tools.ValidateArgs` and wired it into `tools.Registry.Run` ahead of `Before("tools.invoke")` hooks and tool handlers without silent type coercion.
+- **Turn-local repeated-tool-error doom-loop breaker (`internal/agent/`, #168):** Added `toolLoopBreaker` (`DefaultMaxRepeatedToolErrors = 3`, configurable via `agent.maxRepeatedToolErrors`) to short-circuit repeated identical tool failures and abort persistent loops with `ErrRepeatedToolCallLoop`.
+- **Router reachability checks, privacy-preserving telemetry & golden tests (`internal/plugins/router/`, #169, #170, #171):** Added `ValidateRuleReachability` shadowing warnings, content-free session counters (`matched`, `unmatched`, `multi_match`), `router.tests` golden assertions, and `/router check` + `/router test <prompt>`.
+- **Typed hook helpers & macOS/Darwin PTY support (`internal/core/`, `internal/terminal/`, `docs/adr/0001-platform-support.md`, #178, #182, #183):** Added generic typed hook adapters (`hooks_typed.go`), portable `core.DupFD`, and pure-stdlib macOS/Darwin PTY allocation (`pty_darwin.go`).
+
+### Changed
+- **Zero-coupling plugin architecture & explicit DI (`internal/core/`, `internal/mcp/`, `internal/plugins/*`, `internal/agent/`, `internal/tools/`, #173–#181):** Extracted UI, dialog, info, TUI, session, model-config, and `mcp.ServerReserver` ports so all 19 plugins have zero imports of `internal/extensions` or sibling plugins, and removed silent global `nil` fallbacks in `internal/agent` and `internal/tools`.
+
+### Fixed
+- **Spill-to-file reset on `/cwd` (`/cd`) & `spillSeq` counter reset (`cmd/s0lite/`, `internal/terminal/`, #164):** Switched `/cwd` reload from permanent `CloseAll()` to `ResetSession()` and reset `spillSeq = 0` across session resets.
+- **Deterministic `review.usage` emission in `review_plan` (`internal/plugins/review/`, #172):** Emits `review.usage` in deterministic lens-slice order after parallel Goldfish plan-review lenses complete.
+
 ## [0.2.8] - 2026-12-24
 
 ### Added

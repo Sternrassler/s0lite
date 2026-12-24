@@ -12,8 +12,8 @@ This document details all structural, functional, and security extensions in `s0
 
 | Area | `a0lite` (Baseline) | `s0lite` (Extension) |
 |---|---|---|
-| Runtime & Packaging | Python + `uv` + external packages (`pyproject.toml`, `uv.lock`) | Go `1.26+` single binary with zero external `go.mod` dependencies + `embed.FS` |
-| Bundled Plugins | 11 (`acp`, `anthropic`, `codex`, `gemini`, `goal`, `heal`, `image`, `pipe`, `tips`, `transcript`, `update`) | 16 (**+5 new:** `router`, `review`, `mcp`, `voice`, `kimi`) |
+| Runtime & Packaging | Python + `uv` + external packages (`pyproject.toml`, `uv.lock`) | Go `1.26+` single binary (`CGO_ENABLED=0`, Linux & macOS `amd64`/`arm64`) with zero external `go.mod` dependencies + `embed.FS` |
+| Bundled Plugins | 11 (`acp`, `anthropic`, `codex`, `gemini`, `goal`, `heal`, `image`, `pipe`, `tips`, `transcript`, `update`) | 19 (**+8 new:** `router`, `review`, `mcp`, `memory`, `websearch`, `stats`, `voice`, `kimi`; zero cross-plugin/extension coupling) |
 | Core Extensions | 28 core extensions | 30 core extensions (**+2 new:** `usage`, `branch`) |
 | Security & Isolation | Basic trust flag | `/trust` + `os.Root` symlink containment, `SanitizedChildEnv`, secret redaction (`internal/redact`), `0600` tokens |
 | Context & Process Protection | Direct terminal output | Automatic spill-to-file (`/tmp/s0lite-out-*/out-*.txt`) + chat retention (`cleanup`) |

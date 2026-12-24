@@ -20,4 +20,4 @@ The Web Search plugin adds grounded web search via the `web_search` tool and the
 - **Default State:** Opt-in (requires a configured API key).
 - **Accepted API Keys:** Set `GEMINI_API_KEY` or `GOOGLE_API_KEY` in the environment, or `gemini_api_key` / `google_api_key` in `config.json`.
 - **Default Model:** `gemini-3.5-flash-lite` (overridable via the optional `model` tool parameter).
-- **Disabling:** Add `"s0lite/websearch"` to `plugins.disabled` in `<S0LITE_HOME>/config/.s0lite/config.json`.
+- **Disabling:** Set `"plugins": { "s0lite/websearch": false }` in `<S0LITE_HOME>/config/.s0lite/config.json`.

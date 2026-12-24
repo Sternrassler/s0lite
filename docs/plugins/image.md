@@ -16,4 +16,4 @@ The Image plugin handles local image inspection and attachment forwarding for mu
 
 - **Default State:** Enabled as a bundled plugin.
 - **Requirements:** Active model/provider must support image inputs.
-- **Disabling:** Add `"s0lite/image"` to `plugins.disabled` in `config.json`.
+- **Disabling:** Set `"plugins": { "s0lite/image": false }` in `config.json`.

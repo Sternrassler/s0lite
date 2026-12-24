@@ -6,8 +6,8 @@
 
 ## Highlights
 
-- **Single binary, zero external Go dependencies** (`embed.FS` for prompts, prices, and defaults)
-- **Lean core + 18 modular plugins** (`internal/plugins/*`), each documented individually
+- **Single binary, zero external Go dependencies** (`CGO_ENABLED=0`, Linux & macOS `amd64`/`arm64`, `embed.FS` for prompts, prices, and defaults)
+- **Lean core + 19 decoupled plugins** (`internal/plugins/*`), enforced by stdlib AST architecture fitness tests
 - **Multi-provider & ephemeral model tiering** (Anthropic, Codex, Gemini, Kimi, plus optional `s0lite/router`)
 - **Built-in quality & trust controls** (`os.Root` containment, `/trust` gating, secret redaction, optional `s0lite/review` gate)
 - **Opt-in MCP Code-Mode bridge & long-term memory** without bloating the default system prompt
@@ -35,7 +35,7 @@ For prebuilt release binaries (with SHA-256 verification) and CLI flags, see the
 | [User Guide](docs/user-guide.md) | Core installation, CLI flags, slash commands, status bar, troubleshooting |
 | [Configuration Reference](docs/configuration.md) | Core config (`<S0LITE_HOME>/config/.s0lite/config.json`), `.env` security, retention, context/skills |
 | [System Architecture](docs/architecture.md) | Core package layout, hook bus, turn/tool lifecycle, security model |
-| [Plugins & Extensions](docs/plugins/README.md) | Dedicated per-plugin docs (`Architecture`, `Usage`, `Setup & Configuration`) for all 18 plugins |
+| [Plugins & Extensions](docs/plugins/README.md) | Dedicated per-plugin docs (`Architecture`, `Usage`, `Setup & Configuration`) for all 19 plugins |
 | [Extensions vs. a0lite](docs/a0lite-erweiterungen.md) | Detailed comparison against upstream `a0lite` |
 | [Developer Guide](docs/development.md) | Build, `./scripts/quality-gate.sh`, developing extensions/plugins, `assets/` |
 | [Benchmarks](docs/benchmarks/agent-token-benchmark.md) | Agent token & [multi-model](docs/benchmarks/multi-model-benchmark.md) benchmarks |

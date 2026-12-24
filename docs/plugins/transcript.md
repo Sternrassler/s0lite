@@ -15,4 +15,4 @@ The Transcript plugin adds timestamping and a live viewer for session transcript
 ## Setup & Configuration
 
 - **Default State:** Enabled as a bundled plugin.
-- **Disabling:** Add `"s0lite/transcript"` to `plugins.disabled` in `config.json`.
+- **Disabling:** Set `"plugins": { "s0lite/transcript": false }` in `config.json`.

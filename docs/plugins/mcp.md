@@ -11,7 +11,7 @@ The MCP plugin integrates external Model Context Protocol (MCP) servers into `s0
 - **Code-Mode Bridge:** Exposes configured MCP servers over a loopback HTTP proxy (`127.0.0.1`) authenticated with an ephemeral per-session bearer token (`$S0LITE_BRIDGE_TOKEN`, checked with `subtle.ConstantTimeCompare`). Terminal subprocesses only see `S0LITE_BRIDGE_URL` and `S0LITE_BRIDGE_TOKEN`.
 - **Token Isolation:** OAuth2 access and refresh tokens reside under `~/.s0lite/tokens/<ProviderID>.json` (`0600`) and never leave the `s0lite` process.
 - **Trust Gate & Fail-Closed Reload:** Global `~/.s0lite/mcp.json` is trusted automatically. Project-local `<cwd>/.s0lite/mcp.json` is active only after `/trust` approval (cannot override global servers otherwise). `EnsureFresh()` synchronizes trust updates on every bridge/`/mcp` call and fails closed with `HTTP 503` on reload errors.
-- **Reserved Servers:** Any server configured as `memory.server` (default `"memory"`) is filtered from the generic MCP bridge (HTTP `403`), even when `memory.enabled` is `false`.
+- **Reserved Servers (`mcp.ServerReserver`):** Implements `mcp.ServerReserver` (`ReserveServer`) so plugins such as `s0lite/memory` can reserve `memory.server` (default `"memory"`) without cross-plugin imports; reserved servers are filtered from the generic MCP bridge (`HTTP 403`) even when `memory.enabled` is `false`.
 
 ## Usage
 
@@ -68,4 +68,4 @@ The MCP plugin integrates external Model Context Protocol (MCP) servers into `s0
 }
 ```
 
-- **Disabling:** Remove servers from `mcp.json` or add `"s0lite/mcp"` to `plugins.disabled` in `<S0LITE_HOME>/config/.s0lite/config.json`.
+- **Disabling:** Remove servers from `mcp.json` or set `"plugins": { "s0lite/mcp": false }` in `<S0LITE_HOME>/config/.s0lite/config.json`.

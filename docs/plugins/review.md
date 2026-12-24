@@ -41,4 +41,4 @@ The Review plugin provides an isolated, multi-stage code review gate and deliver
 - **`review.recordDir`:**
   - `home` (default): `<S0LITE_HOME>/reviews/<repo-id>/<task-id>/runs/<runId>/`
   - `repo`: `docs/reviews/<task-id>/runs/<runId>/`
-- **Disabling:** Set `review.mode: "off"` or add `"s0lite/review"` to `plugins.disabled` in `<S0LITE_HOME>/config/.s0lite/config.json`.
+- **Disabling:** Set `review.mode: "off"` or set `"plugins": { "s0lite/review": false }` in `<S0LITE_HOME>/config/.s0lite/config.json`.

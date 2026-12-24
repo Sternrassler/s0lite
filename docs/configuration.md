@@ -54,7 +54,7 @@ Base directory is `$S0LITE_HOME` (default: `~/.s0lite`).
 
 ## 5. Model Router (`s0lite/router`)
 
-Router tiers, modes (`auto` / `hint`), and `router.cache_guard` settings are documented in [`docs/plugins/router.md`](plugins/router.md).
+Router tiers, modes (`auto` / `hint`), static rule reachability warnings, golden test assertions (`router.tests`, `/router check`, `/router test <prompt>`), and `router.cache_guard` settings are documented in [`docs/plugins/router.md`](plugins/router.md).
 
 ## 6. Code Review Gate (`s0lite/review`)
 
@@ -70,7 +70,7 @@ Review gate configuration and modes are documented in [`docs/plugins/review.md`]
 
 - **`terminal.spillChars` / `S0LITE_TERMINAL_SPILL_CHARS`:** Character threshold (default `4000`) above which large `terminal` outputs are automatically offloaded to a session temp file (`/tmp/s0lite-out-*/out-*.txt`). Only the file path, line/char/byte counts, and head/tail snippets (`1000` chars each) enter the LLM context; the model can inspect details on demand via `grep`/`sed`.
 - Values `<= 0` disable spill-to-file (falling back to the `20000`-character cap).
-- Offloaded temp files are automatically removed at session end (`chat.end`).
+- Offloaded temp directories (`spillDir`) and output counters (`spillSeq`) are atomically reset via `Manager.ResetSession()` across session boundaries (`chat.end` on `/clear`/`/new`/`/resume` and working-directory reloads via `/cwd`/`/cd`) without permanently closing the shell manager; permanent shutdown (`CloseAll()`) runs only on process exit.
 
 ---
 
@@ -98,6 +98,12 @@ Note for `skills.mode: "compact"`: trigger words at the end of long skill descri
 ## Memory (`memory`)
 
 Long-term memory adapter configuration is documented in [`docs/plugins/memory.md`](plugins/memory.md) and [`docs/memory-spec-v1.md`](memory-spec-v1.md).
+
+## Agent Loop Safeguards (`agent`)
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `agent.maxRepeatedToolErrors` | `int` | `3` | Turn-local doom-loop breaker threshold for consecutive identical failing tool calls (canonical JSON signature). Short-circuits the `N`th identical failure before re-invoking the tool and aborts the turn with `ErrRepeatedToolCallLoop` if repeated again (`<= 0` disables). |
 
 ## LLM Timeouts & Retry Budget (`llm`)
 

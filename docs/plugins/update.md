@@ -21,4 +21,4 @@ The Update plugin checks for newer `s0lite` releases and installs verified binar
 - **Default State:** Plugin is registered and enabled by default; automatic release checks default to `"on"` for installed release binaries.
 - **`update` key in `config.json`:** `"on"` (default for installed release binaries) or `"off"` (disables automatic background checks while keeping the plugin/command registered).
 - **Version ldflags:** Local builds should set `-X github.com/Sternrassler/s0lite/internal/core.Version=<ver>` (handled automatically by `scripts/build-local.sh`) so update detection works accurately.
-- **Disabling completely:** Add `"s0lite/update"` to `plugins.disabled` in `<S0LITE_HOME>/config/.s0lite/config.json`.
+- **Disabling completely:** Set `"plugins": { "s0lite/update": false }` in `<S0LITE_HOME>/config/.s0lite/config.json`.
