@@ -207,6 +207,7 @@ func (a *Agent) maxParallelTools() int {
 
 func (a *Agent) runLoop(ctx context.Context) error {
 	maxSteps := a.maxSteps()
+	breaker := newToolLoopBreaker(a.maxRepeatedToolErrors())
 	for step := 0; ; step++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -279,71 +280,7 @@ func (a *Agent) runLoop(ctx context.Context) error {
 
 		hasToolCalls := len(assistantMsg.ToolCalls) > 0
 		if hasToolCalls {
-			a.State(ctx, "tools")
-			a.clearNotes()
-
-			calls := assistantMsg.ToolCalls
-			if hooks := a.hooks(); hooks != nil {
-				_, _ = hooks.InvokeContext(ctx, "tools.group", nil, len(calls))
-			}
-			results := make([]tools.Result, len(calls))
-			maxPar := a.maxParallelTools()
-			var sem chan struct{}
-			if maxPar > 0 && len(calls) > maxPar {
-				sem = make(chan struct{}, maxPar)
-			}
-			var wg sync.WaitGroup
-			for i, tc := range calls {
-				if sem != nil {
-					select {
-					case sem <- struct{}{}:
-					case <-ctx.Done():
-						results[i] = tools.Result{Text: tools.InterruptedMessage}
-						continue
-					}
-				}
-				wg.Add(1)
-				go func(idx int, call llm.ToolCall) {
-					defer wg.Done()
-					if sem != nil {
-						defer func() { <-sem }()
-					}
-					results[idx] = a.tools().Run(ctx, call)
-				}(i, tc)
-			}
-			wg.Wait()
-
-			notes := a.consumeNotes()
-			noteText := strings.Join(notes, "\n")
-
-			for i, tc := range calls {
-				res := results[i]
-				if ctx.Err() != nil && !strings.Contains(res.Text, tools.InterruptedMessage) {
-					if res.Text == "" {
-						res.Text = tools.InterruptedMessage
-					} else {
-						res.Text = strings.TrimRight(res.Text, "\n") + "\n" + tools.InterruptedMessage
-					}
-				}
-				if noteText != "" {
-					if res.Text == "" {
-						res.Text = noteText
-					} else {
-						res.Text = strings.TrimRight(res.Text, "\n") + "\n" + noteText
-					}
-				}
-				toolMsg := llm.Message{
-					Role:       "tool",
-					ToolCallID: tc.ID,
-					Name:       tc.Function.Name,
-					Content:    res.Text,
-				}
-				if err := a.Keep(ctx, toolMsg); err != nil {
-					return err
-				}
-			}
-
-			if err := ctx.Err(); err != nil {
+			if err := a.executeToolBatch(ctx, breaker, assistantMsg.ToolCalls); err != nil {
 				return err
 			}
 		}
@@ -381,6 +318,110 @@ func (a *Agent) runLoop(ctx context.Context) error {
 		}
 		return nil
 	}
+}
+
+func (a *Agent) executeToolBatch(ctx context.Context, breaker *toolLoopBreaker, calls []llm.ToolCall) error {
+	sigs, decisions, abortIdx := breaker.prepareBatch(calls)
+	if abortIdx == 0 {
+		return repeatedToolCallLoopError(calls[abortIdx].Function.Name)
+	}
+
+	a.State(ctx, "tools")
+	a.clearNotes()
+
+	if hooks := a.hooks(); hooks != nil {
+		_, _ = hooks.InvokeContext(ctx, "tools.group", nil, len(calls))
+	}
+
+	if abortIdx > 0 {
+		for i := 0; i < abortIdx; i++ {
+			if decisions[i] != loopBreakerShortCircuit {
+				continue
+			}
+			res := breaker.shortCircuitResult()
+			breaker.recordShortCircuit(sigs[i])
+			if err := a.keepToolResult(ctx, calls[i], res.Text); err != nil {
+				return err
+			}
+		}
+		return repeatedToolCallLoopError(calls[abortIdx].Function.Name)
+	}
+
+	results := make([]tools.Result, len(calls))
+	maxPar := a.maxParallelTools()
+	var sem chan struct{}
+	if maxPar > 0 && len(calls) > maxPar {
+		sem = make(chan struct{}, maxPar)
+	}
+	var wg sync.WaitGroup
+	for i, tc := range calls {
+		if decisions[i] == loopBreakerShortCircuit {
+			results[i] = breaker.shortCircuitResult()
+			continue
+		}
+		if sem != nil {
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				results[i] = tools.Result{Text: tools.InterruptedMessage}
+				continue
+			}
+		}
+		wg.Add(1)
+		go func(idx int, call llm.ToolCall) {
+			defer wg.Done()
+			if sem != nil {
+				defer func() { <-sem }()
+			}
+			results[idx] = a.tools().Run(ctx, call)
+		}(i, tc)
+	}
+	wg.Wait()
+
+	notes := a.consumeNotes()
+	noteText := strings.Join(notes, "\n")
+
+	for i, tc := range calls {
+		res := results[i]
+		if decisions[i] == loopBreakerShortCircuit {
+			breaker.recordShortCircuit(sigs[i])
+		} else {
+			res.Text = formatToolResultText(ctx, res.Text, noteText)
+			breaker.recordResult(sigs[i], res)
+		}
+		if err := a.keepToolResult(ctx, tc, res.Text); err != nil {
+			return err
+		}
+	}
+
+	return ctx.Err()
+}
+
+func formatToolResultText(ctx context.Context, text, noteText string) string {
+	if ctx.Err() != nil && !strings.Contains(text, tools.InterruptedMessage) {
+		if text == "" {
+			text = tools.InterruptedMessage
+		} else {
+			text = strings.TrimRight(text, "\n") + "\n" + tools.InterruptedMessage
+		}
+	}
+	if noteText != "" {
+		if text == "" {
+			text = noteText
+		} else {
+			text = strings.TrimRight(text, "\n") + "\n" + noteText
+		}
+	}
+	return text
+}
+
+func (a *Agent) keepToolResult(ctx context.Context, tc llm.ToolCall, text string) error {
+	return a.Keep(ctx, llm.Message{
+		Role:       "tool",
+		ToolCallID: tc.ID,
+		Name:       tc.Function.Name,
+		Content:    text,
+	})
 }
 
 func (a *Agent) runContinueCommand(ctx context.Context, args string) (int, error) {
