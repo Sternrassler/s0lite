@@ -477,7 +477,45 @@ func buildGeminiPayload(req llm.Request) map[string]any {
 		delete(payload, "tools")
 	}
 
+	ensureGeminiIncludeThoughts(payload)
 	return payload
+}
+
+func ensureGeminiIncludeThoughts(payload map[string]any) {
+	genCfg, ok := payload["generationConfig"].(map[string]any)
+	if !ok || genCfg == nil {
+		return
+	}
+	tCfg, ok := genCfg["thinkingConfig"].(map[string]any)
+	if !ok || len(tCfg) == 0 {
+		return
+	}
+	if _, explicit := tCfg["includeThoughts"]; explicit {
+		return
+	}
+	if lvl, ok := tCfg["thinkingLevel"].(string); ok {
+		switch strings.ToLower(strings.TrimSpace(lvl)) {
+		case "", "none", "off":
+			return
+		}
+	}
+	if budget, ok := tCfg["thinkingBudget"]; ok {
+		switch v := budget.(type) {
+		case int:
+			if v == 0 {
+				return
+			}
+		case int64:
+			if v == 0 {
+				return
+			}
+		case float64:
+			if v == 0 {
+				return
+			}
+		}
+	}
+	tCfg["includeThoughts"] = true
 }
 
 func classifyGeminiError(code int, status, message string) *llm.HTTPError {
@@ -706,7 +744,23 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 		return nil
 	}
 
-	if err := llm.StreamSSE(ctx, resp.Body, processEvent); err != nil {
+	sseClient := client
+	if sseClient == nil {
+		sseClient = llm.DefaultClient
+	}
+	if err := sseClient.StreamSSE(ctx, resp.Body, processEvent); err != nil {
+		if errors.Is(err, llm.ErrLocalTimeout) {
+			if receivedToken {
+				if errors.Is(err, llm.ErrStreamLost) {
+					return llm.Response{}, err
+				}
+				return llm.Response{}, fmt.Errorf("%w: %v", llm.ErrStreamLost, err)
+			}
+			if errors.Is(err, llm.ErrUnavailable) && !errors.Is(err, llm.ErrStreamLost) {
+				return llm.Response{}, err
+			}
+			return llm.Response{}, fmt.Errorf("%w (%w): %v", llm.ErrUnavailable, llm.ErrLocalTimeout, err)
+		}
 		if errors.Is(err, llm.ErrResponseTooLarge) || errors.Is(err, llm.ErrStreamLost) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
 			return llm.Response{}, err
 		}
@@ -717,7 +771,10 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 		if receivedToken {
 			return llm.Response{}, fmt.Errorf("%w: %v", llm.ErrStreamLost, err)
 		}
-		return llm.Response{}, fmt.Errorf("%w: %v", llm.ErrUnavailable, err)
+		if errors.Is(err, llm.ErrUnavailable) {
+			return llm.Response{}, err
+		}
+		return llm.Response{}, fmt.Errorf("%w: %w", llm.ErrUnavailable, err)
 	}
 
 	if blockedErr != nil {

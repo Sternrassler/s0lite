@@ -199,6 +199,18 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 	if err := sseClient.StreamSSE(ctx, resp.Body, func(_, data string) error {
 		return processPayload(data)
 	}); err != nil {
+		if errors.Is(err, ErrLocalTimeout) {
+			if receivedToken {
+				if errors.Is(err, ErrStreamLost) {
+					return Response{}, err
+				}
+				return Response{}, fmt.Errorf("%w: %v", ErrStreamLost, err)
+			}
+			if errors.Is(err, ErrUnavailable) && !errors.Is(err, ErrStreamLost) {
+				return Response{}, err
+			}
+			return Response{}, fmt.Errorf("%w (%w): %v", ErrUnavailable, ErrLocalTimeout, err)
+		}
 		if errors.Is(err, ErrResponseTooLarge) || errors.Is(err, ErrStreamLost) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
 			return Response{}, err
 		}
@@ -209,7 +221,10 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 		if receivedToken {
 			return Response{}, fmt.Errorf("%w: %v", ErrStreamLost, err)
 		}
-		return Response{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		if errors.Is(err, ErrUnavailable) {
+			return Response{}, err
+		}
+		return Response{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 
 	if !sawDone {

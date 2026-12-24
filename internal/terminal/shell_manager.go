@@ -508,10 +508,24 @@ func (m *Manager) Kill(session int) bool {
 	return wasRunning
 }
 
-// CloseAll schließt alle offenen Shells, räumt Skriptdateien auf und entfernt sie aus dem Manager.
+// ResetSession schließt alle offenen Shells der beendeten Chat-Session und bereinigt
+// das aktuelle Spill-Verzeichnis, lässt den Manager jedoch für Folgesessions (/new, /resume) nutzbar.
+func (m *Manager) ResetSession() {
+	m.closeShells(false)
+}
+
+// CloseAll schließt alle offenen Shells, räumt Skriptdateien auf und markiert den Manager dauerhaft als geschlossen.
 func (m *Manager) CloseAll() {
+	m.closeShells(true)
+}
+
+func (m *Manager) closeShells(permanent bool) {
 	m.mu.Lock()
-	m.closed = true
+	if permanent {
+		m.closed = true
+	}
+	oldSpillDir := m.spillDir
+	m.spillDir = ""
 	shells := make([]*Shell, 0, len(m.shells))
 	for id, sh := range m.shells {
 		shells = append(shells, sh)
@@ -522,5 +536,7 @@ func (m *Manager) CloseAll() {
 	for _, sh := range shells {
 		sh.retire()
 	}
-	m.cleanupSpillDir()
+	if oldSpillDir != "" {
+		_ = os.RemoveAll(oldSpillDir)
+	}
 }

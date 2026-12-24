@@ -600,3 +600,37 @@ func TestAnthropicRateLimitEvidenceAndAPIKeyReadiness(t *testing.T) {
 		t.Fatalf("ResetAt = %v, erwartet %v", ev.ResetAt, time.Unix(1793000000, 0).UTC())
 	}
 }
+
+func TestAnthropicMessageStartOnlySSETimeoutStaysLocalTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10}}}\n\n")
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	adapter := NewAdapter()
+	client := llm.NewClient(nil, core.NewHookRegistry(), srv.Client())
+	client.SSEIdleTimeout = 40 * time.Millisecond
+
+	_, err := adapter.Complete(context.Background(), client, llm.Request{
+		Provider: llm.Provider{Name: "anthropic", URL: srv.URL, Key: "sk-ant-test", HasKey: true},
+		Model:    "claude-sonnet-4-5",
+		Messages: []llm.Message{{Role: "user", Content: "hi"}},
+		Body:     map[string]any{"max_tokens": 1024},
+	})
+	if !errors.Is(err, llm.ErrUnavailable) || !errors.Is(err, llm.ErrLocalTimeout) {
+		t.Fatalf("erwartet ErrUnavailable+ErrLocalTimeout nach reinem message_start, bekam: %v", err)
+	}
+	if errors.Is(err, llm.ErrStreamLost) {
+		t.Fatalf("Timeout nach reinem message_start darf kein ErrStreamLost sein: %v", err)
+	}
+}

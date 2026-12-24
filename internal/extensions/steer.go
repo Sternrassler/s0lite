@@ -50,6 +50,9 @@ type SteerExtension struct {
 	queued         []string
 	pauseRequested bool
 	paused         bool
+	llmWaiting     bool
+	llmWaitAttempt int
+	llmWaitReason  string
 	turnDepth      int
 	turnDone       chan struct{}
 	bgCtx          context.Context

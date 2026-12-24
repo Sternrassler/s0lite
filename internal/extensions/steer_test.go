@@ -720,3 +720,70 @@ func TestSteerKeysF2ToF7CtrlCEscPauseResumeNotesHintsAndCommands(t *testing.T) {
 	hBusy.steer.Stop()
 	_ = io.Discard
 }
+
+func TestSteerEnterInterruptsLLMWaitingSleep(t *testing.T) {
+	waitStarted := make(chan struct{})
+	secondTurnDone := make(chan string, 1)
+	var calls int
+	var callsMu sync.Mutex
+
+	var h *steerTestHarness
+	h = setupSteerTestHarness(t, func(ctx context.Context, _ *llm.Client, req llm.Request) (llm.Response, error) {
+		callsMu.Lock()
+		calls++
+		cur := calls
+		callsMu.Unlock()
+
+		if cur == 1 {
+			_, _ = h.hooks.InvokeContext(ctx, "llm.waiting", nil, 60*time.Second, llm.ErrUnavailable, 2)
+			close(waitStarted)
+			<-ctx.Done()
+			return llm.Response{}, ctx.Err()
+		}
+		var lastUser string
+		for i := len(req.Messages) - 1; i >= 0; i-- {
+			if req.Messages[i].Role == "user" {
+				lastUser = req.Messages[i].Text()
+				break
+			}
+		}
+		secondTurnDone <- lastUser
+		return llm.Response{Message: llm.Message{Role: "assistant", Content: "sofort beantwortet"}}, nil
+	})
+	defer h.steer.Stop()
+
+	go func() {
+		_ = h.kernel.WithTurn(context.Background(), func(ctx context.Context) error {
+			return h.ag.Turn(ctx, "erster turn")
+		})
+	}()
+
+	<-waitStarted
+
+	// input.notes muss den LLM-Retry-Hinweis anzeigen.
+	var notes []string
+	if _, err := h.hooks.Invoke("input.notes", nil, &notes); err != nil {
+		t.Fatal(err)
+	}
+	joinedNotes := strings.Join(notes, "\n")
+	if !strings.Contains(joinedNotes, "LLM-Retry #2") || !strings.Contains(joinedNotes, "Enter sendet sofort") {
+		t.Fatalf("input.notes bei llm.waiting unerwartet: %#v", notes)
+	}
+
+	// Enter während llm.waiting bricht den Warteschlaf direkt ab und startet den neuen Turn sofort.
+	box := NewBox()
+	box.Session = true
+	box.Text = "brich retry ab und antworte"
+	if !h.steer.handleEnter(context.Background(), box, KeyEvent{Name: "enter"}) {
+		t.Fatal("handleEnter hätte true liefern müssen")
+	}
+
+	select {
+	case got := <-secondTurnDone:
+		if got != "brich retry ab und antworte" {
+			t.Fatalf("zweiter Turn erhielt %q, erwartet neue Nutzernachricht", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Timeout: Enter während llm.waiting hat den Warteschlaf nicht unterbrochen")
+	}
+}

@@ -231,7 +231,7 @@ func RegisterHooks(hooks *core.HookRegistry, mgr *Manager) {
 		return
 	}
 	hooks.After("chat.end", 0, func(_ *core.Call) error {
-		mgr.CloseAll()
+		mgr.ResetSession()
 		return nil
 	})
 	hooks.After("compact.summary", 0, onCompactSummary(mgr))
@@ -263,7 +263,7 @@ func Plugin(mgr *Manager, ui *core.UI) core.Plugin {
 		InitWith: func(reg *core.PluginRegistrar) {
 			if mgr != nil {
 				reg.After("chat.end", 0, func(_ *core.Call) error {
-					mgr.CloseAll()
+					mgr.ResetSession()
 					return nil
 				})
 				reg.After("compact.summary", 0, onCompactSummary(mgr))
