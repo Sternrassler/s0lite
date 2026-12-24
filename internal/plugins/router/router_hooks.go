@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
@@ -426,25 +425,6 @@ func (e *Extension) onLLMCurrentPhaseB(call *core.Call) error {
 	return nil
 }
 
-func ruleMatches(rule RuleSpec, prompt string) bool {
-	if rule.invalid {
-		return false
-	}
-	if rule.MinLen > 0 || rule.MaxLen > 0 {
-		runeLen := utf8.RuneCountInString(strings.TrimSpace(prompt))
-		if rule.MinLen > 0 && runeLen < rule.MinLen {
-			return false
-		}
-		if rule.MaxLen > 0 && runeLen > rule.MaxLen {
-			return false
-		}
-	}
-	if rule.regex != nil && !rule.regex.MatchString(prompt) {
-		return false
-	}
-	return true
-}
-
 func (e *Extension) onWrapAgentWork(call *core.Call, next func() error) error {
 	isContinue := false
 	if call != nil && len(call.Args) > 0 {
@@ -477,7 +457,7 @@ func (e *Extension) onBeforeAgentTurn(call *core.Call) error {
 	}
 
 	rc := e.LoadConfig()
-	if rc.Mode == ModeOff {
+	if rc.Mode != ModeAuto && rc.Mode != ModeHint {
 		return nil
 	}
 	cfg := e.config()
@@ -494,20 +474,25 @@ func (e *Extension) onBeforeAgentTurn(call *core.Call) error {
 	}
 	e.mu.Unlock()
 
+	firstIdx, matchCount := EvaluateRules(rc.Rules, prompt)
+	e.routingTel.Record(matchCount)
+
 	var matchedRule *RuleSpec
 	var matchedTier TierSpec
-	for i := range rc.Rules {
-		r := rc.Rules[i]
-		if !ruleMatches(r, prompt) {
-			continue
+	if firstIdx >= 0 {
+		for i := firstIdx; i < len(rc.Rules); i++ {
+			r := rc.Rules[i]
+			if i > firstIdx && !ruleMatches(r, prompt) {
+				continue
+			}
+			tier, found := resolveTierInMap(tierMap, r.Tier)
+			if !found {
+				continue
+			}
+			matchedRule = &r
+			matchedTier = tier
+			break
 		}
-		tier, found := resolveTierInMap(tierMap, r.Tier)
-		if !found {
-			continue
-		}
-		matchedRule = &r
-		matchedTier = tier
-		break
 	}
 
 	e.mu.Lock()
