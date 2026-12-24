@@ -159,6 +159,14 @@ func (b *toolLoopBreaker) reset() {
 
 // prepareBatch prüft alle Tool-Calls eines Batches vor tools.Run deterministisch in
 // msg.ToolCalls-Indexreihenfolge und liefert Signaturen, Entscheidungen sowie den ersten Abort-Index (-1 ohne Abbruch).
+//
+// Bewusstes Parallelitätsverhalten: Nach jedem erlaubten Call wird die Vorab-Simulation
+// zurückgesetzt, weil sein Laufzeit-Ergebnis erst nach tools.Run feststeht. Enthält ein
+// paralleler Batch vor Erreichen des Limits mehrere identische Fehlaufrufe (z. B. [A, A]
+// nach bereits 2 Fehlschlägen bei Limit 3), laufen alle erlaubten Calls dieses Batches
+// noch regulär über tools.Run; recordResult zählt sie anschließend deterministisch in
+// msg.ToolCalls-Indexreihenfolge (failCount kann dadurch einmalig über limit steigen),
+// sodass der nächste identische Versuch kurzgeschlossen wird.
 func (b *toolLoopBreaker) prepareBatch(calls []llm.ToolCall) (sigs []string, decisions []loopBreakerDecision, abortIndex int) {
 	sigs = make([]string, len(calls))
 	decisions = make([]loopBreakerDecision, len(calls))

@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -199,6 +201,29 @@ func TestMaxRepeatedToolErrorsConfigResolution(t *testing.T) {
 	}
 }
 
+func assertAllToolCallsAnswered(t *testing.T, msgs []llm.Message) {
+	t.Helper()
+	for i := 0; i < len(msgs); i++ {
+		if msgs[i].Role != "assistant" || len(msgs[i].ToolCalls) == 0 {
+			continue
+		}
+		want := len(msgs[i].ToolCalls)
+		if i+want >= len(msgs) {
+			t.Fatalf("Assistant-Nachricht[%d] hat %d ToolCalls, aber nur %d Folgenachrichten im Verlauf", i, want, len(msgs)-1-i)
+		}
+		for j, tc := range msgs[i].ToolCalls {
+			reply := msgs[i+1+j]
+			if reply.Role != "tool" {
+				t.Fatalf("Erwartet role=tool direkt nach Assistant-Nachricht[%d] für ToolCall %q (Index %d), bekam role=%q", i, tc.ID, j, reply.Role)
+			}
+			if reply.ToolCallID != tc.ID {
+				t.Fatalf("Tool-Antwort an Position %d hat ToolCallID=%q, erwartet %q", i+1+j, reply.ToolCallID, tc.ID)
+			}
+		}
+		i += want
+	}
+}
+
 func TestAgentTurnLoopBreakerShortCircuitAndAbort(t *testing.T) {
 	var round atomic.Int32
 	var toolRuns atomic.Int32
@@ -214,7 +239,7 @@ func TestAgentTurnLoopBreakerShortCircuitAndAbort(t *testing.T) {
 						Type: "function",
 						Function: llm.ToolCallFunction{
 							Name:      "fail_tool",
-							Arguments: fmt.Sprintf(`{"b":2, "a":1}`),
+							Arguments: `{"b":2, "a":1}`,
 						},
 					},
 				},
@@ -241,15 +266,18 @@ func TestAgentTurnLoopBreakerShortCircuitAndAbort(t *testing.T) {
 		t.Fatalf("LLM-Runden = %d, erwartet 5 (3 regulär + 1 Kurzschluss + 1 Abbruch)", got)
 	}
 
+	assertAllToolCallsAnswered(t, store.Messages())
+
 	wantShortCircuit := "Error: identical failing tool call repeated 3 times in a row; do not retry the exact same arguments — inspect the error, adjust parameters, or report the blocker."
+	wantAbort := "Error: " + repeatedToolCallLoopError("fail_tool").Error()
 	var toolMsgs []string
 	for _, m := range store.Messages() {
 		if m.Role == "tool" {
 			toolMsgs = append(toolMsgs, m.Text())
 		}
 	}
-	if len(toolMsgs) != 4 {
-		t.Fatalf("gespeicherte Tool-Nachrichten = %d, erwartet 4: %v", len(toolMsgs), toolMsgs)
+	if len(toolMsgs) != 5 {
+		t.Fatalf("gespeicherte Tool-Nachrichten = %d, erwartet 5: %v", len(toolMsgs), toolMsgs)
 	}
 	for i := 0; i < 3; i++ {
 		if toolMsgs[i] != "Error: boom" {
@@ -258,6 +286,98 @@ func TestAgentTurnLoopBreakerShortCircuitAndAbort(t *testing.T) {
 	}
 	if toolMsgs[3] != wantShortCircuit {
 		t.Fatalf("Kurzschluss-Nachricht = %q, erwartet %q", toolMsgs[3], wantShortCircuit)
+	}
+	if toolMsgs[4] != wantAbort {
+		t.Fatalf("Abbruch-Nachricht = %q, erwartet %q", toolMsgs[4], wantAbort)
+	}
+}
+
+func TestAgentTurnLoopBreakerFollowUpTurnAfterAbort(t *testing.T) {
+	var round atomic.Int32
+	var toolRuns atomic.Int32
+	var followUpReqMsgs []llm.Message
+
+	ag, store, toolsReg, _, _ := setupLoopTestAgent(t, func(_ context.Context, _ *llm.Client, req llm.Request) (llm.Response, error) {
+		r := round.Add(1)
+		switch {
+		case r <= 4:
+			return llm.Response{
+				Message: llm.Message{
+					Role: "assistant",
+					ToolCalls: []llm.ToolCall{
+						{
+							ID:   fmt.Sprintf("call_%d", r),
+							Type: "function",
+							Function: llm.ToolCallFunction{
+								Name:      "fail_tool",
+								Arguments: `{"x":1}`,
+							},
+						},
+					},
+				},
+			}, nil
+		case r == 5:
+			// Batch mit abortIdx == 0 und einem weiteren Call dahinter: beide müssen beantwortet werden.
+			return llm.Response{
+				Message: llm.Message{
+					Role: "assistant",
+					ToolCalls: []llm.ToolCall{
+						{ID: "abort_0", Type: "function", Function: llm.ToolCallFunction{Name: "fail_tool", Arguments: `{"x":1}`}},
+						{ID: "skipped_1", Type: "function", Function: llm.ToolCallFunction{Name: "other_tool", Arguments: `{}`}},
+					},
+				},
+			}, nil
+		default:
+			followUpReqMsgs = llm.CloneMessages(req.Messages)
+			return llm.Response{
+				Message: llm.Message{Role: "assistant", Content: "folge-turn erfolgreich"},
+			}, nil
+		}
+	})
+
+	var otherRuns atomic.Int32
+	toolsReg.Register(tools.Tool{
+		Name: "fail_tool",
+		Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
+			toolRuns.Add(1)
+			return tools.Result{Text: "Error: boom", OK: tools.BoolPtr(false)}, nil
+		},
+	})
+	toolsReg.Register(tools.Tool{
+		Name: "other_tool",
+		Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
+			otherRuns.Add(1)
+			return tools.Result{Text: "ok", OK: tools.BoolPtr(true)}, nil
+		},
+	})
+
+	err := ag.Turn(context.Background(), "erster turn")
+	if !errors.Is(err, ErrRepeatedToolCallLoop) {
+		t.Fatalf("erwartet ErrRepeatedToolCallLoop, bekam: %v", err)
+	}
+	if got := toolRuns.Load(); got != 3 {
+		t.Fatalf("fail_tool Ausführungen = %d, erwartet 3", got)
+	}
+	if got := otherRuns.Load(); got != 0 {
+		t.Fatalf("other_tool darf bei abortIdx == 0 nicht ausgeführt werden, lief %dx", got)
+	}
+	assertAllToolCallsAnswered(t, store.Messages())
+
+	// Folge-Turn muss mit konsistenter History (keine offenen tool_call_ids vor der neuen User-Nachricht) gelingen.
+	if err := ag.Turn(context.Background(), "zweiter turn"); err != nil {
+		t.Fatalf("Folge-Turn nach Loop-Breaker-Abbruch fehlgeschlagen: %v", err)
+	}
+	if len(followUpReqMsgs) == 0 {
+		t.Fatal("Folge-Turn hat keinen LLM-Request gesendet")
+	}
+	assertAllToolCallsAnswered(t, followUpReqMsgs)
+	lastReqMsg := followUpReqMsgs[len(followUpReqMsgs)-1]
+	if lastReqMsg.Role != "user" || lastReqMsg.Text() != "zweiter turn" {
+		t.Fatalf("letzte Nachricht im Folge-Turn-Request = %+v, erwartet user 'zweiter turn'", lastReqMsg)
+	}
+	finalMsgs := store.Messages()
+	if finalMsgs[len(finalMsgs)-1].Text() != "folge-turn erfolgreich" {
+		t.Fatalf("finale Antwort = %q, erwartet %q", finalMsgs[len(finalMsgs)-1].Text(), "folge-turn erfolgreich")
 	}
 }
 
@@ -432,13 +552,14 @@ func TestAgentTurnLoopBreakerParallelBatchesDeterministicOrder(t *testing.T) {
 		}
 	})
 
-	// Fall 2: Nach 3 Fehlschlägen enthält Batch [c0(A), c1(B)] -> c0 kurzgeschlossen, c1 läuft regulär.
+	// Fall 2: Nach 3 Fehlschlägen enthält Batch [c0(A), c1(B)] -> c0 kurzgeschlossen, c1 läuft regulär;
+	// tools.group meldet nur die tatsächlich ausgeführte Gruppengröße (1).
 	t.Run("short circuit index 0 allows different signature index 1", func(t *testing.T) {
 		var round atomic.Int32
 		var failRuns atomic.Int32
 		var okRuns atomic.Int32
 
-		ag, store, toolsReg, _, _ := setupLoopTestAgent(t, func(_ context.Context, _ *llm.Client, _ llm.Request) (llm.Response, error) {
+		ag, store, toolsReg, hooks, _ := setupLoopTestAgent(t, func(_ context.Context, _ *llm.Client, _ llm.Request) (llm.Response, error) {
 			r := round.Add(1)
 			switch {
 			case r <= 3:
@@ -465,6 +586,19 @@ func TestAgentTurnLoopBreakerParallelBatchesDeterministicOrder(t *testing.T) {
 			}
 		})
 
+		var groupMu sync.Mutex
+		var groupSizes []int
+		hooks.After("tools.group", 0, func(c *core.Call) error {
+			if c != nil && len(c.Args) > 0 {
+				if n, ok := c.Args[0].(int); ok {
+					groupMu.Lock()
+					groupSizes = append(groupSizes, n)
+					groupMu.Unlock()
+				}
+			}
+			return nil
+		})
+
 		toolsReg.Register(tools.Tool{
 			Name: "bad",
 			Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
@@ -489,6 +623,13 @@ func TestAgentTurnLoopBreakerParallelBatchesDeterministicOrder(t *testing.T) {
 		if got := okRuns.Load(); got != 1 {
 			t.Fatalf("good Ausführungen = %d, erwartet 1", got)
 		}
+		groupMu.Lock()
+		gotGroups := append([]int(nil), groupSizes...)
+		groupMu.Unlock()
+		if !slices.Equal(gotGroups, []int{1, 1, 1, 1}) {
+			t.Fatalf("tools.group Größen = %v, erwartet [1 1 1 1] (nur tatsächlich gestartete Tools)", gotGroups)
+		}
+		assertAllToolCallsAnswered(t, store.Messages())
 		var sawShortCircuit, sawGood bool
 		for _, m := range store.Messages() {
 			if m.Role == "tool" && m.ToolCallID == "sc0" && strings.Contains(m.Text(), "repeated 3 times in a row") {
@@ -503,12 +644,14 @@ func TestAgentTurnLoopBreakerParallelBatchesDeterministicOrder(t *testing.T) {
 		}
 	})
 
-	// Fall 3: Nach 3 Fehlschlägen enthält Batch [c0(A), c1(A)] -> c0 kurzgeschlossen via Keep, c1 bricht ab.
-	t.Run("same signature twice after limit short circuits first and aborts second", func(t *testing.T) {
+	// Fall 3: Nach 3 Fehlschlägen enthält Batch [sc0(A), ab1(A), skip2(B)] -> sc0 kurzgeschlossen via Keep,
+	// ab1 und skip2 erhalten Abbruch-Tool-Result, B läuft nicht, State("tools")/tools.group werden für den Abbruch-Batch nicht ausgelöst.
+	t.Run("same signature twice after limit short circuits first and aborts without tools hook", func(t *testing.T) {
 		var round atomic.Int32
 		var failRuns atomic.Int32
+		var otherRuns atomic.Int32
 
-		ag, store, toolsReg, _, _ := setupLoopTestAgent(t, func(_ context.Context, _ *llm.Client, _ llm.Request) (llm.Response, error) {
+		ag, store, toolsReg, hooks, _ := setupLoopTestAgent(t, func(_ context.Context, _ *llm.Client, _ llm.Request) (llm.Response, error) {
 			r := round.Add(1)
 			if r <= 3 {
 				return llm.Response{
@@ -526,9 +669,32 @@ func TestAgentTurnLoopBreakerParallelBatchesDeterministicOrder(t *testing.T) {
 					ToolCalls: []llm.ToolCall{
 						{ID: "sc0", Type: "function", Function: llm.ToolCallFunction{Name: "bad", Arguments: `{"x":1}`}},
 						{ID: "ab1", Type: "function", Function: llm.ToolCallFunction{Name: "bad", Arguments: `{"x":1}`}},
+						{ID: "skip2", Type: "function", Function: llm.ToolCallFunction{Name: "other", Arguments: `{}`}},
 					},
 				},
 			}, nil
+		})
+
+		var hookMu sync.Mutex
+		var groupSizes []int
+		var toolsStates int
+		hooks.After("tools.group", 0, func(c *core.Call) error {
+			if c != nil && len(c.Args) > 0 {
+				if n, ok := c.Args[0].(int); ok {
+					hookMu.Lock()
+					groupSizes = append(groupSizes, n)
+					hookMu.Unlock()
+				}
+			}
+			return nil
+		})
+		hooks.After("agent.state", 0, func(c *core.Call) error {
+			if c != nil && len(c.Args) > 0 && c.Args[0] == "tools" {
+				hookMu.Lock()
+				toolsStates++
+				hookMu.Unlock()
+			}
+			return nil
 		})
 
 		toolsReg.Register(tools.Tool{
@@ -536,6 +702,13 @@ func TestAgentTurnLoopBreakerParallelBatchesDeterministicOrder(t *testing.T) {
 			Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
 				failRuns.Add(1)
 				return tools.Result{Text: "bad", OK: tools.BoolPtr(false)}, nil
+			},
+		})
+		toolsReg.Register(tools.Tool{
+			Name: "other",
+			Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
+				otherRuns.Add(1)
+				return tools.Result{Text: "other", OK: tools.BoolPtr(true)}, nil
 			},
 		})
 
@@ -546,14 +719,115 @@ func TestAgentTurnLoopBreakerParallelBatchesDeterministicOrder(t *testing.T) {
 		if got := failRuns.Load(); got != 3 {
 			t.Fatalf("bad Ausführungen = %d, erwartet 3", got)
 		}
-		var sawSC0 bool
+		if got := otherRuns.Load(); got != 0 {
+			t.Fatalf("other darf nach abortIdx > 0 nicht ausgeführt werden, lief %dx", got)
+		}
+		hookMu.Lock()
+		gotGroups := append([]int(nil), groupSizes...)
+		gotToolsStates := toolsStates
+		hookMu.Unlock()
+		if !slices.Equal(gotGroups, []int{1, 1, 1}) {
+			t.Fatalf("tools.group Größen = %v, erwartet [1 1 1] (kein tools.group beim Abbruch-Batch)", gotGroups)
+		}
+		if gotToolsStates != 3 {
+			t.Fatalf("State(\"tools\") Aufrufe = %d, erwartet 3 (kein State(\"tools\") beim Abbruch-Batch)", gotToolsStates)
+		}
+		assertAllToolCallsAnswered(t, store.Messages())
+
+		wantAbort := "Error: " + repeatedToolCallLoopError("bad").Error()
+		var sawSC0, sawAB1, sawSkip2 bool
 		for _, m := range store.Messages() {
-			if m.Role == "tool" && m.ToolCallID == "sc0" && strings.Contains(m.Text(), "repeated 3 times in a row") {
-				sawSC0 = true
+			if m.Role != "tool" {
+				continue
+			}
+			switch m.ToolCallID {
+			case "sc0":
+				if strings.Contains(m.Text(), "repeated 3 times in a row") {
+					sawSC0 = true
+				}
+			case "ab1":
+				if m.Text() == wantAbort {
+					sawAB1 = true
+				}
+			case "skip2":
+				if m.Text() == wantAbort {
+					sawSkip2 = true
+				}
 			}
 		}
-		if !sawSC0 {
-			t.Fatalf("erwartet Kurzschluss-Nachricht für sc0 im Store vor Abbruch an ab1")
+		if !sawSC0 || !sawAB1 || !sawSkip2 {
+			t.Fatalf("Tool-Antworten beim Abbruch-Batch unvollständig: sc0=%v ab1=%v skip2=%v", sawSC0, sawAB1, sawSkip2)
+		}
+	})
+
+	// Fall 4: Dokumentiertes Parallelitätsverhalten — nach 2 Fehlschlägen laufen im Batch [A, A]
+	// beide Calls regulär über tools.Run (gesamt 4 Ausführungen), weil Ergebnisse erst nach tools.Run feststehen;
+	// der nächste Versuch wird dann kurzgeschlossen und der darauffolgende bricht ab.
+	t.Run("parallel duplicate calls before limit both run then next short circuits and aborts", func(t *testing.T) {
+		var round atomic.Int32
+		var runs atomic.Int32
+
+		ag, store, toolsReg, _, _ := setupLoopTestAgent(t, func(_ context.Context, _ *llm.Client, _ llm.Request) (llm.Response, error) {
+			r := round.Add(1)
+			switch r {
+			case 1, 2:
+				return llm.Response{
+					Message: llm.Message{
+						Role: "assistant",
+						ToolCalls: []llm.ToolCall{
+							{ID: fmt.Sprintf("f%d", r), Type: "function", Function: llm.ToolCallFunction{Name: "bad", Arguments: `{"x":1}`}},
+						},
+					},
+				}, nil
+			case 3:
+				return llm.Response{
+					Message: llm.Message{
+						Role: "assistant",
+						ToolCalls: []llm.ToolCall{
+							{ID: "p0", Type: "function", Function: llm.ToolCallFunction{Name: "bad", Arguments: `{"x":1}`}},
+							{ID: "p1", Type: "function", Function: llm.ToolCallFunction{Name: "bad", Arguments: `{"x":1}`}},
+						},
+					},
+				}, nil
+			default:
+				return llm.Response{
+					Message: llm.Message{
+						Role: "assistant",
+						ToolCalls: []llm.ToolCall{
+							{ID: fmt.Sprintf("after_%d", r), Type: "function", Function: llm.ToolCallFunction{Name: "bad", Arguments: `{"x":1}`}},
+						},
+					},
+				}, nil
+			}
+		})
+
+		toolsReg.Register(tools.Tool{
+			Name: "bad",
+			Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
+				runs.Add(1)
+				return tools.Result{Text: "bad", OK: tools.BoolPtr(false)}, nil
+			},
+		})
+
+		err := ag.Turn(context.Background(), "parallel duplicates")
+		if !errors.Is(err, ErrRepeatedToolCallLoop) {
+			t.Fatalf("erwartet ErrRepeatedToolCallLoop, bekam: %v", err)
+		}
+		if got := runs.Load(); got != 4 {
+			t.Fatalf("bad Ausführungen = %d, erwartet 4 (2 + paralleler Batch [A, A])", got)
+		}
+		if got := round.Load(); got != 5 {
+			t.Fatalf("LLM-Runden = %d, erwartet 5 (2 einzeln + 1 Batch [A,A] + 1 Kurzschluss + 1 Abbruch)", got)
+		}
+		assertAllToolCallsAnswered(t, store.Messages())
+		var sawSC bool
+		for _, m := range store.Messages() {
+			if m.Role == "tool" && m.ToolCallID == "after_4" && strings.Contains(m.Text(), "repeated 3 times in a row") {
+				sawSC = true
+			}
+		}
+		if !sawSC {
+			t.Fatalf("erwartet Kurzschluss für after_4 nach parallelem Batch [A, A]")
 		}
 	})
 }

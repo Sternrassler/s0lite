@@ -322,35 +322,54 @@ func (a *Agent) runLoop(ctx context.Context) error {
 
 func (a *Agent) executeToolBatch(ctx context.Context, breaker *toolLoopBreaker, calls []llm.ToolCall) error {
 	sigs, decisions, abortIdx := breaker.prepareBatch(calls)
-	if abortIdx == 0 {
-		return repeatedToolCallLoopError(calls[abortIdx].Function.Name)
+	if abortIdx >= 0 {
+		abortErr := repeatedToolCallLoopError(calls[abortIdx].Function.Name)
+		abortText := "Error: " + abortErr.Error()
+		for i, tc := range calls {
+			if i < abortIdx && decisions[i] == loopBreakerShortCircuit {
+				res := breaker.shortCircuitResult()
+				breaker.recordShortCircuit(sigs[i])
+				if err := a.keepToolResult(ctx, tc, res.Text); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := a.keepToolResult(ctx, tc, abortText); err != nil {
+				return err
+			}
+		}
+		return abortErr
+	}
+
+	runCount := 0
+	for _, d := range decisions {
+		if d == loopBreakerAllow {
+			runCount++
+		}
+	}
+
+	if runCount == 0 {
+		for i, tc := range calls {
+			res := breaker.shortCircuitResult()
+			breaker.recordShortCircuit(sigs[i])
+			if err := a.keepToolResult(ctx, tc, res.Text); err != nil {
+				return err
+			}
+		}
+		return ctx.Err()
 	}
 
 	a.State(ctx, "tools")
 	a.clearNotes()
 
 	if hooks := a.hooks(); hooks != nil {
-		_, _ = hooks.InvokeContext(ctx, "tools.group", nil, len(calls))
-	}
-
-	if abortIdx > 0 {
-		for i := 0; i < abortIdx; i++ {
-			if decisions[i] != loopBreakerShortCircuit {
-				continue
-			}
-			res := breaker.shortCircuitResult()
-			breaker.recordShortCircuit(sigs[i])
-			if err := a.keepToolResult(ctx, calls[i], res.Text); err != nil {
-				return err
-			}
-		}
-		return repeatedToolCallLoopError(calls[abortIdx].Function.Name)
+		_, _ = hooks.InvokeContext(ctx, "tools.group", nil, runCount)
 	}
 
 	results := make([]tools.Result, len(calls))
 	maxPar := a.maxParallelTools()
 	var sem chan struct{}
-	if maxPar > 0 && len(calls) > maxPar {
+	if maxPar > 0 && runCount > maxPar {
 		sem = make(chan struct{}, maxPar)
 	}
 	var wg sync.WaitGroup
