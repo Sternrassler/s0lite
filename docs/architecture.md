@@ -59,7 +59,7 @@ All extensions communicate via `core.HookRegistry` (`Before`, `After`, `Wrap`) a
 
 For internal tasks like the review cascade, `s0lite` uses `llm.Client.CompleteIsolated`:
 - Deliberately bypasses `llm.complete` so review calls never pollute the chat transcript or regular session token counters.
-- Instead, `review_run` emits the `review.usage` hook with `(provider, model, usage)` before `PublishRun`, allowing `UsageExtension` to report review costs separately as `<sessionCost>/<reviewCost>` (`review_plan` does not emit `review.usage`).
+- Instead, both `review_run` (before `PublishRun`) and `review_plan` (`RunPlanReview`, deterministically in lens-slice order after `wg.Wait()`) emit the `review.usage` hook with `(provider, model, usage)` for every non-empty usage record, allowing `UsageExtension` to report review costs separately as `<sessionCost>/<reviewCost>`.
 
 ---
 

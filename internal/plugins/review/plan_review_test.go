@@ -2,17 +2,20 @@ package review
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
@@ -357,5 +360,450 @@ func TestRunPlanReviewRedactsLensOutputAndError(t *testing.T) {
 	}
 	if strings.Contains(rep.Results[0].Output, secret) {
 		t.Fatalf("Secret wurde in Output nicht redigiert: %q", rep.Results[0].Output)
+	}
+}
+
+type recordedReviewUsage struct {
+	provider string
+	model    string
+	usage    llm.Usage
+}
+
+func float64Ptr(v float64) *float64 {
+	return &v
+}
+
+func TestPlanReviewUsageOrderDeterministic(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "plan.md"), []byte("# Plan\nSchritt 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	lens2Done := make(chan struct{})
+	lens1Done := make(chan struct{})
+
+	clientHooks := core.NewHookRegistry()
+	var clientHookHits atomic.Int32
+	clientHooks.After("review.usage", 0, func(call *core.Call) error {
+		clientHookHits.Add(1)
+		return nil
+	})
+	clientHooks.Before("llm.api", 0, func(call *core.Call) error {
+		req := call.Args[1].(llm.Request)
+		prompt := req.Messages[1].Text()
+		switch {
+		case strings.Contains(prompt, "(lens-c)"):
+			defer close(lens2Done)
+			call.SetResult(llm.Response{
+				Message:  llm.Message{Role: "assistant", Content: "C ok\nUrteil: pass"},
+				Provider: "  ",
+				Model:    "resp-model-c",
+				Usage: llm.Usage{
+					PromptTokens:    300,
+					ReportedCostUSD: float64Ptr(0.03),
+				},
+			})
+		case strings.Contains(prompt, "(lens-b)"):
+			select {
+			case <-lens2Done:
+			case <-time.After(2 * time.Second):
+				return errors.New("timeout waiting for lens-c")
+			}
+			defer close(lens1Done)
+			call.SetResult(llm.Response{
+				Message:  llm.Message{Role: "assistant", Content: "B ok\nUrteil: pass"},
+				Provider: "resp-prov-b",
+				Model:    "resp-model-b",
+				Usage: llm.Usage{
+					PromptTokens:     200,
+					CompletionTokens: 50,
+					TotalTokens:      250,
+				},
+			})
+		case strings.Contains(prompt, "(lens-a)"):
+			select {
+			case <-lens1Done:
+			case <-time.After(2 * time.Second):
+				return errors.New("timeout waiting for lens-b")
+			}
+			call.SetResult(llm.Response{
+				Message: llm.Message{Role: "assistant", Content: "A ok\nUrteil: pass"},
+				Usage: llm.Usage{
+					PromptTokens:     100,
+					CompletionTokens: 20,
+					TotalTokens:      120,
+					CachedTokens:     40,
+				},
+			})
+		}
+		return nil
+	})
+
+	reqHooks := core.NewHookRegistry()
+	var mu sync.Mutex
+	var events []recordedReviewUsage
+	reqHooks.After("review.usage", 0, func(call *core.Call) error {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, recordedReviewUsage{
+			provider: call.Args[0].(string),
+			model:    call.Args[1].(string),
+			usage:    call.Args[2].(llm.Usage),
+		})
+		return nil
+	})
+
+	client := llm.NewClient(nil, clientHooks, nil)
+	rep, err := RunPlanReview(context.Background(), client, PlanReviewRequest{
+		RepoRoot: dir,
+		PlanPath: "plan.md",
+		Provider: llm.Provider{Name: "req-prov"},
+		Model:    "req-model",
+		Hooks:    reqHooks,
+		Lenses: []PlanLens{
+			{ID: "lens-a", Title: "A", Instructions: "check a"},
+			{ID: "lens-b", Title: "B", Instructions: "check b"},
+			{ID: "lens-c", Title: "C", Instructions: "check c"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunPlanReview failed: %v", err)
+	}
+	if rep.HasErrors || rep.Verdict != PlanVerdictPass {
+		t.Fatalf("unexpected report: %+v", rep)
+	}
+	if clientHookHits.Load() != 0 {
+		t.Fatalf("expected req.Hooks to override client.Hooks without emitting on clientHooks, got %d hits", clientHookHits.Load())
+	}
+	if len(events) != 3 {
+		t.Fatalf("expected 3 review.usage events, got %d: %+v", len(events), events)
+	}
+	if events[0].provider != "req-prov" || events[0].model != "req-model" || events[0].usage.PromptTokens != 100 || events[0].usage.CachedTokens != 40 {
+		t.Fatalf("unexpected event[0]: %+v", events[0])
+	}
+	if events[1].provider != "resp-prov-b" || events[1].model != "resp-model-b" || events[1].usage.TotalTokens != 250 {
+		t.Fatalf("unexpected event[1]: %+v", events[1])
+	}
+	if events[2].provider != "req-prov" || events[2].model != "resp-model-c" || events[2].usage.ReportedCostUSD == nil || *events[2].usage.ReportedCostUSD != 0.03 {
+		t.Fatalf("unexpected event[2]: %+v", events[2])
+	}
+
+	// Fallback auf client.Hooks, wenn req.Hooks nil ist.
+	fallbackHooks := core.NewHookRegistry()
+	var fallbackEvents []recordedReviewUsage
+	fallbackHooks.After("review.usage", 0, func(call *core.Call) error {
+		mu.Lock()
+		defer mu.Unlock()
+		fallbackEvents = append(fallbackEvents, recordedReviewUsage{
+			provider: call.Args[0].(string),
+			model:    call.Args[1].(string),
+			usage:    call.Args[2].(llm.Usage),
+		})
+		return nil
+	})
+	fallbackHooks.Before("llm.api", 0, func(call *core.Call) error {
+		call.SetResult(llm.Response{
+			Message: llm.Message{Role: "assistant", Content: "ok\nUrteil: pass"},
+			Usage:   llm.Usage{CacheWriteTokens: 15},
+		})
+		return nil
+	})
+	fallbackClient := llm.NewClient(nil, fallbackHooks, nil)
+	if _, err := RunPlanReview(context.Background(), fallbackClient, PlanReviewRequest{
+		RepoRoot: dir,
+		PlanPath: "plan.md",
+		Provider: llm.Provider{Name: "fb-prov"},
+		Model:    "fb-model",
+		Lenses:   []PlanLens{{ID: "only", Title: "Only", Instructions: "check"}},
+	}); err != nil {
+		t.Fatalf("fallback RunPlanReview failed: %v", err)
+	}
+	if len(fallbackEvents) != 1 || fallbackEvents[0].provider != "fb-prov" || fallbackEvents[0].model != "fb-model" || fallbackEvents[0].usage.CacheWriteTokens != 15 {
+		t.Fatalf("unexpected fallback events: %+v", fallbackEvents)
+	}
+}
+
+func TestPlanReviewUsagePartialFailureAndEmptyResponse(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "plan.md"), []byte("# Plan\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	hooks := core.NewHookRegistry()
+	hooks.Before("llm.api", 0, func(call *core.Call) error {
+		req := call.Args[1].(llm.Request)
+		prompt := req.Messages[1].Text()
+		switch {
+		case strings.Contains(prompt, "(ok-lens)"):
+			call.SetResult(llm.Response{
+				Message: llm.Message{Role: "assistant", Content: "Passt.\nUrteil: pass"},
+				Usage:   llm.Usage{PromptTokens: 110, CompletionTokens: 10},
+			})
+		case strings.Contains(prompt, "(empty-lens)"):
+			call.SetResult(llm.Response{
+				Message: llm.Message{Role: "assistant", Content: "   "},
+				Usage:   llm.Usage{CacheWriteLongTokens: 25},
+			})
+		case strings.Contains(prompt, "(err-lens)"):
+			return errors.New("upstream error")
+		}
+		return nil
+	})
+
+	var mu sync.Mutex
+	var events []recordedReviewUsage
+	hooks.After("review.usage", 0, func(call *core.Call) error {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, recordedReviewUsage{
+			provider: call.Args[0].(string),
+			model:    call.Args[1].(string),
+			usage:    call.Args[2].(llm.Usage),
+		})
+		return nil
+	})
+
+	client := llm.NewClient(nil, hooks, nil)
+	rep, err := RunPlanReview(context.Background(), client, PlanReviewRequest{
+		RepoRoot: dir,
+		PlanPath: "plan.md",
+		Provider: llm.Provider{Name: "mock"},
+		Model:    "mock-model",
+		Lenses: []PlanLens{
+			{ID: "ok-lens", Title: "OK", Instructions: "ok"},
+			{ID: "empty-lens", Title: "Empty", Instructions: "empty"},
+			{ID: "err-lens", Title: "Err", Instructions: "err"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunPlanReview failed: %v", err)
+	}
+	if !rep.HasErrors {
+		t.Fatal("expected HasErrors=true")
+	}
+	if len(events) != 2 {
+		t.Fatalf("expected 2 review.usage events (ok-lens + empty-lens), got %d: %+v", len(events), events)
+	}
+	if events[0].usage.PromptTokens != 110 {
+		t.Fatalf("expected ok-lens usage first, got %+v", events[0])
+	}
+	if events[1].usage.CacheWriteLongTokens != 25 {
+		t.Fatalf("expected empty-lens usage second, got %+v", events[1])
+	}
+}
+
+func TestPlanReviewUsageSkipsEmptyUsage(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "plan.md"), []byte("# Plan\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	hooks := core.NewHookRegistry()
+	hooks.Before("llm.api", 0, func(call *core.Call) error {
+		req := call.Args[1].(llm.Request)
+		prompt := req.Messages[1].Text()
+		switch {
+		case strings.Contains(prompt, "(zero)"):
+			call.SetResult(llm.Response{
+				Message: llm.Message{Role: "assistant", Content: "ok\nUrteil: pass"},
+				Usage:   llm.Usage{},
+			})
+		case strings.Contains(prompt, "(negative)"):
+			call.SetResult(llm.Response{
+				Message: llm.Message{Role: "assistant", Content: "ok\nUrteil: pass"},
+				Usage:   llm.Usage{PromptTokens: -1, CompletionTokens: -5},
+			})
+		case strings.Contains(prompt, "(nonzero)"):
+			call.SetResult(llm.Response{
+				Message: llm.Message{Role: "assistant", Content: "ok\nUrteil: pass"},
+				Usage:   llm.Usage{ReportedCostUSD: float64Ptr(0)},
+			})
+		}
+		return nil
+	})
+
+	var mu sync.Mutex
+	var events []recordedReviewUsage
+	hooks.After("review.usage", 0, func(call *core.Call) error {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, recordedReviewUsage{
+			provider: call.Args[0].(string),
+			model:    call.Args[1].(string),
+			usage:    call.Args[2].(llm.Usage),
+		})
+		return nil
+	})
+
+	client := llm.NewClient(nil, hooks, nil)
+	if _, err := RunPlanReview(context.Background(), client, PlanReviewRequest{
+		RepoRoot: dir,
+		PlanPath: "plan.md",
+		Provider: llm.Provider{Name: "mock"},
+		Model:    "mock-model",
+		Lenses: []PlanLens{
+			{ID: "zero", Title: "Zero", Instructions: "z"},
+			{ID: "negative", Title: "Negative", Instructions: "n"},
+			{ID: "nonzero", Title: "NonZero", Instructions: "nz"},
+		},
+	}); err != nil {
+		t.Fatalf("RunPlanReview failed: %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("expected exactly 1 review.usage event (ReportedCostUSD != nil), got %d: %+v", len(events), events)
+	}
+	if events[0].usage.ReportedCostUSD == nil || *events[0].usage.ReportedCostUSD != 0 {
+		t.Fatalf("unexpected usage event: %+v", events[0])
+	}
+}
+
+func TestPlanReviewUsageViaRunReviewPlanToolE2E(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	repo := filepath.Join(tmp, "repo")
+	t.Setenv("HOME", home)
+	t.Setenv("S0LITE_HOME", filepath.Join(tmp, "s0lite"))
+	t.Setenv("S0LITE_REVIEW_MODE", "assist")
+
+	if err := os.MkdirAll(filepath.Join(repo, ".s0lite"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "plan.md"), []byte("# Plan\nStep 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgJSON := `{
+  "providers": {
+    "codex-rev": {"url": "https://example.invalid", "key": "k1", "api": "chat", "model": "gpt-6-sol"},
+    "anthropic-rev": {"url": "https://example.invalid", "key": "k2", "api": "chat", "model": "claude-custom-review"}
+  },
+  "review": {
+    "mode": "assist",
+    "cascade": ["codex-rev", "anthropic-rev"]
+  }
+}`
+	if err := os.WriteFile(filepath.Join(repo, ".s0lite", "config.json"), []byte(cfgJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.SetTrust(repo, true); err != nil {
+		t.Fatal(err)
+	}
+
+	hooks := core.NewHookRegistry()
+	registerStaticAuthReady(hooks, map[string]llm.AuthReadiness{
+		"codex-rev":     {Status: llm.AuthStatusAvailable, AuthContextHash: "h1"},
+		"anthropic-rev": {Status: llm.AuthStatusAvailable, AuthContextHash: "h2"},
+	})
+	cfg, err := core.NewConfigWithHooks(repo, "", hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	statuslineExt := extensions.NewStatuslineExtension(cfg, hooks, nil)
+	statuslineExt.RegisterHooks(hooks)
+	usageExt := extensions.NewUsageExtension(cfg, hooks, nil)
+	usageExt.RegisterHooks(hooks)
+
+	readinessDone := make(chan struct{})
+	factsDone := make(chan struct{})
+
+	hooks.Before("llm.api", 0, func(call *core.Call) error {
+		req := call.Args[1].(llm.Request)
+		prompt := req.Messages[1].Text()
+		switch {
+		case strings.Contains(prompt, "(readiness)"):
+			defer close(readinessDone)
+			call.SetResult(llm.Response{
+				Message:  llm.Message{Role: "assistant", Content: "Readiness ok.\nUrteil: pass"},
+				Provider: "anthropic-rev",
+				Model:    "claude-custom-review",
+				Usage:    llm.Usage{PromptTokens: 300, ReportedCostUSD: float64Ptr(0.03)},
+			})
+		case strings.Contains(prompt, "(facts_risk)"):
+			select {
+			case <-readinessDone:
+			case <-time.After(2 * time.Second):
+				return errors.New("timeout waiting for readiness")
+			}
+			defer close(factsDone)
+			call.SetResult(llm.Response{
+				Message: llm.Message{Role: "assistant", Content: "Fakten ok.\nUrteil: pass"},
+				Usage:   llm.Usage{PromptTokens: 200, ReportedCostUSD: float64Ptr(0.02)},
+			})
+		case strings.Contains(prompt, "(comprehension)"):
+			select {
+			case <-factsDone:
+			case <-time.After(2 * time.Second):
+				return errors.New("timeout waiting for facts_risk")
+			}
+			call.SetResult(llm.Response{
+				Message: llm.Message{Role: "assistant", Content: "Verstanden.\nUrteil: pass"},
+				Usage:   llm.Usage{PromptTokens: 100, ReportedCostUSD: float64Ptr(0.01)},
+			})
+		}
+		return nil
+	})
+
+	var mu sync.Mutex
+	var events []recordedReviewUsage
+	hooks.After("review.usage", 10, func(call *core.Call) error {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, recordedReviewUsage{
+			provider: call.Args[0].(string),
+			model:    call.Args[1].(string),
+			usage:    call.Args[2].(llm.Usage),
+		})
+		return nil
+	})
+
+	tracker := NewWriterTracker(cfg, nil)
+	tracker.recordCall("task-usage-e2e", "codex-rev", "gpt-6-sol", false)
+
+	ext := &Extension{
+		Config:   cfg,
+		Hooks:    hooks,
+		Client:   llm.NewClient(cfg, hooks, nil),
+		Tracker:  tracker,
+		RepoRoot: repo,
+		TaskID:   "task-usage-e2e",
+	}
+
+	res, err := ext.runReviewPlanTool(context.Background(), map[string]any{
+		"plan_path": "plan.md",
+	})
+	if err != nil {
+		t.Fatalf("runReviewPlanTool failed: %v", err)
+	}
+	if res.OK == nil || !*res.OK {
+		t.Fatalf("expected OK=true, got %+v", res)
+	}
+
+	var rep PlanReviewReport
+	if err := json.Unmarshal([]byte(res.Text), &rep); err != nil {
+		t.Fatalf("unmarshal report failed: %v", err)
+	}
+	if rep.Reviewer != "anthropic-rev" || len(rep.Results) != 3 {
+		t.Fatalf("unexpected report: %+v", rep)
+	}
+
+	if len(events) != 3 {
+		t.Fatalf("expected exactly 3 review.usage events without duplicates, got %d: %+v", len(events), events)
+	}
+	wantTokens := []int{100, 200, 300}
+	for i, want := range wantTokens {
+		if events[i].provider != "anthropic-rev" || events[i].model != "claude-custom-review" || events[i].usage.PromptTokens != want {
+			t.Fatalf("event[%d] = %+v, want provider=anthropic-rev model=claude-custom-review promptTokens=%d", i, events[i], want)
+		}
+	}
+
+	var costItem string
+	for _, it := range statuslineExt.Items() {
+		if it.Title == "cost" {
+			costItem = it.Text
+			break
+		}
+	}
+	if !strings.Contains(costItem, "0,00 $/0,06 $") {
+		t.Fatalf("expected UsageExtension review cost 0,00 $/0,06 $, got %q", costItem)
 	}
 }
