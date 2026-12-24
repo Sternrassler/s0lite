@@ -22,21 +22,27 @@ const (
 	DefaultMaxSteps = 200
 	// DefaultMaxParallelTools begrenzt die maximale Anzahl gleichzeitiger Tool-Goroutinen (NFR-B3).
 	DefaultMaxParallelTools = 16
+	// DefaultMaxRepeatedToolErrors begrenzt identische aufeinanderfolgende Tool-Fehlaufrufe pro Turn (D3).
+	DefaultMaxRepeatedToolErrors = 3
 )
 
 // ErrMaxStepsExceeded signalisiert das Erreichen der maximalen Schrittzahl im Agent-Loop.
 var ErrMaxStepsExceeded = errors.New("Maximale Agent-Schrittzahl erreicht")
 
+// ErrRepeatedToolCallLoop signalisiert den Abbruch nach wiederholten identischen Tool-Fehlaufrufen trotz Kurzschluss.
+var ErrRepeatedToolCallLoop = errors.New("Wiederholte identische Tool-Fehlaufrufe abgebrochen")
+
 // Agent steuert den vollständigen Turn- und Tool-Ausführungszyklus ohne eigene UI-Logik.
 type Agent struct {
-	Store            *chat.Store
-	Client           *llm.Client
-	Tools            *tools.Registry
-	Hooks            *core.HookRegistry
-	Commands         *core.CommandRegistry
-	Config           *core.Config
-	MaxSteps         int // 0 = DefaultMaxSteps, <0 = unbegrenzt
-	MaxParallelTools int // 0 = DefaultMaxParallelTools, <0 = unbegrenzt
+	Store                 *chat.Store
+	Client                *llm.Client
+	Tools                 *tools.Registry
+	Hooks                 *core.HookRegistry
+	Commands              *core.CommandRegistry
+	Config                *core.Config
+	MaxSteps              int // 0 = DefaultMaxSteps, <0 = unbegrenzt
+	MaxParallelTools      int // 0 = DefaultMaxParallelTools, <0 = unbegrenzt
+	MaxRepeatedToolErrors int // 0 = Config/DefaultMaxRepeatedToolErrors, <0 = deaktiviert
 
 	turnSem chan struct{}
 
