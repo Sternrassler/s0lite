@@ -278,11 +278,11 @@ func effectiveProviderForTier(cfg *core.Config, current llm.Provider, baseProvNa
 	return p
 }
 
-func extractCurrentFromCall(call *core.Call) (llm.Current, bool) {
+func extractCurrentFromCall(call *core.Call) (llm.Current, bool, error) {
 	var cur llm.Current
 	isPtr := false
 	if call == nil {
-		return cur, false
+		return cur, false, nil
 	}
 	switch existing := call.Result.(type) {
 	case llm.Current:
@@ -294,14 +294,19 @@ func extractCurrentFromCall(call *core.Call) (llm.Current, bool) {
 		}
 	default:
 		if len(call.Args) > 0 {
-			if passed, ok := call.Args[0].(llm.Current); ok {
-				cur = passed
-			} else if passedPtr, ok := call.Args[0].(*llm.Current); ok && passedPtr != nil {
+			if passed, err := core.CallArg[llm.Current](call, 0); err == nil {
+				return passed, false, nil
+			}
+			passedPtr, err := core.CallArg[*llm.Current](call, 0)
+			if err != nil {
+				return cur, false, fmt.Errorf("llm.current erwartet llm.Current oder *llm.Current: %w", err)
+			}
+			if passedPtr != nil {
 				cur = *passedPtr
 			}
 		}
 	}
-	return cur, isPtr
+	return cur, isPtr, nil
 }
 
 func setCurrentOnCall(call *core.Call, cur llm.Current, isPtr bool) {
@@ -341,7 +346,10 @@ func (e *Extension) onLLMCurrentPhaseA(call *core.Call) error {
 		return nil
 	}
 
-	cur, isPtr := extractCurrentFromCall(call)
+	cur, isPtr, err := extractCurrentFromCall(call)
+	if err != nil {
+		return err
+	}
 	cfg := e.config()
 	baseProv, _ := extensions.ActiveProviderAndModel(cfg)
 	if baseProv == "" {
@@ -385,7 +393,10 @@ func (e *Extension) onLLMCurrentPhaseB(call *core.Call) error {
 		return nil
 	}
 
-	cur, isPtr := extractCurrentFromCall(call)
+	cur, isPtr, err := extractCurrentFromCall(call)
+	if err != nil {
+		return err
+	}
 	cfg := e.config()
 	baseProv, _ := extensions.ActiveProviderAndModel(cfg)
 	if baseProv == "" {
@@ -428,9 +439,11 @@ func (e *Extension) onLLMCurrentPhaseB(call *core.Call) error {
 func (e *Extension) onWrapAgentWork(call *core.Call, next func() error) error {
 	isContinue := false
 	if call != nil && len(call.Args) > 0 {
-		if job, ok := call.Args[0].(string); ok && job == "continue" {
-			isContinue = true
+		job, err := core.CallArg[string](call, 0)
+		if err != nil {
+			return err
 		}
+		isContinue = job == "continue"
 	}
 	if !isContinue {
 		return next()
@@ -451,8 +464,11 @@ func (e *Extension) onBeforeAgentTurn(call *core.Call) error {
 	if e.continueWorkDepth.Load() > 0 {
 		return nil
 	}
-	prompt, ok := call.Args[0].(string)
-	if !ok || strings.TrimSpace(prompt) == "" {
+	prompt, err := core.CallArg[string](call, 0)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(prompt) == "" {
 		return nil
 	}
 

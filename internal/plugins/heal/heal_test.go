@@ -174,3 +174,114 @@ func TestHealThreeEmptyRepliesReturnsExactError(t *testing.T) {
 		t.Fatalf("Aufrufe = %d, erwartet exakt 3 (Initial + 2 Retries)", calls.Load())
 	}
 }
+
+func TestHealTypedHookErrorsResultOverrideAndPluginRegistrar(t *testing.T) {
+	t.Run("type-errors-and-call-result-and-err-guards", func(t *testing.T) {
+		var calls atomic.Int32
+		_, hooks, client, _, srv := setupHealTest(t, func(w http.ResponseWriter, _ *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		})
+
+		req := llm.Request{
+			Provider: llm.Provider{Name: "mock", URL: srv.URL, Key: "", HasKey: true},
+			Model:    "m",
+			Messages: []llm.Message{{Role: "user", Content: "hi"}},
+		}
+
+		// Typfehler auf Arg 0 / Arg 1 / Arg 2 werden explizit als Fehler propagiert.
+		if _, err := hooks.Invoke("llm.complete", nil, "not-a-response", req, client); err == nil {
+			t.Fatal("erwartete Typfehler für Arg 0 (llm.Response)")
+		}
+		if _, err := hooks.Invoke("llm.complete", nil, llm.Response{}, "not-a-request", client); err == nil {
+			t.Fatal("erwartete Typfehler für Arg 1 (llm.Request)")
+		}
+		if _, err := hooks.Invoke("llm.complete", nil, llm.Response{}, req, "not-a-client"); err == nil {
+			t.Fatal("erwartete Typfehler für Arg 2 (*llm.Client)")
+		}
+
+		// call.Err != nil darf keinen Retry auslösen.
+		origErr := io.EOF
+		if _, err := hooks.Invoke("llm.complete", func(_ *core.Call) (any, error) {
+			return llm.Response{}, origErr
+		}, llm.Response{}, req, client); err != origErr {
+			t.Fatalf("erwartete origErr=%v, bekam %v", origErr, err)
+		}
+
+		// Ein nicht-leeres call.Result überschreibt leeres Args[0] und verhindert unnötigen Retry.
+		nonEmpty := llm.Response{Message: llm.Message{Role: "assistant", Content: "from-result"}}
+		res, err := hooks.Invoke("llm.complete", func(_ *core.Call) (any, error) {
+			return nonEmpty, nil
+		}, llm.Response{}, req, client)
+		if err != nil {
+			t.Fatalf("unerwarteter Fehler mit call.Result: %v", err)
+		}
+		if got, ok := res.(llm.Response); !ok || got.Message.Text() != "from-result" {
+			t.Fatalf("call.Result unerwartet: %#v", res)
+		}
+		if calls.Load() != 0 {
+			t.Fatalf("bei nicht-leerem call.Result darf kein Retry erfolgen (calls=%d)", calls.Load())
+		}
+	})
+
+	t.Run("plugin-registrar-after-typed2", func(t *testing.T) {
+		base := t.TempDir()
+		t.Setenv("HOME", filepath.Join(base, "user"))
+		t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
+
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			n := calls.Add(1)
+			w.Header().Set("Content-Type", "text/event-stream")
+			if n == 1 {
+				_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+				return
+			}
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"registrar-healed\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+		}))
+		t.Cleanup(srv.Close)
+
+		hooks := core.NewHookRegistry()
+		cmds := core.NewCommandRegistry()
+		cfg, err := core.NewConfigWithHooks(base, "", hooks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := llm.NewClient(cfg, hooks, srv.Client())
+		ext := NewExtension(cfg, hooks, client)
+
+		plugins := core.NewPluginRegistry()
+		core.NewKernel(cfg, hooks, cmds, plugins, nil)
+		plugins.RegisterBundled(ext.Plugin())
+		cfg.SetPluginRegistry(plugins)
+		plugins.Load(base, cfg)
+
+		resp, err := client.Complete(context.Background(), llm.Request{
+			Provider: llm.Provider{Name: "mock", URL: srv.URL, Key: "", HasKey: true},
+			Model:    "m",
+			Messages: []llm.Message{{Role: "user", Content: "hi"}},
+		})
+		if err != nil || resp.Message.Text() != "registrar-healed" {
+			t.Fatalf("Plugin-Heal unerwartet: resp=%#v err=%v", resp, err)
+		}
+		if calls.Load() != 2 {
+			t.Fatalf("Aufrufe = %d, erwartet 2", calls.Load())
+		}
+
+		// Nach Deaktivieren des Plugins darf der über RegistrarAfterTyped2 registrierte Hook nicht mehr laufen.
+		if err := cfg.Save(map[string]any{"plugins": map[string]any{PluginName: false}}, false); err != nil {
+			t.Fatal(err)
+		}
+		plugins.Load(base, cfg)
+		calls.Store(0)
+		resp, err = client.Complete(context.Background(), llm.Request{
+			Provider: llm.Provider{Name: "mock", URL: srv.URL, Key: "", HasKey: true},
+			Model:    "m",
+			Messages: []llm.Message{{Role: "user", Content: "hi"}},
+		})
+		if err != nil || resp.Message.Text() != "" || calls.Load() != 1 {
+			t.Fatalf("deaktiviertes Plugin durfte nicht heilen: resp=%#v err=%v calls=%d", resp, err, calls.Load())
+		}
+	})
+}
