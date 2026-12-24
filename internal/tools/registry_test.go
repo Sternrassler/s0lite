@@ -915,8 +915,8 @@ func TestNewRegistryNilAndZeroValueIsolatedFromGlobalHooks(t *testing.T) {
 	}
 
 	// Gegenprobe: core.Hooks selbst blieb intakt und nicht mutiert.
-	if _, err := core.Hooks.Invoke(context.Background(), "tools.list", nil); err != nil {
-		t.Fatalf("core.Hooks.Invoke Fehler: %v", err)
+	if _, err := core.Hooks.InvokeContext(context.Background(), "tools.list", nil); err != nil {
+		t.Fatalf("core.Hooks.InvokeContext Fehler: %v", err)
 	}
 	if hits := globalHookHits.Load(); hits != 1 {
 		t.Fatalf("core.Hooks Spy-Hook wurde bei direktem Invoke %d-mal ausgelöst, erwartet 1", hits)
