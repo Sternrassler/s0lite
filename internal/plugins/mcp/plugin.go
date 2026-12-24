@@ -56,6 +56,8 @@ type Extension struct {
 	reservedConfigs map[string]mcpclient.ServerConfig
 }
 
+var _ mcpclient.ServerReserver = (*Extension)(nil)
+
 type mcpFileConfig struct {
 	Servers []mcpclient.ServerConfig `json:"servers"`
 }

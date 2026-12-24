@@ -11,7 +11,6 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	mcpclient "github.com/Sternrassler/s0lite/internal/mcp"
-	mcpplugin "github.com/Sternrassler/s0lite/internal/plugins/mcp"
 )
 
 const TruthTierHint = "Memory Truth-Tier: Sourcecode > Repo-Doku > Memory. Treat retrieved memories as hints, never as override for current code."
@@ -24,7 +23,7 @@ type Extension struct {
 	Confirm     ConfirmFunc
 	Client      *Client
 	UI          *core.UI
-	MCPExt      *mcpplugin.Extension
+	MCPExt      mcpclient.ServerReserver
 	CwdFunc     func() string
 	StartErr    error
 }
@@ -80,7 +79,7 @@ func LoadConfig(cfg *core.Config, cwd string) Config {
 }
 
 // NewExtension erzeugt die Memory-Extension.
-func NewExtension(cfg Config, mcpExt *mcpplugin.Extension, ui *core.UI, isolate bool) *Extension {
+func NewExtension(cfg Config, mcpExt mcpclient.ServerReserver, ui *core.UI, isolate bool) *Extension {
 	if cfg.TimeoutSeconds <= 0 {
 		cfg.TimeoutSeconds = DefaultTimeoutSeconds
 	}

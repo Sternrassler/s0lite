@@ -19,6 +19,13 @@ var ErrUntrustedServer = errors.New("mcp: projektlokaler Server ist nicht vertra
 // ErrUnknownServer wird zurückgegeben, wenn der angeforderte Servername nicht konfiguriert ist.
 var ErrUnknownServer = errors.New("mcp: unbekannter Server")
 
+// ServerReserver kapselt die exklusive Reservierung und Auflösung eines
+// benannten MCP-Servers für Spezial-Plugins ohne Plugin-zu-Plugin-Kopplung.
+type ServerReserver interface {
+	ReserveServerFor(name, owner string)
+	ResolveReservedServer(name string) (ServerConfig, bool, error)
+}
+
 // Manager verwaltet konfigurierte MCP-Server, deren Verbindungen und OAuth-Token-Injektion.
 type Manager struct {
 	Auth       *auth.Manager

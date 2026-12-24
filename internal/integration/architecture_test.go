@@ -24,9 +24,7 @@ const (
 )
 
 var (
-	frozenCrossPluginEdges = map[string]struct{}{
-		"memory -> mcp": {},
-	}
+	frozenCrossPluginEdges = map[string]struct{}{}
 
 	frozenExtensionPlugins = map[string]struct{}{
 		"acp":        {},
