@@ -40,6 +40,7 @@ type Box struct {
 
 	mu                sync.Mutex
 	coreBox           *core.DialogBox
+	bridgeCoreBox     *core.DialogBox
 	refreshCh         chan struct{}
 	pendingChoiceSync bool
 	pendingText       string
@@ -119,8 +120,12 @@ func (b *Box) SetText(text string) {
 	b.pendingText = clean
 	b.hasPendingText = true
 	ch := b.refreshCh
+	bridge := b.bridgeCoreBox
 	b.mu.Unlock()
 
+	if bridge != nil {
+		bridge.SetText(clean)
+	}
 	if ch != nil {
 		select {
 		case ch <- struct{}{}:
@@ -168,8 +173,12 @@ func (b *Box) SetUpdate(choices []Choice, note string) {
 	b.validationActive = false
 	b.savedNote = ""
 	ch := b.refreshCh
+	bridge := b.bridgeCoreBox
 	b.mu.Unlock()
 
+	if bridge != nil {
+		bridge.SetUpdate(choices, note)
+	}
 	if ch != nil {
 		select {
 		case ch <- struct{}{}:
@@ -228,7 +237,7 @@ func (b *Box) syncPendingChoices() {
 	}
 }
 
-// DialogLabel liefert das Label der Box threadsicher.
+// DialogLabel liefert das bereinigte Label der Box threadsicher.
 func (b *Box) DialogLabel() string {
 	if b == nil {
 		return ""
@@ -236,7 +245,7 @@ func (b *Box) DialogLabel() string {
 	b.mu.Lock()
 	label := b.Label
 	b.mu.Unlock()
-	return label
+	return sanitizeBoxText(label)
 }
 
 // Snapshot liefert eine threadsichere Kopie von Choices und Note.
@@ -762,18 +771,27 @@ func FilterChoices(choices []Choice, query string) []Choice {
 	return out
 }
 
+func sanitizeBoxChoices(choices []Choice) []Choice {
+	if len(choices) == 0 {
+		return nil
+	}
+	out := make([]Choice, len(choices))
+	for i, ch := range choices {
+		ch.Label = sanitizeBoxText(ch.Label)
+		ch.Description = sanitizeBoxText(ch.Description)
+		out[i] = ch
+	}
+	return out
+}
+
 func boxFromCoreDialog(src *core.DialogBox) *Box {
 	if src == nil {
 		return nil
 	}
 	choices, note := src.Snapshot()
-	text := src.Text
-	if pendingText, ok := src.ConsumePendingText(); ok {
-		text = pendingText
-	}
-	clean := sanitizeBoxText(text)
+	clean := sanitizeBoxText(src.ConsumeInitialText())
 	box := NewBox()
-	box.Label = src.DialogLabel()
+	box.Label = sanitizeBoxText(src.DialogLabel())
 	box.Text = clean
 	box.Pos = utf8.RuneCountInString(clean)
 	box.Secret = src.Secret
@@ -781,8 +799,8 @@ func boxFromCoreDialog(src *core.DialogBox) *Box {
 	box.AllowEmpty = src.AllowEmpty
 	box.AnyKey = src.AnyKey
 	box.FreeInput = src.FreeInput
-	box.Choices = choices
-	box.Note = note
+	box.Choices = sanitizeBoxChoices(choices)
+	box.Note = sanitizeBoxText(note)
 	box.Validate = src.Validate
 	box.coreBox = src
 	return box
@@ -792,13 +810,27 @@ func (b *Box) toCoreDialog() *core.DialogBox {
 	if b == nil {
 		return nil
 	}
+	b.mu.Lock()
 	if b.coreBox != nil {
-		return b.coreBox
+		dlg := b.coreBox
+		b.mu.Unlock()
+		return dlg
 	}
-	choices, note := b.Snapshot()
+	if b.bridgeCoreBox != nil {
+		dlg := b.bridgeCoreBox
+		b.mu.Unlock()
+		return dlg
+	}
+	label := sanitizeBoxText(b.Label)
+	text := b.Text
+	if b.hasPendingText {
+		text = b.pendingText
+	}
+	choices := sanitizeBoxChoices(b.Choices)
+	note := sanitizeBoxText(b.Note)
 	dlg := core.NewDialogBox()
-	dlg.Label = b.DialogLabel()
-	dlg.Text = b.Text
+	dlg.Label = label
+	dlg.Text = sanitizeBoxText(text)
 	dlg.Secret = b.Secret
 	dlg.KeysOnly = b.KeysOnly
 	dlg.AllowEmpty = b.AllowEmpty
@@ -807,6 +839,8 @@ func (b *Box) toCoreDialog() *core.DialogBox {
 	dlg.Choices = choices
 	dlg.Note = note
 	dlg.Validate = b.Validate
+	b.bridgeCoreBox = dlg
+	b.mu.Unlock()
 	return dlg
 }
 
@@ -815,18 +849,21 @@ func (b *Box) syncCoreBox() {
 		return
 	}
 	if choices, note, ok := b.coreBox.ConsumePendingChoices(); ok {
+		cleanChoices := sanitizeBoxChoices(choices)
+		cleanNote := sanitizeBoxText(note)
 		b.mu.Lock()
-		b.Choices = choices
+		b.Choices = cleanChoices
 		b.pendingChoiceSync = true
-		b.Note = note
+		b.Note = cleanNote
 		b.validationActive = false
 		b.savedNote = ""
 		b.mu.Unlock()
 	} else {
 		_, note := b.coreBox.Snapshot()
+		cleanNote := sanitizeBoxText(note)
 		b.mu.Lock()
-		if !b.validationActive && b.Note != note {
-			b.Note = note
+		if !b.validationActive && b.Note != cleanNote {
+			b.Note = cleanNote
 		}
 		b.mu.Unlock()
 	}

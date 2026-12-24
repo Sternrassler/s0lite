@@ -627,6 +627,9 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 	httpClient := a.authHTTPClient(nil)
 	deviceAuthID, userCode, verifyURL, interval, err := a.requestDeviceCode(ctx, httpClient)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("Codex-Device-Code-Anfrage fehlgeschlagen: %w", context.DeadlineExceeded)
+		}
 		return fmt.Errorf("Codex-Device-Code-Anfrage fehlgeschlagen: %s", core.SanitizeTerminalText(err.Error()))
 	}
 
@@ -685,6 +688,9 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 		if errors.Is(loginErr, context.Canceled) && ctx.Err() == nil {
 			call.SetResult("")
 			return nil
+		}
+		if errors.Is(loginErr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("Codex-Login fehlgeschlagen: %w", context.DeadlineExceeded)
 		}
 		return fmt.Errorf("Codex-Login fehlgeschlagen: %s", core.SanitizeTerminalText(loginErr.Error()))
 	}

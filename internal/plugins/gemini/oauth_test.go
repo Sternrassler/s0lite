@@ -526,18 +526,18 @@ func TestGeminiOAuthBearerVsAPIKeyHeaders(t *testing.T) {
 	}
 }
 
-func testGeminiDialogInfo(t *testing.T, arg any) (label string, choices []core.Choice, note string) {
+func testGeminiDialogInfo(t *testing.T, arg any) (label string, choices []core.Choice, note string, ok bool) {
 	t.Helper()
 	switch b := arg.(type) {
 	case *core.Box:
 		ch, n := b.Snapshot()
-		return b.DialogLabel(), ch, n
+		return b.DialogLabel(), ch, n, true
 	case *extensions.Box:
 		ch, n := b.Snapshot()
-		return b.DialogLabel(), ch, n
+		return b.DialogLabel(), ch, n, true
 	default:
-		t.Fatalf("unerwarteter Dialog-Typ %T", arg)
-		return "", nil, ""
+		t.Errorf("unerwarteter Dialog-Typ %T", arg)
+		return "", nil, "", false
 	}
 }
 
@@ -601,7 +601,10 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 	var seenNote string
 	var cbErr atomic.Value
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		label, _, note := testGeminiDialogInfo(t, c.Args[0])
+		label, _, note, ok := testGeminiDialogInfo(t, c.Args[0])
+		if !ok {
+			return core.ErrDialogCancelled
+		}
 		if label == "Provider" {
 			c.SetResult(OAuthPresetName)
 			return nil
@@ -683,7 +686,10 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 	hooks.Clear("input.run")
 	var sawKeepChoice atomic.Bool
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		label, choices, _ := testGeminiDialogInfo(t, c.Args[0])
+		label, choices, _, ok := testGeminiDialogInfo(t, c.Args[0])
+		if !ok {
+			return core.ErrDialogCancelled
+		}
 		if label == "Provider" {
 			c.SetResult(OAuthPresetName)
 			return nil
@@ -708,7 +714,10 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 	}
 	hooks.Clear("input.run")
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		label, choices, _ := testGeminiDialogInfo(t, c.Args[0])
+		label, choices, _, ok := testGeminiDialogInfo(t, c.Args[0])
+		if !ok {
+			return core.ErrDialogCancelled
+		}
 		if label == "Provider" {
 			c.SetResult(OAuthPresetName)
 			return nil
@@ -732,7 +741,10 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 	// 6. Esc direkt im keep/new-Dialog bricht ebenfalls ohne Provider-Wechsel ab.
 	hooks.Clear("input.run")
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		label, _, _ := testGeminiDialogInfo(t, c.Args[0])
+		label, _, _, ok := testGeminiDialogInfo(t, c.Args[0])
+		if !ok {
+			return core.ErrDialogCancelled
+		}
 		if label == "Provider" {
 			c.SetResult(OAuthPresetName)
 			return nil

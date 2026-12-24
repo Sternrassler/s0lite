@@ -2675,3 +2675,84 @@ func TestExecuteWiresCoreUIDialogAndAskingCallbacksPreservingHooks(t *testing.T)
 		t.Fatalf("Before-Hook-Dispatch auf input.run gebrochen: res=%q cancelled=%v err=%v saw=%v", res, cancelled, runErr, beforeSawDialog)
 	}
 }
+
+func TestExecuteDisabledInputPluginBlocksAskingAndDialogs(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("S0LITE_HOME", home)
+
+	globalRoot := filepath.Join(home, "config", ".s0lite")
+	if err := os.MkdirAll(globalRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalRoot, "config.json"), []byte(`{"plugins":{"input":false}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+
+	var capturedUI *core.UI
+	hooks.Before("input.asking", -10, func(c *core.Call) error {
+		if len(c.Args) > 0 {
+			if u, ok := c.Args[0].(*core.UI); ok && u != nil {
+				capturedUI = u
+			}
+		}
+		return nil
+	})
+
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		[]string{"--provider"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		hooks,
+		cmds,
+		plugins,
+	)
+	if code != 0 {
+		t.Fatalf("--provider mit plugins.input=false Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	if isPluginLoaded(plugins, "input") {
+		t.Fatal("input-Plugin hätte deaktiviert bleiben müssen")
+	}
+	if capturedUI == nil {
+		t.Fatal("input.asking wurde bei --provider nicht mit *core.UI aufgerufen")
+	}
+
+	// Selbst bei simuliertem TTY dürfen weder core.Asking noch core.RunDialog oder extensions.RunDialog
+	// bei deaktiviertem input-Plugin einen TUI-Dialog starten.
+	capturedUI.IsTTY = func() bool { return true }
+	capturedUI.IsStdinTTY = func() bool { return true }
+
+	if core.Asking(context.Background(), hooks, capturedUI) {
+		t.Fatal("core.Asking(hooks) muss bei plugins.input=false false liefern")
+	}
+	if core.Asking(context.Background(), nil, capturedUI) {
+		t.Fatal("core.Asking(nil) muss bei plugins.input=false false liefern")
+	}
+
+	dlg := core.NewBox()
+	dlg.Label = "SecretDialog"
+	dlg.Secret = true
+	res, cancelled, err := core.RunDialog(context.Background(), hooks, capturedUI, dlg)
+	if err != nil || !cancelled || res != "" {
+		t.Fatalf("core.RunDialog(hooks) bei plugins.input=false = (%q, %v, %v), erwartet (\"\", true, nil)", res, cancelled, err)
+	}
+	res, cancelled, err = core.RunDialog(context.Background(), nil, capturedUI, dlg)
+	if err != nil || !cancelled || res != "" {
+		t.Fatalf("core.RunDialog(nil) bei plugins.input=false = (%q, %v, %v), erwartet (\"\", true, nil)", res, cancelled, err)
+	}
+
+	extBox := extensions.NewBox()
+	extBox.Label = "SecretDialogExt"
+	extBox.Secret = true
+	res, cancelled, err = extensions.RunDialog(context.Background(), hooks, capturedUI, extBox)
+	if err != nil || !cancelled || res != "" {
+		t.Fatalf("extensions.RunDialog(hooks) bei plugins.input=false = (%q, %v, %v), erwartet (\"\", true, nil)", res, cancelled, err)
+	}
+}

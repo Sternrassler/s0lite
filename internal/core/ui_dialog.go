@@ -77,7 +77,7 @@ func sanitizeDialogText(s string) string {
 	return b.String()
 }
 
-// DialogLabel liefert das Label der DialogBox threadsicher.
+// DialogLabel liefert das bereinigte Label der DialogBox threadsicher.
 func (b *DialogBox) DialogLabel() string {
 	if b == nil {
 		return ""
@@ -85,7 +85,36 @@ func (b *DialogBox) DialogLabel() string {
 	b.mu.Lock()
 	label := b.Label
 	b.mu.Unlock()
-	return label
+	return sanitizeDialogText(label)
+}
+
+func sanitizeDialogChoices(choices []Choice) []Choice {
+	if len(choices) == 0 {
+		return nil
+	}
+	out := make([]Choice, len(choices))
+	for i, ch := range choices {
+		ch.Label = sanitizeDialogText(ch.Label)
+		ch.Description = sanitizeDialogText(ch.Description)
+		out[i] = ch
+	}
+	return out
+}
+
+// ConsumeInitialText liefert den Starttext (oder einen bereits gesetzten SetText-Wert) threadsicher.
+func (b *DialogBox) ConsumeInitialText() string {
+	if b == nil {
+		return ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.hasPendingText {
+		text := b.pendingText
+		b.pendingText = ""
+		b.hasPendingText = false
+		return text
+	}
+	return sanitizeDialogText(b.Text)
 }
 
 // Snapshot liefert eine threadsichere Kopie von Choices und Note.
@@ -129,14 +158,17 @@ func (b *DialogBox) SetUpdate(choices []Choice, note string) {
 	if b == nil {
 		return
 	}
+	cleanNote := sanitizeDialogText(note)
+	var cleanChoices []Choice
+	if choices != nil {
+		cleanChoices = sanitizeDialogChoices(choices)
+	}
 	b.mu.Lock()
 	if choices != nil {
-		cp := make([]Choice, len(choices))
-		copy(cp, choices)
-		b.Choices = cp
+		b.Choices = cleanChoices
 		b.pendingChoiceSync = true
 	}
-	b.Note = note
+	b.Note = cleanNote
 	if b.refreshCh == nil {
 		b.refreshCh = make(chan struct{}, 1)
 	}
@@ -217,7 +249,8 @@ func IsAskingSuppressed(ctx context.Context) bool {
 	return v
 }
 
-// Asking prüft über den Hook "input.asking" (oder den UI-Asking-Callback), ob interaktive Dialoge möglich sind.
+// Asking prüft über den Hook "input.asking" (oder bei hooks == nil über den UI-Asking-Callback),
+// ob interaktive Dialoge möglich sind.
 func Asking(ctx context.Context, hooks *HookRegistry, ui *UI) bool {
 	if IsAskingSuppressed(ctx) {
 		return false
@@ -235,11 +268,6 @@ func Asking(ctx context.Context, hooks *HookRegistry, ui *UI) bool {
 		ctx = context.Background()
 	}
 	res, err := hooks.InvokeContext(ctx, "input.asking", func(_ context.Context, _ *Call) (any, error) {
-		if ui != nil {
-			if fn := ui.askingFunc(); fn != nil {
-				return fn(), nil
-			}
-		}
 		return false, nil
 	}, ui)
 	if err != nil {
@@ -249,7 +277,7 @@ func Asking(ctx context.Context, hooks *HookRegistry, ui *UI) bool {
 	return b
 }
 
-// RunDialog führt box über den Hook "input.run" (oder den UI-Dialog-Callback) aus
+// RunDialog führt box über den Hook "input.run" (oder bei hooks == nil über den UI-Dialog-Callback) aus
 // und liefert (Ergebnis, Abgebrochen, Fehler).
 func RunDialog(ctx context.Context, hooks *HookRegistry, ui *UI, box *DialogBox) (string, bool, error) {
 	if box == nil {
@@ -271,10 +299,7 @@ func RunDialog(ctx context.Context, hooks *HookRegistry, ui *UI, box *DialogBox)
 		}
 		return "", false, nil
 	}
-	res, err := hooks.InvokeContext(ctx, "input.run", func(callCtx context.Context, _ *Call) (any, error) {
-		if ui != nil && ui.HasRunDialogFunc() {
-			return ui.RunDialog(callCtx, box)
-		}
+	res, err := hooks.InvokeContext(ctx, "input.run", func(_ context.Context, _ *Call) (any, error) {
 		return "", ErrDialogCancelled
 	}, box, ui)
 	if err != nil {

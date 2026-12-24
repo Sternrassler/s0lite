@@ -707,10 +707,7 @@ func runDialog(ctx context.Context, hooks *core.HookRegistry, ui *core.UI, box *
 		}
 		return "", false, nil
 	}
-	res, err := hooks.InvokeContext(ctx, "input.run", func(callCtx context.Context, _ *core.Call) (any, error) {
-		if ui != nil && ui.HasRunDialogFunc() {
-			return ui.RunDialog(callCtx, box.toCoreDialog())
-		}
+	res, err := hooks.InvokeContext(ctx, "input.run", func(_ context.Context, _ *core.Call) (any, error) {
 		return "", ErrDialogCancelled
 	}, box, ui)
 	if err != nil {
