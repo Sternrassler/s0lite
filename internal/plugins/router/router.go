@@ -51,13 +51,15 @@ type TierSpec struct {
 
 // RuleSpec beschreibt eine Prompt-Klassifikationsregel unter router.rules.
 type RuleSpec struct {
-	Tier    string
-	Match   string
-	MinLen  int
-	MaxLen  int
-	Reason  string
-	regex   *regexp.Regexp
-	invalid bool
+	Tier      string
+	Match     string
+	MinLen    int
+	MaxLen    int
+	Reason    string
+	regex     *regexp.Regexp
+	invalid   bool
+	srcIdx    int
+	hasSrcIdx bool
 }
 
 // GuardSpec beschreibt eine optionale Tool-/Pfad-Guard-Regel unter router.guards.
@@ -87,6 +89,7 @@ type RouterConfig struct {
 	Guards          []GuardSpec
 	TierOrder       []string
 	Errors          []string
+	Warnings        []string
 }
 
 type parsedRouterSection struct {
@@ -431,6 +434,7 @@ func (e *Extension) LoadConfig() RouterConfig {
 		Guards:     parsed.guards,
 		TierOrder:  parsed.tierOrder,
 		Errors:     slices.Clone(parsed.errors),
+		Warnings:   ValidateRuleReachability(parsed.rules),
 	}
 
 	if hasRTSL {
@@ -671,7 +675,7 @@ func parseRulesSlice(raw []any, errs *[]string) []RuleSpec {
 			*errs = append(*errs, fmt.Sprintf("router.rules[%d]: Objekt erwartet (bekam %T)", idx, item))
 			continue
 		}
-		rule := RuleSpec{}
+		rule := RuleSpec{srcIdx: idx, hasSrcIdx: true}
 		if v, exists := m["tier"]; exists && v != nil {
 			if s, ok := v.(string); ok {
 				rule.Tier = strings.TrimSpace(s)

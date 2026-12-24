@@ -372,6 +372,12 @@ func (e *Extension) runRouterStatus() (int, error) {
 	for _, errMsg := range rc.Errors {
 		u.Write("Warnung: "+singleLineSanitized(errMsg)+"\n", core.WriteOptions{Color: "warning"})
 	}
+	if len(rc.Warnings) > 0 {
+		u.Write("Hinweis: Regel-Warnungen (valide Regeln bleiben aktiv):\n", core.WriteOptions{Color: "warning"})
+		for _, warnMsg := range rc.Warnings {
+			u.Write("  - "+singleLineSanitized(warnMsg)+"\n", core.WriteOptions{Color: "warning"})
+		}
+	}
 	return 0, nil
 }
 
