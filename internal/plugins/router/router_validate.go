@@ -45,6 +45,13 @@ func formatShadowWarning(shadowingIdx int, shadowing RuleSpec, shadowedIdx int, 
 	)
 }
 
+func ruleConfigIndex(rule RuleSpec, fallback int) int {
+	if rule.hasSrcIdx {
+		return rule.srcIdx
+	}
+	return fallback
+}
+
 // ValidateRuleReachability prüft gültige Regeln (!rule.invalid) in Evaluationsreihenfolge
 // deterministisch auf vollständige Beschattung durch frühere Regeln und liefert Warnungen zurück.
 func ValidateRuleReachability(rules []RuleSpec) []string {
@@ -61,7 +68,12 @@ func ValidateRuleReachability(rules []RuleSpec) []string {
 				continue
 			}
 			if ruleShadows(rules[i], rules[j]) {
-				warnings = append(warnings, formatShadowWarning(i, rules[i], j, rules[j]))
+				warnings = append(warnings, formatShadowWarning(
+					ruleConfigIndex(rules[i], i),
+					rules[i],
+					ruleConfigIndex(rules[j], j),
+					rules[j],
+				))
 				break
 			}
 		}
