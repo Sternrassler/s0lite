@@ -62,6 +62,15 @@ type RuleSpec struct {
 	hasSrcIdx bool
 }
 
+// RouterTestSpec beschreibt eine deterministische Golden-Rule-Assertion unter router.tests.
+type RouterTestSpec struct {
+	Prompt     string
+	ExpectTier string
+	invalid    bool
+	srcIdx     int
+	hasSrcIdx  bool
+}
+
 // GuardSpec beschreibt eine optionale Tool-/Pfad-Guard-Regel unter router.guards.
 type GuardSpec struct {
 	Tools           []string
@@ -87,6 +96,7 @@ type RouterConfig struct {
 	Tiers           map[string]map[string]TierSpec
 	Rules           []RuleSpec
 	Guards          []GuardSpec
+	Tests           []RouterTestSpec
 	TierOrder       []string
 	Errors          []string
 	Warnings        []string
@@ -103,6 +113,7 @@ type parsedRouterSection struct {
 	tiers             map[string]map[string]TierSpec
 	rules             []RuleSpec
 	guards            []GuardSpec
+	tests             []RouterTestSpec
 	errors            []string
 }
 
@@ -366,6 +377,15 @@ func parseRouterSection(rawRouter any, exists bool) parsedRouterSection {
 		}
 	}
 
+	if rawTests, ok := routerMap["tests"]; ok && rawTests != nil {
+		testsSlice, isSlice := rawTests.([]any)
+		if !isSlice {
+			parsed.errors = append(parsed.errors, fmt.Sprintf("router.tests: Array erwartet (bekam %T)", rawTests))
+		} else {
+			parsed.tests = parseTestsSlice(testsSlice, &parsed.errors)
+		}
+	}
+
 	return parsed
 }
 
@@ -433,6 +453,7 @@ func (e *Extension) LoadConfig() RouterConfig {
 		Tiers:      parsed.tiers,
 		Rules:      parsed.rules,
 		Guards:     parsed.guards,
+		Tests:      slices.Clone(parsed.tests),
 		TierOrder:  parsed.tierOrder,
 		Errors:     slices.Clone(parsed.errors),
 		Warnings:   ValidateRuleReachability(parsed.rules),
@@ -497,6 +518,28 @@ func (e *Extension) LoadConfig() RouterConfig {
 			out.Errors = append(out.Errors, fmt.Sprintf("router.guards[%d].minTier: unbekanntes Tier %q (nicht in tiers, order oder Standard-Rangfolge definiert)", idx, guard.MinTier))
 		} else if len(tierMap) > 0 && !inTierMap && suggestTierForGuard(guard, tierMap, out.TierOrder) == "" {
 			out.Errors = append(out.Errors, fmt.Sprintf("router.guards[%d].minTier: kein konfiguriertes Tier für Provider %q erfüllt %q", idx, baseProv, guard.MinTier))
+		}
+	}
+
+	for idx := range out.Tests {
+		test := &out.Tests[idx]
+		if test.invalid || test.ExpectTier == "" {
+			continue
+		}
+		if _, ok := resolveTierInMap(tierMap, test.ExpectTier); !ok {
+			out.Errors = append(out.Errors, fmt.Sprintf(
+				"router.tests[%d].expectTier: Tier %q für Provider %q nicht definiert",
+				testConfigIndex(*test, idx),
+				singleLineSanitized(test.ExpectTier),
+				singleLineSanitized(emptyDash(baseProv)),
+			))
+			test.invalid = true
+		}
+	}
+
+	for _, res := range evaluateGoldenTests(out.Rules, out.Tests) {
+		if !res.Skipped && !res.Passed && res.Warning != "" {
+			out.Warnings = append(out.Warnings, res.Warning)
 		}
 	}
 
