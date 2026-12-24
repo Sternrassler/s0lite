@@ -520,7 +520,7 @@ func TestUpdateCommandsModesDialogChecksumAndAtomicReload(t *testing.T) {
 	var seenDialogChoices []string
 	var seenDialogDescriptions []string
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		box := c.Args[0].(*extensions.Box)
+		box := c.Args[0].(*core.DialogBox)
 		seenDialogLabel = box.Label
 		seenDialogNote = box.Note
 		seenDialogChoices = nil

@@ -174,6 +174,8 @@ func (s *SteerExtension) refresh() {
 	}
 }
 
+var _ core.SteerPort = (*SteerExtension)(nil)
+
 // Waiting liefert eine Kopie der aktuellen Steering-Queue.
 func (s *SteerExtension) Waiting() []string {
 	if s == nil {

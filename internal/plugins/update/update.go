@@ -18,7 +18,6 @@ import (
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 )
 
 const (
@@ -274,7 +273,7 @@ type Extension struct {
 	Kernel         *core.Kernel
 	Store          *chat.Store
 	Agent          *agent.Agent
-	Input          *extensions.InputExtension
+	Input          core.InputPort
 	UI             *core.UI
 	HTTPClient     *http.Client
 	ReleaseBaseURL string
@@ -310,7 +309,7 @@ func NewExtension(
 	kernel *core.Kernel,
 	store *chat.Store,
 	ag *agent.Agent,
-	inp *extensions.InputExtension,
+	inp core.InputPort,
 	ui *core.UI,
 ) *Extension {
 	if hooks == nil {
@@ -454,10 +453,10 @@ func (e *Extension) asking(ctx context.Context) bool {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if extensions.IsRemoteSession(ctx) {
+	if core.IsRemoteSession(ctx) {
 		return false
 	}
-	return extensions.Asking(ctx, e.hooks(), e.ui())
+	return core.Asking(ctx, e.hooks(), e.ui())
 }
 
 func absClean(path string) string {

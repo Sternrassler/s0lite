@@ -104,6 +104,8 @@ func (i *InputExtension) ui() *core.UI {
 	return core.DefaultUI
 }
 
+var _ core.InputPort = (*InputExtension)(nil)
+
 // On registriert einen benutzerdefinierten Key-Handler auf dieser InputExtension.
 func (i *InputExtension) On(keyName string, handler KeyHandler) {
 	if i == nil || handler == nil {
@@ -119,6 +121,16 @@ func (i *InputExtension) On(keyName string, handler KeyHandler) {
 	}
 	i.Keys[name] = handler
 	i.mu.Unlock()
+}
+
+// OnKey registriert einen box-unabhängigen Key-Handler auf dieser InputExtension.
+func (i *InputExtension) OnKey(keyName string, handler core.KeyHandler) {
+	if i == nil || handler == nil {
+		return
+	}
+	i.On(keyName, func(ctx context.Context, _ *Box, key KeyEvent) bool {
+		return handler(ctx, key)
+	})
 }
 
 func (i *InputExtension) keyHandler(keyName string) KeyHandler {

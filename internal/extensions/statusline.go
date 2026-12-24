@@ -13,11 +13,7 @@ import (
 )
 
 // Item beschreibt ein Element der Statusleiste für den Hook "statusline.items".
-type Item struct {
-	Text  string
-	Title string
-	Off   bool
-}
+type Item = core.StatusItem
 
 // StatuslineExtension sammelt Statusline-Items über "statusline.items",
 // packt sie per Bin-Packing in "ui.bottom_lines" und stellt /statusline bereit.
@@ -72,18 +68,11 @@ func (s *StatuslineExtension) config() *core.Config {
 
 // AppendItem hängt ein Statusline-Item an einen "statusline.items"-Hook-Call an.
 func AppendItem(call *core.Call, item Item) {
-	appendStatuslineItem(call, item)
+	core.AppendStatusItem(call, item)
 }
 
 func appendStatuslineItem(call *core.Call, item Item) {
-	if call == nil || len(call.Args) == 0 {
-		return
-	}
-	dst, ok := call.Args[0].(*[]Item)
-	if !ok || dst == nil {
-		return
-	}
-	*dst = append(*dst, item)
+	core.AppendStatusItem(call, item)
 }
 
 func coerceConfigStringSlice(v any) []string {

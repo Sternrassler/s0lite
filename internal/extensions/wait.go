@@ -315,6 +315,8 @@ func (w *WaitExtension) waitCommand() core.Command {
 	}
 }
 
+var _ core.WaitPort = (*WaitExtension)(nil)
+
 // Active meldet, ob aktuell ein Wait-Timer auf seinen Ablauf bzw. Turn-Start wartet.
 func (w *WaitExtension) Active() bool {
 	if w == nil {

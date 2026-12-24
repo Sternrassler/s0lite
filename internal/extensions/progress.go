@@ -29,7 +29,7 @@ const (
 )
 
 // ErrPaused kennzeichnet einen pausierten Turn für den Ausgang "‖ Paused".
-var ErrPaused = errors.New("Turn pausiert")
+var ErrPaused = core.ErrPaused
 
 var validVerbosityLevels = []string{"minimal", "compact", "default", "preview"}
 
