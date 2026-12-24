@@ -29,23 +29,25 @@ fetch() {
   url="$1"
   out="$2"
   case "$url" in
-    https://*|file://*) ;;
+    file://*)
+      src_path="${url#file://}"
+      if [ ! -f "$src_path" ]; then
+        echo "Fehler: Lokale Datei nicht gefunden: $src_path" >&2
+        exit 1
+      fi
+      cp "$src_path" "$out"
+      return 0
+      ;;
+    https://*) ;;
     *)
-      echo "Fehler: Unsichere Download-URL abgelehnt: $url" >&2
+      echo "Fehler: Unsichere Download-URL abgelehnt (nur https:// erlaubt): $url" >&2
       exit 1
       ;;
   esac
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$url" -o "$out"
+    curl --proto '=https' --proto-redir '=https' -fsSL "$url" -o "$out"
   elif command -v wget >/dev/null 2>&1; then
-    case "$url" in
-      file://*)
-        cp "${url#file://}" "$out"
-        ;;
-      *)
-        wget -qO "$out" "$url"
-        ;;
-    esac
+    wget --https-only -qO "$out" "$url"
   else
     echo "Fehler: curl oder wget erforderlich" >&2
     exit 1
@@ -64,36 +66,93 @@ sha256_file() {
   fi
 }
 
+# parse_manifest zerlegt JSON string-sicher an unquotierten Klammern/Kommata,
+# sodass sowohl formatiertes als auch einzeiliges/kompaktes release.json ohne
+# Python-Abhängigkeit (vermeidet macOS Xcode-CLT-Popup) zuverlässig gelesen wird.
 parse_manifest() {
   manifest_file="$1"
   target_platform="$2"
-  awk -v plat="$target_platform" '
-    function unquote(s,    i) {
-      sub(/^[[:space:]]*"/, "", s)
-      sub(/"[[:space:]]*,?[[:space:]]*$/, "", s)
+  awk '
+    {
+      n = length($0)
+      for (i = 1; i <= n; i++) {
+        c = substr($0, i, 1)
+        if (in_str) {
+          tok = tok c
+          if (esc) {
+            esc = 0
+          } else if (c == "\\") {
+            esc = 1
+          } else if (c == "\"") {
+            in_str = 0
+          }
+        } else {
+          if (c == "\"") {
+            in_str = 1
+            tok = tok c
+          } else if (c == "{" || c == "}" || c == ",") {
+            if (tok != "") {
+              print tok
+              tok = ""
+            }
+            print c
+          } else if (c !~ /[[:space:]]/) {
+            tok = tok c
+          }
+        }
+      }
+    }
+    END {
+      if (tok != "") print tok
+    }
+  ' "$manifest_file" | awk -v plat="$target_platform" '
+    function unquote(s) {
+      sub(/^"/, "", s)
+      sub(/"$/, "", s)
+      gsub(/\\\//, "/", s)
       return s
     }
-    /"version"[[:space:]]*:/ && ver == "" {
-      line = $0
-      sub(/^[^:]*:/, "", line)
-      ver = unquote(line)
+    function split_kv(line,    pos) {
+      pos = index(line, ":")
+      if (pos == 0) {
+        k = ""
+        v = ""
+        return
+      }
+      k = unquote(substr(line, 1, pos - 1))
+      v = substr(line, pos + 1)
     }
-    index($0, "\"" plat "\"") > 0 && $0 ~ /:[[:space:]]*\{/ {
-      in_plat = 1
+    $0 == "{" {
+      depth++
+      if (pending_platforms && depth == 2) {
+        platforms_depth = 2
+        pending_platforms = 0
+      } else if (pending_target && depth == 3) {
+        target_depth = 3
+        pending_target = 0
+      }
       next
     }
-    in_plat && /\}/ {
-      in_plat = 0
+    $0 == "}" {
+      if (depth == target_depth) target_depth = 0
+      if (depth == platforms_depth) platforms_depth = 0
+      depth--
+      next
     }
-    in_plat && /"url"[[:space:]]*:/ {
-      line = $0
-      sub(/^[^:]*:/, "", line)
-      url = unquote(line)
-    }
-    in_plat && /"sha256"[[:space:]]*:/ {
-      line = $0
-      sub(/^[^:]*:/, "", line)
-      sha = unquote(line)
+    $0 == "," { next }
+    {
+      split_kv($0)
+      if (depth == 1 && k == "version" && v ~ /^"/) {
+        ver = unquote(v)
+      } else if (depth == 1 && k == "platforms" && v == "") {
+        pending_platforms = 1
+      } else if (depth == platforms_depth && k == plat && v == "") {
+        pending_target = 1
+      } else if (depth == target_depth && k == "url" && v ~ /^"/) {
+        url = unquote(v)
+      } else if (depth == target_depth && k == "sha256" && v ~ /^"/) {
+        sha = unquote(v)
+      }
     }
     END {
       if (ver != "" && url != "" && sha != "") {
@@ -102,7 +161,7 @@ parse_manifest() {
         print sha
       }
     }
-  ' "$manifest_file"
+  '
 }
 
 if [ -n "${S0LITE_MANIFEST_URL:-}" ]; then
@@ -160,13 +219,19 @@ if [ -z "$GOT_SHA" ] || [ "$GOT_SHA" != "$WANT_SHA" ]; then
 fi
 
 mkdir -p "$INSTALL_DIR"
+TARGET_BIN="${INSTALL_DIR}/s0lite"
+if [ -d "$TARGET_BIN" ]; then
+  echo "Fehler: Zielpfad ${TARGET_BIN} ist ein Verzeichnis" >&2
+  exit 1
+fi
+
 STAGE_BIN="$(mktemp "${INSTALL_DIR}/.s0lite-stage.XXXXXX")"
 cp "$BIN_TMP" "$STAGE_BIN"
 chmod 0755 "$STAGE_BIN"
-mv -f "$STAGE_BIN" "${INSTALL_DIR}/s0lite"
+mv -f "$STAGE_BIN" "$TARGET_BIN"
 STAGE_BIN=""
 
-echo "Installiert: ${INSTALL_DIR}/s0lite (${REL_VER})"
+echo "Installiert: ${TARGET_BIN} (${REL_VER})"
 case ":${PATH}:" in
   *":${INSTALL_DIR}:"*) ;;
   *) echo "Hinweis: Füge ${INSTALL_DIR} zu deinem PATH hinzu." ;;
