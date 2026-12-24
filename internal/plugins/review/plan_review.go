@@ -83,7 +83,34 @@ type PlanReviewRequest struct {
 	Reasoning    string
 	Body         map[string]any
 	Lenses       []PlanLens // leer -> DefaultPlanLenses()
+	Hooks        *core.HookRegistry
 	snapshot     *planReviewSnapshot
+}
+
+type planLensUsageRecord struct {
+	provider string
+	model    string
+	usage    llm.Usage
+	hasUsage bool
+}
+
+func hasAnyLLMUsage(u llm.Usage) bool {
+	return u.PromptTokens > 0 ||
+		u.CompletionTokens > 0 ||
+		u.TotalTokens > 0 ||
+		u.CachedTokens > 0 ||
+		u.CacheWriteTokens > 0 ||
+		u.CacheWriteLongTokens > 0 ||
+		u.ReportedCostUSD != nil
+}
+
+func cloneLLMUsage(u llm.Usage) llm.Usage {
+	cp := u
+	if u.ReportedCostUSD != nil {
+		v := *u.ReportedCostUSD
+		cp.ReportedCostUSD = &v
+	}
+	return cp
 }
 
 // PlanLensResult enthält das Ergebnis einer einzelnen Linse.
@@ -209,7 +236,13 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 		lenses = DefaultPlanLenses()
 	}
 
+	hooks := req.Hooks
+	if hooks == nil {
+		hooks = client.Hooks
+	}
+
 	results := make([]PlanLensResult, len(lenses))
+	usages := make([]planLensUsageRecord, len(lenses))
 	var wg sync.WaitGroup
 	for i, lens := range lenses {
 		wg.Add(1)
@@ -242,6 +275,22 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 			builtReq.Tools = nil
 
 			resp, callErr := client.CompleteIsolated(ctx, builtReq)
+			if hasAnyLLMUsage(resp.Usage) {
+				providerName := strings.TrimSpace(resp.Provider)
+				if providerName == "" {
+					providerName = strings.TrimSpace(req.Provider.Name)
+				}
+				modelName := strings.TrimSpace(resp.Model)
+				if modelName == "" {
+					modelName = strings.TrimSpace(req.Model)
+				}
+				usages[idx] = planLensUsageRecord{
+					provider: providerName,
+					model:    modelName,
+					usage:    cloneLLMUsage(resp.Usage),
+					hasUsage: true,
+				}
+			}
 			if callErr != nil {
 				res.Error = SanitizeAndScan(callErr.Error()).Text
 				res.callErr = callErr
@@ -261,6 +310,14 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 		}(i, lens)
 	}
 	wg.Wait()
+
+	if hooks != nil {
+		for _, u := range usages {
+			if u.hasUsage {
+				_, _ = hooks.InvokeContext(ctx, "review.usage", nil, u.provider, u.model, u.usage)
+			}
+		}
+	}
 
 	hasErrors := false
 	hasBlocker := false
@@ -560,6 +617,7 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 				Reasoning:    cand.Reasoning,
 				Body:         cand.Body,
 				Lenses:       lenses,
+				Hooks:        e.hooks(),
 				snapshot:     snap,
 			})
 			if runErr != nil {
