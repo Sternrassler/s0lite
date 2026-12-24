@@ -59,6 +59,11 @@ sha256_file() {
 parse_manifest() {
   manifest_file="$1"
   target_platform="$2"
+  raw_len="$(LC_ALL=C wc -c < "$manifest_file" | tr -d '[:space:]')"
+  no_nul_len="$(LC_ALL=C tr -d '\000' < "$manifest_file" | LC_ALL=C wc -c | tr -d '[:space:]')"
+  if [ "$raw_len" != "$no_nul_len" ]; then
+    return 0
+  fi
   LC_ALL=C awk -v plat="$target_platform" '
     BEGIN {
       nl = sprintf("%c", 10)
@@ -119,7 +124,7 @@ parse_manifest() {
         128 + (int(cp / 64) % 64),
         128 + (cp % 64))
     }
-    function parse_string(allow_nul,    c, e, cp, low, out) {
+    function parse_string(allow_nul,    c, b1, b2, b3, b4, e, cp, low, out) {
       if (pos > len || substr(buf, pos, 1) != "\"") {
         json_err = 1
         return ""
@@ -135,6 +140,49 @@ parse_manifest() {
         if (!(c in ord) || ord[c] < 32) {
           json_err = 1
           return ""
+        }
+        b1 = ord[c]
+        if (b1 >= 128) {
+          if (b1 >= 194 && b1 <= 223) {
+            if (pos + 1 > len) { json_err = 1; return "" }
+            b2 = ord[substr(buf, pos + 1, 1)]
+            if (b2 < 128 || b2 > 191) { json_err = 1; return "" }
+            out = out substr(buf, pos, 2)
+            pos += 2
+            continue
+          } else if (b1 >= 224 && b1 <= 239) {
+            if (pos + 2 > len) { json_err = 1; return "" }
+            b2 = ord[substr(buf, pos + 1, 1)]
+            b3 = ord[substr(buf, pos + 2, 1)]
+            if (b3 < 128 || b3 > 191) { json_err = 1; return "" }
+            if ((b1 == 224 && (b2 < 160 || b2 > 191)) ||
+                (b1 == 237 && (b2 < 128 || b2 > 159)) ||
+                (b1 != 224 && b1 != 237 && (b2 < 128 || b2 > 191))) {
+              json_err = 1
+              return ""
+            }
+            out = out substr(buf, pos, 3)
+            pos += 3
+            continue
+          } else if (b1 >= 240 && b1 <= 244) {
+            if (pos + 3 > len) { json_err = 1; return "" }
+            b2 = ord[substr(buf, pos + 1, 1)]
+            b3 = ord[substr(buf, pos + 2, 1)]
+            b4 = ord[substr(buf, pos + 3, 1)]
+            if (b3 < 128 || b3 > 191 || b4 < 128 || b4 > 191) { json_err = 1; return "" }
+            if ((b1 == 240 && (b2 < 144 || b2 > 191)) ||
+                (b1 == 244 && (b2 < 128 || b2 > 143)) ||
+                (b1 >= 241 && b1 <= 243 && (b2 < 128 || b2 > 191))) {
+              json_err = 1
+              return ""
+            }
+            out = out substr(buf, pos, 4)
+            pos += 4
+            continue
+          } else {
+            json_err = 1
+            return ""
+          }
         }
         if (c != "\\") {
           out = out c

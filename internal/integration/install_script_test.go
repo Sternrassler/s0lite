@@ -39,7 +39,7 @@ func TestInstallScriptCurlIndependentGuards(t *testing.T) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatalf("MkdirAll %s: %v", dir, err)
 		}
-		for _, tool := range []string{"sh", "uname", "mktemp", "rm", "awk", "sed", "cp", "chmod", "mv", "mkdir", "sha256sum", "shasum"} {
+		for _, tool := range []string{"sh", "uname", "mktemp", "rm", "awk", "sed", "wc", "tr", "cp", "chmod", "mv", "mkdir", "sha256sum", "shasum"} {
 			if p, lookErr := exec.LookPath(tool); lookErr == nil {
 				_ = os.Symlink(p, filepath.Join(dir, tool))
 			}
@@ -179,6 +179,8 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 		trailingGarbageManifest []byte
 		trailingCommaManifest   []byte
 		nulURLManifest          []byte
+		invalidUTF8Manifest     []byte
+		rawNulManifest          []byte
 		redirAssetManifest      []byte
 		redirManifestHits       atomic.Int32
 		redirAssetHits          atomic.Int32
@@ -208,6 +210,12 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 		case r.URL.Path == "/release-nul-url.json":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(nulURLManifest)
+		case r.URL.Path == "/release-invalid-utf8.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(invalidUTF8Manifest)
+		case r.URL.Path == "/release-raw-nul.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(rawNulManifest)
 		case r.URL.Path == "/release-redir-asset.json":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(redirAssetManifest)
@@ -318,6 +326,20 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 	nulURLManifest = []byte(fmt.Sprintf(
 		`{"version":"0.3.1","platforms":{"darwin/arm64":{"url":"%s/dist/s0lite_darwin_arm64\u0000","sha256":%q}}}`,
 		tlsSrv.URL,
+		hashes["darwin/arm64"],
+	))
+
+	// Invalid UTF-8 byte (0xFF) inside an optional metadata string -> RFC 8259 §8.1 violation, must fail closed.
+	invalidUTF8Manifest = []byte(fmt.Sprintf(
+		"{\"version\":\"0.3.1\",\"note\":\"bad\xffbyte\",\"platforms\":{\"darwin/arm64\":{\"url\":%q,\"sha256\":%q}}}",
+		tlsSrv.URL+"/dist/s0lite_darwin_arm64",
+		hashes["darwin/arm64"],
+	))
+
+	// Raw NUL byte (0x00) inside manifest -> must fail closed.
+	rawNulManifest = []byte(fmt.Sprintf(
+		"{\"version\":\"0.3.1\",\"note\":\"bad\x00nul\",\"platforms\":{\"darwin/arm64\":{\"url\":%q,\"sha256\":%q}}}",
+		tlsSrv.URL+"/dist/s0lite_darwin_arm64",
 		hashes["darwin/arm64"],
 	))
 
@@ -455,7 +477,17 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 		t.Fatalf("expected failure on NUL escape in asset URL, got success:\n%s", out)
 	}
 
-	// Negative 7: tampered SHA-256 -> must fail closed.
+	// Negative 7: invalid UTF-8 byte (0xFF) in optional metadata field -> must fail closed per RFC 8259 §8.1.
+	if out, err := runInstall("Darwin", "arm64", tlsSrv.URL+"/release-invalid-utf8.json", filepath.Join(tmpDir, "bad-utf8")); err == nil {
+		t.Fatalf("expected failure on invalid UTF-8 in manifest, got success:\n%s", out)
+	}
+
+	// Negative 8: raw NUL byte (0x00) in manifest -> must fail closed.
+	if out, err := runInstall("Darwin", "arm64", tlsSrv.URL+"/release-raw-nul.json", filepath.Join(tmpDir, "raw-nul")); err == nil {
+		t.Fatalf("expected failure on raw NUL byte in manifest, got success:\n%s", out)
+	}
+
+	// Negative 9: tampered SHA-256 -> must fail closed.
 	if out, err := runInstall("Darwin", "arm64", tlsSrv.URL+"/release-bad-sha.json", filepath.Join(tmpDir, "bad-sha")); err == nil {
 		t.Fatalf("expected failure on SHA-256 mismatch, got success:\n%s", out)
 	}
