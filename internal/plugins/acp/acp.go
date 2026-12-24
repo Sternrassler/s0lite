@@ -240,10 +240,10 @@ func isolateProtocolStdout(u *core.UI) (protoOut io.Writer, restoreFD func()) {
 			if dupFD, err := syscall.Dup(outFD); err == nil {
 				syscall.CloseOnExec(dupFD)
 				protoFile := os.NewFile(uintptr(dupFD), "protocol-stdout")
-				if dupErr := syscall.Dup3(errFD, outFD, 0); dupErr == nil {
+				if dupErr := core.DupFD(errFD, outFD); dupErr == nil {
 					protoOut = protoFile
 					restoreFD = func() {
-						_ = syscall.Dup3(dupFD, outFD, 0)
+						_ = core.DupFD(dupFD, outFD)
 						_ = protoFile.Close()
 					}
 				} else {
