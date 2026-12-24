@@ -2428,3 +2428,178 @@ func TestExecuteIsolatedVersionDoesNotCreateChatDir(t *testing.T) {
 		t.Fatalf("--isolated --version darf keinen Chat-Ordner anlegen: %v", entries)
 	}
 }
+
+func TestExecuteSpillRemainsActiveAfterCwdReload(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("S0LITE_TERMINAL_SPILL_CHARS", "")
+
+	origWd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chdir(origWd)
+	})
+
+	dirA := filepath.Join(base, "dir-a")
+	dirB := filepath.Join(base, "dir-b")
+	if err := os.MkdirAll(dirA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dirB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(dirA); err != nil {
+		t.Fatal(err)
+	}
+
+	extractSpillPath := func(t *testing.T, out string) string {
+		t.Helper()
+		const prefix = "[Output spilled to file: "
+		if !strings.HasPrefix(out, prefix) {
+			t.Fatalf("erwartet Spill-Header, bekam: %q", out[:min(len(out), 200)])
+		}
+		rest := strings.TrimPrefix(out, prefix)
+		end := strings.Index(rest, " (")
+		if end <= 0 {
+			t.Fatalf("Spill-Pfad nicht parsbar aus: %q", out[:min(len(out), 200)])
+		}
+		return rest[:end]
+	}
+
+	var reqCount atomic.Int32
+	var spillPath1 atomic.Value
+	var spillPath2 atomic.Value
+	var toolOut1 atomic.Value
+	var toolOut2 atomic.Value
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		var payload struct {
+			Messages []llm.Message `json:"messages"`
+		}
+		_ = json.Unmarshal(raw, &payload)
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch reqCount.Add(1) {
+		case 1:
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_spill_1\",\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"arguments\":\"{\\\"command\\\":\\\"printf 'FIRST-HEAD\\\\n'; seq 1 1200; printf 'FIRST-TAIL\\\\n'\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+			return
+		case 2:
+			for _, m := range payload.Messages {
+				if m.Role == "tool" && m.ToolCallID == "call_spill_1" {
+					toolOut1.Store(m.Text())
+					if strings.HasPrefix(m.Text(), "[Output spilled to file: ") {
+						spillPath1.Store(extractSpillPath(t, m.Text()))
+					}
+				}
+			}
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Erste Runde fertig\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			return
+		case 3:
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_spill_2\",\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"arguments\":\"{\\\"command\\\":\\\"printf 'SECOND-HEAD\\\\n'; seq 1 1200; printf 'SECOND-TAIL\\\\n'\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+			return
+		default:
+			for _, m := range payload.Messages {
+				if m.Role == "tool" && m.ToolCallID == "call_spill_2" {
+					txt := m.Text()
+					toolOut2.Store(txt)
+					if strings.HasPrefix(txt, "[Output spilled to file: ") {
+						p2 := extractSpillPath(t, txt)
+						spillPath2.Store(p2)
+						if data, readErr := os.ReadFile(p2); readErr != nil {
+							t.Errorf("Spill-Datei nach /cwd %q nicht lesbar: %v", p2, readErr)
+						} else if !strings.Contains(string(data), "SECOND-HEAD") || !strings.Contains(string(data), "SECOND-TAIL") {
+							t.Errorf("Spill-Datei %q unvollständig", p2)
+						}
+					}
+				}
+			}
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Zweite Runde fertig\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+	}))
+	defer srv.Close()
+
+	globalRoot := filepath.Join(home, "config", ".s0lite")
+	if err := os.MkdirAll(globalRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgJSON, err := json.Marshal(map[string]any{
+		"provider": "mock",
+		"model":    "mock-model",
+		"providers": map[string]any{
+			"mock": map[string]any{
+				"url": srv.URL,
+				"key": "",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalRoot, "config.json"), cfgJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		nil,
+		strings.NewReader("Erster Lauf\n/cwd "+dirB+"\nZweiter Lauf\n"),
+		&stdout,
+		&stderr,
+		nil,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
+	)
+	if code != 0 {
+		t.Fatalf("Exit-Code = %d, stderr=%q, stdout=%q", code, stderr.String(), stdout.String())
+	}
+	if gotReqs := reqCount.Load(); gotReqs != 4 {
+		t.Fatalf("LLM-Anfragen = %d, erwartet 4 (stdout=%q)", gotReqs, stdout.String())
+	}
+
+	gotOut1, _ := toolOut1.Load().(string)
+	if !strings.HasPrefix(gotOut1, "[Output spilled to file: ") {
+		t.Fatalf("erster Terminal-Output wurde nicht gespillt: %q", gotOut1[:min(len(gotOut1), 200)])
+	}
+	p1, _ := spillPath1.Load().(string)
+	if filepath.Base(p1) != "out-1.txt" {
+		t.Fatalf("erster Spill-Dateiname = %q, erwartet out-1.txt", filepath.Base(p1))
+	}
+
+	gotOut2, _ := toolOut2.Load().(string)
+	if strings.Contains(gotOut2, "[spill failed: terminal manager closed]") {
+		t.Fatalf("Spill nach /cwd fälschlich geschlossen: %q", gotOut2[:min(len(gotOut2), 200)])
+	}
+	if !strings.HasPrefix(gotOut2, "[Output spilled to file: ") {
+		t.Fatalf("zweiter Terminal-Output nach /cwd wurde nicht gespillt: %q", gotOut2[:min(len(gotOut2), 200)])
+	}
+	p2, _ := spillPath2.Load().(string)
+	if filepath.Base(p2) != "out-1.txt" {
+		t.Fatalf("zweiter Spill-Dateiname nach /cwd = %q, erwartet out-1.txt", filepath.Base(p2))
+	}
+	if filepath.Dir(p2) == filepath.Dir(p1) {
+		t.Fatalf("erwartet neues spillDir nach /cwd, bekam erneut %q", filepath.Dir(p2))
+	}
+	// Shutdown-defer (mgr.CloseAll()) muss beide Spill-Verzeichnisse bereinigt haben.
+	if _, err := os.Stat(filepath.Dir(p1)); !os.IsNotExist(err) {
+		t.Fatalf("altes spillDir %q existiert noch nach /cwd+Shutdown: %v", filepath.Dir(p1), err)
+	}
+	if _, err := os.Stat(filepath.Dir(p2)); !os.IsNotExist(err) {
+		t.Fatalf("zweites spillDir %q wurde im Shutdown-defer nicht bereinigt: %v", filepath.Dir(p2), err)
+	}
+	if !strings.Contains(stdout.String(), dirB) || !strings.Contains(stdout.String(), "Zweite Runde fertig") {
+		t.Fatalf("stdout fehlt erwartete Ausgabe nach /cwd:\n%s", stdout.String())
+	}
+}

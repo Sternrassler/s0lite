@@ -245,7 +245,7 @@ func executeWithSignalStop(
 			return err
 		}
 		sessions := mgr.RunningSessions()
-		mgr.CloseAll()
+		mgr.ResetSession()
 		if len(sessions) > 0 {
 			ids := make([]string, len(sessions))
 			for i, s := range sessions {
