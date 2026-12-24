@@ -369,6 +369,8 @@ func (e *Extension) runRouterStatus() (int, error) {
 	}
 
 	u.Write(fmt.Sprintf("Rules: %d · Guards: %d\n", len(rc.Rules), len(rc.Guards)), core.WriteOptions{})
+	tel := e.TelemetrySnapshot()
+	u.Write(fmt.Sprintf("Telemetry: matched=%d · unmatched=%d · multi_match=%d\n", tel.Matched, tel.Unmatched, tel.MultiMatch), core.WriteOptions{})
 	for _, errMsg := range rc.Errors {
 		u.Write("Warnung: "+singleLineSanitized(errMsg)+"\n", core.WriteOptions{Color: "warning"})
 	}
