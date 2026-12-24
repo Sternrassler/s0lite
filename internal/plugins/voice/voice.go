@@ -16,7 +16,6 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 )
 
 const (
@@ -103,7 +102,7 @@ type Extension struct {
 	Hooks        *core.HookRegistry
 	Kernel       *core.Kernel
 	Agent        *agent.Agent
-	Input        *extensions.InputExtension
+	Input        core.InputPort
 	UI           *core.UI
 	HTTPClient   *http.Client
 	NewRecorder  RecorderFactory
@@ -123,7 +122,7 @@ type Extension struct {
 	sessionID         uint64
 	draft             string
 	prefix            string
-	box               *extensions.Box
+	box               core.InputBoxPort
 	rec               Recorder
 	cancelFunc        context.CancelFunc
 	finalCancel       context.CancelFunc
@@ -143,7 +142,7 @@ func NewExtension(
 	hooks *core.HookRegistry,
 	kernel *core.Kernel,
 	ag *agent.Agent,
-	inp *extensions.InputExtension,
+	inp core.InputPort,
 	ui *core.UI,
 ) *Extension {
 	if hooks == nil {
