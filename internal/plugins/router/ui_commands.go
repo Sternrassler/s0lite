@@ -286,8 +286,19 @@ func (e *Extension) runRouterCommand(ctx context.Context, args string) (int, err
 			return 1, errors.New("Verwendung: /router statusline on|off")
 		}
 		return e.runRouterStatusline(rest[0])
+	case "check":
+		if len(rest) > 0 {
+			return 1, errors.New("Verwendung: /router check")
+		}
+		return e.runRouterCheck()
+	case "test":
+		prompt := extractRouterTestPrompt(ctx, args, fields)
+		if strings.TrimSpace(prompt) == "" {
+			return 1, errors.New("Verwendung: /router test <prompt>")
+		}
+		return e.runRouterTest(prompt)
 	default:
-		return 1, errors.New("Verwendung: /router [status|auto|hint|off|set <tier>|reset|statusline on|off]")
+		return 1, errors.New("Verwendung: /router [status|auto|hint|off|set <tier>|reset|statusline on|off|check|test <prompt>]")
 	}
 }
 
@@ -556,6 +567,8 @@ func (e *Extension) routerCommand() core.Command {
 			"set <tier>":        "Setzt das aktive Tier manuell (pausiert Regel-Routing; bei autoReset bis Turn-Ende)",
 			"reset":             "Setzt den Override auf resetTier oder die Benutzer-Basis zurück",
 			"statusline on|off": "Blendet die separate Router-Statuszeile ein oder aus",
+			"check":             "Prüft Router-Konfiguration, Regel-Erreichbarkeit und router.tests ohne LLM-Aufruf",
+			"test <prompt>":     "Simuliert die Regel-Auswertung für einen Prompt ohne LLM-Aufruf oder Zustandsänderung",
 		},
 		Run: e.runRouterCommand,
 	}
