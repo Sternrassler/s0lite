@@ -22,6 +22,11 @@ func TestInstallScriptCurlIndependentGuards(t *testing.T) {
 	scriptPath := filepath.Join(root, "scripts", "install.sh")
 	tmpDir := t.TempDir()
 
+	shPath, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatalf("sh not found in PATH: %v", err)
+	}
+
 	var plainHTTPHits atomic.Int32
 	plainHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		plainHTTPHits.Add(1)
@@ -29,46 +34,95 @@ func TestInstallScriptCurlIndependentGuards(t *testing.T) {
 	}))
 	defer plainHTTP.Close()
 
-	// Build a minimal PATH without curl, containing a fake wget sentinel that must never be invoked.
-	noCurlBin := filepath.Join(tmpDir, "no-curl-bin")
-	if err := os.MkdirAll(noCurlBin, 0o755); err != nil {
-		t.Fatalf("MkdirAll no-curl-bin: %v", err)
-	}
-	for _, tool := range []string{"uname", "mktemp", "rm", "awk", "sed", "cp", "chmod", "mv", "mkdir", "sha256sum", "shasum"} {
-		if p, lookErr := exec.LookPath(tool); lookErr == nil {
-			_ = os.Symlink(p, filepath.Join(noCurlBin, tool))
+	populateBaseTools := func(dir string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("MkdirAll %s: %v", dir, err)
+		}
+		for _, tool := range []string{"sh", "uname", "mktemp", "rm", "awk", "sed", "cp", "chmod", "mv", "mkdir", "sha256sum", "shasum"} {
+			if p, lookErr := exec.LookPath(tool); lookErr == nil {
+				_ = os.Symlink(p, filepath.Join(dir, tool))
+			}
 		}
 	}
+
+	// 1. Isolated PATH without curl, but with a working wget sentinel (#!<shPath>).
+	noCurlBin := filepath.Join(tmpDir, "no-curl-bin")
+	populateBaseTools(noCurlBin)
+	wgetMarker := filepath.Join(tmpDir, "wget-invoked.marker")
 	fakeWget := filepath.Join(noCurlBin, "wget")
-	if err := os.WriteFile(fakeWget, []byte("#!/usr/bin/env sh\necho wget-invoked >&2\nexit 0\n"), 0o755); err != nil {
+	fakeWgetScript := fmt.Sprintf("#!%s\n: > %q\necho wget-invoked >&2\nexit 0\n", shPath, wgetMarker)
+	if err := os.WriteFile(fakeWget, []byte(fakeWgetScript), 0o755); err != nil {
 		t.Fatalf("WriteFile fake wget: %v", err)
 	}
 
-	runNoCurl := func(manifestURL, installDir string) (string, error) {
-		cmd := exec.Command("sh", scriptPath)
+	// Sanity-check that fakeWget actually executes in the isolated PATH if called,
+	// so the sentinel cannot pass vacuously due to a broken shebang.
+	probeCmd := exec.Command(fakeWget)
+	probeCmd.Env = envWithOverrides(os.Environ(), map[string]string{"PATH": noCurlBin})
+	if out, probeErr := probeCmd.CombinedOutput(); probeErr != nil {
+		t.Fatalf("fakeWget probe failed to start in isolated PATH: %v (%s)", probeErr, string(out))
+	}
+	if _, statErr := os.Stat(wgetMarker); statErr != nil {
+		t.Fatalf("fakeWget probe did not create marker: %v", statErr)
+	}
+	if err := os.Remove(wgetMarker); err != nil {
+		t.Fatalf("Remove probe wgetMarker: %v", err)
+	}
+
+	runWithPath := func(pathDir, manifestURL, installDir string) (string, error) {
+		cmd := exec.Command(shPath, scriptPath)
 		cmd.Env = envWithOverrides(os.Environ(), map[string]string{
-			"PATH":                 noCurlBin,
+			"PATH":                 pathDir,
 			"S0LITE_OS_OVERRIDE":   "Darwin",
 			"S0LITE_ARCH_OVERRIDE": "arm64",
 			"S0LITE_MANIFEST_URL":  manifestURL,
 			"S0LITE_INSTALL_DIR":   installDir,
 		})
-		out, err := cmd.CombinedOutput()
-		return string(out), err
+		out, runErr := cmd.CombinedOutput()
+		return string(out), runErr
 	}
 
-	// 1. Missing curl in PATH (with wget available): must fail closed with 'curl erforderlich' and never invoke wget.
-	outNoCurl, errNoCurl := runNoCurl("https://example.invalid/release.json", filepath.Join(tmpDir, "no-curl"))
+	outNoCurl, errNoCurl := runWithPath(noCurlBin, "https://example.invalid/release.json", filepath.Join(tmpDir, "no-curl"))
 	if errNoCurl == nil || !strings.Contains(outNoCurl, "curl erforderlich") || strings.Contains(outNoCurl, "wget-invoked") {
 		t.Fatalf("expected 'curl erforderlich' without invoking wget, err=%v out:\n%s", errNoCurl, outNoCurl)
 	}
-
-	// 2. Direct non-HTTPS URLs (http:// and file://): rejected before reaching any downloader.
-	if out, err := runNoCurl(plainHTTP.URL+"/release.json", filepath.Join(tmpDir, "http-direct")); err == nil {
-		t.Fatalf("expected failure for http:// manifest URL, got success:\n%s", out)
+	if _, statErr := os.Stat(wgetMarker); !os.IsNotExist(statErr) {
+		t.Fatalf("expected wget sentinel marker not to exist, statErr=%v", statErr)
 	}
-	if out, err := runNoCurl("file://"+fakeWget, filepath.Join(tmpDir, "file-direct")); err == nil {
-		t.Fatalf("expected failure for file:// manifest URL, got success:\n%s", out)
+
+	// 2. Isolated PATH WITH a fake curl sentinel: direct http:// and file:// URLs must fail
+	// specifically at the URL scheme check ("Unsichere Download-URL abgelehnt") and never invoke curl.
+	withCurlBin := filepath.Join(tmpDir, "with-curl-bin")
+	populateBaseTools(withCurlBin)
+	curlMarker := filepath.Join(tmpDir, "curl-invoked.marker")
+	fakeCurl := filepath.Join(withCurlBin, "curl")
+	fakeCurlScript := fmt.Sprintf("#!%s\n: > %q\necho curl-invoked >&2\nexit 0\n", shPath, curlMarker)
+	if err := os.WriteFile(fakeCurl, []byte(fakeCurlScript), 0o755); err != nil {
+		t.Fatalf("WriteFile fake curl: %v", err)
+	}
+	probeCurl := exec.Command(fakeCurl)
+	probeCurl.Env = envWithOverrides(os.Environ(), map[string]string{"PATH": withCurlBin})
+	if out, probeErr := probeCurl.CombinedOutput(); probeErr != nil {
+		t.Fatalf("fakeCurl probe failed to start in isolated PATH: %v (%s)", probeErr, string(out))
+	}
+	if _, statErr := os.Stat(curlMarker); statErr != nil {
+		t.Fatalf("fakeCurl probe did not create marker: %v", statErr)
+	}
+	if err := os.Remove(curlMarker); err != nil {
+		t.Fatalf("Remove probe curlMarker: %v", err)
+	}
+
+	outHTTP, errHTTP := runWithPath(withCurlBin, plainHTTP.URL+"/release.json", filepath.Join(tmpDir, "http-direct"))
+	if errHTTP == nil || !strings.Contains(outHTTP, "Unsichere Download-URL abgelehnt") {
+		t.Fatalf("expected scheme rejection for http:// URL, err=%v out:\n%s", errHTTP, outHTTP)
+	}
+	outFile, errFile := runWithPath(withCurlBin, "file://"+fakeCurl, filepath.Join(tmpDir, "file-direct"))
+	if errFile == nil || !strings.Contains(outFile, "Unsichere Download-URL abgelehnt") {
+		t.Fatalf("expected scheme rejection for file:// URL, err=%v out:\n%s", errFile, outFile)
+	}
+	if _, statErr := os.Stat(curlMarker); !os.IsNotExist(statErr) {
+		t.Fatalf("curl sentinel must not be invoked on non-HTTPS URLs, statErr=%v", statErr)
 	}
 	if plainHTTPHits.Load() != 0 {
 		t.Fatalf("plain HTTP server must not be contacted on direct http:// rejection, hits=%d", plainHTTPHits.Load())
@@ -123,6 +177,7 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 		signedManifestBytes     []byte
 		badSHAManifestBytes     []byte
 		trailingGarbageManifest []byte
+		trailingCommaManifest   []byte
 		nulURLManifest          []byte
 		redirAssetManifest      []byte
 		redirManifestHits       atomic.Int32
@@ -147,6 +202,9 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 		case r.URL.Path == "/release-trailing-garbage.json":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(trailingGarbageManifest)
+		case r.URL.Path == "/release-trailing-comma.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(trailingCommaManifest)
 		case r.URL.Path == "/release-nul-url.json":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(nulURLManifest)
@@ -210,6 +268,11 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 	}
 	manifestObj := map[string]any{
 		"version":   "0.3.1",
+		"count":     0,
+		"metric":    -12.34e+2,
+		"published": true,
+		"draft":     false,
+		"previous":  nil,
 		"notes":     []any{"compact,check", map[string]any{"emoji": "🚀"}},
 		"platforms": platforms,
 	}
@@ -243,6 +306,13 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 
 	// Valid root object followed by an unterminated string on a new line -> must be rejected as malformed JSON.
 	trailingGarbageManifest = append(append([]byte{}, compactManifestBytes...), []byte("\n\"unterminated")...)
+
+	// Trailing comma before closing root brace -> invalid RFC 8259 JSON, must be rejected.
+	trailingCommaManifest = []byte(fmt.Sprintf(
+		`{"version":"0.3.1","platforms":{"darwin/arm64":{"url":%q,"sha256":%q}},}`,
+		tlsSrv.URL+"/dist/s0lite_darwin_arm64",
+		hashes["darwin/arm64"],
+	))
 
 	// NUL escape inside required asset URL -> must fail closed.
 	nulURLManifest = []byte(fmt.Sprintf(
@@ -370,17 +440,22 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 		t.Fatalf("plain HTTP target must NEVER be contacted across HTTPS -> HTTP asset redirect, hits=%d", plainHTTPHits.Load())
 	}
 
-	// Negative 4: trailing unterminated JSON token after valid root object -> must fail closed (single-process awk).
+	// Negative 4: trailing unterminated JSON token after valid root object -> must fail closed.
 	if out, err := runInstall("Darwin", "arm64", tlsSrv.URL+"/release-trailing-garbage.json", filepath.Join(tmpDir, "trailing-garbage")); err == nil {
 		t.Fatalf("expected failure on trailing malformed JSON after root object, got success:\n%s", out)
 	}
 
-	// Negative 5: NUL escape inside required asset URL -> must fail closed.
+	// Negative 5: trailing comma in JSON object -> invalid RFC 8259 JSON, must fail closed.
+	if out, err := runInstall("Darwin", "arm64", tlsSrv.URL+"/release-trailing-comma.json", filepath.Join(tmpDir, "trailing-comma")); err == nil {
+		t.Fatalf("expected failure on trailing comma in JSON manifest, got success:\n%s", out)
+	}
+
+	// Negative 6: NUL escape inside required asset URL -> must fail closed.
 	if out, err := runInstall("Darwin", "arm64", tlsSrv.URL+"/release-nul-url.json", filepath.Join(tmpDir, "nul-url")); err == nil {
 		t.Fatalf("expected failure on NUL escape in asset URL, got success:\n%s", out)
 	}
 
-	// Negative 6: tampered SHA-256 -> must fail closed.
+	// Negative 7: tampered SHA-256 -> must fail closed.
 	if out, err := runInstall("Darwin", "arm64", tlsSrv.URL+"/release-bad-sha.json", filepath.Join(tmpDir, "bad-sha")); err == nil {
 		t.Fatalf("expected failure on SHA-256 mismatch, got success:\n%s", out)
 	}
