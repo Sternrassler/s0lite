@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
@@ -279,11 +278,12 @@ func (a *Adapter) wrapInputRun(call *core.Call, next func() error) error {
 	if state == nil {
 		return next()
 	}
-	box, ok := call.Args[0].(*extensions.Box)
+	box, ok := call.Args[0].(core.DialogLabeler)
 	if !ok || box == nil {
 		return next()
 	}
-	if box.Label == "Provider" {
+	label := box.DialogLabel()
+	if label == "Provider" {
 		err := next()
 		if err == nil {
 			if s, ok := call.Result.(string); ok && strings.EqualFold(strings.TrimSpace(s), PresetName) {
@@ -292,7 +292,7 @@ func (a *Adapter) wrapInputRun(call *core.Call, next func() error) error {
 		}
 		return err
 	}
-	if state.selectedKimi && strings.HasPrefix(box.Label, "API Key (") {
+	if state.selectedKimi && strings.HasPrefix(label, "API Key (") {
 		call.SetResult("")
 		return nil
 	}
@@ -327,7 +327,7 @@ func (a *Adapter) wrapChooseProvider(call *core.Call, next func() error) error {
 		ui = core.DefaultUI
 	}
 
-	if !extensions.Asking(origCtx, hooks, ui) {
+	if !core.Asking(origCtx, hooks, ui) {
 		return next()
 	}
 
@@ -354,7 +354,7 @@ func (a *Adapter) wrapChooseProvider(call *core.Call, next func() error) error {
 	} else {
 		cfg = a.config()
 	}
-	if !extensions.Asking(origCtx, hooks, ui) {
+	if !core.Asking(origCtx, hooks, ui) {
 		return nil
 	}
 
@@ -373,10 +373,10 @@ func (a *Adapter) handleChooseProvider(ctx context.Context, call *core.Call, cfg
 		}
 	}
 
-	modeBox := extensions.NewBox()
+	modeBox := core.NewBox()
 	modeBox.Label = "Kimi Auth"
 	modeBox.Note = "Authentifizierungsmethode für Kimi wählen"
-	modeBox.Choices = []extensions.Choice{
+	modeBox.Choices = []core.Choice{
 		{
 			Value:       authModeAPIKey,
 			Label:       "API-Key",
@@ -397,7 +397,7 @@ func (a *Adapter) handleChooseProvider(ctx context.Context, call *core.Call, cfg
 		},
 	}
 
-	selectedMode, cancelled, dlgErr := extensions.RunDialog(ctx, hooks, ui, modeBox)
+	selectedMode, cancelled, dlgErr := core.RunDialog(ctx, hooks, ui, modeBox)
 	if dlgErr != nil {
 		return dlgErr
 	}
@@ -436,13 +436,13 @@ func (a *Adapter) handleAPIKeyAuth(ctx context.Context, call *core.Call, cfg *co
 	}
 
 	if resolved != "" {
-		actBox := extensions.NewBox()
+		actBox := core.NewBox()
 		actBox.Label = fmt.Sprintf("API Key (%s)", keyDisplay)
-		actBox.Choices = []extensions.Choice{
+		actBox.Choices = []core.Choice{
 			{Value: "use", Label: "use", Description: fmt.Sprintf("Use existing key (%s)", keyDisplay)},
 			{Value: "change", Label: "change", Description: "Enter a new API key"},
 		}
-		act, actCancelled, actErr := extensions.RunDialog(ctx, hooks, ui, actBox)
+		act, actCancelled, actErr := core.RunDialog(ctx, hooks, ui, actBox)
 		if actErr != nil {
 			return actErr
 		}
@@ -451,10 +451,10 @@ func (a *Adapter) handleAPIKeyAuth(ctx context.Context, call *core.Call, cfg *co
 			return nil
 		}
 		if strings.EqualFold(strings.TrimSpace(act), "change") {
-			secBox := extensions.NewBox()
+			secBox := core.NewBox()
 			secBox.Label = fmt.Sprintf("API Key (%s)", keyDisplay)
 			secBox.Secret = true
-			newKey, secCancelled, secErr := extensions.RunDialog(ctx, hooks, ui, secBox)
+			newKey, secCancelled, secErr := core.RunDialog(ctx, hooks, ui, secBox)
 			if secErr != nil {
 				return secErr
 			}
@@ -472,10 +472,10 @@ func (a *Adapter) handleAPIKeyAuth(ctx context.Context, call *core.Call, cfg *co
 			}
 		}
 	} else {
-		secBox := extensions.NewBox()
+		secBox := core.NewBox()
 		secBox.Label = fmt.Sprintf("API Key (%s)", keyDisplay)
 		secBox.Secret = true
-		newKey, secCancelled, secErr := extensions.RunDialog(ctx, hooks, ui, secBox)
+		newKey, secCancelled, secErr := core.RunDialog(ctx, hooks, ui, secBox)
 		if secErr != nil {
 			return secErr
 		}
@@ -506,14 +506,14 @@ func formatTTL(d time.Duration) string {
 func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI, targetAuthBaseURL string) error {
 	toks := readTokensFromEnv(cfg)
 	if toks.accessToken != "" || toks.refreshToken != "" {
-		choiceBox := extensions.NewBox()
+		choiceBox := core.NewBox()
 		choiceBox.Label = "Kimi Subscription OAuth Login"
 		choiceBox.Note = core.SanitizeTerminalText("Bestehender Kimi-OAuth-Login gefunden")
-		choiceBox.Choices = []extensions.Choice{
+		choiceBox.Choices = []core.Choice{
 			{Value: "keep", Label: "keep", Description: "Bestehenden Login beibehalten", Current: true},
 			{Value: "new", Label: "new", Description: "Mit neuem Device-Code anmelden"},
 		}
-		act, cancelled, dlgErr := extensions.RunDialog(ctx, hooks, ui, choiceBox)
+		act, cancelled, dlgErr := core.RunDialog(ctx, hooks, ui, choiceBox)
 		if dlgErr != nil {
 			return dlgErr
 		}
@@ -547,7 +547,7 @@ func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *c
 		ui.Write(fmt.Sprintf("Kimi-OAuth-Anmeldung im Browser öffnen:\n%s (Code: %s)\n", safeURL, safeCode), core.WriteOptions{})
 	}
 
-	box := extensions.NewBox()
+	box := core.NewBox()
 	box.Label = "Kimi Device Login"
 	box.KeysOnly = true
 	box.Note = core.SanitizeTerminalText(fmt.Sprintf(
@@ -579,7 +579,7 @@ func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *c
 		dialogCancel()
 	}()
 
-	_, cancelled, dlgErr := extensions.RunDialog(dialogCtx, hooks, ui, box)
+	_, cancelled, dlgErr := core.RunDialog(dialogCtx, hooks, ui, box)
 	pollCancel()
 	<-pollDone
 

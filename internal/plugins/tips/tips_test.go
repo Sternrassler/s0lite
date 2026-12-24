@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 )
 
 func TestTipsLoadingOrderDeduplicationAndCommand(t *testing.T) {
@@ -169,7 +168,7 @@ func TestTipsRotationMaxTwoLinesAndMutedPaint(t *testing.T) {
 		if !strings.HasPrefix(r, "\x1b[2m") || !strings.HasSuffix(r, "\x1b[0m") {
 			t.Fatalf("Zeile %d ist nicht in muted gefärbt: %q", i, r)
 		}
-		if w := extensions.Cells(r); w > 30 {
+		if w := core.Cells(r); w > 30 {
 			t.Fatalf("Zeile %d überschreitet Breite 30 (%d): %q", i, w, r)
 		}
 		if strings.Contains(r, "\x1b[31m") {

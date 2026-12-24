@@ -230,25 +230,7 @@ func scanC1(s string, start int) int {
 // Cells misst die sichtbare Terminal-Spaltenbreite eines Texts
 // (ANSI/Steuersequenzen = 0, CJK/Emoji = 2, Combining = 0, Backspace = -1).
 func Cells(text string) int {
-	w := 0
-	for i := 0; i < len(text); {
-		if text[i] == 0x1b {
-			i = scanEscape(text, i)
-			continue
-		}
-		if text[i] == 0xc2 && i+1 < len(text) && text[i+1] >= 0x80 && text[i+1] <= 0x9f {
-			i = scanC1(text, i)
-			continue
-		}
-		r, size := utf8.DecodeRuneInString(text[i:])
-		if r == '\b' {
-			w--
-		} else {
-			w += core.RuneDisplayWidth(r)
-		}
-		i += size
-	}
-	return w
+	return core.Cells(text)
 }
 
 func isSGRSeq(seq string) (isSGR bool, isReset bool) {
@@ -472,12 +454,7 @@ func wrapWithSpans(text string, width int) []wrappedSpan {
 
 // Wrap bricht text an Wortgrenzen (Leerzeichen) auf höchstens width sichtbare Spalten um.
 func Wrap(text string, width int) []string {
-	spans := wrapWithSpans(text, width)
-	lines := make([]string, len(spans))
-	for i, sp := range spans {
-		lines[i] = sp.text
-	}
-	return lines
+	return core.WrapText(text, width)
 }
 
 // Layout bricht text auf width Spalten um, kürzt per Cut und rahmt optional mit mark ein.

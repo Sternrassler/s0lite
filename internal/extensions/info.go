@@ -12,11 +12,9 @@ import (
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
-// InfoSection beschreibt einen benannten Abschnitt der /info-Diagnoseausgabe.
-type InfoSection struct {
-	Title string
-	Lines []string
-}
+// InfoSection beschreibt einen benannten Abschnitt der /info-Diagnoseausgabe
+// (Type-Alias für core.InfoSection zur Abwärtskompatibilität).
+type InfoSection = core.InfoSection
 
 // InfoExtension stellt den Diagnosebefehl /info sowie den erweiterbaren Hook
 // "extensions.info.info" bereit.
