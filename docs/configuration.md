@@ -99,3 +99,13 @@ Note for `skills.mode: "compact"`: trigger words at the end of long skill descri
 
 Long-term memory adapter configuration is documented in [`docs/plugins/memory.md`](plugins/memory.md) and [`docs/memory-spec-v1.md`](memory-spec-v1.md).
 
+## LLM Timeouts & Retry Budget (`llm`)
+
+The following defaults protect long-thinking reasoning models against premature idle disconnects while preventing multi-hour retry loops:
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `llm.sse_idle_timeout_seconds` | `number` | `300` | Maximum idle interval between SSE stream chunks before triggering a local timeout (`<= 0` disables). |
+| `llm.response_header_timeout_seconds` | `number` | `300` | Maximum wait time for HTTP response headers before triggering a local timeout (`<= 0` disables). |
+| `llm.max_retry_attempts` | `int` | `8` | Maximum total attempts in `Client.Patient()` (`<= 0` disables attempt limit). |
+| `llm.max_retry_duration_seconds` | `number` | `900` | Maximum total retry duration in seconds (`15m`; `<= 0` disables duration budget). |
