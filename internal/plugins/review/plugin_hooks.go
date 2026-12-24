@@ -11,7 +11,6 @@ import (
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
@@ -167,12 +166,12 @@ func (e *Extension) onStatuslineItems(call *core.Call) error {
 		return nil
 	}
 	text := core.SanitizeTerminalText(e.statuslineText())
-	extensions.AppendItem(call, extensions.Item{
+	core.AppendStatusItem(call, core.StatusItem{
 		Title: "review",
 		Text:  text,
 	})
 	if active := core.SanitizeTerminalText(e.activeReviewerText()); active != "" {
-		extensions.AppendItem(call, extensions.Item{
+		core.AppendStatusItem(call, core.StatusItem{
 			Title: "reviewer",
 			Text:  active,
 		})

@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
@@ -233,7 +232,7 @@ func resolveProviderTarget(cfg *core.Config, input string) (string, bool) {
 		return "", false
 	}
 	if cfg != nil {
-		if canonical, _, ok := extensions.ResolveProviderKey(cfg, trimmed); ok {
+		if canonical, ok := core.ResolveProviderKey(cfg, trimmed); ok {
 			return canonical, true
 		}
 	}

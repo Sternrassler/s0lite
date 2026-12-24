@@ -15,7 +15,6 @@ import (
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
@@ -160,7 +159,7 @@ type Extension struct {
 	Agent    *agent.Agent
 	Client   *llm.Client
 	Tools    *tools.Registry
-	Input    *extensions.InputExtension
+	Input    core.InputPort
 	Plugins  *core.PluginRegistry
 	UI       *core.UI
 	Tracker  *WriterTracker
@@ -218,7 +217,7 @@ func NewExtension(
 	ag *agent.Agent,
 	client *llm.Client,
 	toolsReg *tools.Registry,
-	inp *extensions.InputExtension,
+	inp core.InputPort,
 	ui *core.UI,
 ) *Extension {
 	if hooks == nil {
