@@ -9,7 +9,6 @@ import (
 
 	"github.com/Sternrassler/s0lite/assets"
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 )
 
 const (
@@ -221,13 +220,13 @@ func (e *Extension) RenderRows(tip string, width int) []string {
 	if width < 16 {
 		prefix2 = "  "
 	}
-	avail := width - extensions.Cells(prefix1)
+	avail := width - core.Cells(prefix1)
 	if avail < 1 {
 		row := u.Cut(prefix1+clean, width)
 		return []string{u.Paint(row, "muted", false)}
 	}
 
-	wrapped := extensions.Wrap(clean, avail)
+	wrapped := u.Wrap(clean, avail)
 	if len(wrapped) == 0 {
 		return nil
 	}
@@ -238,7 +237,7 @@ func (e *Extension) RenderRows(tip string, width int) []string {
 		second := wrapped[1]
 		if len(wrapped) > 2 {
 			rest := strings.Join(wrapped[1:], " ")
-			second = extensions.Cut(rest, avail)
+			second = u.Cut(rest, avail)
 		}
 		rawRows = append(rawRows, u.Cut(prefix2+second, width))
 	}

@@ -54,6 +54,40 @@ func newKimiTestClient(t *testing.T, cfg *core.Config, hooks *core.HookRegistry,
 	return llm.NewClient(cfg, hooks, httpClient)
 }
 
+type dialogBoxView struct {
+	label    string
+	secret   bool
+	choices  []core.Choice
+	snapshot func() ([]core.Choice, string)
+}
+
+func inspectDialogBox(arg any) (dialogBoxView, error) {
+	switch b := arg.(type) {
+	case *extensions.Box:
+		if b == nil {
+			return dialogBoxView{}, fmt.Errorf("nil *extensions.Box")
+		}
+		return dialogBoxView{
+			label:    b.Label,
+			secret:   b.Secret,
+			choices:  b.Choices,
+			snapshot: b.Snapshot,
+		}, nil
+	case *core.DialogBox:
+		if b == nil {
+			return dialogBoxView{}, fmt.Errorf("nil *core.DialogBox")
+		}
+		return dialogBoxView{
+			label:    b.Label,
+			secret:   b.Secret,
+			choices:  b.Choices,
+			snapshot: b.Snapshot,
+		}, nil
+	default:
+		return dialogBoxView{}, fmt.Errorf("unerwarteter Dialog-Typ %T", arg)
+	}
+}
+
 func clearKimiTestEnv(t *testing.T) {
 	t.Helper()
 	for _, key := range []string{
@@ -316,14 +350,17 @@ func TestKimiDeviceCodeLoginKeepNewEscSanitizeAndAPIKey(t *testing.T) {
 	// 4. Interaktives /provider -> kimi -> API-Key.
 	var dialogLabels []string
 	onInputRun = func(c *core.Call) error {
-		box := c.Args[0].(*extensions.Box)
-		dialogLabels = append(dialogLabels, box.Label)
+		box, err := inspectDialogBox(c.Args[0])
+		if err != nil {
+			return err
+		}
+		dialogLabels = append(dialogLabels, box.label)
 		switch {
-		case box.Label == "Provider":
+		case box.label == "Provider":
 			c.SetResult(PresetName)
-		case box.Label == "Kimi Auth":
+		case box.label == "Kimi Auth":
 			c.SetResult(authModeAPIKey)
-		case box.Secret && strings.HasPrefix(box.Label, "API Key ("):
+		case box.secret && strings.HasPrefix(box.label, "API Key ("):
 			c.SetResult("sk-kimi-from-dialog")
 		default:
 			return extensions.ErrDialogCancelled
@@ -348,8 +385,11 @@ func TestKimiDeviceCodeLoginKeepNewEscSanitizeAndAPIKey(t *testing.T) {
 	var noteMu sync.Mutex
 	var seenNote string
 	onInputRun = func(c *core.Call) error {
-		box := c.Args[0].(*extensions.Box)
-		switch box.Label {
+		box, err := inspectDialogBox(c.Args[0])
+		if err != nil {
+			return err
+		}
+		switch box.label {
 		case "Provider":
 			c.SetResult(PresetName)
 			return nil
@@ -357,14 +397,14 @@ func TestKimiDeviceCodeLoginKeepNewEscSanitizeAndAPIKey(t *testing.T) {
 			c.SetResult(authModeOAuth)
 			return nil
 		case "Kimi Device Login":
-			_, note := box.Snapshot()
+			_, note := box.snapshot()
 			noteMu.Lock()
 			seenNote = note
 			noteMu.Unlock()
 			<-c.Context.Done()
 			return c.Context.Err()
 		default:
-			return fmt.Errorf("unerwarteter Dialog: %q", box.Label)
+			return fmt.Errorf("unerwarteter Dialog: %q", box.label)
 		}
 	}
 
@@ -417,15 +457,18 @@ func TestKimiDeviceCodeLoginKeepNewEscSanitizeAndAPIKey(t *testing.T) {
 	hitsBeforeKeep := deviceHits.Load()
 	var sawKeepChoice atomic.Bool
 	onInputRun = func(c *core.Call) error {
-		box := c.Args[0].(*extensions.Box)
+		box, err := inspectDialogBox(c.Args[0])
+		if err != nil {
+			return err
+		}
 		switch {
-		case box.Label == "Provider":
+		case box.label == "Provider":
 			c.SetResult(PresetName)
 			return nil
-		case box.Label == "Kimi Auth":
+		case box.label == "Kimi Auth":
 			c.SetResult(authModeOAuth)
 			return nil
-		case len(box.Choices) == 2 && box.Choices[0].Value == "keep" && box.Choices[1].Value == "new":
+		case len(box.choices) == 2 && box.choices[0].Value == "keep" && box.choices[1].Value == "new":
 			sawKeepChoice.Store(true)
 			c.SetResult("keep")
 			return nil
@@ -446,15 +489,18 @@ func TestKimiDeviceCodeLoginKeepNewEscSanitizeAndAPIKey(t *testing.T) {
 	}
 	cancelAfterPoll.Store(true)
 	onInputRun = func(c *core.Call) error {
-		box := c.Args[0].(*extensions.Box)
+		box, err := inspectDialogBox(c.Args[0])
+		if err != nil {
+			return err
+		}
 		switch {
-		case box.Label == "Provider":
+		case box.label == "Provider":
 			c.SetResult(PresetName)
 			return nil
-		case box.Label == "Kimi Auth":
+		case box.label == "Kimi Auth":
 			c.SetResult(authModeOAuth)
 			return nil
-		case len(box.Choices) == 2 && box.Choices[0].Value == "keep":
+		case len(box.choices) == 2 && box.choices[0].Value == "keep":
 			c.SetResult("new")
 			return nil
 		default:
@@ -473,12 +519,15 @@ func TestKimiDeviceCodeLoginKeepNewEscSanitizeAndAPIKey(t *testing.T) {
 
 	for _, cancelAt := range []string{"auth-mode", "keep/new"} {
 		onInputRun = func(c *core.Call) error {
-			box := c.Args[0].(*extensions.Box)
-			if box.Label == "Provider" {
+			box, err := inspectDialogBox(c.Args[0])
+			if err != nil {
+				return err
+			}
+			if box.label == "Provider" {
 				c.SetResult(PresetName)
 				return nil
 			}
-			if box.Label == "Kimi Auth" && cancelAt == "keep/new" {
+			if box.label == "Kimi Auth" && cancelAt == "keep/new" {
 				c.SetResult(authModeOAuth)
 				return nil
 			}
@@ -499,15 +548,18 @@ func TestKimiDeviceCodeLoginKeepNewEscSanitizeAndAPIKey(t *testing.T) {
 	}
 	instantToken.Store(true)
 	onInputRun = func(c *core.Call) error {
-		box := c.Args[0].(*extensions.Box)
+		box, err := inspectDialogBox(c.Args[0])
+		if err != nil {
+			return err
+		}
 		switch {
-		case box.Label == "Provider":
+		case box.label == "Provider":
 			c.SetResult(PresetName)
 			return nil
-		case box.Label == "Kimi Auth":
+		case box.label == "Kimi Auth":
 			c.SetResult(authModeOAuth)
 			return nil
-		case len(box.Choices) == 2 && box.Choices[0].Value == "keep":
+		case len(box.choices) == 2 && box.choices[0].Value == "keep":
 			c.SetResult("new")
 			return nil
 		default:

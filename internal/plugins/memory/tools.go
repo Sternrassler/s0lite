@@ -12,7 +12,6 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/redact"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
@@ -607,7 +606,7 @@ func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
 	})
 	hooks.After("extensions.info.info", 0, func(c *core.Call) error {
 		for _, arg := range c.Args {
-			if dst, ok := arg.(*[]extensions.InfoSection); ok && dst != nil {
+			if dst, ok := arg.(*[]core.InfoSection); ok && dst != nil {
 				*dst = append(*dst, e.infoSection())
 				return nil
 			}
@@ -629,7 +628,7 @@ func (e *Extension) activeToolNames() []string {
 	return out
 }
 
-func (e *Extension) infoSection() extensions.InfoSection {
+func (e *Extension) infoSection() core.InfoSection {
 	lines := []string{
 		fmt.Sprintf("Enabled: %v", e.Config.Enabled),
 	}
@@ -654,7 +653,7 @@ func (e *Extension) infoSection() extensions.InfoSection {
 			}
 		}
 	}
-	return extensions.InfoSection{Title: "Memory", Lines: lines}
+	return core.InfoSection{Title: "Memory", Lines: lines}
 }
 
 func memoryDirLines(args []string) []string {
