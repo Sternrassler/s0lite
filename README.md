@@ -15,18 +15,23 @@
 
 ## Quickstart
 
+Prebuilt release binaries with SHA-256 verification are published for **Linux (`amd64`, `arm64`)** and **macOS (`darwin/amd64`, `darwin/arm64`)**:
+
 ```bash
-# Option 1: Install directly via Go (requires Go 1.26+)
+# Option 1: Install prebuilt release binary (Linux & macOS amd64/arm64, SHA-256 verified)
+curl -fsSL https://raw.githubusercontent.com/Sternrassler/s0lite/main/scripts/install.sh | sh
+
+# Option 2: Install from source via Go (requires Go 1.26+)
 go install github.com/Sternrassler/s0lite/cmd/s0lite@latest
 
-# Option 2: Build from a local checkout (sets version ldflags and updates binary atomically)
+# Option 3: Build from a local checkout (sets version ldflags and updates binary atomically)
 ./scripts/build-local.sh
 
 # Start an interactive session
 s0lite
 ```
 
-For prebuilt release binaries (with SHA-256 verification) and CLI flags, see the [User Guide](docs/user-guide.md).
+For GitHub Release downloads (`SHA256SUMS` / `release.json`), self-update (`/update`), and CLI flags, see the [User Guide](docs/user-guide.md).
 
 ## Documentation
 

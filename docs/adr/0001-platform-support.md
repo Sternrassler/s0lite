@@ -38,9 +38,9 @@ Alle vier Zielplattformen müssen jederzeit mit `CGO_ENABLED=0` und ausschließl
   - Vor Erststart oder nach Beendigung einer Shell greift plattformunabhängig der Fallback auf `Manager.Dir()` bzw. `os.Getwd()`.
   - Eine native Darwin-Prozess-CWD-Abfrage (etwa via `libproc`/CGO oder `lsof`-Subprozess) wird bewusst nicht eingeführt, um den CGO-freien Stdlib-Vertrag einzuhalten.
 
-### 4. Automatisierte Cross-Build-Absicherung
+### 4. Automatisierte Cross-Build-Absicherung & Release-Distribution
 
-Die Cross-Kompilierbarkeit aller vier Zielplattformen wird im Integrations-Testgate durch `internal/integration/platform_build_test.go` (`TestPlatform*`) automatisiert abgesichert:
+Die Cross-Kompilierbarkeit aller vier Zielplattformen wird im Integrations-Testgate durch `internal/integration/platform_build_test.go` (`TestPlatform*`) automatisiert abgesichert und in `.github/workflows/release.yml` (inkl. `release.json`, `SHA256SUMS` und `scripts/install.sh`) als Release-Binaries ausgeliefert:
 - `CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build ./...`
 - `CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build ./...`
 - `CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build ./...`
