@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -391,6 +392,358 @@ func TestRegistryRunCallsFinishAfterHookPanic(t *testing.T) {
 		}
 		if finishCount != 1 {
 			t.Fatalf("tools.finish darf bei eigenem Panic nur einmal laufen (Aufrufe=%d)", finishCount)
+		}
+	})
+}
+
+func TestRegistryRunValidateArgsGateAndNormalization(t *testing.T) {
+	registerLifecycleSpy := func(hooks *core.HookRegistry, trace *[]string, seenArgs map[string]map[string]any) {
+		capture := func(name string, argsArg any) {
+			*trace = append(*trace, name)
+			if seenArgs != nil {
+				if m, ok := argsArg.(map[string]any); ok {
+					seenArgs[name] = m
+				}
+			}
+		}
+		hooks.Before("tools.title", 0, func(c *core.Call) error {
+			var arg any
+			if len(c.Args) > 1 {
+				arg = c.Args[1]
+			}
+			capture("tools.title", arg)
+			return nil
+		})
+		hooks.Before("tools.group", 0, func(c *core.Call) error {
+			var arg any
+			if len(c.Args) > 2 {
+				arg = c.Args[2]
+			}
+			capture("tools.group", arg)
+			return nil
+		})
+		hooks.Before("tools.start", 0, func(c *core.Call) error {
+			var arg any
+			if len(c.Args) > 2 {
+				arg = c.Args[2]
+			}
+			capture("tools.start", arg)
+			return nil
+		})
+		hooks.Before("tools.invoke", 0, func(c *core.Call) error {
+			var arg any
+			if len(c.Args) > 1 {
+				arg = c.Args[1]
+			}
+			capture("tools.invoke", arg)
+			return nil
+		})
+		hooks.Before("tools.finish", 0, func(c *core.Call) error {
+			var arg any
+			if len(c.Args) > 3 {
+				arg = c.Args[3]
+			}
+			capture("tools.finish", arg)
+			return nil
+		})
+	}
+
+	t.Run("invalid-args-rejected-before-hooks-and-handler", func(t *testing.T) {
+		hooks := core.NewHookRegistry()
+		reg := NewRegistry(hooks)
+
+		var trace []string
+		handlerCalls := 0
+		registerLifecycleSpy(hooks, &trace, nil)
+
+		reg.Register(Tool{
+			Name: "search",
+			Parameters: map[string]any{
+				"type":     "object",
+				"required": []string{"query"},
+				"properties": map[string]any{
+					"query": map[string]any{"type": "string"},
+					"limit": map[string]any{"type": "integer", "minimum": 1},
+				},
+			},
+			Run: func(_ context.Context, _ map[string]any) (Result, error) {
+				handlerCalls++
+				return Result{Text: "ok", OK: BoolPtr(true)}, nil
+			},
+		})
+
+		for _, raw := range []string{
+			`{}`,
+			``,
+			`null`,
+			`{"query":"go","limit":"5"}`,
+			`{"query":"go","limit":1.5}`,
+			`{"query":"go","limit":0}`,
+		} {
+			trace = nil
+			handlerCalls = 0
+			res := reg.Run(context.Background(), llm.ToolCall{
+				Function: llm.ToolCallFunction{Name: "search", Arguments: raw},
+			})
+			if res.OK == nil || *res.OK {
+				t.Fatalf("Args %q müssen OK=false liefern: %#v", raw, res)
+			}
+			wantPrefix := `Error: invalid arguments for tool "search": `
+			if !strings.HasPrefix(res.Text, wantPrefix) {
+				t.Fatalf("Args %q Text = %q, erwartet Präfix %q", raw, res.Text, wantPrefix)
+			}
+			if handlerCalls != 0 {
+				t.Fatalf("Args %q: Handler wurde %d-mal aufgerufen, erwartet 0", raw, handlerCalls)
+			}
+			if len(trace) != 0 {
+				t.Fatalf("Args %q: Lifecycle-Hooks liefen trotz Validierungsfehler: %v", raw, trace)
+			}
+		}
+	})
+
+	t.Run("trailing-json-tokens-and-float64-overflow-rejected-before-hooks-and-handler", func(t *testing.T) {
+		hooks := core.NewHookRegistry()
+		reg := NewRegistry(hooks)
+
+		var trace []string
+		handlerCalls := 0
+		registerLifecycleSpy(hooks, &trace, nil)
+
+		reg.Register(Tool{
+			Name: "echo",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"msg": map[string]any{"type": "string"},
+					"n":   map[string]any{"type": "number"},
+				},
+			},
+			Run: func(_ context.Context, _ map[string]any) (Result, error) {
+				handlerCalls++
+				return Result{Text: "ok", OK: BoolPtr(true)}, nil
+			},
+		})
+
+		for _, raw := range []string{
+			`{"msg":"hi"} {"extra":1}`,
+			`{"msg":"hi"} trailing`,
+			`{"msg":"hi"} 123`,
+			`null {}`,
+			`{"n": 1e500}`,
+			`{"nested": {"deep": [1e500]}}`,
+		} {
+			trace = nil
+			handlerCalls = 0
+			res := reg.Run(context.Background(), llm.ToolCall{
+				Function: llm.ToolCallFunction{Name: "echo", Arguments: raw},
+			})
+			if res.OK == nil || *res.OK {
+				t.Fatalf("Args %q müssen OK=false liefern: %#v", raw, res)
+			}
+			wantPrefix := `Error: invalid JSON arguments for tool "echo": `
+			if !strings.HasPrefix(res.Text, wantPrefix) {
+				t.Fatalf("Args %q Text = %q, erwartet Präfix %q", raw, res.Text, wantPrefix)
+			}
+			if handlerCalls != 0 {
+				t.Fatalf("Args %q: Handler wurde %d-mal aufgerufen, erwartet 0", raw, handlerCalls)
+			}
+			if len(trace) != 0 {
+				t.Fatalf("Args %q: Lifecycle-Hooks liefen trotz JSON-Fehler: %v", raw, trace)
+			}
+		}
+
+		// Trailing Whitespace allein ist gültiges JSON.
+		res := reg.Run(context.Background(), llm.ToolCall{
+			Function: llm.ToolCallFunction{Name: "echo", Arguments: "{\"msg\":\"hi\"}  \n\t "},
+		})
+		if res.OK == nil || !*res.OK || handlerCalls != 1 {
+			t.Fatalf("Trailing Whitespace muss erlaubt sein: res=%#v calls=%d", res, handlerCalls)
+		}
+	})
+
+	t.Run("numbers-normalized-to-float64-in-hooks-and-handler", func(t *testing.T) {
+		hooks := core.NewHookRegistry()
+		reg := NewRegistry(hooks)
+
+		var trace []string
+		seenArgs := make(map[string]map[string]any)
+		registerLifecycleSpy(hooks, &trace, seenArgs)
+
+		var handlerArgs map[string]any
+		reg.Register(Tool{
+			Name: "calc",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"count": map[string]any{"type": "integer"},
+					"ratio": map[string]any{"type": "number"},
+					"nested": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"val": map[string]any{"type": "integer"},
+							"arr": map[string]any{"type": "array"},
+						},
+					},
+				},
+			},
+			Run: func(_ context.Context, args map[string]any) (Result, error) {
+				handlerArgs = args
+				return Result{Text: "done", OK: BoolPtr(true)}, nil
+			},
+		})
+
+		res := reg.Run(context.Background(), llm.ToolCall{
+			Function: llm.ToolCallFunction{
+				Name:      "calc",
+				Arguments: `{"count": 42, "ratio": 1.5, "nested": {"val": 7, "arr": [10, {"deep": 99}]}}`,
+			},
+		})
+		if res.OK == nil || !*res.OK {
+			t.Fatalf("calc unerwartet fehlgeschlagen: %#v", res)
+		}
+
+		assertFloat64Args := func(label string, m map[string]any) {
+			t.Helper()
+			if v, ok := m["count"].(float64); !ok || v != 42 {
+				t.Fatalf("%s: count = %#v (%T), erwartet float64(42)", label, m["count"], m["count"])
+			}
+			if v, ok := m["ratio"].(float64); !ok || v != 1.5 {
+				t.Fatalf("%s: ratio = %#v (%T), erwartet float64(1.5)", label, m["ratio"], m["ratio"])
+			}
+			nested, ok := m["nested"].(map[string]any)
+			if !ok {
+				t.Fatalf("%s: nested = %#v (%T)", label, m["nested"], m["nested"])
+			}
+			if v, ok := nested["val"].(float64); !ok || v != 7 {
+				t.Fatalf("%s: nested.val = %#v (%T), erwartet float64(7)", label, nested["val"], nested["val"])
+			}
+			arr, ok := nested["arr"].([]any)
+			if !ok || len(arr) != 2 {
+				t.Fatalf("%s: nested.arr = %#v (%T)", label, nested["arr"], nested["arr"])
+			}
+			if v, ok := arr[0].(float64); !ok || v != 10 {
+				t.Fatalf("%s: nested.arr[0] = %#v (%T), erwartet float64(10)", label, arr[0], arr[0])
+			}
+			deepMap, ok := arr[1].(map[string]any)
+			if !ok {
+				t.Fatalf("%s: nested.arr[1] = %#v (%T)", label, arr[1], arr[1])
+			}
+			if v, ok := deepMap["deep"].(float64); !ok || v != 99 {
+				t.Fatalf("%s: nested.arr[1].deep = %#v (%T), erwartet float64(99)", label, deepMap["deep"], deepMap["deep"])
+			}
+		}
+
+		assertFloat64Args("handler", handlerArgs)
+		for _, hookName := range []string{"tools.title", "tools.group", "tools.start", "tools.invoke", "tools.finish"} {
+			assertFloat64Args(hookName, seenArgs[hookName])
+		}
+	})
+
+	t.Run("precision-safe-64bit-integer-validation", func(t *testing.T) {
+		hooks := core.NewHookRegistry()
+		reg := NewRegistry(hooks)
+
+		var trace []string
+		registerLifecycleSpy(hooks, &trace, nil)
+
+		var gotID any
+		handlerCalls := 0
+		reg.Register(Tool{
+			Name: "precise",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id": map[string]any{
+						"type":    "integer",
+						"minimum": json.Number("9007199254740993"),
+						"enum":    []any{json.Number("9007199254740993")},
+					},
+				},
+				"required": []string{"id"},
+			},
+			Run: func(_ context.Context, args map[string]any) (Result, error) {
+				handlerCalls++
+				gotID = args["id"]
+				return Result{Text: "ok", OK: BoolPtr(true)}, nil
+			},
+		})
+
+		// 9007199254740992 (= 2^53) wird präzisionssicher gegen 9007199254740993 (= 2^53 + 1) abgewiesen.
+		failRes := reg.Run(context.Background(), llm.ToolCall{
+			Function: llm.ToolCallFunction{Name: "precise", Arguments: `{"id": 9007199254740992}`},
+		})
+		if failRes.OK == nil || *failRes.OK || handlerCalls != 0 || len(trace) != 0 {
+			t.Fatalf("9007199254740992 hätte vor Hooks/Handler scheitern müssen: res=%#v calls=%d trace=%v", failRes, handlerCalls, trace)
+		}
+
+		// 9007199254740993 besteht Validierung und erreicht Handler als float64.
+		okRes := reg.Run(context.Background(), llm.ToolCall{
+			Function: llm.ToolCallFunction{Name: "precise", Arguments: `{"id": 9007199254740993}`},
+		})
+		if okRes.OK == nil || !*okRes.OK || handlerCalls != 1 {
+			t.Fatalf("9007199254740993 hätte bestehen müssen: res=%#v calls=%d", okRes, handlerCalls)
+		}
+		if _, isFloat := gotID.(float64); !isFloat {
+			t.Fatalf("Handler muss nach Normalisierung float64 erhalten, bekam %T (%#v)", gotID, gotID)
+		}
+	})
+
+	t.Run("nil-and-empty-parameters-preserve-existing-behavior", func(t *testing.T) {
+		hooks := core.NewHookRegistry()
+		reg := NewRegistry(hooks)
+
+		seenArgs := make(map[string]map[string]any)
+		var trace []string
+		registerLifecycleSpy(hooks, &trace, seenArgs)
+
+		reg.Register(Tool{
+			Name:       "nilschema",
+			Parameters: nil,
+			Run: func(_ context.Context, args map[string]any) (Result, error) {
+				if args == nil {
+					t.Fatal("args darf nicht nil sein")
+				}
+				if v, ok := args["n"].(float64); ok && v == 3 {
+					return Result{Text: "nil-num", OK: BoolPtr(true)}, nil
+				}
+				return Result{Text: "nil-empty", OK: BoolPtr(true)}, nil
+			},
+		})
+		reg.Register(Tool{
+			Name:       "emptyschema",
+			Parameters: map[string]any{},
+			Run: func(_ context.Context, args map[string]any) (Result, error) {
+				if v, ok := args["n"].(float64); !ok || v != 7 {
+					t.Fatalf("emptyschema: n = %#v (%T), erwartet float64(7)", args["n"], args["n"])
+				}
+				return Result{Text: "empty-ok", OK: BoolPtr(true)}, nil
+			},
+		})
+
+		for _, raw := range []string{"", "null"} {
+			res := reg.Run(context.Background(), llm.ToolCall{
+				Function: llm.ToolCallFunction{Name: "nilschema", Arguments: raw},
+			})
+			if res.OK == nil || !*res.OK || res.Text != "nil-empty" {
+				t.Fatalf("nilschema mit %q unerwartet: %#v", raw, res)
+			}
+		}
+
+		resNil := reg.Run(context.Background(), llm.ToolCall{
+			Function: llm.ToolCallFunction{Name: "nilschema", Arguments: `{"n": 3}`},
+		})
+		if resNil.OK == nil || !*resNil.OK || resNil.Text != "nil-num" {
+			t.Fatalf("nilschema mit Zahl unerwartet: %#v", resNil)
+		}
+		if v, ok := seenArgs["tools.start"]["n"].(float64); !ok || v != 3 {
+			t.Fatalf("nilschema Hook n = %#v (%T), erwartet float64(3)", seenArgs["tools.start"]["n"], seenArgs["tools.start"]["n"])
+		}
+
+		resEmpty := reg.Run(context.Background(), llm.ToolCall{
+			Function: llm.ToolCallFunction{Name: "emptyschema", Arguments: `{"n": 7}`},
+		})
+		if resEmpty.OK == nil || !*resEmpty.OK || resEmpty.Text != "empty-ok" {
+			t.Fatalf("emptyschema unerwartet: %#v", resEmpty)
 		}
 	})
 }
