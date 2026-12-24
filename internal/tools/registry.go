@@ -129,7 +129,11 @@ type Registry struct {
 }
 
 // NewRegistry erzeugt eine isolierte Tool-Registry.
+// Ist hooks nil, wird eine frische isolierte Hook-Registry initialisiert.
 func NewRegistry(hooks *core.HookRegistry) *Registry {
+	if hooks == nil {
+		hooks = core.NewHookRegistry()
+	}
 	return &Registry{
 		tools: make(map[string]Tool),
 		hooks: hooks,
@@ -143,7 +147,7 @@ func (r *Registry) hookRegistry() *core.HookRegistry {
 	if r != nil && r.hooks != nil {
 		return r.hooks
 	}
-	return core.Hooks
+	return core.NewHookRegistry()
 }
 
 // Register registriert oder aktualisiert ein Tool in der Registry.
