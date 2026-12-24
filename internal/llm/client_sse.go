@@ -180,27 +180,59 @@ func ParseBase64DataURI(uri string) (mediaType, data string, ok bool) {
 func readHTTPError(resp *http.Response) error {
 	limited := io.LimitReader(resp.Body, 64*1024)
 	raw, _ := io.ReadAll(limited)
-	var retryAfter time.Duration
-	if ra := strings.TrimSpace(resp.Header.Get("Retry-After")); ra != "" {
-		if secs, err := strconv.ParseInt(ra, 10, 64); err == nil && secs > 0 {
-			maxSecs := int64(math.MaxInt64 / time.Second)
-			if maxWait := maxWaitDuration(); maxWait > 0 {
-				if capSecs := int64(maxWait / time.Second); capSecs > 0 && capSecs < maxSecs {
-					maxSecs = capSecs
-				}
-			}
-			if secs > maxSecs {
-				secs = maxSecs
-			}
-			retryAfter = time.Duration(secs) * time.Second
+	retryAfter, rawRetryAfter := parseRetryAfterHeader(resp.Header.Get("Retry-After"), time.Now())
+	return &HTTPError{
+		StatusCode:    resp.StatusCode,
+		Code:          SanitizedHTTPErrorCode(resp.StatusCode),
+		Body:          string(raw),
+		RetryAfter:    retryAfter,
+		RawRetryAfter: rawRetryAfter,
+	}
+}
+
+func parseRetryAfterHeader(header string, now time.Time) (capped, raw time.Duration) {
+	ra := strings.TrimSpace(header)
+	if ra == "" {
+		return 0, 0
+	}
+	var secs int64
+	if parsed, err := strconv.ParseInt(ra, 10, 64); err == nil {
+		if parsed <= 0 {
+			return 0, 0
+		}
+		secs = parsed
+	} else if t, err := http.ParseTime(ra); err == nil {
+		delta := t.Sub(now)
+		if delta <= 0 {
+			return 0, 0
+		}
+		secs = int64(math.Ceil(delta.Seconds()))
+		if secs <= 0 {
+			return 0, 0
+		}
+	} else {
+		return 0, 0
+	}
+
+	overflowCap := int64(math.MaxInt64 / time.Second)
+	rawSecs := secs
+	if rawSecs > overflowCap {
+		rawSecs = overflowCap
+	}
+	raw = time.Duration(rawSecs) * time.Second
+
+	maxSecs := overflowCap
+	if maxWait := maxWaitDuration(); maxWait > 0 {
+		if capSecs := int64(maxWait / time.Second); capSecs > 0 && capSecs < maxSecs {
+			maxSecs = capSecs
 		}
 	}
-	return &HTTPError{
-		StatusCode: resp.StatusCode,
-		Code:       SanitizedHTTPErrorCode(resp.StatusCode),
-		Body:       string(raw),
-		RetryAfter: retryAfter,
+	cappedSecs := rawSecs
+	if cappedSecs > maxSecs {
+		cappedSecs = maxSecs
 	}
+	capped = time.Duration(cappedSecs) * time.Second
+	return capped, raw
 }
 
 // Models ruft über den Hook llm.models (Standard: GET <url>/models) sortierte Modell-IDs ab.
@@ -594,7 +626,15 @@ func StreamSSEWithIdleTimeout(ctx context.Context, body io.Reader, idleTimeout t
 		eventName      string
 		eventData      []string
 		eventDataBytes int
+		receivedEvent  bool
 	)
+
+	sseTimeoutErr := func() error {
+		if receivedEvent {
+			return fmt.Errorf("%w (%w): SSE-Stream-Idle-Timeout nach %s", ErrStreamLost, ErrLocalTimeout, idleTimeout)
+		}
+		return fmt.Errorf("%w (%w): SSE-Stream-Idle-Timeout nach %s", ErrUnavailable, ErrLocalTimeout, idleTimeout)
+	}
 
 	flushEvent := func() error {
 		if len(eventData) == 0 {
@@ -606,6 +646,7 @@ func StreamSSEWithIdleTimeout(ctx context.Context, body io.Reader, idleTimeout t
 		eventName = ""
 		eventData = eventData[:0]
 		eventDataBytes = 0
+		receivedEvent = true
 		if onEvent == nil {
 			return nil
 		}
@@ -617,7 +658,7 @@ func StreamSSEWithIdleTimeout(ctx context.Context, body io.Reader, idleTimeout t
 			timerMu.Lock()
 			if timedOut.Load() {
 				timerMu.Unlock()
-				return fmt.Errorf("%w: SSE-Stream-Idle-Timeout nach %s", ErrUnavailable, idleTimeout)
+				return sseTimeoutErr()
 			}
 			timerGen++
 			myGen := timerGen
@@ -682,7 +723,7 @@ func StreamSSEWithIdleTimeout(ctx context.Context, body io.Reader, idleTimeout t
 
 		if readErr != nil {
 			if timedOut.Load() {
-				return fmt.Errorf("%w: SSE-Stream-Idle-Timeout nach %s", ErrUnavailable, idleTimeout)
+				return sseTimeoutErr()
 			}
 			if errors.Is(readErr, ErrResponseTooLarge) {
 				return readErr

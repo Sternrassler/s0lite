@@ -467,6 +467,7 @@ func (p *ProgressExtension) onWorkBegin(call *core.Call) error {
 	p.turnActive = true
 	p.turnStart = p.now()
 	p.turnState = "working"
+	p.clearLLMWaitLocked()
 	p.paused = false
 	p.finishWritten = false
 	p.modelName = ""

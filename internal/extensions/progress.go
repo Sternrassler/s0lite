@@ -93,6 +93,9 @@ type ProgressExtension struct {
 	turnActive          bool
 	turnStart           time.Time
 	turnState           string
+	waitUntil           time.Time
+	waitAttempt         int
+	waitReason          string
 	paused              bool
 	finishWritten       bool
 	modelName           string
@@ -413,12 +416,53 @@ func collapseBackspaceForScrollback(line string) string {
 	return strings.ReplaceAll(line, "  \b", " ")
 }
 
-func (p *ProgressExtension) activeStatusLabelLocked() string {
+func (p *ProgressExtension) clearLLMWaitLocked() {
+	p.waitUntil = time.Time{}
+	p.waitAttempt = 0
+	p.waitReason = ""
+}
+
+func formatLLMWaitReason(err error) string {
+	if err == nil {
+		return "Retry"
+	}
+	var httpErr *llm.HTTPError
+	if errors.As(err, &httpErr) && httpErr != nil && httpErr.StatusCode > 0 {
+		return fmt.Sprintf("HTTP %d", httpErr.StatusCode)
+	}
+	if errors.Is(err, llm.ErrLocalTimeout) {
+		return "Timeout"
+	}
+	if errors.Is(err, llm.ErrUnavailable) {
+		return "Unavailable"
+	}
+	return "Fehler"
+}
+
+func (p *ProgressExtension) activeStatusLabelLocked(now time.Time) string {
 	switch p.turnState {
 	case "thinking":
 		return "Thinking..."
 	case "writing":
 		return "Writing..."
+	case "waiting":
+		rem := time.Duration(0)
+		if !p.waitUntil.IsZero() {
+			rem = p.waitUntil.Sub(now)
+			if rem < 0 {
+				rem = 0
+			}
+		}
+		if p.waitAttempt > 0 && p.waitReason != "" {
+			return fmt.Sprintf("Waiting %s (retry #%d: %s)...", formatProgressDuration(rem), p.waitAttempt, p.waitReason)
+		}
+		if p.waitAttempt > 0 {
+			return fmt.Sprintf("Waiting %s (retry #%d)...", formatProgressDuration(rem), p.waitAttempt)
+		}
+		if rem > 0 {
+			return fmt.Sprintf("Waiting %s...", formatProgressDuration(rem))
+		}
+		return "Waiting..."
 	default:
 		return "Working..."
 	}
@@ -442,7 +486,7 @@ func (p *ProgressExtension) resolveModelNameLocked() string {
 func (p *ProgressExtension) Line(now time.Time) string {
 	u := p.ui()
 	p.mu.Lock()
-	label := p.activeStatusLabelLocked()
+	label := p.activeStatusLabelLocked(now)
 	tick := p.tickCount
 	model := shortProgressModel(p.resolveModelNameLocked())
 	start := p.turnStart

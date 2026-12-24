@@ -3,6 +3,7 @@ package extensions
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/Sternrassler/s0lite/internal/core"
@@ -18,6 +19,25 @@ func (s *SteerExtension) handleEnter(_ context.Context, box *Box, _ KeyEvent) bo
 	}
 	text := box.Text
 	clearBoxInput(box)
+
+	s.mu.Lock()
+	inLLMWait := s.llmWaiting
+	if inLLMWait {
+		drained := append([]string(nil), s.waiting...)
+		drained = append(drained, text)
+		s.waiting = nil
+		s.llmWaiting = false
+		s.llmWaitAttempt = 0
+		s.llmWaitReason = ""
+		s.pauseRequested = false
+		s.paused = false
+		s.mu.Unlock()
+		s.refresh()
+		s.sendNow(strings.Join(drained, "\n\n"))
+		return true
+	}
+	s.mu.Unlock()
+
 	s.EnqueueWaiting(text)
 	return true
 }
@@ -54,10 +74,14 @@ func (s *SteerExtension) handleF2(_ context.Context, box *Box, _ KeyEvent) bool 
 	s.mu.Unlock()
 	s.refresh()
 
-	combined := strings.Join(drained, "\n\n")
+	s.sendNow(strings.Join(drained, "\n\n"))
+	return true
+}
+
+func (s *SteerExtension) sendNow(combined string) {
 	if !s.isTurnActive() {
 		s.launchTurn(combined)
-		return true
+		return
 	}
 
 	bgCtx := s.ensureBgCtx()
@@ -71,7 +95,6 @@ func (s *SteerExtension) handleF2(_ context.Context, box *Box, _ KeyEvent) bool 
 		err := s.runTurnSync(bgCtx, combined)
 		s.reportBackgroundTurnErr(bgCtx, err)
 	}()
-	return true
 }
 
 func (s *SteerExtension) handleF3(_ context.Context, box *Box, _ KeyEvent) bool {
@@ -298,6 +321,9 @@ func (s *SteerExtension) wrapAgentTurn(_ *core.Call, next func() error) error {
 		s.turnDepth--
 	}
 	if s.turnDepth == 0 {
+		s.llmWaiting = false
+		s.llmWaitAttempt = 0
+		s.llmWaitReason = ""
 		if s.turnDone != nil {
 			close(s.turnDone)
 			s.turnDone = nil
@@ -402,6 +428,41 @@ func (s *SteerExtension) onAgentMoreSteer(call *core.Call) error {
 	return nil
 }
 
+func (s *SteerExtension) onLLMWaiting(call *core.Call) error {
+	var (
+		waitErr error
+		attempt int
+	)
+	if call != nil {
+		if len(call.Args) > 1 {
+			waitErr, _ = call.Args[1].(error)
+		}
+		if len(call.Args) > 2 {
+			attempt, _ = call.Args[2].(int)
+		}
+	}
+	s.mu.Lock()
+	s.llmWaiting = true
+	s.llmWaitAttempt = attempt
+	s.llmWaitReason = formatLLMWaitReason(waitErr)
+	s.mu.Unlock()
+	s.refresh()
+	return nil
+}
+
+func (s *SteerExtension) clearLLMWait(_ *core.Call) error {
+	s.mu.Lock()
+	wasWaiting := s.llmWaiting
+	s.llmWaiting = false
+	s.llmWaitAttempt = 0
+	s.llmWaitReason = ""
+	s.mu.Unlock()
+	if wasWaiting {
+		s.refresh()
+	}
+	return nil
+}
+
 func (s *SteerExtension) onInputNotes(call *core.Call) error {
 	if call == nil || len(call.Args) == 0 {
 		return nil
@@ -414,11 +475,21 @@ func (s *SteerExtension) onInputNotes(call *core.Call) error {
 	s.mu.Lock()
 	pauseReq := s.pauseRequested
 	paused := s.paused
+	llmWaiting := s.llmWaiting
+	llmWaitAttempt := s.llmWaitAttempt
+	llmWaitReason := s.llmWaitReason
 	waiting := append([]string(nil), s.waiting...)
 	queued := append([]string(nil), s.queued...)
 	s.mu.Unlock()
 
 	u := s.ui()
+	if llmWaiting {
+		label := "⏳ LLM-Retry-Pause (Enter sendet sofort · F7 Stop)"
+		if llmWaitAttempt > 0 && llmWaitReason != "" {
+			label = fmt.Sprintf("⏳ LLM-Retry #%d (%s) — Enter sendet sofort · F7 Stop", llmWaitAttempt, llmWaitReason)
+		}
+		*dst = append(*dst, u.Paint(label, "warning", false))
+	}
 	if pauseReq {
 		*dst = append(*dst, u.Paint("‖ Pausing after current step… (F6 Resume)", "warning", false))
 	} else if paused {
@@ -487,6 +558,9 @@ func (s *SteerExtension) onChatEnd(_ *core.Call) error {
 	s.queued = nil
 	s.pauseRequested = false
 	s.paused = false
+	s.llmWaiting = false
+	s.llmWaitAttempt = 0
+	s.llmWaitReason = ""
 	s.mu.Unlock()
 	s.refresh()
 	return nil
@@ -596,6 +670,10 @@ func (s *SteerExtension) RegisterHooks(hooks *core.HookRegistry) {
 	hooks.Before("agent.more", 0, s.onAgentMoreSteer)
 	hooks.After("input.notes", 0, s.onInputNotes)
 	hooks.After("input.hints", 0, s.onInputHints)
+	hooks.After("llm.waiting", 0, s.onLLMWaiting)
+	hooks.Before("llm.calling", 0, s.clearLLMWait)
+	hooks.After("agent.stream", 0, s.clearLLMWait)
+	hooks.After("tools.start", 0, s.clearLLMWait)
 	hooks.After("chat.end", 0, s.onChatEnd)
 	hooks.Before("input.key", 0, s.onInputKey)
 }
@@ -630,6 +708,10 @@ func (s *SteerExtension) Plugin() core.Plugin {
 			reg.Before("agent.more", 0, s.onAgentMoreSteer)
 			reg.After("input.notes", 0, s.onInputNotes)
 			reg.After("input.hints", 0, s.onInputHints)
+			reg.After("llm.waiting", 0, s.onLLMWaiting)
+			reg.Before("llm.calling", 0, s.clearLLMWait)
+			reg.After("agent.stream", 0, s.clearLLMWait)
+			reg.After("tools.start", 0, s.clearLLMWait)
 			reg.After("chat.end", 0, s.onChatEnd)
 			reg.Before("input.key", 0, s.onInputKey)
 			reg.RegisterCommand(s.pauseCommand())

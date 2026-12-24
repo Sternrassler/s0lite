@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
@@ -17,20 +19,14 @@ func (c *Client) Patient(ctx context.Context, fn func(context.Context) (Response
 		ctx = context.Background()
 	}
 	start := c.now()
-	maxDuration := DefaultMaxRetryDuration
-	if c != nil {
-		if c.MaxRetryDuration > 0 {
-			maxDuration = c.MaxRetryDuration
-		} else if c.MaxRetryDuration < 0 {
-			maxDuration = 0
-		}
-	}
+	maxDuration := c.maxRetryDuration()
 	parentCtx := ctx
 	if maxDuration > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, maxDuration)
 		defer cancel()
 	}
+	localTimeouts := 0
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return Response{}, mapRetryBudgetErr(parentCtx, ctx, maxDuration > 0, err)
@@ -43,39 +39,70 @@ func (c *Client) Patient(ctx context.Context, fn func(context.Context) (Response
 		if ctx.Err() != nil {
 			return Response{}, mapRetryBudgetErr(parentCtx, ctx, maxDuration > 0, ctx.Err())
 		}
-		if errors.Is(err, ErrStreamLost) || !IsUnavailable(err) {
+		if errors.Is(err, ErrStreamLost) || !IsUnavailable(err) || isPermanentQuotaError(err) {
 			return Response{}, err
 		}
 
-		maxAttempts := DefaultMaxRetryAttempts
-		if c != nil {
-			if c.MaxRetryAttempts > 0 {
-				maxAttempts = c.MaxRetryAttempts
-			} else if c.MaxRetryAttempts < 0 {
-				maxAttempts = 0
-			}
-		}
+		maxAttempts := c.maxRetryAttempts()
 		if maxAttempts > 0 && attempt+1 >= maxAttempts {
 			return Response{}, fmt.Errorf("%w (maxAttempts=%d): %w", ErrRetryBudgetExceeded, maxAttempts, err)
 		}
 
 		elapsed := c.now().Sub(start)
-		wait := WaitForAttempt(attempt, elapsed)
-		minWait := time.Duration(0)
-		// Bestehender Patient-Vertrag (TestPatientCapsRetryAfterAtMaxWait): attempt==0 bleibt Sofort-Retry (0s),
-		// ab attempt>=1 gilt Retry-After als Untergrenze bis maxWaitDuration() (900s).
 		var httpErr *HTTPError
-		if errors.As(err, &httpErr) && httpErr.RetryAfter > 0 && attempt >= 1 {
-			retryAfter := httpErr.RetryAfter
-			if maxWait := maxWaitDuration(); maxWait > 0 && retryAfter > maxWait {
-				retryAfter = maxWait
-			}
-			minWait = retryAfter
-			if retryAfter > wait {
-				wait = retryAfter
+		if errors.As(err, &httpErr) && httpErr != nil && httpErr.StatusCode == http.StatusTooManyRequests {
+			if reqRA := requestedRetryAfter(httpErr); reqRA > 0 && exceedsDurationBudget(elapsed, reqRA, maxDuration) {
+				return Response{}, fmt.Errorf("%w (retryAfter=%s, maxDuration=%s): %w", ErrRetryBudgetExceeded, reqRA, maxDuration, err)
 			}
 		}
+
+		localTimeout := isLocalTimeoutError(err)
+		if localTimeout {
+			localTimeouts++
+			if DefaultMaxLocalTimeoutRetries >= 0 && localTimeouts > DefaultMaxLocalTimeoutRetries {
+				return Response{}, fmt.Errorf("%w (localTimeoutRetries=%d): %w", ErrRetryBudgetExceeded, DefaultMaxLocalTimeoutRetries, err)
+			}
+		}
+
+		wait := WaitForAttempt(attempt, elapsed)
+		if localTimeout {
+			if localTimeouts <= 1 {
+				wait = 0
+			} else {
+				wait = DefaultLocalTimeoutRetryWait
+			}
+		}
+		minWait := time.Duration(0)
+		// Bestehender Patient-Vertrag (TestPatientCapsRetryAfterAtMaxWait): bei generischem 429
+		// bleibt attempt==0 Sofort-Retry (0s) und Retry-After wird auf maxWaitDuration() (900s) gekappt.
+		// Bei Zeitfenster-Quotas mit angekündigtem Reset (Retry-After > 0) gilt der ungekürzte
+		// Headerwert (auch bei unbegrenztem Zeitbudget) bereits ab attempt==0 als Untergrenze,
+		// damit der letzte Versuch nicht vor dem Reset verbraucht wird.
+		quotaWindow := isQuotaWindowError(httpErr)
+		if httpErr != nil && (attempt >= 1 || quotaWindow) {
+			retryAfter := httpErr.RetryAfter
+			if quotaWindow {
+				retryAfter = requestedRetryAfter(httpErr)
+			}
+			if retryAfter > 0 {
+				if !quotaWindow {
+					if maxWait := maxWaitDuration(); maxWait > 0 && retryAfter > maxWait {
+						retryAfter = maxWait
+					}
+				}
+				minWait = retryAfter
+				if retryAfter > wait {
+					wait = retryAfter
+				}
+			}
+		}
+		baseWait := wait
 		wait = c.applyRetryJitter(wait, minWait)
+		if maxDuration > 0 {
+			if remaining := maxDuration - elapsed; remaining >= minWait && baseWait <= remaining && wait > remaining {
+				wait = baseWait
+			}
+		}
 
 		paceRes, paceErr := c.hooks().InvokeContext(ctx, "llm.pace", func(_ context.Context, _ *core.Call) (any, error) {
 			return true, nil
@@ -93,7 +120,7 @@ func (c *Client) Patient(ctx context.Context, fn func(context.Context) (Response
 			}
 		}
 
-		if attempt >= 1 {
+		if attempt >= 1 || wait > 0 {
 			_, waitErr := c.hooks().InvokeContext(ctx, "llm.waiting", func(_ context.Context, _ *core.Call) (any, error) {
 				return nil, nil
 			}, wait, err, attempt+1)
@@ -103,7 +130,7 @@ func (c *Client) Patient(ctx context.Context, fn func(context.Context) (Response
 		}
 
 		elapsed = c.now().Sub(start)
-		if maxDuration > 0 && elapsed+wait > maxDuration {
+		if exceedsDurationBudget(elapsed, wait, maxDuration) {
 			return Response{}, fmt.Errorf("%w (maxDuration=%s): %w", ErrRetryBudgetExceeded, maxDuration, err)
 		}
 
@@ -274,6 +301,171 @@ func mapRetryBudgetErr(parentCtx, retryCtx context.Context, hasBudget bool, err 
 	return err
 }
 
+func requestedRetryAfter(httpErr *HTTPError) time.Duration {
+	if httpErr == nil {
+		return 0
+	}
+	if httpErr.RawRetryAfter > httpErr.RetryAfter {
+		return httpErr.RawRetryAfter
+	}
+	return httpErr.RetryAfter
+}
+
+func isLocalTimeoutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrLocalTimeout) {
+		return true
+	}
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) && httpErr != nil {
+		return false
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr != nil && netErr.Timeout() {
+		return true
+	}
+	return errors.Is(err, context.DeadlineExceeded)
+}
+
+func exceedsDurationBudget(elapsed, needed, maxDuration time.Duration) bool {
+	if maxDuration <= 0 {
+		return false
+	}
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	remaining := maxDuration - elapsed
+	if needed <= 0 {
+		return remaining < 0
+	}
+	return remaining <= 0 || needed > remaining
+}
+
+func isQuotaWindowError(httpErr *HTTPError) bool {
+	if httpErr == nil || httpErr.StatusCode != http.StatusTooManyRequests {
+		return false
+	}
+	body := strings.ToLower(httpErr.Body)
+	if body == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"exceeded your current quota",
+		"requests per day",
+		"limit_requests_per_day",
+		"daily quota",
+		"daily limit",
+		"weekly quota",
+		"weekly limit",
+	} {
+		if strings.Contains(body, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func isPermanentQuotaError(err error) bool {
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) || httpErr == nil || httpErr.StatusCode != http.StatusTooManyRequests {
+		return false
+	}
+	body := strings.ToLower(httpErr.Body)
+	if body == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"insufficient_quota",
+		"credit balance is too low",
+	} {
+		if strings.Contains(body, marker) {
+			return true
+		}
+	}
+	// Zeitfenster-/Kontingent-Quotas (inkl. "exceeded your current quota" für
+	// Tages-/Wochenlimits) können kurz vor dem Reset einen positiven Retry-After-Header
+	// tragen, der noch ins Budget passt. Ohne positiven Retry-After sofort abbrechen;
+	// mit positivem Retry-After entscheidet der Budgetvergleich.
+	if isQuotaWindowError(httpErr) {
+		return requestedRetryAfter(httpErr) <= 0
+	}
+	return false
+}
+
+func (c *Client) maxRetryAttempts() int {
+	if c != nil {
+		if c.MaxRetryAttempts < 0 {
+			return 0
+		}
+		if c.MaxRetryAttempts > 0 {
+			return c.MaxRetryAttempts
+		}
+		if cfg := c.config(); cfg != nil {
+			for _, path := range [][]string{{"llm", "max_retry_attempts"}, {"max_retry_attempts"}} {
+				if raw, ok := cfg.Get(path...); ok && raw != nil {
+					if v, valid := configFloat64(raw); valid {
+						if v <= 0 {
+							return 0
+						}
+						return int(v)
+					}
+				}
+			}
+		}
+	}
+	return DefaultMaxRetryAttempts
+}
+
+func (c *Client) maxRetryDuration() time.Duration {
+	if c != nil {
+		if c.MaxRetryDuration < 0 {
+			return 0
+		}
+		if c.MaxRetryDuration > 0 {
+			return c.MaxRetryDuration
+		}
+		if cfg := c.config(); cfg != nil {
+			for _, path := range [][]string{{"llm", "max_retry_duration_seconds"}, {"max_retry_duration_seconds"}} {
+				if raw, ok := cfg.Get(path...); ok && raw != nil {
+					if secs, valid := configFloat64(raw); valid {
+						if secs <= 0 {
+							return 0
+						}
+						return time.Duration(secs * float64(time.Second))
+					}
+				}
+			}
+		}
+	}
+	return DefaultMaxRetryDuration
+}
+
+func (c *Client) responseHeaderTimeout() time.Duration {
+	if c != nil {
+		if c.ResponseHeaderTimeout < 0 {
+			return 0
+		}
+		if c.ResponseHeaderTimeout > 0 {
+			return c.ResponseHeaderTimeout
+		}
+		if cfg := c.config(); cfg != nil {
+			for _, path := range [][]string{{"llm", "response_header_timeout_seconds"}, {"response_header_timeout_seconds"}} {
+				if raw, ok := cfg.Get(path...); ok && raw != nil {
+					if secs, valid := configFloat64(raw); valid {
+						if secs <= 0 {
+							return 0
+						}
+						return time.Duration(secs * float64(time.Second))
+					}
+				}
+			}
+		}
+	}
+	return DefaultResponseHeaderTimeout
+}
+
 func (c *Client) sseIdleTimeout() time.Duration {
 	if c != nil {
 		if c.SSEIdleTimeout < 0 {
@@ -348,11 +540,11 @@ func (c *Client) applyRetryJitter(wait, minWait time.Duration) time.Duration {
 	}
 	factor := 1.0 + (2.0*r-1.0)*jitter
 	jittered := time.Duration(float64(wait) * factor)
+	if maxWait := maxWaitDuration(); maxWait > 0 && minWait <= maxWait && jittered > maxWait {
+		jittered = maxWait
+	}
 	if jittered < minWait {
 		jittered = minWait
-	}
-	if maxWait := maxWaitDuration(); maxWait > 0 && jittered > maxWait {
-		jittered = maxWait
 	}
 	return jittered
 }

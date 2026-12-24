@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
@@ -333,5 +334,81 @@ func TestGeminiCheckAuthReadyAPIKeyAndHeader(t *testing.T) {
 	hdrRes := client.CheckAuthReady(context.Background(), hdrProv)
 	if hdrRes.Status != llm.AuthStatusAvailable || hdrRes.Mode != llm.AuthModeAPIKey {
 		t.Fatalf("Expliziter x-goog-api-key Header unerwartet: %+v", hdrRes)
+	}
+}
+
+func TestGeminiBuildPayloadAutoIncludeThoughts(t *testing.T) {
+	// 1. thinkingLevel aktiv ohne explizites includeThoughts -> automatisch true
+	p1 := buildGeminiPayload(llm.Request{
+		Messages: []llm.Message{{Role: "user", Content: "hi"}},
+		Body: map[string]any{
+			"generationConfig": map[string]any{
+				"thinkingConfig": map[string]any{
+					"thinkingLevel": "high",
+				},
+			},
+		},
+	})
+	tc1 := p1["generationConfig"].(map[string]any)["thinkingConfig"].(map[string]any)
+	if tc1["includeThoughts"] != true {
+		t.Fatalf("includeThoughts = %#v, erwartet true", tc1["includeThoughts"])
+	}
+
+	// 2. Explizites includeThoughts=false bleibt respektiert
+	p2 := buildGeminiPayload(llm.Request{
+		Messages: []llm.Message{{Role: "user", Content: "hi"}},
+		Body: map[string]any{
+			"generationConfig": map[string]any{
+				"thinkingConfig": map[string]any{
+					"thinkingLevel":   "high",
+					"includeThoughts": false,
+				},
+			},
+		},
+	})
+	tc2 := p2["generationConfig"].(map[string]any)["thinkingConfig"].(map[string]any)
+	if tc2["includeThoughts"] != false {
+		t.Fatalf("explizites includeThoughts=false wurde überschrieben: %#v", tc2["includeThoughts"])
+	}
+
+	// 3. Deaktiviertes Thinking (thinkingBudget=0 oder thinkingLevel=none) -> kein includeThoughts
+	p3 := buildGeminiPayload(llm.Request{
+		Messages: []llm.Message{{Role: "user", Content: "hi"}},
+		Body: map[string]any{
+			"generationConfig": map[string]any{
+				"thinkingConfig": map[string]any{
+					"thinkingBudget": 0,
+				},
+			},
+		},
+	})
+	tc3 := p3["generationConfig"].(map[string]any)["thinkingConfig"].(map[string]any)
+	if _, exists := tc3["includeThoughts"]; exists {
+		t.Fatalf("bei thinkingBudget=0 darf includeThoughts nicht gesetzt werden: %#v", tc3)
+	}
+}
+
+func TestGeminiRespectsClientSSEIdleTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if fl, ok := w.(http.Flusher); ok {
+			fl.Flush()
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	adapter := NewAdapter()
+	client := llm.NewClient(nil, core.NewHookRegistry(), srv.Client())
+	client.SSEIdleTimeout = 40 * time.Millisecond
+
+	_, err := adapter.Complete(context.Background(), client, llm.Request{
+		Provider: llm.Provider{Name: "gemini", URL: srv.URL, Key: "AIza-test", HasKey: true},
+		Model:    "gemini-2.5-pro",
+		Messages: []llm.Message{{Role: "user", Content: "hi"}},
+	})
+	if !errors.Is(err, llm.ErrLocalTimeout) || !errors.Is(err, llm.ErrUnavailable) {
+		t.Fatalf("erwartet ErrUnavailable+ErrLocalTimeout via client.SSEIdleTimeout, bekam: %v", err)
 	}
 }

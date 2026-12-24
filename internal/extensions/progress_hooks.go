@@ -43,6 +43,7 @@ func (p *ProgressExtension) onAgentState(call *core.Call) error {
 		p.streamEndedNL = false
 		p.flushedLinesInRound = 0
 		p.turnState = "thinking"
+		p.clearLLMWaitLocked()
 		p.mu.Unlock()
 
 		tty := p.ui().TTY()
@@ -82,6 +83,7 @@ func (p *ProgressExtension) onAgentState(call *core.Call) error {
 	switch state {
 	case "thinking":
 		p.turnState = "thinking"
+		p.clearLLMWaitLocked()
 		p.mu.Unlock()
 		if p.ui().TTY() {
 			p.updateLive(p.pendingStreamText())
@@ -90,6 +92,7 @@ func (p *ProgressExtension) onAgentState(call *core.Call) error {
 
 	case "tools", "working":
 		p.turnState = "working"
+		p.clearLLMWaitLocked()
 		p.mu.Unlock()
 		if p.ui().TTY() {
 			p.updateLive(p.pendingStreamText())
@@ -114,6 +117,7 @@ func (p *ProgressExtension) onAgentState(call *core.Call) error {
 
 	default:
 		p.turnState = "working"
+		p.clearLLMWaitLocked()
 		p.mu.Unlock()
 		if p.ui().TTY() {
 			p.updateLive(p.pendingStreamText())
@@ -147,6 +151,7 @@ func (p *ProgressExtension) onAgentStream(call *core.Call) error {
 		return nil
 	}
 	p.turnState = "writing"
+	p.clearLLMWaitLocked()
 	tty := p.ui().TTY()
 	if tty {
 		normalized := strings.ReplaceAll(strings.ReplaceAll(chunk, "\r\n", "\n"), "\r", "\n")
@@ -202,12 +207,58 @@ func (p *ProgressExtension) onLLMCalling(call *core.Call) error {
 		p.modelName = strings.TrimSpace(model)
 	}
 	p.turnState = "thinking"
+	p.clearLLMWaitLocked()
 	tty := p.ui().TTY()
 	pending := p.streamBuf.String()
 	p.mu.Unlock()
 
 	if tty {
 		p.updateLive(pending)
+	}
+	return nil
+}
+
+func (p *ProgressExtension) onLLMWaiting(call *core.Call) error {
+	var (
+		wait    time.Duration
+		waitErr error
+		attempt int
+	)
+	if call != nil {
+		if len(call.Args) > 0 {
+			wait, _ = call.Args[0].(time.Duration)
+		}
+		if len(call.Args) > 1 {
+			waitErr, _ = call.Args[1].(error)
+		}
+		if len(call.Args) > 2 {
+			attempt, _ = call.Args[2].(int)
+		}
+	}
+	reason := formatLLMWaitReason(waitErr)
+	now := p.now()
+
+	p.mu.Lock()
+	if p.skipped {
+		p.mu.Unlock()
+		return nil
+	}
+	p.turnState = "waiting"
+	p.waitUntil = now.Add(wait)
+	p.waitAttempt = attempt
+	p.waitReason = reason
+	tty := p.ui().TTY()
+	pending := p.streamBuf.String()
+	p.mu.Unlock()
+
+	if tty {
+		p.updateLive(pending)
+		return nil
+	}
+	if attempt > 0 {
+		p.ui().Write(fmt.Sprintf("Warte %s vor Retry #%d (%s)...\n", formatProgressDuration(wait), attempt, reason), core.WriteOptions{Color: "warning"})
+	} else {
+		p.ui().Write(fmt.Sprintf("Warte %s vor Retry (%s)...\n", formatProgressDuration(wait), reason), core.WriteOptions{Color: "warning"})
 	}
 	return nil
 }
@@ -510,6 +561,7 @@ func (p *ProgressExtension) RegisterHooks(hooks *core.HookRegistry) {
 	hooks.After("agent.count", 0, p.onAgentCount)
 	hooks.After("agent.say", 0, p.onAgentSay)
 	hooks.Before("llm.calling", 0, p.onLLMCalling)
+	hooks.After("llm.waiting", 0, p.onLLMWaiting)
 	hooks.After("tools.group", 0, p.onToolsGroup)
 	hooks.After("tools.start", 0, p.onToolsStart)
 	hooks.After("tools.finish", 0, p.onToolsFinish)
@@ -543,6 +595,7 @@ func (p *ProgressExtension) Plugin() core.Plugin {
 			reg.After("agent.count", 0, p.onAgentCount)
 			reg.After("agent.say", 0, p.onAgentSay)
 			reg.Before("llm.calling", 0, p.onLLMCalling)
+			reg.After("llm.waiting", 0, p.onLLMWaiting)
 			reg.After("tools.group", 0, p.onToolsGroup)
 			reg.After("tools.start", 0, p.onToolsStart)
 			reg.After("tools.finish", 0, p.onToolsFinish)

@@ -37,6 +37,10 @@ var ErrResponseTooLarge = errors.New("LLM-Antwort überschreitet zulässige Maxi
 // ErrRetryBudgetExceeded signalisiert, dass die maximale Anzahl oder Gesamtdauer von Retries erreicht wurde.
 var ErrRetryBudgetExceeded = errors.New("LLM-Retry-Budget erschöpft")
 
+// ErrLocalTimeout kennzeichnet ein lokales Client-Timeout vor dem ersten Stream-Event
+// (z. B. ResponseHeaderTimeout oder SSE-Idle-Timeout vor dem ersten Chunk).
+var ErrLocalTimeout = errors.New("lokales Timeout vor Antwort des LLM-Dienstes")
+
 var (
 	maxSSELineBytes        = 4 * 1024 * 1024
 	maxSSEStreamBytes      = 64 * 1024 * 1024
@@ -44,13 +48,17 @@ var (
 	maxToolCallIndex       = 1024
 
 	// DefaultMaxRetryAttempts begrenzt Patient()-Wiederholungen standardmäßig (NFR-B3).
-	DefaultMaxRetryAttempts = 32
+	DefaultMaxRetryAttempts = 8
 	// DefaultMaxRetryDuration begrenzt die Gesamtdauer von Patient()-Wiederholungen standardmäßig (NFR-B3).
-	DefaultMaxRetryDuration = 6 * time.Hour
+	DefaultMaxRetryDuration = 15 * time.Minute
 	// DefaultResponseHeaderTimeout verhindert endloses Hängen vor den HTTP-Antwort-Headern (NFR-B3).
-	DefaultResponseHeaderTimeout = 90 * time.Second
+	DefaultResponseHeaderTimeout = 300 * time.Second
 	// DefaultSSEIdleTimeout begrenzt Pausen zwischen zwei SSE-Zeilen ohne Keep-Alive (NFR-B3).
-	DefaultSSEIdleTimeout = 90 * time.Second
+	DefaultSSEIdleTimeout = 300 * time.Second
+	// DefaultMaxLocalTimeoutRetries begrenzt Retries bei lokalen Pre-First-Token-Timeouts.
+	DefaultMaxLocalTimeoutRetries = 2
+	// DefaultLocalTimeoutRetryWait definiert die kurze Wartezeit vor einem wiederholten lokalen Timeout-Versuch.
+	DefaultLocalTimeoutRetryWait = 5 * time.Second
 	// DefaultRetryJitter streut Retry-Wartezeiten um ±20 % gegen Thundering-Herd-Effekte (NFR-B3).
 	DefaultRetryJitter = 0.2
 )
@@ -96,10 +104,11 @@ func maxWaitDuration() time.Duration {
 
 // HTTPError repräsentiert eine fehlerhafte HTTP-Antwort eines Providers.
 type HTTPError struct {
-	StatusCode int
-	Code       string
-	Body       string
-	RetryAfter time.Duration
+	StatusCode    int
+	Code          string
+	Body          string
+	RetryAfter    time.Duration
+	RawRetryAfter time.Duration
 }
 
 // SanitizedHTTPErrorCode liefert einen geheimnisfreien, strukturierten Fehlercode
@@ -270,20 +279,24 @@ var APIs = map[string]APIFunc{
 
 // Client kapselt HTTP-Aufrufe, API-Dispatch, Retry-Strategie und Session-Fallback-Zustand.
 type Client struct {
-	HTTPClient       *http.Client
-	Hooks            *core.HookRegistry
-	Config           *core.Config
-	APIs             map[string]APIFunc
-	Now              func() time.Time
-	Sleep            func(context.Context, time.Duration) error
-	MaxRetryAttempts int           // 0 = DefaultMaxRetryAttempts, <0 = unbegrenzt
-	MaxRetryDuration time.Duration // 0 = DefaultMaxRetryDuration, <0 = unbegrenzt
-	SSEIdleTimeout   time.Duration // 0 = DefaultSSEIdleTimeout / Config, <0 = deaktiviert
-	RetryJitter      float64       // 0 = DefaultRetryJitter / Config, <0 = deaktiviert
-	jitterRand       func() float64
+	HTTPClient            *http.Client
+	Hooks                 *core.HookRegistry
+	Config                *core.Config
+	APIs                  map[string]APIFunc
+	Now                   func() time.Time
+	Sleep                 func(context.Context, time.Duration) error
+	MaxRetryAttempts      int           // 0 = DefaultMaxRetryAttempts / Config, <0 = unbegrenzt
+	MaxRetryDuration      time.Duration // 0 = DefaultMaxRetryDuration / Config, <0 = unbegrenzt
+	ResponseHeaderTimeout time.Duration // 0 = DefaultResponseHeaderTimeout / Config, <0 = deaktiviert
+	SSEIdleTimeout        time.Duration // 0 = DefaultSSEIdleTimeout / Config, <0 = deaktiviert
+	RetryJitter           float64       // 0 = DefaultRetryJitter / Config, <0 = deaktiviert
+	jitterRand            func() float64
 
-	mu           sync.RWMutex
-	withoutTools map[string]bool
+	mu                  sync.RWMutex
+	withoutTools        map[string]bool
+	cachedHTTPClient    *http.Client
+	cachedHeaderTimeout time.Duration
+	hasCachedHTTPClient bool
 }
 
 // NewClient erzeugt einen neuen LLM-Client mit optional injizierbarem HTTP-Client,
@@ -336,20 +349,27 @@ func checkSafeRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-func newDefaultHTTPTransport() *http.Transport {
+func newHTTPTransportWithHeaderTimeout(timeout time.Duration) *http.Transport {
+	if timeout < 0 {
+		timeout = 0
+	}
 	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
 		cloned := base.Clone()
-		cloned.ResponseHeaderTimeout = DefaultResponseHeaderTimeout
+		cloned.ResponseHeaderTimeout = timeout
 		if cloned.TLSHandshakeTimeout == 0 || cloned.TLSHandshakeTimeout > 15*time.Second {
 			cloned.TLSHandshakeTimeout = 15 * time.Second
 		}
 		return cloned
 	}
 	return &http.Transport{
-		ResponseHeaderTimeout: DefaultResponseHeaderTimeout,
+		ResponseHeaderTimeout: timeout,
 		TLSHandshakeTimeout:   15 * time.Second,
 		IdleConnTimeout:       90 * time.Second,
 	}
+}
+
+func newDefaultHTTPTransport() *http.Transport {
+	return newHTTPTransportWithHeaderTimeout(DefaultResponseHeaderTimeout)
 }
 
 var defaultHTTPClient = &http.Client{
@@ -366,7 +386,37 @@ func (c *Client) httpClient() *http.Client {
 		cloned.CheckRedirect = checkSafeRedirect
 		return &cloned
 	}
-	return defaultHTTPClient
+	timeout := c.responseHeaderTimeout()
+	if tr, ok := defaultHTTPClient.Transport.(*http.Transport); ok && tr != nil && tr.ResponseHeaderTimeout == timeout {
+		return defaultHTTPClient
+	}
+	if c == nil {
+		return &http.Client{
+			Transport:     newHTTPTransportWithHeaderTimeout(timeout),
+			CheckRedirect: checkSafeRedirect,
+		}
+	}
+	c.mu.RLock()
+	if c.hasCachedHTTPClient && c.cachedHTTPClient != nil && c.cachedHeaderTimeout == timeout {
+		client := c.cachedHTTPClient
+		c.mu.RUnlock()
+		return client
+	}
+	c.mu.RUnlock()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.hasCachedHTTPClient && c.cachedHTTPClient != nil && c.cachedHeaderTimeout == timeout {
+		return c.cachedHTTPClient
+	}
+	hc := &http.Client{
+		Transport:     newHTTPTransportWithHeaderTimeout(timeout),
+		CheckRedirect: checkSafeRedirect,
+	}
+	c.cachedHTTPClient = hc
+	c.cachedHeaderTimeout = timeout
+	c.hasCachedHTTPClient = true
+	return hc
 }
 
 func (c *Client) now() time.Time {

@@ -878,3 +878,62 @@ func TestProgressRowsHookInvokedAndSanitized(t *testing.T) {
 		}
 	}
 }
+
+func TestProgressLLMWaitingDisplaysCountdownAndClears(t *testing.T) {
+	cfg, hooks, cmds, ui, inp, _ := setupProgressTestEnv(t, true)
+	prog := NewProgressExtension(cfg, hooks, nil, nil, inp, ui)
+	curNow := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	prog.Now = func() time.Time { return curNow }
+	prog.TickInterval = time.Hour
+	prog.Register(hooks, cmds)
+
+	if _, err := hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
+		if _, err := hooks.Invoke("llm.waiting", nil, 60*time.Second, &llm.HTTPError{StatusCode: 429}, 2); err != nil {
+			return nil, err
+		}
+		line0 := stripTestANSI(prog.Line(curNow))
+		if !strings.Contains(line0, "Waiting 1m00s (retry #2: HTTP 429)...") {
+			t.Fatalf("Line(t0) = %q, erwartet Waiting-Countdown mit HTTP 429", line0)
+		}
+		line1 := stripTestANSI(prog.Line(curNow.Add(15 * time.Second)))
+		if !strings.Contains(line1, "Waiting 45s (retry #2: HTTP 429)...") {
+			t.Fatalf("Line(t+15s) = %q, erwartet Countdown auf 45s", line1)
+		}
+		if _, err := hooks.Invoke("llm.calling", nil, llm.Request{Model: "gemini-4-carbon"}); err != nil {
+			return nil, err
+		}
+		line2 := stripTestANSI(prog.Line(curNow.Add(60 * time.Second)))
+		if !strings.Contains(line2, "Thinking...") {
+			t.Fatalf("Line nach llm.calling = %q, erwartet Thinking...", line2)
+		}
+		return nil, nil
+	}, "turn"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-TTY schreibt kompakte Statusmeldung.
+	cfg2, hooks2, _, nonTTYUI, _, nonTTYOut := setupProgressTestEnv(t, false)
+	prog2 := NewProgressExtension(cfg2, hooks2, nil, nil, nil, nonTTYUI)
+	prog2.Now = func() time.Time { return curNow }
+	prog2.RegisterHooks(hooks2)
+	if _, err := hooks2.Invoke("llm.waiting", nil, 30*time.Second, llm.ErrLocalTimeout, 1); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stripTestANSI(nonTTYOut.String()), "Warte 30s vor Retry #1 (Timeout)") {
+		t.Fatalf("Non-TTY Ausgabe unerwartet: %q", nonTTYOut.String())
+	}
+}
+
+func stripTestANSI(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == 0x1b {
+			i = scanEscape(s, i)
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
