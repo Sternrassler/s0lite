@@ -29,29 +29,17 @@ fetch() {
   url="$1"
   out="$2"
   case "$url" in
-    file://*)
-      src_path="${url#file://}"
-      if [ ! -f "$src_path" ]; then
-        echo "Fehler: Lokale Datei nicht gefunden: $src_path" >&2
-        exit 1
-      fi
-      cp "$src_path" "$out"
-      return 0
-      ;;
     https://*) ;;
     *)
       echo "Fehler: Unsichere Download-URL abgelehnt (nur https:// erlaubt): $url" >&2
       exit 1
       ;;
   esac
-  if command -v curl >/dev/null 2>&1; then
-    curl --proto '=https' --proto-redir '=https' -fsSL "$url" -o "$out"
-  elif command -v wget >/dev/null 2>&1; then
-    wget --https-only -qO "$out" "$url"
-  else
-    echo "Fehler: curl oder wget erforderlich" >&2
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "Fehler: curl erforderlich" >&2
     exit 1
   fi
+  curl --proto '=https' --proto-redir '=https' -fsSL "$url" -o "$out"
 }
 
 sha256_file() {
@@ -66,13 +54,14 @@ sha256_file() {
   fi
 }
 
-# parse_manifest zerlegt JSON string-sicher an unquotierten Klammern/Kommata,
-# sodass sowohl formatiertes als auch einzeiliges/kompaktes release.json ohne
-# Python-Abhängigkeit (vermeidet macOS Xcode-CLT-Popup) zuverlässig gelesen wird.
+# parse_manifest zerlegt JSON string-sicher an unquotierten Klammern/Kommata
+# und dekodiert RFC-8259-String-Escapes (einschließlich \uXXXX / Surrogate-Pairs),
+# sodass formatiertes wie kompaktes release.json ohne Python-Abhängigkeit
+# (vermeidet macOS Xcode-CLT-Popup) zuverlässig gelesen wird.
 parse_manifest() {
   manifest_file="$1"
   target_platform="$2"
-  awk '
+  LC_ALL=C awk '
     {
       n = length($0)
       for (i = 1; i <= n; i++) {
@@ -90,72 +79,224 @@ parse_manifest() {
           if (c == "\"") {
             in_str = 1
             tok = tok c
-          } else if (c == "{" || c == "}" || c == ",") {
+          } else if (c == "{" || c == "}" || c == "[" || c == "]" || c == ",") {
             if (tok != "") {
               print tok
               tok = ""
             }
             print c
-          } else if (c !~ /[[:space:]]/) {
+          } else if (c != " " && c != "\t" && c != "\r" && c != "\n") {
             tok = tok c
           }
         }
       }
+      if (in_str) {
+        tok_err = 1
+        exit 1
+      }
     }
     END {
+      if (tok_err || in_str) exit 1
       if (tok != "") print tok
     }
-  ' "$manifest_file" | awk -v plat="$target_platform" '
-    function unquote(s) {
-      sub(/^"/, "", s)
-      sub(/"$/, "", s)
-      gsub(/\\\//, "/", s)
-      return s
+  ' "$manifest_file" | LC_ALL=C awk -v plat="$target_platform" '
+    function hex_val(ch,    idx) {
+      idx = index("0123456789abcdefABCDEF", ch)
+      if (idx == 0) return -1
+      if (idx <= 16) return idx - 1
+      return idx - 7
     }
-    function split_kv(line,    pos) {
-      pos = index(line, ":")
-      if (pos == 0) {
-        k = ""
-        v = ""
-        return
+    function hex4(h,    j, d, acc) {
+      if (length(h) != 4) return -1
+      acc = 0
+      for (j = 1; j <= 4; j++) {
+        d = hex_val(substr(h, j, 1))
+        if (d < 0) return -1
+        acc = acc * 16 + d
       }
-      k = unquote(substr(line, 1, pos - 1))
-      v = substr(line, pos + 1)
+      return acc
+    }
+    function utf8_encode(cp) {
+      if (cp <= 0 || cp > 1114111) {
+        json_err = 1
+        return ""
+      }
+      if (cp <= 127) {
+        return sprintf("%c", cp)
+      }
+      if (cp <= 2047) {
+        return sprintf("%c%c", 192 + int(cp / 64), 128 + (cp % 64))
+      }
+      if (cp <= 65535) {
+        return sprintf("%c%c%c", 224 + int(cp / 4096), 128 + (int(cp / 64) % 64), 128 + (cp % 64))
+      }
+      return sprintf("%c%c%c%c",
+        240 + int(cp / 262144),
+        128 + (int(cp / 4096) % 64),
+        128 + (int(cp / 64) % 64),
+        128 + (cp % 64))
+    }
+    function unquote(s,    n, idx, c, e, cp, low, out) {
+      n = length(s)
+      if (n < 2 || substr(s, 1, 1) != "\"" || substr(s, n, 1) != "\"") {
+        json_err = 1
+        return ""
+      }
+      out = ""
+      idx = 2
+      while (idx < n) {
+        c = substr(s, idx, 1)
+        if (c != "\\") {
+          out = out c
+          idx++
+          continue
+        }
+        idx++
+        if (idx >= n) {
+          json_err = 1
+          return ""
+        }
+        e = substr(s, idx, 1)
+        if (e == "\"" || e == "\\" || e == "/") {
+          out = out e
+          idx++
+        } else if (e == "b") {
+          out = out sprintf("%c", 8)
+          idx++
+        } else if (e == "f") {
+          out = out sprintf("%c", 12)
+          idx++
+        } else if (e == "n") {
+          out = out sprintf("%c", 10)
+          idx++
+        } else if (e == "r") {
+          out = out sprintf("%c", 13)
+          idx++
+        } else if (e == "t") {
+          out = out sprintf("%c", 9)
+          idx++
+        } else if (e == "u") {
+          if (idx + 4 >= n) {
+            json_err = 1
+            return ""
+          }
+          cp = hex4(substr(s, idx + 1, 4))
+          if (cp < 0) {
+            json_err = 1
+            return ""
+          }
+          idx += 5
+          if (cp >= 55296 && cp <= 56319) {
+            if (idx + 5 >= n || substr(s, idx, 2) != "\\u") {
+              json_err = 1
+              return ""
+            }
+            low = hex4(substr(s, idx + 2, 4))
+            if (low < 56320 || low > 57343) {
+              json_err = 1
+              return ""
+            }
+            cp = 65536 + (cp - 55296) * 1024 + (low - 56320)
+            idx += 6
+          } else if (cp >= 56320 && cp <= 57343) {
+            json_err = 1
+            return ""
+          }
+          out = out utf8_encode(cp)
+        } else {
+          json_err = 1
+          return ""
+        }
+      }
+      return out
+    }
+    function split_kv(line,    n, idx, c, esc_k) {
+      k = ""
+      v = ""
+      has_key = 0
+      n = length(line)
+      if (n < 3 || substr(line, 1, 1) != "\"") return
+      esc_k = 0
+      for (idx = 2; idx <= n; idx++) {
+        c = substr(line, idx, 1)
+        if (esc_k) {
+          esc_k = 0
+        } else if (c == "\\") {
+          esc_k = 1
+        } else if (c == "\"") {
+          if (substr(line, idx + 1, 1) == ":") {
+            k = unquote(substr(line, 1, idx))
+            v = substr(line, idx + 2)
+            has_key = 1
+          }
+          return
+        }
+      }
     }
     $0 == "{" {
       depth++
       if (pending_platforms && depth == 2) {
         platforms_depth = 2
-        pending_platforms = 0
       } else if (pending_target && depth == 3) {
         target_depth = 3
-        pending_target = 0
       }
+      pending_platforms = 0
+      pending_target = 0
       next
     }
     $0 == "}" {
+      if (depth <= 0) { json_err = 1; exit 1 }
       if (depth == target_depth) target_depth = 0
       if (depth == platforms_depth) platforms_depth = 0
       depth--
+      pending_platforms = 0
+      pending_target = 0
       next
     }
-    $0 == "," { next }
+    $0 == "[" {
+      depth++
+      pending_platforms = 0
+      pending_target = 0
+      next
+    }
+    $0 == "]" {
+      if (depth <= 0) { json_err = 1; exit 1 }
+      if (depth == target_depth) target_depth = 0
+      if (depth == platforms_depth) platforms_depth = 0
+      depth--
+      pending_platforms = 0
+      pending_target = 0
+      next
+    }
+    $0 == "," {
+      pending_platforms = 0
+      pending_target = 0
+      next
+    }
     {
+      pending_platforms = 0
+      pending_target = 0
       split_kv($0)
-      if (depth == 1 && k == "version" && v ~ /^"/) {
+      if (!has_key) next
+      if (depth == 1 && k == "version" && v ~ /^".*"$/) {
         ver = unquote(v)
       } else if (depth == 1 && k == "platforms" && v == "") {
         pending_platforms = 1
-      } else if (depth == platforms_depth && k == plat && v == "") {
+      } else if (platforms_depth > 0 && depth == platforms_depth && k == plat && v == "") {
         pending_target = 1
-      } else if (depth == target_depth && k == "url" && v ~ /^"/) {
+      } else if (target_depth > 0 && depth == target_depth && k == "url" && v ~ /^".*"$/) {
         url = unquote(v)
-      } else if (depth == target_depth && k == "sha256" && v ~ /^"/) {
-        sha = unquote(v)
+      } else if (target_depth > 0 && depth == target_depth && k == "sha256" && v ~ /^".*"$/) {
+        sha = tolower(unquote(v))
       }
     }
     END {
-      if (ver != "" && url != "" && sha != "") {
+      nl = sprintf("%c", 10)
+      cr = sprintf("%c", 13)
+      if (!json_err && depth == 0 && ver != "" && url != "" && sha != "" &&
+          index(ver, nl) == 0 && index(ver, cr) == 0 &&
+          index(url, nl) == 0 && index(url, cr) == 0 &&
+          index(sha, nl) == 0 && index(sha, cr) == 0) {
         print ver
         print url
         print sha
