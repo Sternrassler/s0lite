@@ -17,6 +17,64 @@ import (
 	"testing"
 )
 
+func TestInstallScriptCurlIndependentGuards(t *testing.T) {
+	root := findRepoRoot(t)
+	scriptPath := filepath.Join(root, "scripts", "install.sh")
+	tmpDir := t.TempDir()
+
+	var plainHTTPHits atomic.Int32
+	plainHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		plainHTTPHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer plainHTTP.Close()
+
+	// Build a minimal PATH without curl, containing a fake wget sentinel that must never be invoked.
+	noCurlBin := filepath.Join(tmpDir, "no-curl-bin")
+	if err := os.MkdirAll(noCurlBin, 0o755); err != nil {
+		t.Fatalf("MkdirAll no-curl-bin: %v", err)
+	}
+	for _, tool := range []string{"uname", "mktemp", "rm", "awk", "sed", "cp", "chmod", "mv", "mkdir", "sha256sum", "shasum"} {
+		if p, lookErr := exec.LookPath(tool); lookErr == nil {
+			_ = os.Symlink(p, filepath.Join(noCurlBin, tool))
+		}
+	}
+	fakeWget := filepath.Join(noCurlBin, "wget")
+	if err := os.WriteFile(fakeWget, []byte("#!/usr/bin/env sh\necho wget-invoked >&2\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("WriteFile fake wget: %v", err)
+	}
+
+	runNoCurl := func(manifestURL, installDir string) (string, error) {
+		cmd := exec.Command("sh", scriptPath)
+		cmd.Env = envWithOverrides(os.Environ(), map[string]string{
+			"PATH":                 noCurlBin,
+			"S0LITE_OS_OVERRIDE":   "Darwin",
+			"S0LITE_ARCH_OVERRIDE": "arm64",
+			"S0LITE_MANIFEST_URL":  manifestURL,
+			"S0LITE_INSTALL_DIR":   installDir,
+		})
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+
+	// 1. Missing curl in PATH (with wget available): must fail closed with 'curl erforderlich' and never invoke wget.
+	outNoCurl, errNoCurl := runNoCurl("https://example.invalid/release.json", filepath.Join(tmpDir, "no-curl"))
+	if errNoCurl == nil || !strings.Contains(outNoCurl, "curl erforderlich") || strings.Contains(outNoCurl, "wget-invoked") {
+		t.Fatalf("expected 'curl erforderlich' without invoking wget, err=%v out:\n%s", errNoCurl, outNoCurl)
+	}
+
+	// 2. Direct non-HTTPS URLs (http:// and file://): rejected before reaching any downloader.
+	if out, err := runNoCurl(plainHTTP.URL+"/release.json", filepath.Join(tmpDir, "http-direct")); err == nil {
+		t.Fatalf("expected failure for http:// manifest URL, got success:\n%s", out)
+	}
+	if out, err := runNoCurl("file://"+fakeWget, filepath.Join(tmpDir, "file-direct")); err == nil {
+		t.Fatalf("expected failure for file:// manifest URL, got success:\n%s", out)
+	}
+	if plainHTTPHits.Load() != 0 {
+		t.Fatalf("plain HTTP server must not be contacted on direct http:// rejection, hits=%d", plainHTTPHits.Load())
+	}
+}
+
 func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 	if _, err := exec.LookPath("curl"); err != nil {
 		t.Skip("curl not installed in test environment")
@@ -50,8 +108,7 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 		hashes[tc.key] = hex.EncodeToString(sum[:])
 	}
 
-	// Plain HTTP server that must NEVER be contacted by install.sh / curl,
-	// neither directly nor via an HTTPS -> HTTP 302 downgrade redirect.
+	// Plain HTTP server that must NEVER be contacted by install.sh / curl across HTTPS -> HTTP redirects.
 	var plainHTTPHits atomic.Int32
 	plainHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		plainHTTPHits.Add(1)
@@ -61,14 +118,16 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 	defer plainHTTP.Close()
 
 	var (
-		prettyManifestBytes  []byte
-		compactManifestBytes []byte
-		signedManifestBytes  []byte
-		badSHAManifestBytes  []byte
-		redirAssetManifest   []byte
-		redirManifestHits    atomic.Int32
-		redirAssetHits       atomic.Int32
-		signedAssetHits      atomic.Int32
+		prettyManifestBytes     []byte
+		compactManifestBytes    []byte
+		signedManifestBytes     []byte
+		badSHAManifestBytes     []byte
+		trailingGarbageManifest []byte
+		nulURLManifest          []byte
+		redirAssetManifest      []byte
+		redirManifestHits       atomic.Int32
+		redirAssetHits          atomic.Int32
+		signedAssetHits         atomic.Int32
 	)
 
 	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -85,6 +144,12 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 		case r.URL.Path == "/release-bad-sha.json":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(badSHAManifestBytes)
+		case r.URL.Path == "/release-trailing-garbage.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(trailingGarbageManifest)
+		case r.URL.Path == "/release-nul-url.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(nulURLManifest)
 		case r.URL.Path == "/release-redir-asset.json":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(redirAssetManifest)
@@ -159,8 +224,8 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 		t.Fatalf("Marshal compact: %v", err)
 	}
 
-	// Build a manifest containing JSON escapes (\u0026 from Go json.Marshal, uppercase \u003D, and escaped \/)
-	// in a signed query-string URL to verify full RFC 8259 unquoting.
+	// Build a manifest containing JSON escapes (\u0026 from Go json.Marshal, uppercase \u003D, escaped \/,
+	// surrogate pairs, AND legal RFC 8259 \u0000 escapes in unknown metadata keys/values).
 	signedRawURL, err := json.Marshal(tlsSrv.URL + "/signed/s0lite_darwin_arm64?sig=ab%2Bcd&exp=1735084800")
 	if err != nil {
 		t.Fatalf("Marshal signed URL: %v", err)
@@ -171,8 +236,18 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 	escapedSignedURL := strings.Replace(string(signedRawURL), "/signed/", `\/signed\/`, 1)
 	escapedSignedURL = strings.Replace(escapedSignedURL, "exp=", `exp\u003D`, 1)
 	signedManifestBytes = []byte(fmt.Sprintf(
-		`{"version":"0.3.1\u002Brc1","meta":{"note":"line1\nline2\t\"quoted\"\\slash\uD83D\uDE80"},"platforms":{"darwin\/arm64":{"url":%s,"sha256":%q}}}`,
+		`{"version":"0.3.1\u002Brc1","extra\u0000key":"val\u0000ok","meta":{"\u0000":"line1\nline2\t\"quoted\"\\slash\uD83D\uDE80"},"platforms":{"\u0000ignored":{"url":"https://example.invalid/bin","sha256":"00"},"darwin\/arm64":{"\u0000meta":"ok","url":%s,"sha256":%q}}}`,
 		escapedSignedURL,
+		strings.ToUpper(hashes["darwin/arm64"]),
+	))
+
+	// Valid root object followed by an unterminated string on a new line -> must be rejected as malformed JSON.
+	trailingGarbageManifest = append(append([]byte{}, compactManifestBytes...), []byte("\n\"unterminated")...)
+
+	// NUL escape inside required asset URL -> must fail closed.
+	nulURLManifest = []byte(fmt.Sprintf(
+		`{"version":"0.3.1","platforms":{"darwin/arm64":{"url":"%s/dist/s0lite_darwin_arm64\u0000","sha256":%q}}}`,
+		tlsSrv.URL,
 		hashes["darwin/arm64"],
 	))
 
@@ -202,9 +277,9 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 		t.Fatalf("Marshal redirAssetManifest: %v", err)
 	}
 
-	runInstallWithEnv := func(extraOverrides map[string]string, osOverride, archOverride, manifestURL, installDir string) (string, error) {
+	runInstall := func(osOverride, archOverride, manifestURL, installDir string) (string, error) {
 		cmd := exec.Command("sh", scriptPath)
-		overrides := map[string]string{
+		cmd.Env = envWithOverrides(os.Environ(), map[string]string{
 			"CURL_CA_BUNDLE":       caPath,
 			"SSL_CERT_FILE":        caPath,
 			"CURL_HOME":            curlHome,
@@ -212,16 +287,9 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 			"S0LITE_ARCH_OVERRIDE": archOverride,
 			"S0LITE_MANIFEST_URL":  manifestURL,
 			"S0LITE_INSTALL_DIR":   installDir,
-		}
-		for k, v := range extraOverrides {
-			overrides[k] = v
-		}
-		cmd.Env = envWithOverrides(os.Environ(), overrides)
+		})
 		out, runErr := cmd.CombinedOutput()
 		return string(out), runErr
-	}
-	runInstall := func(osOverride, archOverride, manifestURL, installDir string) (string, error) {
-		return runInstallWithEnv(nil, osOverride, archOverride, manifestURL, installDir)
 	}
 
 	cases := []struct {
@@ -280,18 +348,7 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 		t.Fatalf("expected failure when target path is a directory, got success:\n%s", out)
 	}
 
-	// Negative 2: direct non-HTTPS URL (http:// and file://) -> must fail closed before contacting plainHTTP.
-	if out, err := runInstall("Darwin", "arm64", plainHTTP.URL+"/release.json", filepath.Join(tmpDir, "http-direct")); err == nil {
-		t.Fatalf("expected failure for http:// manifest URL, got success:\n%s", out)
-	}
-	if out, err := runInstall("Darwin", "arm64", "file://"+caPath, filepath.Join(tmpDir, "file-direct")); err == nil {
-		t.Fatalf("expected failure for file:// manifest URL, got success:\n%s", out)
-	}
-	if plainHTTPHits.Load() != 0 {
-		t.Fatalf("plain HTTP server must not be contacted on direct http:// rejection, hits=%d", plainHTTPHits.Load())
-	}
-
-	// Negative 3: HTTPS -> HTTP 302 downgrade redirect on manifest download -> curl must reject redirect fail-closed.
+	// Negative 2: HTTPS -> HTTP 302 downgrade redirect on manifest download -> curl must reject redirect fail-closed.
 	if out, err := runInstall("Darwin", "arm64", tlsSrv.URL+"/redirect-manifest", filepath.Join(tmpDir, "redir-manifest")); err == nil {
 		t.Fatalf("expected failure on HTTPS -> HTTP manifest redirect, got success:\n%s", out)
 	}
@@ -302,7 +359,7 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 		t.Fatalf("plain HTTP target must NEVER be contacted across HTTPS -> HTTP manifest redirect, hits=%d", plainHTTPHits.Load())
 	}
 
-	// Negative 4: HTTPS -> HTTP 302 downgrade redirect on binary asset download -> curl must reject redirect fail-closed.
+	// Negative 3: HTTPS -> HTTP 302 downgrade redirect on binary asset download -> curl must reject redirect fail-closed.
 	if out, err := runInstall("Darwin", "arm64", tlsSrv.URL+"/release-redir-asset.json", filepath.Join(tmpDir, "redir-asset")); err == nil {
 		t.Fatalf("expected failure on HTTPS -> HTTP asset redirect, got success:\n%s", out)
 	}
@@ -313,23 +370,14 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 		t.Fatalf("plain HTTP target must NEVER be contacted across HTTPS -> HTTP asset redirect, hits=%d", plainHTTPHits.Load())
 	}
 
-	// Negative 5: when curl is absent (even if wget exists in PATH), install.sh must fail closed rather than falling back to wget.
-	noCurlBin := filepath.Join(tmpDir, "no-curl-bin")
-	if err := os.MkdirAll(noCurlBin, 0o755); err != nil {
-		t.Fatalf("MkdirAll no-curl-bin: %v", err)
+	// Negative 4: trailing unterminated JSON token after valid root object -> must fail closed (single-process awk).
+	if out, err := runInstall("Darwin", "arm64", tlsSrv.URL+"/release-trailing-garbage.json", filepath.Join(tmpDir, "trailing-garbage")); err == nil {
+		t.Fatalf("expected failure on trailing malformed JSON after root object, got success:\n%s", out)
 	}
-	for _, tool := range []string{"uname", "mktemp", "rm", "awk", "sed", "cp", "chmod", "mv", "mkdir", "sha256sum", "shasum"} {
-		if p, lookErr := exec.LookPath(tool); lookErr == nil {
-			_ = os.Symlink(p, filepath.Join(noCurlBin, tool))
-		}
-	}
-	fakeWget := filepath.Join(noCurlBin, "wget")
-	if err := os.WriteFile(fakeWget, []byte("#!/usr/bin/env sh\necho wget-invoked >&2\nexit 0\n"), 0o755); err != nil {
-		t.Fatalf("WriteFile fake wget: %v", err)
-	}
-	outNoCurl, errNoCurl := runInstallWithEnv(map[string]string{"PATH": noCurlBin}, "Darwin", "arm64", tlsSrv.URL+"/release-compact.json", filepath.Join(tmpDir, "no-curl"))
-	if errNoCurl == nil || !strings.Contains(outNoCurl, "curl erforderlich") || strings.Contains(outNoCurl, "wget-invoked") {
-		t.Fatalf("expected 'curl erforderlich' failure without curl, err=%v out:\n%s", errNoCurl, outNoCurl)
+
+	// Negative 5: NUL escape inside required asset URL -> must fail closed.
+	if out, err := runInstall("Darwin", "arm64", tlsSrv.URL+"/release-nul-url.json", filepath.Join(tmpDir, "nul-url")); err == nil {
+		t.Fatalf("expected failure on NUL escape in asset URL, got success:\n%s", out)
 	}
 
 	// Negative 6: tampered SHA-256 -> must fail closed.

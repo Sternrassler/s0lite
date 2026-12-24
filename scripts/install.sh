@@ -54,52 +54,13 @@ sha256_file() {
   fi
 }
 
-# parse_manifest zerlegt JSON string-sicher an unquotierten Klammern/Kommata
-# und dekodiert RFC-8259-String-Escapes (einschließlich \uXXXX / Surrogate-Pairs),
-# sodass formatiertes wie kompaktes release.json ohne Python-Abhängigkeit
-# (vermeidet macOS Xcode-CLT-Popup) zuverlässig gelesen wird.
+# parse_manifest zerlegt und prüft JSON in einem einzelnen POSIX-awk-Prozess
+# (kein Pipeline-Exit-Code-Verlust) und dekodiert RFC-8259-String-Escapes
+# (einschließlich \uXXXX / UTF-16-Surrogate-Pairs) ohne Python-Abhängigkeit.
 parse_manifest() {
   manifest_file="$1"
   target_platform="$2"
-  LC_ALL=C awk '
-    {
-      n = length($0)
-      for (i = 1; i <= n; i++) {
-        c = substr($0, i, 1)
-        if (in_str) {
-          tok = tok c
-          if (esc) {
-            esc = 0
-          } else if (c == "\\") {
-            esc = 1
-          } else if (c == "\"") {
-            in_str = 0
-          }
-        } else {
-          if (c == "\"") {
-            in_str = 1
-            tok = tok c
-          } else if (c == "{" || c == "}" || c == "[" || c == "]" || c == ",") {
-            if (tok != "") {
-              print tok
-              tok = ""
-            }
-            print c
-          } else if (c != " " && c != "\t" && c != "\r" && c != "\n") {
-            tok = tok c
-          }
-        }
-      }
-      if (in_str) {
-        tok_err = 1
-        exit 1
-      }
-    }
-    END {
-      if (tok_err || in_str) exit 1
-      if (tok != "") print tok
-    }
-  ' "$manifest_file" | LC_ALL=C awk -v plat="$target_platform" '
+  LC_ALL=C awk -v plat="$target_platform" '
     function hex_val(ch,    idx) {
       idx = index("0123456789abcdefABCDEF", ch)
       if (idx == 0) return -1
@@ -116,8 +77,13 @@ parse_manifest() {
       }
       return acc
     }
-    function utf8_encode(cp) {
-      if (cp <= 0 || cp > 1114111) {
+    function utf8_encode(cp, allow_nul) {
+      if (cp == 0) {
+        if (allow_nul) return sprintf("%cNUL%c", 28, 28)
+        json_err = 1
+        return ""
+      }
+      if (cp < 0 || cp > 1114111) {
         json_err = 1
         return ""
       }
@@ -136,7 +102,7 @@ parse_manifest() {
         128 + (int(cp / 64) % 64),
         128 + (cp % 64))
     }
-    function unquote(s,    n, idx, c, e, cp, low, out) {
+    function unquote(s, allow_nul,    n, idx, c, e, cp, low, out) {
       n = length(s)
       if (n < 2 || substr(s, 1, 1) != "\"" || substr(s, n, 1) != "\"") {
         json_err = 1
@@ -146,6 +112,10 @@ parse_manifest() {
       idx = 2
       while (idx < n) {
         c = substr(s, idx, 1)
+        if (c == "\"") {
+          json_err = 1
+          return ""
+        }
         if (c != "\\") {
           out = out c
           idx++
@@ -202,7 +172,7 @@ parse_manifest() {
             json_err = 1
             return ""
           }
-          out = out utf8_encode(cp)
+          out = out utf8_encode(cp, allow_nul)
         } else {
           json_err = 1
           return ""
@@ -225,7 +195,7 @@ parse_manifest() {
           esc_k = 1
         } else if (c == "\"") {
           if (substr(line, idx + 1, 1) == ":") {
-            k = unquote(substr(line, 1, idx))
+            k = unquote(substr(line, 1, idx), 1)
             v = substr(line, idx + 2)
             has_key = 1
           }
@@ -233,67 +203,128 @@ parse_manifest() {
         }
       }
     }
-    $0 == "{" {
-      depth++
-      if (pending_platforms && depth == 2) {
-        platforms_depth = 2
-      } else if (pending_target && depth == 3) {
-        target_depth = 3
+    function handle_tok(t) {
+      if (json_err) return
+      if (root_done) {
+        json_err = 1
+        return
+      }
+      tok_count++
+      if (tok_count == 1 && t != "{") {
+        json_err = 1
+        return
+      }
+      if (t == "{") {
+        depth++
+        kind[depth] = "{"
+        if (pending_platforms && depth == 2) {
+          platforms_depth = 2
+        } else if (pending_target && depth == 3) {
+          target_depth = 3
+        }
+        pending_platforms = 0
+        pending_target = 0
+        return
+      }
+      if (t == "}") {
+        if (depth <= 0 || kind[depth] != "{") {
+          json_err = 1
+          return
+        }
+        if (depth == target_depth) target_depth = 0
+        if (depth == platforms_depth) platforms_depth = 0
+        delete kind[depth]
+        depth--
+        if (depth == 0) root_done = 1
+        pending_platforms = 0
+        pending_target = 0
+        return
+      }
+      if (t == "[") {
+        depth++
+        kind[depth] = "["
+        pending_platforms = 0
+        pending_target = 0
+        return
+      }
+      if (t == "]") {
+        if (depth <= 0 || kind[depth] != "[") {
+          json_err = 1
+          return
+        }
+        delete kind[depth]
+        depth--
+        if (depth == 0) root_done = 1
+        pending_platforms = 0
+        pending_target = 0
+        return
+      }
+      if (t == ",") {
+        pending_platforms = 0
+        pending_target = 0
+        return
       }
       pending_platforms = 0
       pending_target = 0
-      next
-    }
-    $0 == "}" {
-      if (depth <= 0) { json_err = 1; exit 1 }
-      if (depth == target_depth) target_depth = 0
-      if (depth == platforms_depth) platforms_depth = 0
-      depth--
-      pending_platforms = 0
-      pending_target = 0
-      next
-    }
-    $0 == "[" {
-      depth++
-      pending_platforms = 0
-      pending_target = 0
-      next
-    }
-    $0 == "]" {
-      if (depth <= 0) { json_err = 1; exit 1 }
-      if (depth == target_depth) target_depth = 0
-      if (depth == platforms_depth) platforms_depth = 0
-      depth--
-      pending_platforms = 0
-      pending_target = 0
-      next
-    }
-    $0 == "," {
-      pending_platforms = 0
-      pending_target = 0
-      next
-    }
-    {
-      pending_platforms = 0
-      pending_target = 0
-      split_kv($0)
-      if (!has_key) next
+      if (kind[depth] != "{" || (depth != 1 && depth != platforms_depth && depth != target_depth)) {
+        return
+      }
+      split_kv(t)
+      if (!has_key || json_err) return
       if (depth == 1 && k == "version" && v ~ /^".*"$/) {
-        ver = unquote(v)
+        ver = unquote(v, 0)
       } else if (depth == 1 && k == "platforms" && v == "") {
         pending_platforms = 1
       } else if (platforms_depth > 0 && depth == platforms_depth && k == plat && v == "") {
         pending_target = 1
       } else if (target_depth > 0 && depth == target_depth && k == "url" && v ~ /^".*"$/) {
-        url = unquote(v)
+        url = unquote(v, 0)
       } else if (target_depth > 0 && depth == target_depth && k == "sha256" && v ~ /^".*"$/) {
-        sha = tolower(unquote(v))
+        sha = tolower(unquote(v, 0))
+      }
+    }
+    {
+      if (json_err) next
+      n = length($0)
+      for (i = 1; i <= n; i++) {
+        c = substr($0, i, 1)
+        if (in_str) {
+          tok = tok c
+          if (esc) {
+            esc = 0
+          } else if (c == "\\") {
+            esc = 1
+          } else if (c == "\"") {
+            in_str = 0
+          }
+        } else {
+          if (c == "\"") {
+            in_str = 1
+            tok = tok c
+          } else if (c == "{" || c == "}" || c == "[" || c == "]" || c == ",") {
+            if (tok != "") {
+              handle_tok(tok)
+              tok = ""
+            }
+            handle_tok(c)
+          } else if (c != " " && c != "\t" && c != "\r" && c != "\n") {
+            tok = tok c
+          }
+        }
+      }
+      if (in_str) {
+        json_err = 1
       }
     }
     END {
+      if (in_str) json_err = 1
+      if (!json_err && tok != "") {
+        handle_tok(tok)
+        tok = ""
+      }
       nl = sprintf("%c", 10)
       cr = sprintf("%c", 13)
-      if (!json_err && depth == 0 && ver != "" && url != "" && sha != "" &&
+      if (!json_err && root_done && depth == 0 && ver != "" && url != "" && sha != "" &&
           index(ver, nl) == 0 && index(ver, cr) == 0 &&
           index(url, nl) == 0 && index(url, cr) == 0 &&
           index(sha, nl) == 0 && index(sha, cr) == 0) {
@@ -302,7 +333,7 @@ parse_manifest() {
         print sha
       }
     }
-  '
+  ' "$manifest_file"
 }
 
 if [ -n "${S0LITE_MANIFEST_URL:-}" ]; then
