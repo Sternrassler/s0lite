@@ -206,6 +206,10 @@ func (a *Agent) maxParallelTools() int {
 }
 
 func (a *Agent) runLoop(ctx context.Context) error {
+	client := a.client()
+	if client == nil {
+		return errors.New("Agent-Client darf nicht nil sein")
+	}
 	maxSteps := a.maxSteps()
 	breaker := newToolLoopBreaker(a.maxRepeatedToolErrors())
 	for step := 0; ; step++ {
@@ -236,7 +240,7 @@ func (a *Agent) runLoop(ctx context.Context) error {
 					_, _ = a.hooks().InvokeContext(ctx, "agent.stream", nil, chunk)
 				},
 			}
-			resp, completeErr = a.client().Complete(ctx, req)
+			resp, completeErr = client.Complete(ctx, req)
 			if completeErr == nil {
 				break
 			}

@@ -55,6 +55,8 @@ type Agent struct {
 }
 
 // NewAgent erzeugt einen konfigurierten Agent-Loop.
+// Fehlende Registries (hooks, cmds, toolsReg) werden als frische isolierte Instanzen
+// initialisiert; client bleibt nil, wenn nil übergeben wird.
 func NewAgent(
 	store *chat.Store,
 	client *llm.Client,
@@ -64,16 +66,13 @@ func NewAgent(
 	cfg *core.Config,
 ) *Agent {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if cmds == nil {
-		cmds = core.Commands
+		cmds = core.NewCommandRegistry()
 	}
 	if toolsReg == nil {
-		toolsReg = tools.DefaultRegistry
-	}
-	if client == nil {
-		client = llm.DefaultClient
+		toolsReg = tools.NewRegistry(hooks)
 	}
 	return &Agent{
 		Store:    store,
@@ -91,21 +90,21 @@ func (a *Agent) hooks() *core.HookRegistry {
 	if a != nil && a.Hooks != nil {
 		return a.Hooks
 	}
-	return core.Hooks
+	return core.NewHookRegistry()
 }
 
 func (a *Agent) tools() *tools.Registry {
 	if a != nil && a.Tools != nil {
 		return a.Tools
 	}
-	return tools.DefaultRegistry
+	return tools.NewRegistry(a.hooks())
 }
 
 func (a *Agent) client() *llm.Client {
 	if a != nil && a.Client != nil {
 		return a.Client
 	}
-	return llm.DefaultClient
+	return nil
 }
 
 func (a *Agent) config() *core.Config {

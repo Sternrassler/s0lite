@@ -6,6 +6,8 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"unicode/utf8"
 
@@ -746,4 +748,177 @@ func TestRegistryRunValidateArgsGateAndNormalization(t *testing.T) {
 			t.Fatalf("emptyschema unerwartet: %#v", resEmpty)
 		}
 	})
+}
+
+func TestNewRegistryNilAndZeroValueIsolatedFromGlobalHooks(t *testing.T) {
+	t.Parallel()
+
+	hookNames := []string{
+		"tools.list",
+		"tools.run",
+		"tools.title",
+		"tools.group",
+		"tools.start",
+		"tools.invoke",
+		"tools.finish",
+	}
+
+	var globalHookHits atomic.Int32
+	for _, name := range hookNames {
+		core.Hooks.Before(name, 0, func(_ *core.Call) error {
+			globalHookHits.Add(1)
+			return nil
+		})
+	}
+	t.Cleanup(func() {
+		for _, name := range hookNames {
+			core.Hooks.Clear(name)
+		}
+	})
+
+	DefaultRegistry.Register(Tool{
+		Name:        "global_only_tool",
+		Description: "Nur in DefaultRegistry",
+		Run: func(_ context.Context, _ map[string]any) (Result, error) {
+			return Result{Text: "global", OK: BoolPtr(true)}, nil
+		},
+	})
+	t.Cleanup(func() {
+		DefaultRegistry.Unregister("global_only_tool")
+	})
+
+	t.Run("isolated", func(t *testing.T) {
+		t.Run("NewRegistry(nil)", func(t *testing.T) {
+			t.Parallel()
+
+			reg := NewRegistry(nil)
+			if reg.hooks == nil || reg.hooks == core.Hooks {
+				t.Fatalf("NewRegistry(nil) muss frische isolierte HookRegistry initialisieren, got %p (core.Hooks=%p)", reg.hooks, core.Hooks)
+			}
+			if h := reg.hookRegistry(); h == nil || h == core.Hooks {
+				t.Fatalf("hookRegistry() darf nicht core.Hooks liefern: %p", h)
+			}
+
+			reg.Register(Tool{
+				Name:        "isolated_tool",
+				Description: "Isoliertes Test-Tool",
+				Run: func(_ context.Context, _ map[string]any) (Result, error) {
+					return Result{Text: "isolated-ok", OK: BoolPtr(true)}, nil
+				},
+			})
+			if _, exists := DefaultRegistry.Get("isolated_tool"); exists {
+				t.Fatal("Register auf NewRegistry(nil) darf DefaultRegistry nicht mutieren")
+			}
+
+			ctx := context.Background()
+			list := reg.List(ctx)
+			if len(list) != 1 || list[0].Name != "isolated_tool" {
+				t.Fatalf("List() = %#v, erwartet nur isolated_tool", list)
+			}
+			defs := reg.ToolDefs(ctx)
+			if len(defs) != 1 || defs[0].Function.Name != "isolated_tool" {
+				t.Fatalf("ToolDefs() = %#v, erwartet nur isolated_tool", defs)
+			}
+
+			res := reg.Run(ctx, llm.ToolCall{
+				Function: llm.ToolCallFunction{Name: "isolated_tool", Arguments: `{}`},
+			})
+			if res.OK == nil || !*res.OK || res.Text != "isolated-ok" {
+				t.Fatalf("Run(isolated_tool) unerwartet: %#v", res)
+			}
+
+			missingRes := reg.Run(ctx, llm.ToolCall{
+				Function: llm.ToolCallFunction{Name: "global_only_tool", Arguments: `{}`},
+			})
+			if missingRes.OK == nil || *missingRes.OK {
+				t.Fatalf("global_only_tool darf in NewRegistry(nil) nicht sichtbar sein: %#v", missingRes)
+			}
+		})
+
+		t.Run("zero-value-struct", func(t *testing.T) {
+			t.Parallel()
+
+			zero := &Registry{}
+			if h := zero.hookRegistry(); h == nil || h == core.Hooks {
+				t.Fatalf("(&Registry{}).hookRegistry() darf nicht core.Hooks liefern: %p", h)
+			}
+			if zero.hooks != nil {
+				t.Fatal("hookRegistry() darf Nullwert-Struct nicht mutieren")
+			}
+
+			ctx := context.Background()
+			var wg sync.WaitGroup
+			for range 4 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					if got := zero.List(ctx); len(got) != 0 {
+						t.Errorf("(&Registry{}).List() = %#v, erwartet leer", got)
+					}
+					if got := zero.ToolDefs(ctx); len(got) != 0 {
+						t.Errorf("(&Registry{}).ToolDefs() = %#v, erwartet leer", got)
+					}
+					res := zero.Run(ctx, llm.ToolCall{
+						Function: llm.ToolCallFunction{Name: "global_only_tool", Arguments: `{}`},
+					})
+					if res.OK == nil || *res.OK {
+						t.Errorf("(&Registry{}).Run(global_only_tool) muss fehlschlagen: %#v", res)
+					}
+				}()
+			}
+			wg.Wait()
+
+			zeroWithTool := &Registry{}
+			zeroWithTool.Register(Tool{
+				Name: "zero_local",
+				Run: func(_ context.Context, _ map[string]any) (Result, error) {
+					return Result{Text: "zero-ok", OK: BoolPtr(true)}, nil
+				},
+			})
+			if _, exists := DefaultRegistry.Get("zero_local"); exists {
+				t.Fatal("Register auf &Registry{} darf DefaultRegistry nicht mutieren")
+			}
+			res := zeroWithTool.Run(ctx, llm.ToolCall{
+				Function: llm.ToolCallFunction{Name: "zero_local", Arguments: `{}`},
+			})
+			if res.OK == nil || !*res.OK || res.Text != "zero-ok" {
+				t.Fatalf("Run(zero_local) unerwartet: %#v", res)
+			}
+		})
+
+		t.Run("nil-receiver", func(t *testing.T) {
+			t.Parallel()
+
+			var nilReg *Registry
+			if h := nilReg.hookRegistry(); h == nil || h == core.Hooks {
+				t.Fatalf("(*Registry)(nil).hookRegistry() darf nicht core.Hooks liefern: %p", h)
+			}
+
+			ctx := context.Background()
+			if got := nilReg.List(ctx); len(got) != 0 {
+				t.Fatalf("(*Registry)(nil).List() = %#v, erwartet leer", got)
+			}
+			if got := nilReg.ToolDefs(ctx); len(got) != 0 {
+				t.Fatalf("(*Registry)(nil).ToolDefs() = %#v, erwartet leer", got)
+			}
+			res := nilReg.Run(ctx, llm.ToolCall{
+				Function: llm.ToolCallFunction{Name: "global_only_tool", Arguments: `{}`},
+			})
+			if res.OK == nil || *res.OK || !strings.HasPrefix(res.Text, "Error:") {
+				t.Fatalf("(*Registry)(nil).Run() unerwartet: %#v", res)
+			}
+		})
+	})
+
+	if hits := globalHookHits.Load(); hits != 0 {
+		t.Fatalf("globale core.Hooks wurden %d-mal ausgelöst, erwartet 0", hits)
+	}
+
+	// Gegenprobe: core.Hooks selbst blieb intakt und nicht mutiert.
+	if _, err := core.Hooks.Invoke(context.Background(), "tools.list", nil); err != nil {
+		t.Fatalf("core.Hooks.Invoke Fehler: %v", err)
+	}
+	if hits := globalHookHits.Load(); hits != 1 {
+		t.Fatalf("core.Hooks Spy-Hook wurde bei direktem Invoke %d-mal ausgelöst, erwartet 1", hits)
+	}
 }
