@@ -3,6 +3,11 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2026-12-24
+
+### Added
+- **macOS/Darwin release binaries in CD & installer (`.github/workflows/release.yml`, `scripts/install.sh`, `README.md`, `docs/user-guide.md`):** Publishes `s0lite_darwin_amd64` and `s0lite_darwin_arm64` alongside Linux `amd64`/`arm64` binaries in GitHub Releases (`release.json` + `SHA256SUMS`, including ELF/Mach-O header verification) and updates `scripts/install.sh` with macOS/Darwin support, pure POSIX `awk` manifest parsing, and atomic staging.
+
 ## [0.3.0] - 2026-12-24
 
 ### Added

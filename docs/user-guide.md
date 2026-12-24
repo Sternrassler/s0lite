@@ -8,12 +8,15 @@
 
 ## 1. Installation & Startup
 
-Supported platforms are **Linux (`amd64`/`arm64`)** and **macOS (`darwin/amd64`, `darwin/arm64`)** (`CGO_ENABLED=0`; see [ADR 0001](adr/0001-platform-support.md)). Prebuilt GitHub Release binaries and `scripts/install.sh` currently target Linux (`amd64`/`arm64`); on macOS (or any supported target), build directly from source with **Go 1.26+** (zero external module dependencies). At runtime, the compiled binary only requires a POSIX shell (`bash`/`zsh`).
+Supported platforms are **Linux (`amd64`/`arm64`)** and **macOS (`darwin/amd64`, `darwin/arm64`)** (`CGO_ENABLED=0`; see [ADR 0001](adr/0001-platform-support.md)). Prebuilt SHA-256-verified binaries for all four targets (`s0lite_linux_amd64`, `s0lite_linux_arm64`, `s0lite_darwin_amd64`, `s0lite_darwin_arm64`) are published via GitHub Releases (`release.json` + `SHA256SUMS`), installable via `scripts/install.sh`, and supported by `/update` (`s0lite/update`). Building from source requires **Go 1.26+** (zero external module dependencies); at runtime, the compiled binary only requires a POSIX shell (`bash`/`zsh`).
 
 > **Tip for reducing tokens and cost (`python3`):** `s0lite` works on systems without Python (the model falls back automatically to standard shell tools like `awk`, `sed`, `grep`, or `jq`). However, when `python3` is available on the target machine, the agent can perform data filtering, JSON processing, and complex multi-line file edits in a single script block rather than multiple error-prone shell attempts — cutting round trips, lowering token consumption, and avoiding raw data dumps in context. `s0lite` also automatically offloads large `terminal` outputs above `4000` characters to a session temp file (spill-to-file), keeping only a compact preview and file path in context; temp files are automatically removed at session end (configurable via `terminal.spillChars` / `S0LITE_TERMINAL_SPILL_CHARS`).
 
 ```bash
-# Build into ~/.s0lite/bin (and ./s0lite) with version ldflags for self-update detection:
+# Install the latest prebuilt release binary (Linux & macOS amd64/arm64, SHA-256 verified):
+curl -fsSL https://raw.githubusercontent.com/Sternrassler/s0lite/main/scripts/install.sh | sh
+
+# Or build from a local checkout into ~/.s0lite/bin (and ./s0lite) with version ldflags:
 ./scripts/build-local.sh
 
 # Or install directly into $GOBIN:
