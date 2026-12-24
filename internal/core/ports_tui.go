@@ -51,6 +51,16 @@ type InputPort interface {
 	Refresh()
 	Prefill(text string)
 	OnKey(keyName string, handler KeyHandler)
+	Asking() bool
+	RunDialog(ctx context.Context, box *DialogBox) (string, error)
+}
+
+// InputBoxPort definiert den schmalen Kernvertrag für eine laufende Eingabebox.
+type InputBoxPort interface {
+	IsSession() bool
+	IsKeysOnly() bool
+	CurrentText() string
+	SetText(text string)
 }
 
 // WaitPort definiert den schmalen Kernvertrag für aktive Wait-Timer.

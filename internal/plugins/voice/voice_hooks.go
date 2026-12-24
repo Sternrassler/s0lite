@@ -7,14 +7,13 @@ import (
 	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 )
 
 func (e *Extension) runLivePollLoop(
 	liveCtx context.Context,
 	sid uint64,
 	rec Recorder,
-	box *extensions.Box,
+	box core.InputBoxPort,
 	prefix string,
 	cfg Config,
 ) {
@@ -87,7 +86,7 @@ func (e *Extension) transitionToFinalizingFromWatcher(sid uint64) bool {
 	return e.state == stateFinalizing
 }
 
-func (e *Extension) discardInactiveSession(sid uint64, box *extensions.Box, draft string) {
+func (e *Extension) discardInactiveSession(sid uint64, box core.InputBoxPort, draft string) {
 	e.mu.Lock()
 	if e.stopped || e.sessionID != sid {
 		e.mu.Unlock()
@@ -118,7 +117,7 @@ func (e *Extension) discardInactiveSession(sid uint64, box *extensions.Box, draf
 	e.refresh()
 }
 
-func (e *Extension) failSession(sid uint64, box *extensions.Box, draft, reason string) {
+func (e *Extension) failSession(sid uint64, box core.InputBoxPort, draft, reason string) {
 	e.mu.Lock()
 	if e.stopped || e.sessionID != sid {
 		e.mu.Unlock()
@@ -142,7 +141,7 @@ func (e *Extension) failSession(sid uint64, box *extensions.Box, draft, reason s
 func (e *Extension) runFinalization(
 	sid uint64,
 	rec Recorder,
-	box *extensions.Box,
+	box core.InputBoxPort,
 	draft string,
 	prefix string,
 	cfg Config,
@@ -338,10 +337,10 @@ func (e *Extension) onInputKey(call *core.Call) error {
 	if len(call.Args) < 2 {
 		return nil
 	}
-	box, _ := call.Args[0].(*extensions.Box)
-	key, _ := call.Args[1].(extensions.KeyEvent)
+	box, _ := call.Args[0].(core.InputBoxPort)
+	key, _ := call.Args[1].(core.KeyEvent)
 
-	if box == nil || !box.Session || box.KeysOnly {
+	if box == nil || !box.IsSession() || box.IsKeysOnly() {
 		return nil
 	}
 

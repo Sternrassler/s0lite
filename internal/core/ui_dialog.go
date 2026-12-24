@@ -35,6 +35,7 @@ type DialogBox struct {
 	FreeInput  bool
 	Choices    []Choice
 	Note       string
+	OnResize   func(cols, rows int)
 	Validate   func(value string) string
 
 	mu                sync.Mutex

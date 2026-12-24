@@ -1581,21 +1581,50 @@ func TestInputExtensionCoreDialogBoxCompatibility(t *testing.T) {
 		t.Fatalf("extensions.RunDialog(hooks=nil, live SetUpdate) = (%q, %v, %v), erwartet (\"second\", false, nil)", chosenBridge, bridgeCancelled, bridgeErr)
 	}
 
-	// 5. Abwärtskompatibilität & Sanitizing in boxFromCoreDialog / DialogLabel.
+	// 5. Abwärtskompatibilität & Sanitizing in boxFromCoreDialog / DialogLabel / InputBoxPort / OnResize.
 	dirtyCore := core.NewBox()
 	dirtyCore.Label = "Dirty\x1b[31mLabel"
 	dirtyCore.Note = "Note\x1b]0;evil\x07Text"
 	dirtyCore.Text = "Init\x1b[31m\tText"
 	dirtyCore.Choices = []core.Choice{{Value: "v1", Label: "L\x1b[31m1", Description: "D\x071"}}
+	var resizedFromCore [2]int
+	dirtyCore.OnResize = func(cols, rows int) {
+		resizedFromCore = [2]int{cols, rows}
+	}
 	converted := boxFromCoreDialog(dirtyCore)
 	if converted.Label != "DirtyLabel" || converted.Note != "NoteText" || converted.Text != "Init    Text" ||
 		len(converted.Choices) != 1 || converted.Choices[0].Label != "L1" || converted.Choices[0].Description != "D1" {
 		t.Fatalf("boxFromCoreDialog Sanitizing unerwartet: %+v", converted)
 	}
+	if converted.OnResize == nil {
+		t.Fatal("boxFromCoreDialog hat OnResize nicht übertragen")
+	}
+	converted.OnResize(90, 25)
+	if resizedFromCore != [2]int{90, 25} {
+		t.Fatalf("boxFromCoreDialog OnResize unerwartet: %v", resizedFromCore)
+	}
 
 	extBox := NewBox()
 	extBox.Label = "Compat\x1b[31m"
+	extBox.Session = true
+	extBox.KeysOnly = true
+	extBox.Text = "hallo"
+	var resizedToCore [2]int
+	extBox.OnResize = func(cols, rows int) {
+		resizedToCore = [2]int{cols, rows}
+	}
 	if lbl, ok := any(extBox).(core.DialogLabeler); !ok || lbl.DialogLabel() != "Compat" {
 		t.Fatalf("*extensions.Box erfüllt core.DialogLabeler nicht korrekt: ok=%v label=%q", ok, extBox.DialogLabel())
+	}
+	if port, ok := any(extBox).(core.InputBoxPort); !ok || !port.IsSession() || !port.IsKeysOnly() || port.CurrentText() != "hallo" {
+		t.Fatalf("*extensions.Box erfüllt core.InputBoxPort nicht korrekt: ok=%v", ok)
+	}
+	bridgedCore := extBox.toCoreDialog()
+	if bridgedCore.OnResize == nil {
+		t.Fatal("toCoreDialog hat OnResize nicht übertragen")
+	}
+	bridgedCore.OnResize(110, 35)
+	if resizedToCore != [2]int{110, 35} {
+		t.Fatalf("toCoreDialog OnResize unerwartet: %v", resizedToCore)
 	}
 }

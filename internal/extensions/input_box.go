@@ -67,6 +67,29 @@ func NewBox() *Box {
 	}
 }
 
+var _ core.InputBoxPort = (*Box)(nil)
+
+// IsSession meldet, ob die Box eine aktive Chat-Session-Eingabebox ist.
+func (b *Box) IsSession() bool {
+	return b != nil && b.Session
+}
+
+// IsKeysOnly meldet, ob die Box nur Tastenbefehle ohne freien Text akzeptiert.
+func (b *Box) IsKeysOnly() bool {
+	return b != nil && b.KeysOnly
+}
+
+// CurrentText liefert den aktuellen Text der Box threadsicher.
+func (b *Box) CurrentText() string {
+	if b == nil {
+		return ""
+	}
+	b.mu.Lock()
+	text := b.Text
+	b.mu.Unlock()
+	return text
+}
+
 func sanitizeRuneOffset(raw []rune, idx int) int {
 	if idx <= 0 {
 		return 0
@@ -801,6 +824,7 @@ func boxFromCoreDialog(src *core.DialogBox) *Box {
 	box.FreeInput = src.FreeInput
 	box.Choices = sanitizeBoxChoices(choices)
 	box.Note = sanitizeBoxText(note)
+	box.OnResize = src.OnResize
 	box.Validate = src.Validate
 	box.coreBox = src
 	return box
@@ -838,6 +862,7 @@ func (b *Box) toCoreDialog() *core.DialogBox {
 	dlg.FreeInput = b.FreeInput
 	dlg.Choices = choices
 	dlg.Note = note
+	dlg.OnResize = b.OnResize
 	dlg.Validate = b.Validate
 	b.bridgeCoreBox = dlg
 	b.mu.Unlock()

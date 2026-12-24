@@ -14,7 +14,6 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
@@ -36,7 +35,7 @@ type Extension struct {
 	Config *core.Config
 	Hooks  *core.HookRegistry
 	Store  *chat.Store
-	Input  *extensions.InputExtension
+	Input  core.InputPort
 	UI     *core.UI
 	Now    func() time.Time
 
@@ -50,7 +49,7 @@ func NewExtension(
 	cfg *core.Config,
 	hooks *core.HookRegistry,
 	store *chat.Store,
-	inp *extensions.InputExtension,
+	inp core.InputPort,
 	ui *core.UI,
 ) *Extension {
 	if hooks == nil {
@@ -382,7 +381,7 @@ func (e *Extension) Text() string {
 }
 
 func (e *Extension) canAsk(ctx context.Context) bool {
-	if extensions.IsRemoteSession(ctx) {
+	if core.IsRemoteSession(ctx) {
 		return false
 	}
 	u := e.ui()
@@ -410,18 +409,18 @@ func (e *Extension) canAsk(ctx context.Context) bool {
 	return u.TTY() && u.StdinIsTTY()
 }
 
-func (e *Extension) runViewerDialog(ctx context.Context, box *extensions.Box) error {
+func (e *Extension) runViewerDialog(ctx context.Context, box *core.DialogBox) error {
 	if e.Input != nil {
-		_, err := e.Input.Run(ctx, box)
-		if errors.Is(err, extensions.ErrDialogCancelled) || errors.Is(err, io.EOF) {
+		_, err := e.Input.RunDialog(ctx, box)
+		if errors.Is(err, core.ErrDialogCancelled) || errors.Is(err, io.EOF) {
 			return nil
 		}
 		return err
 	}
 	_, err := e.hooks().InvokeContext(ctx, "input.run", func(_ context.Context, _ *core.Call) (any, error) {
-		return "", extensions.ErrDialogCancelled
+		return "", core.ErrDialogCancelled
 	}, box, e.ui())
-	if errors.Is(err, extensions.ErrDialogCancelled) || errors.Is(err, io.EOF) {
+	if errors.Is(err, core.ErrDialogCancelled) || errors.Is(err, io.EOF) {
 		return nil
 	}
 	return err
@@ -433,7 +432,7 @@ func (e *Extension) runTranscriptCommand(ctx context.Context, _ string) (int, er
 	}
 	u := e.ui()
 
-	if extensions.IsRemoteSession(ctx) || !e.canAsk(ctx) {
+	if core.IsRemoteSession(ctx) || !e.canAsk(ctx) {
 		text := e.Text()
 		if text != "" {
 			u.Write(text, core.WriteOptions{Raw: u.TTY()})
@@ -470,7 +469,7 @@ func (e *Extension) runTranscriptCommand(ctx context.Context, _ string) (int, er
 	}
 	drawTranscript()
 
-	box := extensions.NewBox()
+	box := core.NewDialogBox()
 	box.Label = "Press any key to exit"
 	box.KeysOnly = true
 	box.AnyKey = true

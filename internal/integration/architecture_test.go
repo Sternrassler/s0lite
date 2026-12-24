@@ -27,12 +27,10 @@ var (
 	frozenCrossPluginEdges = map[string]struct{}{}
 
 	frozenExtensionPlugins = map[string]struct{}{
-		"acp":        {},
-		"pipe":       {},
-		"review":     {},
-		"router":     {},
-		"transcript": {},
-		"voice":      {},
+		"acp":    {},
+		"pipe":   {},
+		"review": {},
+		"router": {},
 	}
 
 	// Explicit allowlist of production Go files permitted to exceed

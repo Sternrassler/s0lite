@@ -20,7 +20,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 )
 
 func sanitizeTranscript(raw string) string {
@@ -410,11 +409,11 @@ func killRecorder(rec Recorder) {
 	_, _ = rec.Stop(killCtx)
 }
 
-func (e *Extension) startRecording(box *extensions.Box, cfg Config) {
+func (e *Extension) startRecording(box core.InputBoxPort, cfg Config) {
 	if h := e.hooks(); h != nil {
 		_, _ = h.Invoke("stats.record", nil, "plugin", PluginName, true, time.Duration(0))
 	}
-	draft := box.Text
+	draft := box.CurrentText()
 	prefix := computePrefix(draft)
 
 	e.mu.Lock()
@@ -476,7 +475,7 @@ func (e *Extension) runRecordingSession(
 	sid uint64,
 	rec Recorder,
 	finishCh <-chan struct{},
-	box *extensions.Box,
+	box core.InputBoxPort,
 	draft string,
 	prefix string,
 	cfg Config,
