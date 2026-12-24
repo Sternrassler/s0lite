@@ -26,9 +26,7 @@ const (
 var (
 	frozenCrossPluginEdges = map[string]struct{}{}
 
-	frozenExtensionPlugins = map[string]struct{}{
-		"review": {},
-	}
+	frozenExtensionPlugins = map[string]struct{}{}
 
 	// Explicit allowlist of production Go files permitted to exceed
 	// defaultMaxProductionFileLines (kept empty unless justified).
