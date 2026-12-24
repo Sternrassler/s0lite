@@ -2,7 +2,6 @@ package extensions
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -31,7 +30,7 @@ const (
 )
 
 // ErrDialogCancelled wird zurückgegeben, wenn ein interaktiver Dialog per Esc/Ctrl+C/Ctrl+D abgebrochen wurde.
-var ErrDialogCancelled = errors.New("Dialog abgebrochen")
+var ErrDialogCancelled = core.ErrDialogCancelled
 
 // Mark umschließt einen Markernamen als APC-Sequenz.
 func Mark(name string) string {

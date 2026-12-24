@@ -2603,3 +2603,75 @@ func TestExecuteSpillRemainsActiveAfterCwdReload(t *testing.T) {
 		t.Fatalf("stdout fehlt erwartete Ausgabe nach /cwd:\n%s", stdout.String())
 	}
 }
+
+func TestExecuteWiresCoreUIDialogAndAskingCallbacksPreservingHooks(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "s0home")
+	t.Setenv("S0LITE_HOME", home)
+
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	plugins := core.NewPluginRegistry()
+
+	var capturedUI *core.UI
+	hooks.Before("input.asking", -10, func(c *core.Call) error {
+		if len(c.Args) > 0 {
+			if u, ok := c.Args[0].(*core.UI); ok && u != nil {
+				capturedUI = u
+			}
+		}
+		return nil
+	})
+
+	var stdout, stderr bytes.Buffer
+	code := executeWithRegistries(
+		context.Background(),
+		[]string{"--provider"},
+		strings.NewReader(""),
+		&stdout,
+		&stderr,
+		nil,
+		hooks,
+		cmds,
+		plugins,
+	)
+	if code != 0 {
+		t.Fatalf("--provider Exit-Code = %d, stderr=%q", code, stderr.String())
+	}
+	if capturedUI == nil {
+		t.Fatal("input.asking wurde bei --provider nicht mit *core.UI aufgerufen")
+	}
+	if capturedUI.AskingFunc == nil || !capturedUI.HasRunDialogFunc() {
+		t.Fatalf("main.go muss AskingFunc (%v) und RunDialogFunc (%v) auf core.UI verdrahten", capturedUI.AskingFunc != nil, capturedUI.HasRunDialogFunc())
+	}
+
+	// Hook-Dispatch-Semantik (Before/After) bleibt trotz gesetzter Callbacks erhalten.
+	hookUI := core.NewUI(strings.NewReader(""), io.Discard, io.Discard, func() bool { return true })
+	hookUI.IsStdinTTY = func() bool { return true }
+	hookReg := core.NewHookRegistry()
+	inp := extensions.NewInputExtension(nil, hookReg, core.NewCommandRegistry(), nil, nil, hookUI)
+	hookUI.SetAskingFunc(inp.Asking)
+	hookUI.SetRunDialogFunc(inp.RunDialog)
+	inp.RegisterHooks(hookReg)
+
+	if !core.Asking(context.Background(), hookReg, hookUI) {
+		t.Fatal("core.Asking hätte mit verdrahtetem AskingFunc true liefern müssen")
+	}
+	if core.Asking(core.WithAskingSuppressed(context.Background()), hookReg, hookUI) {
+		t.Fatal("WithAskingSuppressed muss trotz verdrahteter Callbacks false liefern")
+	}
+
+	var beforeSawDialog bool
+	hookReg.Before("input.run", -10, func(c *core.Call) error {
+		if _, ok := c.Args[0].(*core.DialogBox); ok {
+			beforeSawDialog = true
+			c.SetResult("hook-intercepted")
+		}
+		return nil
+	})
+	dlg := core.NewBox()
+	dlg.Label = "MainTest"
+	res, cancelled, runErr := core.RunDialog(context.Background(), hookReg, hookUI, dlg)
+	if runErr != nil || cancelled || res != "hook-intercepted" || !beforeSawDialog {
+		t.Fatalf("Before-Hook-Dispatch auf input.run gebrochen: res=%q cancelled=%v err=%v saw=%v", res, cancelled, runErr, beforeSawDialog)
+	}
+}

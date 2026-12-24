@@ -10,12 +10,8 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 )
 
-type Choice struct {
-	Value       string
-	Label       string
-	Description string
-	Current     bool
-}
+// Choice ist ein Abwärtskompatibilitäts-Alias für core.Choice.
+type Choice = core.Choice
 
 type undoSnapshot struct {
 	text   string
@@ -43,6 +39,7 @@ type Box struct {
 	Validate   func(value string) string
 
 	mu                sync.Mutex
+	coreBox           *core.DialogBox
 	refreshCh         chan struct{}
 	pendingChoiceSync bool
 	pendingText       string
@@ -229,6 +226,17 @@ func (b *Box) syncPendingChoices() {
 			break
 		}
 	}
+}
+
+// DialogLabel liefert das Label der Box threadsicher.
+func (b *Box) DialogLabel() string {
+	if b == nil {
+		return ""
+	}
+	b.mu.Lock()
+	label := b.Label
+	b.mu.Unlock()
+	return label
 }
 
 // Snapshot liefert eine threadsichere Kopie von Choices und Note.
@@ -752,6 +760,83 @@ func FilterChoices(choices []Choice, query string) []Choice {
 		}
 	}
 	return out
+}
+
+func boxFromCoreDialog(src *core.DialogBox) *Box {
+	if src == nil {
+		return nil
+	}
+	choices, note := src.Snapshot()
+	text := src.Text
+	if pendingText, ok := src.ConsumePendingText(); ok {
+		text = pendingText
+	}
+	clean := sanitizeBoxText(text)
+	box := NewBox()
+	box.Label = src.DialogLabel()
+	box.Text = clean
+	box.Pos = utf8.RuneCountInString(clean)
+	box.Secret = src.Secret
+	box.KeysOnly = src.KeysOnly
+	box.AllowEmpty = src.AllowEmpty
+	box.AnyKey = src.AnyKey
+	box.FreeInput = src.FreeInput
+	box.Choices = choices
+	box.Note = note
+	box.Validate = src.Validate
+	box.coreBox = src
+	return box
+}
+
+func (b *Box) toCoreDialog() *core.DialogBox {
+	if b == nil {
+		return nil
+	}
+	if b.coreBox != nil {
+		return b.coreBox
+	}
+	choices, note := b.Snapshot()
+	dlg := core.NewDialogBox()
+	dlg.Label = b.DialogLabel()
+	dlg.Text = b.Text
+	dlg.Secret = b.Secret
+	dlg.KeysOnly = b.KeysOnly
+	dlg.AllowEmpty = b.AllowEmpty
+	dlg.AnyKey = b.AnyKey
+	dlg.FreeInput = b.FreeInput
+	dlg.Choices = choices
+	dlg.Note = note
+	dlg.Validate = b.Validate
+	return dlg
+}
+
+func (b *Box) syncCoreBox() {
+	if b == nil || b.coreBox == nil {
+		return
+	}
+	if choices, note, ok := b.coreBox.ConsumePendingChoices(); ok {
+		b.mu.Lock()
+		b.Choices = choices
+		b.pendingChoiceSync = true
+		b.Note = note
+		b.validationActive = false
+		b.savedNote = ""
+		b.mu.Unlock()
+	} else {
+		_, note := b.coreBox.Snapshot()
+		b.mu.Lock()
+		if !b.validationActive && b.Note != note {
+			b.Note = note
+		}
+		b.mu.Unlock()
+	}
+	if text, ok := b.coreBox.ConsumePendingText(); ok {
+		clean := sanitizeBoxText(text)
+		b.mu.Lock()
+		b.pendingText = clean
+		b.hasPendingText = true
+		b.mu.Unlock()
+	}
 }
 
 // Screen verwaltet das flickerfreie Scrollback-only-Rendering am unteren Terminalrand

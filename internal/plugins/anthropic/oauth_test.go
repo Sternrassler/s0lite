@@ -598,6 +598,21 @@ func TestAnthropicOAuthBearerVsAPIKeyHeaders(t *testing.T) {
 	}
 }
 
+func testAnthropicDialogInfo(t *testing.T, arg any) (label string, choices []core.Choice, note string, secret bool) {
+	t.Helper()
+	switch b := arg.(type) {
+	case *core.Box:
+		ch, n := b.Snapshot()
+		return b.DialogLabel(), ch, n, b.Secret
+	case *extensions.Box:
+		ch, n := b.Snapshot()
+		return b.DialogLabel(), ch, n, b.Secret
+	default:
+		t.Fatalf("unerwarteter Dialog-Typ %T", arg)
+		return "", nil, "", false
+	}
+}
+
 func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize(t *testing.T) {
 	fakeNow := time.Unix(1_750_000_000, 0)
 	var tokenHits atomic.Int32
@@ -658,7 +673,7 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 	var onInputRun core.BeforeFunc
 	hooks.Before("input.run", 0, func(c *core.Call) error {
 		if onInputRun == nil {
-			return extensions.ErrDialogCancelled
+			return core.ErrDialogCancelled
 		}
 		return onInputRun(c)
 	})
@@ -666,21 +681,21 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 	var dialogLabels []string
 	var sawAuthChoices bool
 	onInputRun = func(c *core.Call) error {
-		box := c.Args[0].(*extensions.Box)
-		dialogLabels = append(dialogLabels, box.Label)
+		label, choices, _, secret := testAnthropicDialogInfo(t, c.Args[0])
+		dialogLabels = append(dialogLabels, label)
 		switch {
-		case box.Label == "Provider":
+		case label == "Provider":
 			c.SetResult(PresetName)
-		case box.Label == "Anthropic Auth":
-			if len(box.Choices) != 2 || box.Choices[0].Label != "API-Key" || box.Choices[1].Label != "Claude-Subscription-OAuth" {
-				t.Fatalf("Anthropic Auth Choices unerwartet: %#v", box.Choices)
+		case label == "Anthropic Auth":
+			if len(choices) != 2 || choices[0].Label != "API-Key" || choices[1].Label != "Claude-Subscription-OAuth" {
+				t.Fatalf("Anthropic Auth Choices unerwartet: %#v", choices)
 			}
 			sawAuthChoices = true
 			c.SetResult(authModeAPIKey)
-		case box.Secret && strings.HasPrefix(box.Label, "API Key ("):
+		case secret && strings.HasPrefix(label, "API Key ("):
 			c.SetResult("sk-ant-from-dialog")
 		default:
-			return extensions.ErrDialogCancelled
+			return core.ErrDialogCancelled
 		}
 		return nil
 	}
@@ -703,19 +718,19 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 	// 4. Interaktives /provider -> anthropic -> API-Key (bestehender Key: use/change -> change).
 	dialogLabels = nil
 	onInputRun = func(c *core.Call) error {
-		box := c.Args[0].(*extensions.Box)
-		dialogLabels = append(dialogLabels, box.Label)
+		label, choices, _, secret := testAnthropicDialogInfo(t, c.Args[0])
+		dialogLabels = append(dialogLabels, label)
 		switch {
-		case box.Label == "Provider":
+		case label == "Provider":
 			c.SetResult(PresetName)
-		case box.Label == "Anthropic Auth":
+		case label == "Anthropic Auth":
 			c.SetResult(authModeAPIKey)
-		case len(box.Choices) == 2 && box.Choices[0].Value == "use" && box.Choices[1].Value == "change":
+		case len(choices) == 2 && choices[0].Value == "use" && choices[1].Value == "change":
 			c.SetResult("change")
-		case box.Secret && strings.HasPrefix(box.Label, "API Key ("):
+		case secret && strings.HasPrefix(label, "API Key ("):
 			c.SetResult("sk-ant-updated-dialog")
 		default:
-			return extensions.ErrDialogCancelled
+			return core.ErrDialogCancelled
 		}
 		return nil
 	}
@@ -734,19 +749,18 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 	var seenNote string
 	var cbErr atomic.Value
 	onInputRun = func(c *core.Call) error {
-		box := c.Args[0].(*extensions.Box)
-		if box.Label == "Provider" {
+		label, _, note, _ := testAnthropicDialogInfo(t, c.Args[0])
+		if label == "Provider" {
 			c.SetResult(PresetName)
 			return nil
 		}
-		if box.Label == "Anthropic Auth" {
+		if label == "Anthropic Auth" {
 			c.SetResult(authModeOAuth)
 			return nil
 		}
-		if box.Label != "Claude Subscription OAuth Login" {
-			return fmt.Errorf("unerwarteter Dialog vor OAuth-Login: %q", box.Label)
+		if label != "Claude Subscription OAuth Login" {
+			return fmt.Errorf("unerwarteter Dialog vor OAuth-Login: %q", label)
 		}
-		_, note := box.Snapshot()
 		noteMu.Lock()
 		seenNote = note
 		noteMu.Unlock()
@@ -828,21 +842,21 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 	hitsBeforeKeep := tokenHits.Load()
 	var sawKeepChoice atomic.Bool
 	onInputRun = func(c *core.Call) error {
-		box := c.Args[0].(*extensions.Box)
-		if box.Label == "Provider" {
+		label, choices, _, _ := testAnthropicDialogInfo(t, c.Args[0])
+		if label == "Provider" {
 			c.SetResult(PresetName)
 			return nil
 		}
-		if box.Label == "Anthropic Auth" {
+		if label == "Anthropic Auth" {
 			c.SetResult(authModeOAuth)
 			return nil
 		}
-		if len(box.Choices) == 2 && box.Choices[0].Value == "keep" && box.Choices[1].Value == "new" {
+		if len(choices) == 2 && choices[0].Value == "keep" && choices[1].Value == "new" {
 			sawKeepChoice.Store(true)
 			c.SetResult("keep")
 			return nil
 		}
-		return extensions.ErrDialogCancelled
+		return core.ErrDialogCancelled
 	}
 	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
 		t.Fatalf("/provider keep Fehler (%d, %v)", code, err)
@@ -856,20 +870,20 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 		t.Fatal(err)
 	}
 	onInputRun = func(c *core.Call) error {
-		box := c.Args[0].(*extensions.Box)
-		if box.Label == "Provider" {
+		label, choices, _, _ := testAnthropicDialogInfo(t, c.Args[0])
+		if label == "Provider" {
 			c.SetResult(PresetName)
 			return nil
 		}
-		if box.Label == "Anthropic Auth" {
+		if label == "Anthropic Auth" {
 			c.SetResult(authModeOAuth)
 			return nil
 		}
-		if len(box.Choices) == 2 && box.Choices[0].Value == "keep" {
+		if len(choices) == 2 && choices[0].Value == "keep" {
 			c.SetResult("new")
 			return nil
 		}
-		return extensions.ErrDialogCancelled
+		return core.ErrDialogCancelled
 	}
 	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
 		t.Fatalf("Esc-Abbruch während Login hätte (0, nil) liefern müssen, bekam (%d, %v)", code, err)
@@ -884,16 +898,16 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 	// 8. Esc im keep/new-Dialog und im Anthropic-Auth-Dialog bricht ohne Provider-Wechsel ab.
 	for _, cancelAt := range []string{"keep/new", "auth-mode"} {
 		onInputRun = func(c *core.Call) error {
-			box := c.Args[0].(*extensions.Box)
-			if box.Label == "Provider" {
+			label, _, _, _ := testAnthropicDialogInfo(t, c.Args[0])
+			if label == "Provider" {
 				c.SetResult(PresetName)
 				return nil
 			}
-			if box.Label == "Anthropic Auth" && cancelAt == "keep/new" {
+			if label == "Anthropic Auth" && cancelAt == "keep/new" {
 				c.SetResult(authModeOAuth)
 				return nil
 			}
-			return extensions.ErrDialogCancelled
+			return core.ErrDialogCancelled
 		}
 		if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
 			t.Fatalf("Esc bei %s hätte (0, nil) liefern müssen, bekam (%d, %v)", cancelAt, code, err)
@@ -910,20 +924,19 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 	}
 	var raceCBErr atomic.Value
 	onInputRun = func(c *core.Call) error {
-		box := c.Args[0].(*extensions.Box)
-		if box.Label == "Provider" {
+		label, choices, note, _ := testAnthropicDialogInfo(t, c.Args[0])
+		if label == "Provider" {
 			c.SetResult(PresetName)
 			return nil
 		}
-		if box.Label == "Anthropic Auth" {
+		if label == "Anthropic Auth" {
 			c.SetResult(authModeOAuth)
 			return nil
 		}
-		if len(box.Choices) == 2 && box.Choices[0].Value == "keep" {
+		if len(choices) == 2 && choices[0].Value == "keep" {
 			c.SetResult("new")
 			return nil
 		}
-		_, note := box.Snapshot()
 		var authURLStr string
 		for _, field := range strings.Fields(note) {
 			if strings.HasPrefix(field, "https://") || strings.HasPrefix(field, "http://") {
@@ -935,12 +948,12 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 			u, parseErr := url.Parse(authURLStr)
 			if parseErr != nil {
 				raceCBErr.Store(parseErr.Error())
-				return extensions.ErrDialogCancelled
+				return core.ErrDialogCancelled
 			}
 			cbURL, parseErr := url.Parse(u.Query().Get("redirect_uri"))
 			if parseErr != nil {
 				raceCBErr.Store(parseErr.Error())
-				return extensions.ErrDialogCancelled
+				return core.ErrDialogCancelled
 			}
 			cq := cbURL.Query()
 			cq.Set("code", "race-auth-code")
@@ -949,13 +962,13 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 			resp, getErr := (&http.Client{Timeout: 5 * time.Second}).Get(cbURL.String())
 			if getErr != nil {
 				raceCBErr.Store(getErr.Error())
-				return extensions.ErrDialogCancelled
+				return core.ErrDialogCancelled
 			}
 			_ = resp.Body.Close()
 			// Warten bis der Exchange-Goroutine dialogCancel() auslöst, danach trotzdem Esc melden.
 			<-c.Context.Done()
 		}
-		return extensions.ErrDialogCancelled
+		return core.ErrDialogCancelled
 	}
 	raceCtx, raceCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer raceCancel()
@@ -1087,18 +1100,18 @@ func TestAnthropicOAuthErrorPathsSuppressionAndConfigConsistency(t *testing.T) {
 	var onInputRun core.BeforeFunc
 	hooks.Before("input.run", 0, func(c *core.Call) error {
 		if onInputRun == nil {
-			return extensions.ErrDialogCancelled
+			return core.ErrDialogCancelled
 		}
 		return onInputRun(c)
 	})
 	var dialogRan atomic.Bool
 	onInputRun = func(_ *core.Call) error {
 		dialogRan.Store(true)
-		return extensions.ErrDialogCancelled
+		return core.ErrDialogCancelled
 	}
 	var stdout, stderr bytes.Buffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return true })
-	suppressedCtx := extensions.WithAskingSuppressed(context.Background())
+	suppressedCtx := core.WithAskingSuppressed(context.Background())
 	res, err := hooks.InvokeContext(suppressedCtx, "model.choose_provider", func(_ context.Context, _ *core.Call) (any, error) {
 		return PresetName, nil
 	}, llm.ListProviders(cfg), cfg, hooks, ui)
@@ -1167,15 +1180,14 @@ func TestAnthropicOAuthErrorPathsSuppressionAndConfigConsistency(t *testing.T) {
 	_ = os.Unsetenv(EnvRefreshToken)
 	_ = os.Unsetenv(EnvExpiresAt)
 	onInputRun = func(c *core.Call) error {
-		if box, ok := c.Args[0].(*extensions.Box); ok {
-			if box.Label == "Provider" {
-				c.SetResult(PresetName)
-				return nil
-			}
-			if box.Label == "Anthropic Auth" {
-				c.SetResult(authModeOAuth)
-				return nil
-			}
+		label, _, _, _ := testAnthropicDialogInfo(t, c.Args[0])
+		if label == "Provider" {
+			c.SetResult(PresetName)
+			return nil
+		}
+		if label == "Anthropic Auth" {
+			c.SetResult(authModeOAuth)
+			return nil
 		}
 		<-c.Context.Done()
 		return c.Context.Err()

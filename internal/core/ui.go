@@ -379,6 +379,8 @@ type UI struct {
 	Marked          bool
 	ReadFunc        func(ctx context.Context) (string, error)
 	InputActiveFunc func() bool
+	AskingFunc      func() bool
+	RunDialogFunc   func(ctx context.Context, box *DialogBox) (string, error)
 	Hooks           *HookRegistry
 	bottomBarRows   int
 	bottomBarCols   int
@@ -582,6 +584,67 @@ func (u *UI) SetInputActiveFunc(fn func() bool) {
 	u.readMu.Lock()
 	u.InputActiveFunc = fn
 	u.readMu.Unlock()
+}
+
+// SetAskingFunc setzt den optionalen Asking-Callback threadsicher.
+func (u *UI) SetAskingFunc(fn func() bool) {
+	if u == nil {
+		return
+	}
+	u.readMu.Lock()
+	u.AskingFunc = fn
+	u.readMu.Unlock()
+}
+
+func (u *UI) askingFunc() func() bool {
+	if u == nil {
+		return nil
+	}
+	u.readMu.Lock()
+	fn := u.AskingFunc
+	u.readMu.Unlock()
+	return fn
+}
+
+// SetRunDialogFunc setzt den optionalen Dialog-Ausführungs-Callback threadsicher.
+func (u *UI) SetRunDialogFunc(fn func(ctx context.Context, box *DialogBox) (string, error)) {
+	if u == nil {
+		return
+	}
+	u.readMu.Lock()
+	u.RunDialogFunc = fn
+	u.readMu.Unlock()
+}
+
+// HasRunDialogFunc meldet, ob ein benutzerdefinierter Dialog-Callback gesetzt ist.
+func (u *UI) HasRunDialogFunc() bool {
+	if u == nil {
+		return false
+	}
+	u.readMu.Lock()
+	has := u.RunDialogFunc != nil
+	u.readMu.Unlock()
+	return has
+}
+
+// RunDialog führt box über den gesetzten RunDialogFunc-Callback aus.
+func (u *UI) RunDialog(ctx context.Context, box *DialogBox) (string, error) {
+	if u == nil || box == nil {
+		return "", ErrDialogCancelled
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	u.readMu.Lock()
+	fn := u.RunDialogFunc
+	u.readMu.Unlock()
+	if fn == nil {
+		return "", ErrDialogCancelled
+	}
+	return fn(ctx, box)
 }
 
 // InputActive meldet, ob eine interaktive Input-UI (z. B. Marked oder ReadFunc) aktiv ist.

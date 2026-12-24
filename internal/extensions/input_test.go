@@ -1483,3 +1483,66 @@ func TestProcessKeyNonVoiceHookCompatibilityWithKeyMap(t *testing.T) {
 		t.Fatalf("Event-Reihenfolge = %v, erwartet %v", events, want)
 	}
 }
+
+func TestInputExtensionCoreDialogBoxCompatibility(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+
+	var out bytes.Buffer
+	ui := core.NewUI(r, &out, io.Discard, func() bool { return true })
+	ui.IsStdinTTY = func() bool { return true }
+	hooks := core.NewHookRegistry()
+	inp := NewInputExtension(nil, hooks, core.NewCommandRegistry(), nil, nil, ui)
+	inp.RegisterHooks(hooks)
+
+	// 1. Auswahl per core.RunDialog -> InputExtension.onRun führt *core.DialogBox aus.
+	dlg := core.NewBox()
+	dlg.Label = "Auth"
+	dlg.Note = "Loading..."
+	dlg.Choices = []core.Choice{
+		{Value: "keep", Label: "keep"},
+		{Value: "new", Label: "new", Current: true},
+	}
+	go func() {
+		time.Sleep(25 * time.Millisecond)
+		dlg.SetUpdate([]core.Choice{
+			{Value: "keep", Label: "keep"},
+			{Value: "new", Label: "new", Current: true},
+		}, "Ready")
+		time.Sleep(25 * time.Millisecond)
+		_, _ = w.Write([]byte("\r"))
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	chosen, cancelled, dlgErr := core.RunDialog(ctx, hooks, ui, dlg)
+	if dlgErr != nil || cancelled || chosen != "new" {
+		t.Fatalf("core.RunDialog(*core.DialogBox) = (%q, %v, %v), erwartet (\"new\", false, nil)", chosen, cancelled, dlgErr)
+	}
+
+	// 2. Esc-Abbruch auf *core.DialogBox via UI.RunDialogFunc -> cancelled=true.
+	ui.SetRunDialogFunc(inp.RunDialog)
+	go func() {
+		time.Sleep(25 * time.Millisecond)
+		_, _ = w.Write([]byte{0x1b})
+	}()
+	hooks.Clear("input.run")
+	escBox := core.NewBox()
+	escBox.Label = "EscTest"
+	escBox.KeysOnly = true
+	res, escCancelled, escErr := core.RunDialog(ctx, hooks, ui, escBox)
+	if escErr != nil || !escCancelled || res != "" {
+		t.Fatalf("core.RunDialog(Esc) = (%q, %v, %v), erwartet (\"\", true, nil)", res, escCancelled, escErr)
+	}
+
+	// 3. Abwärtskompatibilität: *extensions.Box erfüllt core.DialogLabeler.
+	extBox := NewBox()
+	extBox.Label = "Compat"
+	if lbl, ok := any(extBox).(core.DialogLabeler); !ok || lbl.DialogLabel() != "Compat" {
+		t.Fatalf("*extensions.Box erfüllt core.DialogLabeler nicht korrekt: ok=%v", ok)
+	}
+}
