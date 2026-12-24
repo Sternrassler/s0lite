@@ -13,7 +13,7 @@ The Memory plugin connects `s0lite` to a long-term memory backend over MCP, prov
 - **Package:** `internal/plugins/memory`
 - **Plugin ID:** `s0lite/memory`
 - **Integration:** Registers `/memory` unconditionally; registers memory tools and lifecycle hooks when `memory.enabled` is `true`.
-- **MCP Server Reservation:** The configured `memory.server` (default `"memory"`) is reserved for the memory plugin and filtered out of the generic MCP bridge (HTTP `403`), even when `memory.enabled` is `false`.
+- **MCP Server Reservation (`mcp.ServerReserver`):** Reserves the configured `memory.server` (default `"memory"`) via the `mcp.ServerReserver` port in `internal/mcp` (zero direct coupling to `internal/plugins/mcp`), filtering it out of the generic MCP bridge (HTTP `403`) even when `memory.enabled` is `false`.
 - **Truth-Tier Hierarchy:** `Sourcecode > Repo-Doku > Memory`.
 
 ## Usage

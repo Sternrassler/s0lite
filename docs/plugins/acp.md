@@ -23,4 +23,4 @@ The ACP plugin exposes `s0lite` as an **Agent Client Protocol (ACP) v1 JSON-RPC 
 
 - **Default State:** Enabled automatically as a bundled plugin (part of `a0lite` parity).
 - **Dependencies:** No external dependencies or extra binaries required.
-- **Disabling:** Add `"s0lite/acp"` to `plugins.disabled` in `<S0LITE_HOME>/config/.s0lite/config.json`.
+- **Disabling:** Set `"plugins": { "s0lite/acp": false }` in `<S0LITE_HOME>/config/.s0lite/config.json`.

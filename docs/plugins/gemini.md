@@ -19,4 +19,4 @@ The Gemini plugin provides native support for Google Gemini API and Gemini OAuth
 
 - **Default State:** Enabled as a bundled plugin.
 - **Auth Setup:** Configure your Gemini API key or run the interactive OAuth PKCE flow via `/model` (requires the configured OAuth client ID/secret environment variables).
-- **Disabling:** Add `"s0lite/gemini"` to `plugins.disabled` in `config.json`.
+- **Disabling:** Set `"plugins": { "s0lite/gemini": false }` in `config.json`.

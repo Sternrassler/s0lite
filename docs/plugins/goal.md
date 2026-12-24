@@ -18,4 +18,4 @@ The Goal plugin runs an autonomous multi-turn objective loop via `/goal`, keepin
 ## Setup & Configuration
 
 - **Default State:** Enabled as a bundled plugin.
-- **Disabling:** Add `"s0lite/goal"` to `plugins.disabled` in `config.json`.
+- **Disabling:** Set `"plugins": { "s0lite/goal": false }` in `config.json`.

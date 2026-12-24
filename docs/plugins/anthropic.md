@@ -20,4 +20,4 @@ The Anthropic plugin provides native support for the Anthropic Messages API, inc
 - **Environment Variables:**
   - `ANTHROPIC_API_KEY` — API key for direct Messages API access.
   - OAuth PKCE uses the plugin's `EnvClientID` and OAuth token keys in `~/.s0lite/.env` (`0600`).
-- **Disabling:** Add `"s0lite/anthropic"` to `plugins.disabled` in `config.json`.
+- **Disabling:** Set `"plugins": { "s0lite/anthropic": false }` in `config.json`.

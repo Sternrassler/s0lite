@@ -18,4 +18,4 @@ The Tips plugin displays contextual usage tips loaded from configuration roots, 
 
 - **Default State:** Enabled as a bundled plugin.
 - **Customization:** Add or override `tips.txt` inside `.s0lite/` or `~/.s0lite/`.
-- **Disabling:** Add `"s0lite/tips"` to `plugins.disabled` in `config.json`.
+- **Disabling:** Set `"plugins": { "s0lite/tips": false }` in `config.json`.

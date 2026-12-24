@@ -34,4 +34,4 @@ Configuration errors are surfaced explicitly rather than failing silently.
   - `voice.maxSeconds` (default: `120`)
   - `voice.pollMs` (default: `650`)
 - **Environment Overrides:** `S0LITE_VOICE_URL`, `S0LITE_VOICE_LANGUAGE`, `S0LITE_VOICE_DEVICE`, `S0LITE_VOICE_ENABLED` (`true`/`false`/`1`/`0`/`on`/`off`).
-- **Disabling:** Set `voice.enabled: false` (or `S0LITE_VOICE_ENABLED=false`) or add `"s0lite/voice"` to `plugins.disabled` in `<S0LITE_HOME>/config/.s0lite/config.json`.
+- **Disabling:** Set `voice.enabled: false` (or `S0LITE_VOICE_ENABLED=false`) or set `"plugins": { "s0lite/voice": false }` in `<S0LITE_HOME>/config/.s0lite/config.json`.

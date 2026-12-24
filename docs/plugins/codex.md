@@ -21,4 +21,4 @@ The Codex plugin provides support for OpenAI Codex / ChatGPT subscription-backed
 - **Environment Variables (stored in `~/.s0lite/.env`, `0600`):**
   - `CODEX_ACCESS_TOKEN`
   - `CODEX_REFRESH_TOKEN`
-- **Disabling:** Add `"s0lite/codex"` to `plugins.disabled` in `config.json`.
+- **Disabling:** Set `"plugins": { "s0lite/codex": false }` in `config.json`.

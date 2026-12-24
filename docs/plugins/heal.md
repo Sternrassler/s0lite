@@ -15,4 +15,4 @@ The Heal plugin intercepts `llm.complete` calls to recover gracefully from trans
 ## Setup & Configuration
 
 - **Default State:** Enabled as a bundled plugin.
-- **Disabling:** Add `"s0lite/heal"` to `plugins.disabled` in `config.json`.
+- **Disabling:** Set `"plugins": { "s0lite/heal": false }` in `config.json`.

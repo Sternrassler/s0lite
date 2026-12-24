@@ -2,7 +2,7 @@
 
 > **Scope note:** This document focuses on the `s0lite` core runtime. For individual bundled plugins and MCP integrations (Architecture, Usage, Setup & Configuration), see [`docs/plugins/README.md`](plugins/README.md).
 
-`s0lite` is structured as a single-binary Go application (`go1.26+`, standard library only). Its core is a lean kernel consisting of `HookRegistry`, `PluginRegistry`, `Config`, and `UI`, to which all 30 core extensions and 18 `s0lite/*` plugins are loosely coupled.
+`s0lite` is structured as a single-binary Go application (`go1.26+`, standard library only, `CGO_ENABLED=0` across Linux and macOS `amd64`/`arm64`; see [ADR 0001](adr/0001-platform-support.md)). Its core is a lean kernel consisting of `HookRegistry` (with generic typed hook adapters), `PluginRegistry`, `Config`, and explicit UI/TUI/session/model ports in `internal/core`, through which all 30 core extensions and 19 `s0lite/*` plugins communicate without cross-plugin or plugin-to-extension imports.
 
 ---
 
@@ -17,19 +17,28 @@
 | Path | Responsibility |
 |---|---|
 | `cmd/s0lite/` | CLI entrypoint, bootstrap, kernel initialization, wiring of all extensions and plugins |
-| `internal/core/` | `HookRegistry`, `PluginRegistry`/`PluginRegistrar`, `Config`, `Trust`, `UI`, IPC |
-| `internal/agent/` | Conversation loop (`loop.go`), tool-call execution, compaction control, `agent.Renew` |
+| `internal/core/` | `HookRegistry` & generic typed hooks (`hooks_typed.go`), `PluginRegistry`/`PluginRegistrar`, `Config`, `Trust`, UI/dialog/info/TUI/session/model ports, portable `DupFD` (`fd_linux.go`, `fd_darwin.go`) |
+| `internal/agent/` | Conversation loop (`loop.go`, `loop_turn.go`), turn-local doom-loop breaker (`loop_breaker.go`), compaction control, `agent.Renew` |
 | `internal/llm/` | Provider-agnostic LLM client, streaming, `llm.current`/`llm.complete`, `CompleteIsolated` |
 | `internal/chat/` | JSONL-based chat persistence, transcript store, secret redaction |
-| `internal/tools/` | Built-in tools (`read`, `edit`, `write`, `terminal`, `list`, `search`, …) |
-| `internal/terminal/` | PTY session management, spill-to-file offloading for large outputs, `SanitizedChildEnv` |
+| `internal/tools/` | Built-in tools (`read`, `edit`, `write`, `terminal`, `list`, `search`, …) and deterministic pre-hook JSON-Schema validator `ValidateArgs` (`schema.go`) |
+| `internal/terminal/` | Linux & macOS PTY session management (`pty_linux.go`, `pty_darwin.go`), spill-to-file offloading with `ResetSession()` lifecycle, `SanitizedChildEnv` |
 | `internal/usage/` | Decimal arithmetic, cost calculation against `assets/prices.json` |
 | `internal/redact/` | Pattern-based secret detection and redaction |
 | `internal/extensions/` | 30 core extensions (Chat, Input, Usage, Statusline, Compact, Trust, Steer, …) |
 | `internal/auth/` | Central OAuth2-PKCE (`S256`) & token-refresh manager, `FileTokenStore` (`0600`, `core.Locked`) |
-| `internal/mcp/` | Zero-dependency MCP client (`StdioTransport`, `HTTPTransport` JSON/SSE), `Manager` with lazy connect & `ReplaceAll` |
-| `internal/plugins/` | 18 `s0lite/*` plugins (provider adapters, `mcp`, `router`, `review`, `goal`, `update`, `voice`, `websearch`, `acp`, `pipe`, …) |
+| `internal/mcp/` | Zero-dependency MCP client (`StdioTransport`, `HTTPTransport` JSON/SSE), `Manager` with lazy connect, `ReplaceAll`, and `ServerReserver` port |
+| `internal/plugins/` | 19 `s0lite/*` plugins (provider adapters, `mcp`, `memory`, `router`, `review`, `stats`, `goal`, `update`, `voice`, `websearch`, `acp`, `pipe`, …) |
+| `internal/integration/` | End-to-end tests, stdlib AST architecture fitness functions (`architecture_test.go`), and 4-target Linux/macOS cross-compile gate (`platform_build_test.go`) |
 | `assets/` | Embedded defaults (`config.json`, `prices.json`, `tips.txt`, `prompts/*.md`) via `embed.FS` |
+
+### Enforced Architectural Invariants (`internal/integration/architecture_test.go`)
+
+- **Kernel purity:** Core packages (`internal/{core,llm,tools,agent,chat,terminal,usage,redact,auth,mcp}`) never import `cmd/*`, `internal/extensions`, or `internal/plugins/*`.
+- **Zero cross-plugin coupling (`0` allowed edges):** No `internal/plugins/<A>` package may import another `internal/plugins/<B>` package (e.g., `s0lite/memory` reserves its MCP server through `mcp.ServerReserver` in `internal/mcp`).
+- **Zero plugin-to-extension coupling (`0` allowed edges):** `internal/plugins/*` never import `internal/extensions`; interactive dialogs, info tables, statusline items, session IPC, and model/reasoning resolution go exclusively through `internal/core` ports (`ui_dialog.go`, `ui_info.go`, `ports_tui.go`, `ports_session.go`, `model_config.go`).
+- **Explicit dependency injection:** `internal/agent` and `internal/tools` require injected registries/clients rather than silently falling back to process-wide globals (`core.Hooks`, `core.Commands`, `tools.DefaultRegistry`, `llm.DefaultClient`).
+- **Production file size budget:** Non-test `.go` files are capped at `1000` lines.
 
 ---
 
@@ -38,6 +47,7 @@
 All extensions communicate via `core.HookRegistry` (`Before`, `After`, `Wrap`) and `core.CommandRegistry`:
 
 - **Priorities (`order`):** Smaller numbers run earlier; for example, `router` hooks `llm.current` before and after `params` to resolve model and reasoning settings.
+- **Typed hook adapters (`internal/core/hooks_typed.go`):** Generic helpers (`CallArg[T]`, `BeforeTyped`/`AfterTyped`/`WrapTyped`, and `RegistrarBeforeTyped`/`RegistrarAfterTyped`/`RegistrarWrapTyped`) provide compile-time payload safety over `Call.Args` without breaking untyped hook compatibility.
 - **Two registration paths:** Extensions support both `RegisterHooks` (directly in tests/bootstrap) and `Plugin().InitWith(*core.PluginRegistrar)` (unified plugin lifecycle).
 - **Bundled vs. disk plugins:** Bundled plugins register via `RegisterBundled` and can be overridden by trusted disk plugins.
 
@@ -49,10 +59,13 @@ All extensions communicate via `core.HookRegistry` (`Before`, `After`, `Wrap`) a
 
 > Interactive Archify diagram: [docs/diagrams/turn-and-hooks.html](diagrams/turn-and-hooks.html)
 
-1. **Turn start (`Before("agent.turn")`):** `s0lite/router` evaluates rules against the user input and applies an ephemeral in-memory tier override on match (without mutating `config.json`).
+1. **Turn start (`Before("agent.turn")`):** `s0lite/router` evaluates rules (`EvaluateRules`, recording content-free `matched`/`unmatched`/`multi_match` session counters) and applies an ephemeral in-memory tier override on match (without mutating `config.json`).
 2. **LLM resolution (`llm.current`):** Phase A (before `params`) picks provider/model; Phase B (after `params`) sets `reasoning.field` and tier `body`.
 3. **Usage & cost (`After("llm.complete")`):** `UsageExtension` records input, output, cache read/write tokens as well as `ReportedCostUSD` and refreshes the statusline (`statusline.items`).
-4. **Tool invocation (`Before("tools.invoke")`):** Before each tool call, router guards (minimum tier checks) and the review delivery guard (`s0lite/review` in `enforce` mode) run.
+4. **Pre-hook tool schema validation & invocation (`tools.Registry.Run`):**
+   - First, `tools.ValidateArgs` (`internal/tools/schema.go`) deterministically validates tool arguments against the tool's JSON-Schema subset (required fields, types without silent coercion, enums, numeric/string/array bounds, nested objects).
+   - Only valid calls reach `Before("tools.invoke")` (where router minimum-tier guards and the `s0lite/review` delivery guard in `enforce` mode run) and the tool handler.
+   - Consecutive identical tool failures within the same turn are tracked by the turn-local doom-loop breaker (`internal/agent/loop_breaker.go`, default limit `3` via `agent.maxRepeatedToolErrors`): the 3rd identical failure short-circuits before re-invoking the tool, and a further identical attempt aborts the turn with `ErrRepeatedToolCallLoop`.
 5. **Turn end (`After("agent.turn")`):** On a clean turn (`call.Err == nil`), `router` (when `autoReset: true`) resets back to `resetTier` or the user baseline.
 
 ### Isolated LLM Calls (`CompleteIsolated`)

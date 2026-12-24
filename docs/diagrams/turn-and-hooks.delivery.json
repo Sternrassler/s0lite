@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
-  "receiptId": "250cf12f-229d-4a5f-8f3a-2947e434c31e",
+  "receiptId": "7ecc5fd1-8e70-4478-87bb-b7f1eec7db39",
   "status": "current",
   "command": "deliver",
   "type": "sequence",
-  "input": "/home/ix/vscode/Agents/s0lite/.archify/refresh-20261222/turn-and-hooks.json",
+  "input": "/home/ix/vscode/Agents/s0lite/.archify/refresh-20261224/turn-and-hooks.json",
   "output": "/home/ix/vscode/Agents/s0lite/docs/diagrams/turn-and-hooks.html",
   "specification": {
-    "sha256": "a020727646ca8b97605f39354b6bf7eaaa4e9e7c82cd560f979d143a44699473",
-    "bytes": 5124
+    "sha256": "9b45c2f0449fa45f0c6ba8254a3f4d7746f222cd3707ef74d4383b7eb71d16b7",
+    "bytes": 3829
   },
   "artifact": {
-    "sha256": "89fe4af8e87e339adfcfcd76a7e1423f0a5c8862e704c52e3d34197d879560e6",
-    "bytes": 1210091
+    "sha256": "fff0bfb9bc03533d7ec43c976d9b1cf7686c52b3749c977a1db513e6a65b80f4",
+    "bytes": 1209855
   }
 }

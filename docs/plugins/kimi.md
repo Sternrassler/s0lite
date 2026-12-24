@@ -16,4 +16,4 @@ The Kimi plugin registers the Moonshot AI / Kimi provider preset for use with `s
 
 - **Default State:** Enabled as a bundled plugin.
 - **Auth Setup:** Provide the Kimi/Moonshot API key in `~/.s0lite/.env` (`0600`) or the process environment.
-- **Disabling:** Add `"s0lite/kimi"` to `plugins.disabled` in `config.json`.
+- **Disabling:** Set `"plugins": { "s0lite/kimi": false }` in `config.json`.

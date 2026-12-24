@@ -1,6 +1,6 @@
 # s0lite — Umsetzungsplan mit `dswf-2`: Architektur-Härtung & Deterministisches Handling
 
-**Status:** Freigegeben (Tranche 1 + Tranche 2 aktiv; H5 mit Linux + macOS/Darwin-Unterstützung)  
+**Status:** Abgeschlossen (2026-12-24; alle 20 Issues `#144`–`#163` / PRs `#164`–`#183` auf `main` gemergt)  
 **Datum:** 2026-12-23 (aktualisiert 2026-12-24 nach `v0.2.8` / `#141`)  
 **Grundlage:** [`docs/reviews/s0lite-architektur-determinismus-review-20261223.md`](../reviews/s0lite-architektur-determinismus-review-20261223.md) (Code-Snapshot `v0.2.7` / `10f6603`; abgeglichen gegen `v0.2.8` / `f383230`)  
 **Ausführung:** Deterministische Software-Factory `dswf-2` (`.dswf/config.toml`: `base_branch = "main"`, `queue_label = "factory"`, `concurrency = 1`, `agent_timeout_seconds = 900`, `gate_timeout_seconds = 300`, `[merge] policy = "auto"`)
