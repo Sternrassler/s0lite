@@ -12,7 +12,6 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
@@ -377,11 +376,11 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 		blockMsg := fmt.Sprintf("Fehler: Router-Guard blockiert Tool %q — %s %s",
 			tool.Name, detailSentence, actionHint)
 
-		if extensions.Asking(call.Context, e.hooks(), e.ui()) {
-			box := extensions.NewBox()
+		if core.Asking(call.Context, e.hooks(), e.ui()) {
+			box := core.NewBox()
 			box.Label = fmt.Sprintf("Router Guard (%s)", singleLineSanitized(tool.Name))
 			box.Note = core.SanitizeTerminalText(detail)
-			box.Choices = []extensions.Choice{
+			box.Choices = []core.Choice{
 				{
 					Value:       "allow",
 					Label:       "allow",
@@ -393,7 +392,7 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 					Description: singleLineSanitized(fmt.Sprintf("Ausführung blockieren (erfordert %s)", minLabel)),
 				},
 			}
-			chosen, cancelled, err := extensions.RunDialog(call.Context, e.hooks(), e.ui(), box)
+			chosen, cancelled, err := core.RunDialog(call.Context, e.hooks(), e.ui(), box)
 			if err == nil && !cancelled {
 				switch strings.ToLower(strings.TrimSpace(chosen)) {
 				case "allow", "yes", "y":

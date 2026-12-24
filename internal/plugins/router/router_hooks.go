@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
@@ -128,8 +127,10 @@ func resolveProviderFromConfig(cfg *core.Config, name string) (string, llm.Provi
 		return "", llm.Provider{}, false
 	}
 	if cfg != nil {
-		if canonical, prov, ok := extensions.ResolveProviderKey(cfg, trimmed); ok {
-			return canonical, prov, true
+		if canonical, ok := core.ResolveProviderKey(cfg, trimmed); ok {
+			if prov, ok := llm.ProviderFromConfig(cfg, canonical); ok {
+				return canonical, prov, true
+			}
 		}
 		normWant := normalizeKey(trimmed)
 		if normWant != "" {
@@ -322,7 +323,7 @@ func setCurrentOnCall(call *core.Call, cur llm.Current, isPtr bool) {
 
 func (e *Extension) currentContextTier(rc RouterConfig) (tier TierSpec, ok bool, baseProv, baseModel string) {
 	cfg := e.config()
-	baseProv, baseModel = extensions.ActiveProviderAndModel(cfg)
+	baseProv, baseModel = core.ActiveProviderAndModel(cfg)
 	tierMap, _ := tiersForProvider(rc, baseProv)
 	if len(tierMap) == 0 {
 		return TierSpec{}, false, baseProv, baseModel
@@ -351,7 +352,7 @@ func (e *Extension) onLLMCurrentPhaseA(call *core.Call) error {
 		return err
 	}
 	cfg := e.config()
-	baseProv, _ := extensions.ActiveProviderAndModel(cfg)
+	baseProv, _ := core.ActiveProviderAndModel(cfg)
 	if baseProv == "" {
 		baseProv = strings.TrimSpace(cur.Provider.Name)
 	}
@@ -398,7 +399,7 @@ func (e *Extension) onLLMCurrentPhaseB(call *core.Call) error {
 		return err
 	}
 	cfg := e.config()
-	baseProv, _ := extensions.ActiveProviderAndModel(cfg)
+	baseProv, _ := core.ActiveProviderAndModel(cfg)
 	if baseProv == "" {
 		baseProv = strings.TrimSpace(cur.Provider.Name)
 	}
@@ -422,15 +423,15 @@ func (e *Extension) onLLMCurrentPhaseB(call *core.Call) error {
 
 	reasoning := strings.ToLower(strings.TrimSpace(tier.Reasoning))
 	if reasoning != "" && reasoning != "default" {
-		if fieldPath, err := extensions.ReasoningFieldPath(cur.Provider); err == nil && len(fieldPath) > 0 {
-			patch := extensions.BuildNestedPatch(fieldPath, reasoning)
+		if fieldPath, err := core.ReasoningFieldPath(cur.Provider.Reasoning.Field); err == nil && len(fieldPath) > 0 {
+			patch := core.BuildNestedPatch(fieldPath, reasoning)
 			cur.Body = core.DeepMerge(cur.Body, patch)
 		}
 	}
 	if len(tier.Body) > 0 {
 		cur.Body = core.DeepMerge(cur.Body, tier.Body)
 	}
-	cur.Body = extensions.CleanParams(cur.Body)
+	cur.Body = core.CleanParams(cur.Body)
 
 	setCurrentOnCall(call, cur, isPtr)
 	return nil
@@ -477,7 +478,7 @@ func (e *Extension) onBeforeAgentTurn(call *core.Call) error {
 		return nil
 	}
 	cfg := e.config()
-	baseProv, baseModel := extensions.ActiveProviderAndModel(cfg)
+	baseProv, baseModel := core.ActiveProviderAndModel(cfg)
 	tierMap, _ := tiersForProvider(rc, baseProv)
 	if len(tierMap) == 0 {
 		return nil
@@ -577,7 +578,7 @@ func (e *Extension) onBeforeAgentTurn(call *core.Call) error {
 
 func (e *Extension) resetOverride(rc RouterConfig, clearHint bool) {
 	cfg := e.config()
-	baseProv, baseModel := extensions.ActiveProviderAndModel(cfg)
+	baseProv, baseModel := core.ActiveProviderAndModel(cfg)
 	tierMap, _ := tiersForProvider(rc, baseProv)
 
 	e.mu.Lock()
@@ -635,7 +636,7 @@ func (e *Extension) onLLMCompleteWrap(call *core.Call, next func() error) error 
 		return next()
 	}
 	cfg := e.config()
-	baseProv, baseModel := extensions.ActiveProviderAndModel(cfg)
+	baseProv, baseModel := core.ActiveProviderAndModel(cfg)
 	rc := e.LoadConfig()
 	tierMap, _ := tiersForProvider(rc, baseProv)
 	prov, model, _ := e.currentProviderModelAndRank(rc, tierMap, cfg, baseProv, baseModel)
@@ -691,7 +692,7 @@ func (e *Extension) isRouterActiveForTools(rc RouterConfig) (bool, map[string]Ti
 	if !e.isPluginActive() || rc.Mode == ModeOff {
 		return false, nil, "", ""
 	}
-	baseProv, baseModel := extensions.ActiveProviderAndModel(e.config())
+	baseProv, baseModel := core.ActiveProviderAndModel(e.config())
 	tierMap, _ := tiersForProvider(rc, baseProv)
 	if len(tierMap) == 0 {
 		return false, nil, baseProv, baseModel

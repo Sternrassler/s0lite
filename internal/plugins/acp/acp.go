@@ -15,7 +15,6 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
@@ -107,7 +106,7 @@ type Extension struct {
 	Commands       *core.CommandRegistry
 	Kernel         *core.Kernel
 	Store          *chat.Store
-	Session        *extensions.SessionExtension
+	Session        core.SessionPort
 	UI             *core.UI
 	ExecutableFunc func() (string, error)
 
@@ -132,7 +131,7 @@ func NewExtension(
 	cmds *core.CommandRegistry,
 	kernel *core.Kernel,
 	store *chat.Store,
-	session *extensions.SessionExtension,
+	session core.SessionPort,
 	ui *core.UI,
 ) *Extension {
 	if hooks == nil {

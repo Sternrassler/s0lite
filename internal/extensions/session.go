@@ -3,8 +3,6 @@ package extensions
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -48,12 +46,7 @@ type SessionMessage struct {
 }
 
 // SessionResponse beschreibt die JSON-Line-IPC-Antwort des Socket-Servers.
-type SessionResponse struct {
-	OK     bool   `json:"ok"`
-	Output string `json:"output,omitempty"`
-	Error  string `json:"error,omitempty"`
-	Code   int    `json:"code"`
-}
+type SessionResponse = core.SessionResponse
 
 func resolveHomePath(home string) string {
 	clean := filepath.Clean(home)
@@ -85,38 +78,17 @@ func resolveHomePath(home string) string {
 
 // isValidSessionChatID prüft strikt auf sichere Chat-IDs ohne Pfadbestandteile.
 func isValidSessionChatID(id string) bool {
-	if id == "" || id == "." || id == ".." || len(id) > 64 {
-		return false
-	}
-	if strings.TrimSpace(id) != id {
-		return false
-	}
-	if strings.ContainsAny(id, `/\:`+"\x00") || filepath.Base(id) != id {
-		return false
-	}
-	for i := 0; i < len(id); i++ {
-		c := id[i]
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
-			return false
-		}
-	}
-	return true
+	return core.IsValidSessionChatID(id)
 }
 
 // SessionSocketDir liefert /tmp/s0lite-<euid>-<sha256(resolvedHome)[:12]>.
 func SessionSocketDir() string {
-	resolved := resolveHomePath(core.Home())
-	sum := sha256.Sum256([]byte(resolved))
-	hash := hex.EncodeToString(sum[:])[:12]
-	return filepath.Join("/tmp", fmt.Sprintf("s0lite-%d-%s", os.Geteuid(), hash))
+	return core.SessionSocketDir()
 }
 
 // SessionSocketPath validiert chatID strikt und liefert den vollständigen Socket-Pfad.
 func SessionSocketPath(chatID string) (string, error) {
-	if !isValidSessionChatID(chatID) {
-		return "", fmt.Errorf("ungültige Chat-ID %q", chatID)
-	}
-	return filepath.Join(SessionSocketDir(), chatID+".sock"), nil
+	return core.SessionSocketPath(chatID)
 }
 
 func verifyOwnerAndPerms(path string, info os.FileInfo) error {
@@ -259,6 +231,8 @@ type SessionExtension struct {
 
 	remoteDepth atomic.Int32
 }
+
+var _ core.SessionPort = (*SessionExtension)(nil)
 
 // NewSessionExtension erzeugt eine konfigurierte SessionExtension.
 func NewSessionExtension(

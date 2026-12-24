@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
@@ -284,7 +283,7 @@ func (e *Extension) cacheGuardContextReport(
 func (e *Extension) runRouterTest(prompt string) (int, error) {
 	rc := e.LoadConfig()
 	cfg := e.config()
-	baseProv, baseModel := extensions.ActiveProviderAndModel(cfg)
+	baseProv, baseModel := core.ActiveProviderAndModel(cfg)
 	tierMap, _ := tiersForProvider(rc, baseProv)
 
 	firstIdx, _ := EvaluateRules(rc.Rules, prompt)

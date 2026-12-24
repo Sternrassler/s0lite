@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
@@ -18,11 +17,11 @@ func effectiveReasoningDisplay(cfg *core.Config, prov llm.Provider, modelID stri
 	if r != "" && r != "default" {
 		return r
 	}
-	fieldPath, err := extensions.ReasoningFieldPath(prov)
+	fieldPath, err := core.ReasoningFieldPath(prov.Reasoning.Field)
 	if err != nil {
 		return "default"
 	}
-	return extensions.CurrentReasoningLevel(cfg, prov.Name, modelID, fieldPath)
+	return core.CurrentReasoningLevel(cfg, prov.Name, modelID, fieldPath)
 }
 
 func singleLineSanitized(s string) string {
@@ -41,7 +40,7 @@ func (e *Extension) StatusLine() string {
 
 func (e *Extension) statusLineWithConfig(rc RouterConfig) string {
 	cfg := e.config()
-	baseProv, baseModel := extensions.ActiveProviderAndModel(cfg)
+	baseProv, baseModel := core.ActiveProviderAndModel(cfg)
 	tierMap, _ := tiersForProvider(rc, baseProv)
 	if len(tierMap) == 0 {
 		return ""
@@ -67,8 +66,8 @@ func (e *Extension) statusLineWithConfig(rc RouterConfig) string {
 	targetModel := baseModel
 	targetReasoning := "default"
 	if prov.Name != "" && targetModel != "" {
-		if fp, err := extensions.ReasoningFieldPath(prov); err == nil {
-			targetReasoning = extensions.CurrentReasoningLevel(cfg, prov.Name, targetModel, fp)
+		if fp, err := core.ReasoningFieldPath(prov.Reasoning.Field); err == nil {
+			targetReasoning = core.CurrentReasoningLevel(cfg, prov.Name, targetModel, fp)
 		}
 	}
 
@@ -113,7 +112,7 @@ func (e *Extension) statusLineWithConfig(rc RouterConfig) string {
 
 func (e *Extension) compactStatuslineText(rc RouterConfig) string {
 	cfg := e.config()
-	baseProv, baseModel := extensions.ActiveProviderAndModel(cfg)
+	baseProv, baseModel := core.ActiveProviderAndModel(cfg)
 	tierMap, _ := tiersForProvider(rc, baseProv)
 	if len(tierMap) == 0 {
 		return ""
@@ -124,7 +123,7 @@ func (e *Extension) compactStatuslineText(rc RouterConfig) string {
 	hintTier := e.hintTier
 	e.mu.Unlock()
 
-	baseLabel := extensions.FormatModelWithReasoning(baseModel, extensions.ModelReasoningLevel(cfg, baseProv, baseModel))
+	baseLabel := core.FormatModelWithReasoning(baseModel, core.ModelReasoningLevel(cfg, baseProv, baseModel))
 	formatTierModel := func(spec TierSpec, model string) string {
 		effort := strings.TrimSpace(spec.Reasoning)
 		if effort == "" {
@@ -132,9 +131,9 @@ func (e *Extension) compactStatuslineText(rc RouterConfig) string {
 			if prov == "" {
 				prov = baseProv
 			}
-			effort = extensions.ModelReasoningLevel(cfg, prov, model)
+			effort = core.ModelReasoningLevel(cfg, prov, model)
 		}
-		return extensions.FormatModelWithReasoning(model, effort)
+		return core.FormatModelWithReasoning(model, effort)
 	}
 
 	mode := strings.ToLower(strings.TrimSpace(rc.Mode))
@@ -175,7 +174,7 @@ func (e *Extension) onStatuslineItems(call *core.Call) error {
 	if text == "" {
 		return nil
 	}
-	extensions.AppendItem(call, extensions.Item{
+	core.AppendStatusItem(call, core.StatusItem{
 		Title: "router",
 		Text:  text,
 	})
@@ -305,7 +304,7 @@ func (e *Extension) runRouterCommand(ctx context.Context, args string) (int, err
 func (e *Extension) runRouterStatus() (int, error) {
 	rc := e.LoadConfig()
 	cfg := e.config()
-	baseProv, baseModel := extensions.ActiveProviderAndModel(cfg)
+	baseProv, baseModel := core.ActiveProviderAndModel(cfg)
 	tierMap, matchedProv := tiersForProvider(rc, baseProv)
 
 	e.mu.Lock()
@@ -439,7 +438,7 @@ func (e *Extension) runRouterMode(mode string) (int, error) {
 func (e *Extension) runRouterSet(tierName string) (int, error) {
 	rc := e.LoadConfig()
 	cfg := e.config()
-	baseProv, baseModel := extensions.ActiveProviderAndModel(cfg)
+	baseProv, baseModel := core.ActiveProviderAndModel(cfg)
 	tierMap, _ := tiersForProvider(rc, baseProv)
 	if len(tierMap) == 0 {
 		return 1, fmt.Errorf("keine Router-Tiers für Provider %q konfiguriert", emptyDash(baseProv))

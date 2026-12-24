@@ -72,33 +72,7 @@ func (m *ModelExtension) client() *llm.Client {
 
 // ActiveSelection liest den aktuell konfigurierten Provider-Namen und die Modell-ID.
 func (m *ModelExtension) ActiveSelection() (providerName, modelID string) {
-	cfg := m.config()
-	if cfg == nil {
-		return "", ""
-	}
-	if v, ok := cfg.Get("provider"); ok {
-		if s, ok := v.(string); ok {
-			providerName = strings.TrimSpace(s)
-		}
-	}
-	if v, ok := cfg.Get("model"); ok {
-		switch val := v.(type) {
-		case string:
-			modelID = strings.TrimSpace(val)
-		case map[string]any:
-			if name, ok := val["name"].(string); ok {
-				modelID = strings.TrimSpace(name)
-			}
-		}
-	}
-	if modelID == "" && providerName != "" {
-		if v, ok := cfg.Get("providers", providerName, "model"); ok {
-			if s, ok := v.(string); ok {
-				modelID = strings.TrimSpace(s)
-			}
-		}
-	}
-	return providerName, modelID
+	return core.ActiveProviderAndModel(m.config())
 }
 
 // Current ermittelt den aktuellen Provider, das Modell und den zusammengeführten Body
@@ -189,23 +163,12 @@ func ResolveProviderKey(cfg *core.Config, input string) (string, llm.Provider, b
 }
 
 func resolveProviderKey(cfg *core.Config, input string) (string, llm.Provider, bool) {
-	if cfg == nil {
+	name, ok := core.ResolveProviderKey(cfg, input)
+	if !ok {
 		return "", llm.Provider{}, false
 	}
-	trimmed := strings.TrimSpace(input)
-	if trimmed == "" {
-		return "", llm.Provider{}, false
-	}
-	if p, ok := llm.ProviderFromConfig(cfg, trimmed); ok {
-		return trimmed, p, true
-	}
-	for name := range cfg.Providers() {
-		if strings.EqualFold(name, trimmed) {
-			p, ok := llm.ProviderFromConfig(cfg, name)
-			return name, p, ok
-		}
-	}
-	return "", llm.Provider{}, false
+	p, ok := llm.ProviderFromConfig(cfg, name)
+	return name, p, ok
 }
 
 // ChooseProvider ruft den erweiterbaren Hook model.choose_provider (bzw. ChooseProviderFunc
@@ -695,36 +658,13 @@ func (m *ModelExtension) modelCommand() core.Command {
 // FormatModelWithReasoning hängt die konfigurierte Reasoning-/Effort-Stufe
 // mit Bindestrich an den Modellnamen an, sofern sie gesetzt und nicht "default" ist.
 func FormatModelWithReasoning(model, reasoning string) string {
-	m := strings.TrimSpace(model)
-	r := strings.TrimSpace(reasoning)
-	if m == "" || r == "" || strings.EqualFold(r, "default") {
-		return m
-	}
-	return m + "-" + r
+	return core.FormatModelWithReasoning(model, reasoning)
 }
 
 // ModelReasoningLevel liest die konfigurierte Reasoning-/Effort-Stufe für
 // provName/modelID aus cfg und gibt "" zurück, wenn nichts oder "default" gesetzt ist.
 func ModelReasoningLevel(cfg *core.Config, provName, modelID string) string {
-	if cfg == nil || strings.TrimSpace(provName) == "" || strings.TrimSpace(modelID) == "" {
-		return ""
-	}
-	var prov llm.Provider
-	if loaded, ok := llm.ProviderFromConfig(cfg, provName); ok {
-		prov = loaded
-	} else {
-		prov = llm.Provider{Name: provName}
-		prov.Normalize()
-	}
-	fieldPath, err := reasoningFieldPath(prov)
-	if err != nil {
-		fieldPath = []string{DefaultReasoningField}
-	}
-	lvl := currentReasoningLevel(cfg, provName, modelID, fieldPath)
-	if strings.EqualFold(lvl, "default") {
-		return ""
-	}
-	return lvl
+	return core.ModelReasoningLevel(cfg, provName, modelID)
 }
 
 func (m *ModelExtension) onStatuslineItems(call *core.Call) error {

@@ -1096,10 +1096,10 @@ func TestRouterGuardsNoProviderTiersInvalidPatternsMessagesAndSanitization(t *te
 		c.SetResult(true)
 		return nil
 	})
-	var capturedBox *extensions.Box
+	var capturedBox *core.DialogBox
 	hEsc.hooks.Before("input.run", -10, func(c *core.Call) error {
 		if len(c.Args) > 0 {
-			capturedBox, _ = c.Args[0].(*extensions.Box)
+			capturedBox, _ = c.Args[0].(*core.DialogBox)
 		}
 		c.SetResult("block")
 		return nil

@@ -14,7 +14,6 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
@@ -32,7 +31,7 @@ type Extension struct {
 	Commands *core.CommandRegistry
 	Kernel   *core.Kernel
 	Store    *chat.Store
-	Session  *extensions.SessionExtension
+	Session  core.SessionPort
 	UI       *core.UI
 
 	active atomic.Bool
@@ -52,7 +51,7 @@ func NewExtension(
 	cmds *core.CommandRegistry,
 	kernel *core.Kernel,
 	store *chat.Store,
-	session *extensions.SessionExtension,
+	session core.SessionPort,
 	ui *core.UI,
 ) *Extension {
 	if hooks == nil {
@@ -352,7 +351,7 @@ func (e *Extension) runSessionCommand(ctx context.Context, cmdText string) pipeR
 	}
 	baseCtx, cleanup := detachedCommandContext(ctx)
 	defer cleanup()
-	cmdCtx := extensions.WithAskingSuppressed(baseCtx)
+	cmdCtx := core.WithAskingSuppressed(baseCtx)
 	code, err := e.commands().Run(cmdCtx, trimmed)
 	if err != nil {
 		if code == 0 {
@@ -533,7 +532,7 @@ func (e *Extension) runPipeCommand(ctx context.Context, args string) (int, error
 				defer e.signalTurnStarted()
 				baseCtx, cleanup := detachedCommandContext(ctx)
 				defer cleanup()
-				turnCtx := extensions.WithAskingSuppressed(baseCtx)
+				turnCtx := core.WithAskingSuppressed(baseCtx)
 				turnDone <- e.Kernel.Handle(turnCtx, text)
 			}(msgText)
 			<-startedCh
