@@ -87,6 +87,7 @@ type RouterConfig struct {
 	Guards          []GuardSpec
 	TierOrder       []string
 	Errors          []string
+	Warnings        []string
 }
 
 type parsedRouterSection struct {
@@ -431,6 +432,7 @@ func (e *Extension) LoadConfig() RouterConfig {
 		Guards:     parsed.guards,
 		TierOrder:  parsed.tierOrder,
 		Errors:     slices.Clone(parsed.errors),
+		Warnings:   ValidateRuleReachability(parsed.rules),
 	}
 
 	if hasRTSL {
