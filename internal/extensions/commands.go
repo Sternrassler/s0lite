@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/chat"
@@ -325,22 +324,6 @@ func (c *CommandsExtension) runCleanupCommand(ctx context.Context, args string) 
 	return 0, nil
 }
 
-func envMapToSlice(env map[string]string) []string {
-	if len(env) == 0 {
-		return nil
-	}
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	out := make([]string, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, k+"="+env[k])
-	}
-	return out
-}
-
 func (c *CommandsExtension) turnActive() bool {
 	if c.IsTurnActive != nil {
 		return c.IsTurnActive()
@@ -352,34 +335,11 @@ func (c *CommandsExtension) turnActive() bool {
 }
 
 func startedEnvSlice(cfg *core.Config) []string {
-	var envMap map[string]string
-	if cfg != nil && len(cfg.StartedEnv) > 0 {
-		envMap = cfg.StartedEnv
-	} else {
-		envMap = core.StartedEnv
-	}
-	return envMapToSlice(envMap)
+	return core.StartedEnvSlice(cfg)
 }
 
 func resolveExecutableForExec(executableFunc func() (string, error), hasCustomExec bool) (string, error) {
-	exeFn := os.Executable
-	if executableFunc != nil {
-		exeFn = executableFunc
-	}
-	exe, err := exeFn()
-	if err != nil {
-		return "", fmt.Errorf("Executable ermitteln fehlgeschlagen: %w", err)
-	}
-	if !hasCustomExec {
-		info, statErr := os.Stat(exe)
-		if statErr != nil {
-			return "", fmt.Errorf("Executable %q nicht erreichbar: %w", exe, statErr)
-		}
-		if info.IsDir() {
-			return "", fmt.Errorf("Executable %q ist ein Verzeichnis", exe)
-		}
-	}
-	return exe, nil
+	return core.ResolveExecutableForExec(executableFunc, hasCustomExec)
 }
 
 func reloadProcess(
@@ -392,45 +352,7 @@ func reloadProcess(
 	execFunc func(argv0 string, argv []string, envv []string) error,
 	turnActive bool,
 ) error {
-	exe, err := resolveExecutableForExec(executableFunc, execFunc != nil)
-	if err != nil {
-		return err
-	}
-
-	if turnActive {
-		if ag != nil {
-			_ = ag.Note(ctx, "reload", "reloading process")
-		} else if hooks != nil {
-			_, _ = hooks.InvokeContext(ctx, "agent.note", nil, "reload", "reloading process")
-		}
-	}
-
-	argv := []string{exe}
-	if store != nil {
-		if turnActive || len(store.Messages()) > 0 || store.Persisted() {
-			if err := store.Persist(); err != nil {
-				return err
-			}
-			argv = append(argv, "resume", store.ID())
-			if turnActive {
-				argv = append(argv, "continue", "reloaded")
-			}
-		}
-		store.End()
-	}
-
-	envv := startedEnvSlice(cfg)
-	execFn := syscall.Exec
-	if execFunc != nil {
-		execFn = execFunc
-	}
-	if err := execFn(exe, argv, envv); err != nil {
-		if store != nil {
-			store.Reopen()
-		}
-		return fmt.Errorf("Reload fehlgeschlagen; Sitzung wurde wiederhergestellt (beendete Hintergrund-Tasks wie Terminal-Sessions müssen bei Bedarf neu gestartet werden): %w", err)
-	}
-	return nil
+	return ReloadProcess(ctx, cfg, hooks, store, ag, executableFunc, execFunc, turnActive)
 }
 
 // ReloadProcess startet das aktuelle Binary neu und setzt bei aktiver Sitzung den Chat fort.
@@ -444,12 +366,22 @@ func ReloadProcess(
 	execFunc func(argv0 string, argv []string, envv []string) error,
 	turnActive bool,
 ) error {
-	return reloadProcess(ctx, cfg, hooks, store, ag, executableFunc, execFunc, turnActive)
+	var session core.ReloadSession
+	hasMessages := false
+	if store != nil {
+		session = store
+		hasMessages = len(store.Messages()) > 0
+	}
+	var notes core.NoteWriter
+	if ag != nil {
+		notes = ag
+	}
+	return core.ReloadProcess(ctx, cfg, hooks, session, hasMessages, notes, executableFunc, execFunc, turnActive)
 }
 
 // CommandFieldArgs zerlegt Befehlsargumente unter Erhalt der CLI-Argv-Grenzen aus ctx.
 func CommandFieldArgs(ctx context.Context, args string) []string {
-	return commandFieldArgs(ctx, args)
+	return core.CommandFieldArgs(ctx, args)
 }
 
 func (c *CommandsExtension) runReloadCommand(ctx context.Context, _ string) (int, error) {

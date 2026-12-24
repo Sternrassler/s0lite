@@ -38,13 +38,7 @@ func Mark(name string) string {
 }
 
 // KeyEvent beschreibt eine geparste Tastatur- oder Paste-Eingabe.
-type KeyEvent struct {
-	Name   string
-	Rune   rune
-	Text   string
-	Raw    string
-	Repeat bool
-}
+type KeyEvent = core.KeyEvent
 
 // KeyHandler verarbeitet ein KeyEvent auf einer Box und meldet per Rückgabewert, ob es konsumiert wurde.
 type KeyHandler func(ctx context.Context, box *Box, key KeyEvent) bool

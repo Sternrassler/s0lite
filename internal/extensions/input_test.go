@@ -361,6 +361,18 @@ func TestInputExtensionHistoryMenuScrollbarAndHandlers(t *testing.T) {
 		t.Fatal("On('f9', ...) Handler wurde nicht aufgerufen")
 	}
 
+	var corePortHandled atomic.Bool
+	inp.OnKey("f11", func(_ context.Context, key core.KeyEvent) bool {
+		if key.Name == "f11" {
+			corePortHandled.Store(true)
+		}
+		return true
+	})
+	_, _, _ = inp.ProcessKey(context.Background(), NewBox(), KeyEvent{Name: "f11"}, 80)
+	if !corePortHandled.Load() {
+		t.Fatal("OnKey('f11', ...) Handler wurde nicht aufgerufen")
+	}
+
 	var globalHandled atomic.Bool
 	On("f10", func(_ context.Context, _ *Box, _ KeyEvent) bool {
 		globalHandled.Store(true)

@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 )
 
 func (e *Extension) StatusItem() string {
@@ -25,16 +24,16 @@ func (e *Extension) StatusItem() string {
 	if g.State != StateActive {
 		suffix = " [" + g.State + "]"
 	}
-	avail := maxStatusWidth - extensions.Cells(prefix) - extensions.Cells(suffix)
+	avail := maxStatusWidth - core.Cells(prefix) - core.Cells(suffix)
 	if avail < 1 {
 		avail = 1
 	}
-	short := extensions.Cut(clean, avail)
+	short := core.Cut(clean, avail)
 	return prefix + short + suffix
 }
 
 func (e *Extension) onStatuslineItems(call *core.Call) error {
-	extensions.AppendItem(call, extensions.Item{
+	core.AppendStatusItem(call, core.StatusItem{
 		Title: "goal",
 		Text:  e.StatusItem(),
 	})

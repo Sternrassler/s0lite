@@ -28,12 +28,10 @@ var (
 
 	frozenExtensionPlugins = map[string]struct{}{
 		"acp":        {},
-		"goal":       {},
 		"pipe":       {},
 		"review":     {},
 		"router":     {},
 		"transcript": {},
-		"update":     {},
 		"voice":      {},
 	}
 

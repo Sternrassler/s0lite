@@ -15,7 +15,6 @@ import (
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 )
 
 const (
@@ -59,9 +58,9 @@ type Extension struct {
 	Kernel          *core.Kernel
 	Store           *chat.Store
 	Agent           *agent.Agent
-	Input           *extensions.InputExtension
-	Wait            *extensions.WaitExtension
-	Steer           *extensions.SteerExtension
+	Input           core.InputPort
+	Wait            core.WaitPort
+	Steer           core.SteerPort
 	UI              *core.UI
 	BusyWaitTimeout time.Duration
 	waitIdleHook    func()
@@ -89,9 +88,9 @@ func NewExtension(
 	kernel *core.Kernel,
 	store *chat.Store,
 	ag *agent.Agent,
-	inp *extensions.InputExtension,
-	wait *extensions.WaitExtension,
-	steer *extensions.SteerExtension,
+	inp core.InputPort,
+	wait core.WaitPort,
+	steer core.SteerPort,
 	ui *core.UI,
 ) *Extension {
 	if hooks == nil {
@@ -428,7 +427,7 @@ func (e *Extension) onAfterTurn(call *core.Call) error {
 		switch {
 		case errors.Is(call.Err, context.Canceled) || core.IsTurnCanceled(call.Err):
 			reason = "Turn abgebrochen"
-		case errors.Is(call.Err, extensions.ErrPaused):
+		case errors.Is(call.Err, core.ErrPaused):
 			reason = "Turn pausiert"
 		}
 		e.pauseGoalIfGen(reason, turnGen)
@@ -611,7 +610,7 @@ func (e *Extension) launchGoalRoundForGen(nextRound int, goalText string, gen ui
 		}
 		e.mu.Unlock()
 		if err := e.runRoundTurn(asyncCtx, prompt); err != nil {
-			if asyncCtx.Err() != nil || errors.Is(err, context.Canceled) || core.IsTurnCanceled(err) || errors.Is(err, extensions.ErrPaused) {
+			if asyncCtx.Err() != nil || errors.Is(err, context.Canceled) || core.IsTurnCanceled(err) || errors.Is(err, core.ErrPaused) {
 				return
 			}
 			e.ui().Fail(err)

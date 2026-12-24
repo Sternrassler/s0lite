@@ -30,23 +30,14 @@ const (
 	sessionIPCReadTimeout = 5 * time.Second
 )
 
-type remoteSessionContextKey struct{}
-
 // WithRemoteSession markiert ctx als Aufruf aus einer externen Socket-IPC-Verbindung.
 func WithRemoteSession(ctx context.Context) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	return context.WithValue(ctx, remoteSessionContextKey{}, true)
+	return core.WithRemoteSession(ctx)
 }
 
 // IsRemoteSession meldet, ob ctx aus einer externen Socket-IPC-Verbindung stammt.
 func IsRemoteSession(ctx context.Context) bool {
-	if ctx == nil {
-		return false
-	}
-	v, _ := ctx.Value(remoteSessionContextKey{}).(bool)
-	return v
+	return core.IsRemoteSession(ctx)
 }
 
 // SessionMessage beschreibt eine eingehende JSON-Line-IPC-Nachricht.

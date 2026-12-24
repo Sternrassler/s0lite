@@ -18,7 +18,6 @@ import (
 	"strings"
 
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
 )
 
 type rawReleaseManifest struct {
@@ -418,7 +417,7 @@ func (e *Extension) onInputNotes(call *core.Call) error {
 	return nil
 }
 
-func (e *Extension) handleF8(_ context.Context, _ *extensions.Box, _ extensions.KeyEvent) bool {
+func (e *Extension) handleF8(_ context.Context, _ core.KeyEvent) bool {
 	if !e.isPluginActive() {
 		return false
 	}
@@ -430,7 +429,7 @@ func (e *Extension) onInputKey(call *core.Call) error {
 	if call == nil || !e.isPluginActive() || len(call.Args) < 2 {
 		return nil
 	}
-	key, _ := call.Args[1].(extensions.KeyEvent)
+	key, _ := call.Args[1].(core.KeyEvent)
 	if strings.EqualFold(strings.TrimSpace(key.Name), "f8") {
 		e.dismissNote()
 	}
@@ -568,12 +567,23 @@ func (e *Extension) installRelease(ctx context.Context, rel Release) error {
 	if e.ReloadFunc != nil {
 		reloadErr = e.ReloadFunc(ctx)
 	} else {
-		reloadErr = extensions.ReloadProcess(
+		var session core.ReloadSession
+		hasMessages := false
+		if e.Store != nil {
+			session = e.Store
+			hasMessages = len(e.Store.Messages()) > 0
+		}
+		var notes core.NoteWriter
+		if e.Agent != nil {
+			notes = e.Agent
+		}
+		reloadErr = core.ReloadProcess(
 			ctx,
 			e.config(),
 			e.hooks(),
-			e.Store,
-			e.Agent,
+			session,
+			hasMessages,
+			notes,
 			e.ExecutableFunc,
 			e.ExecFunc,
 			e.turnActive(),
@@ -612,7 +622,7 @@ func (e *Extension) runUpdateCommand(ctx context.Context, args string) (int, err
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	fields := extensions.CommandFieldArgs(ctx, args)
+	fields := core.CommandFieldArgs(ctx, args)
 	checkOnly := false
 	yes := false
 
@@ -680,17 +690,17 @@ func (e *Extension) runUpdateCommand(ctx context.Context, args string) (int, err
 			ui.Write("Nicht-interaktiver Modus: nutze /update -y zur Installation.\n", core.WriteOptions{Color: "muted"})
 			return 0, nil
 		}
-		box := extensions.NewBox()
+		box := core.NewDialogBox()
 		box.Label = "Update now?"
 		box.Note = fmt.Sprintf("v%s -> v%s", cleanThis, cleanNew)
 		if dialogNotice := sanitizeSingleLineText(rel.Notice, maxDialogNoticeRunes); dialogNotice != "" {
 			box.Note += " — " + dialogNotice
 		}
-		box.Choices = []extensions.Choice{
+		box.Choices = []core.Choice{
 			{Value: "Update", Label: "Update", Description: fmt.Sprintf("v%s installieren und neu starten", cleanNew)},
 			{Value: "Not now", Label: "Not now", Description: "Aktuelle Version behalten", Current: true},
 		}
-		chosen, cancelled, dlgErr := extensions.RunDialog(ctx, e.hooks(), ui, box)
+		chosen, cancelled, dlgErr := core.RunDialog(ctx, e.hooks(), ui, box)
 		if dlgErr != nil {
 			return 1, dlgErr
 		}
@@ -721,7 +731,7 @@ func (e *Extension) updateCommand() core.Command {
 
 func (e *Extension) registerInputKeys() {
 	if e != nil && e.Input != nil {
-		e.Input.On("f8", e.handleF8)
+		e.Input.OnKey("f8", e.handleF8)
 	}
 }
 
