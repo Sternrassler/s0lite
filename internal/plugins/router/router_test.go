@@ -1355,3 +1355,74 @@ func TestRouterStatuslineSameModelDifferentEffort(t *testing.T) {
 		t.Fatalf("gleiches Modell / gleicher Effort: got %q, want %q", got, "⇄ same:mock-same-low")
 	}
 }
+
+func TestRouterTypedHookArgValidation(t *testing.T) {
+	h := newRouterTestHarness(t, map[string]any{
+		"provider": "mock",
+		"model":    "mock-base",
+		"providers": map[string]any{
+			"mock": map[string]any{"url": "https://mock.invalid/v1", "key": ""},
+		},
+		"router": map[string]any{
+			"mode": "auto",
+			"tiers": map[string]any{
+				"mock": map[string]any{
+					"fast": map[string]any{"model": "mock-fast"},
+				},
+			},
+			"rules": []map[string]any{
+				{"tier": "fast", "match": `(?i)quick`},
+			},
+		},
+	})
+
+	// Ungültiger Typ in agent.turn -> expliziter Fehler statt stillem Ignorieren.
+	if _, err := h.hooks.Invoke("agent.turn", nil, 12345); err == nil {
+		t.Fatal("erwartete Typfehler bei nicht-string Argument in agent.turn")
+	}
+	if _, err := h.hooks.Invoke("agent.turn", nil, nil); err == nil {
+		t.Fatal("erwartete Typfehler bei nil für string-Argument in agent.turn")
+	}
+
+	// Ungültiger Typ in agent.work -> expliziter Fehler.
+	if _, err := h.hooks.Invoke("agent.work", nil, 99); err == nil {
+		t.Fatal("erwartete Typfehler bei nicht-string Argument in agent.work")
+	}
+	if _, err := h.hooks.Invoke("agent.work", nil, nil); err == nil {
+		t.Fatal("erwartete Typfehler bei nil für string-Argument in agent.work")
+	}
+
+	// Ungültiger Typ in llm.current -> expliziter Fehler (wenn call.Result nicht bereits durch einen früheren Hook gesetzt wurde).
+	soloHooks := core.NewHookRegistry()
+	soloExt := NewExtension(h.cfg, soloHooks, nil, nil, nil, nil, nil)
+	soloExt.RegisterHooks(soloHooks)
+	if _, err := soloHooks.Invoke("llm.current", nil, "not-current"); err == nil {
+		t.Fatal("erwartete Typfehler bei ungültigem Argument in llm.current")
+	}
+
+	// *llm.Current als Argument in llm.current funktioniert weiterhin fehlerfrei.
+	if code, err := h.cmds.Run(context.Background(), "/router set fast"); err != nil || code != 0 {
+		t.Fatalf("/router set fast: (%d, %v)", code, err)
+	}
+	curArg := &llm.Current{Provider: llm.Provider{Name: "mock"}, Model: "mock-base"}
+	res, err := h.hooks.Invoke("llm.current", nil, curArg)
+	if err != nil {
+		t.Fatalf("llm.current mit *llm.Current fehlgeschlagen: %v", err)
+	}
+	gotCur, ok := res.(llm.Current)
+	if !ok || gotCur.Model != "mock-fast" {
+		t.Fatalf("llm.current Ergebnis = %#v, erwartet Model mock-fast", res)
+	}
+
+	// Auch soloExt übernimmt *llm.Current aus call.Args[0] direkt.
+	soloExt.mu.Lock()
+	soloExt.activeTier = "fast"
+	soloExt.mu.Unlock()
+	resSolo, err := soloHooks.Invoke("llm.current", nil, curArg)
+	if err != nil {
+		t.Fatalf("soloHooks llm.current mit *llm.Current fehlgeschlagen: %v", err)
+	}
+	if gotSolo, ok := resSolo.(llm.Current); !ok || gotSolo.Model != "mock-fast" {
+		t.Fatalf("soloHooks llm.current Ergebnis = %#v, erwartet Model mock-fast", resSolo)
+	}
+}

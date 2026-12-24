@@ -59,63 +59,37 @@ func isEmptyResponse(resp llm.Response) bool {
 	return strings.TrimSpace(resp.Message.Text()) == "" && len(resp.Message.ToolCalls) == 0
 }
 
-func extractResponseFromCall(call *core.Call) (llm.Response, bool) {
-	if call == nil {
-		return llm.Response{}, false
-	}
-	switch r := call.Result.(type) {
-	case llm.Response:
-		return r, true
-	case *llm.Response:
-		if r != nil {
-			return *r, true
-		}
-	}
-	for _, arg := range call.Args {
-		switch a := arg.(type) {
-		case llm.Response:
-			return a, true
-		case *llm.Response:
-			if a != nil {
-				return *a, true
-			}
-		}
-	}
-	return llm.Response{}, false
-}
-
-func extractRequestFromCall(call *core.Call) (llm.Request, bool) {
-	if call == nil {
-		return llm.Request{}, false
-	}
-	for _, arg := range call.Args {
-		switch v := arg.(type) {
-		case llm.Request:
-			return v, true
-		case *llm.Request:
-			if v != nil {
-				return *v, true
-			}
-		}
-	}
-	return llm.Request{}, false
-}
-
-func (e *Extension) clientFromCall(call *core.Call) *llm.Client {
+func resolveResponseFromCall(call *core.Call, argResp llm.Response) llm.Response {
 	if call != nil {
-		for _, arg := range call.Args {
-			if cl, ok := arg.(*llm.Client); ok && cl != nil {
-				return cl
+		switch r := call.Result.(type) {
+		case llm.Response:
+			return r
+		case *llm.Response:
+			if r != nil {
+				return *r
 			}
+		}
+	}
+	return argResp
+}
+
+func (e *Extension) clientFromCall(call *core.Call) (*llm.Client, error) {
+	if call != nil && len(call.Args) > 2 {
+		cl, err := core.CallArg[*llm.Client](call, 2)
+		if err != nil {
+			return nil, err
+		}
+		if cl != nil {
+			return cl, nil
 		}
 	}
 	if e != nil && e.Client != nil {
-		return e.Client
+		return e.Client, nil
 	}
-	return llm.DefaultClient
+	return llm.DefaultClient, nil
 }
 
-func (e *Extension) onLLMComplete(call *core.Call) error {
+func (e *Extension) onLLMComplete(call *core.Call, resp llm.Response, req llm.Request) error {
 	if call == nil || call.Err != nil {
 		return nil
 	}
@@ -123,16 +97,15 @@ func (e *Extension) onLLMComplete(call *core.Call) error {
 		return nil
 	}
 
-	resp, ok := extractResponseFromCall(call)
-	if !ok || !isEmptyResponse(resp) {
+	effectiveResp := resolveResponseFromCall(call, resp)
+	if !isEmptyResponse(effectiveResp) {
 		return nil
 	}
 
-	req, ok := extractRequestFromCall(call)
-	if !ok {
-		return nil
+	client, err := e.clientFromCall(call)
+	if err != nil {
+		return err
 	}
-	client := e.clientFromCall(call)
 	if client == nil {
 		return nil
 	}
@@ -173,10 +146,10 @@ func (e *Extension) onLLMComplete(call *core.Call) error {
 
 // RegisterHooks registriert den Hook llm.complete der Heal-Extension.
 func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
+	if e == nil || hooks == nil {
 		return
 	}
-	hooks.After("llm.complete", 0, e.onLLMComplete)
+	core.AfterTyped2(hooks, "llm.complete", 0, e.onLLMComplete)
 }
 
 // Register registriert Hooks der Heal-Extension.
@@ -193,7 +166,10 @@ func (e *Extension) Plugin() core.Plugin {
 			Description: "Automatische Wiederholung bei leeren Modellantworten",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.After("llm.complete", 0, e.onLLMComplete)
+			if e == nil {
+				return
+			}
+			core.RegistrarAfterTyped2(reg, "llm.complete", 0, e.onLLMComplete)
 		},
 	}
 }
