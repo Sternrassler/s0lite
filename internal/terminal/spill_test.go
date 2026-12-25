@@ -106,7 +106,7 @@ func TestExecute_SpillsLargeCommandOutput(t *testing.T) {
 	mgr.SetSpillThreshold(500)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 
 	res := mgr.Execute(ctx, Request{
 		Session: 0,
@@ -256,6 +256,9 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 		t.Fatal("erwartet initialisiertes oldDir")
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
 	inOldWrite := make(chan struct{})
 	var inOldOnce sync.Once
 	releaseOldWrite := make(chan struct{})
@@ -265,11 +268,12 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 			close(releaseOldWrite)
 		})
 	}
-	waitBounded := func(ch <-chan struct{}, d time.Duration) bool {
+
+	waitCtx := func(ch <-chan struct{}) bool {
 		select {
 		case <-ch:
 			return true
-		case <-time.After(d):
+		case <-ctx.Done():
 			return false
 		}
 	}
@@ -280,8 +284,14 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 			mgr.CloseAll()
 			close(done)
 		}()
-		if !waitBounded(done, 500*time.Millisecond) && !t.Failed() {
-			t.Errorf("Timeout beim Warten auf CloseAll im Test-Cleanup")
+		select {
+		case <-done:
+		case <-ctx.Done():
+			select {
+			case <-done:
+			case <-time.After(50 * time.Millisecond):
+				t.Errorf("Timeout beim Warten auf CloseAll im Test-Cleanup")
+			}
 		}
 	})
 
@@ -302,8 +312,7 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 		oldSpillRes <- mgr.maybeSpillOutput(large)
 	}()
 
-	// Warten, bis der Writer m.mu freigegeben hat und unmittelbar vor os.WriteFile steht.
-	if !waitBounded(inOldWrite, 3*time.Second) {
+	if !waitCtx(inOldWrite) {
 		t.Fatal("Timeout beim Warten auf Eintritt in spillWriteFn")
 	}
 
@@ -313,9 +322,6 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 		mgr.ResetSession()
 	}()
 
-	// Warten, bis ResetSession oldDir vom Manager abgekoppelt UND m.mu freigegeben hat.
-	// TryLock verhindert ein Hängen vor der Deadline, falls eine Regression m.mu während des Drains hielte.
-	deadline := time.Now().Add(3 * time.Second)
 	for {
 		if mgr.mu.TryLock() {
 			curDir := mgr.spillDir
@@ -324,15 +330,14 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 				break
 			}
 		}
-		if time.Now().After(deadline) {
+		if ctx.Err() != nil {
 			releaseWriter()
-			waitBounded(resetDone, 200*time.Millisecond)
+			waitCtx(resetDone)
 			t.Fatal("Timeout beim Warten auf Detach/Unlock von oldDir durch ResetSession")
 		}
 		time.Sleep(time.Millisecond)
 	}
 
-	// Solange der In-Flight-Writer läuft, darf ResetSession weder fertig sein noch oldDir gelöscht haben.
 	select {
 	case <-resetDone:
 		t.Fatal("ResetSession kehrte zurück, bevor der In-Flight-Writer abgeschlossen war")
@@ -342,7 +347,6 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 		t.Fatalf("oldDir %q wurde gelöscht, während In-Flight-Writer noch aktiv war: %v", oldDir, err)
 	}
 
-	// Ein neuer Spill nach Detach muss sofort ein frisches Verzeichnis erhalten, ohne auf oldDir zu blockieren.
 	newSpillCh := make(chan string, 1)
 	go func() {
 		newSpillCh <- mgr.maybeSpillOutput(large)
@@ -350,9 +354,9 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 	var newGot string
 	select {
 	case newGot = <-newSpillCh:
-	case <-time.After(3 * time.Second):
+	case <-ctx.Done():
 		releaseWriter()
-		waitBounded(resetDone, 200*time.Millisecond)
+		waitCtx(resetDone)
 		t.Fatal("neuer Spill nach Detach blockierte auf In-Flight-Writer von oldDir")
 	}
 	newPath := extractSpillPathForTest(t, newGot)
@@ -360,17 +364,14 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 		t.Fatalf("neuer Spill nutzte abgetrenntes oldDir %q", oldDir)
 	}
 
-	// In-Flight-Writer freigeben: Schreibvorgang muss erfolgreich enden, danach räumt ResetSession oldDir auf.
 	releaseWriter()
 	var oldGot string
 	select {
 	case oldGot = <-oldSpillRes:
-	case <-time.After(3 * time.Second):
+	case <-ctx.Done():
 		t.Fatal("Timeout beim Warten auf Abschluss des In-Flight-Writers")
 	}
-	select {
-	case <-resetDone:
-	case <-time.After(3 * time.Second):
+	if !waitCtx(resetDone) {
 		t.Fatal("Timeout beim Warten auf Abschluss von ResetSession nach Drain")
 	}
 
