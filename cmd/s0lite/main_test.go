@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -820,6 +821,9 @@ func TestExecuteTrustInfoHeaderContextAndSkillsIntegration(t *testing.T) {
 	})
 
 	base := t.TempDir()
+	if realBase, err := filepath.EvalSymlinks(base); err == nil {
+		base = realBase
+	}
 	userHome := filepath.Join(base, "user")
 	s0Home := filepath.Join(base, "s0home")
 	proj := filepath.Join(base, "proj")
@@ -2363,9 +2367,15 @@ func TestExecuteReviewPluginRegistrationHelpStatuslineAndDeliveryGuard(t *testin
 		t.Fatal("review_scope/review_run/review_verify fehlen in der lokalen Tool-Registry von main.go")
 	}
 	gotBlock, _ := guardBlockMsg.Load().(string)
-	for _, want := range []string{"Review-Delivery-Guard", "kein Review-Run", "demo-repo-b-"} {
+	wantReasons := []string{"Review-Delivery-Guard", "kein Review-Run", "demo-repo-b-"}
+	if runtime.GOOS == "darwin" {
+		// Auf Darwin ohne /proc/<pid>/cwd liefert SessionCwd für laufende Shells fail-closed ("", false),
+		// sodass der Delivery-Guard im Modus enforce deterministisch wegen fehlendem Shell-cwd blockiert (ADR 0001).
+		wantReasons = []string{"Review-Delivery-Guard", "aktuelles Shell-Arbeitsverzeichnis für Session 0 fehlt"}
+	}
+	for _, want := range wantReasons {
 		if !strings.Contains(gotBlock, want) {
-			t.Fatalf("Delivery-Guard-Antwort %q enthält nicht erwarteten Blockadegrund %q (Live-cwd nach cd in demo-repo-b)", gotBlock, want)
+			t.Fatalf("Delivery-Guard-Antwort %q enthält nicht erwarteten Blockadegrund %q", gotBlock, want)
 		}
 	}
 	if !strings.Contains(stdout.String(), "Push durch Guard blockiert") {

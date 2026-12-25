@@ -23,8 +23,10 @@ type Manager struct {
 	spillThreshold int
 	closed         bool
 	spillDir       string
+	spillBucket    *spillBucket
 	spillSeq       uint64
 	spillDirFn     func() (string, error)
+	spillWriteFn   func(string, []byte, os.FileMode) error
 
 	mu     sync.Mutex
 	shells map[int]*Shell
@@ -524,8 +526,7 @@ func (m *Manager) closeShells(permanent bool) {
 	if permanent {
 		m.closed = true
 	}
-	oldSpillDir := m.spillDir
-	m.spillDir = ""
+	oldSpillDir, spillWait := m.detachSpillDirLocked()
 	m.spillSeq = 0
 	shells := make([]*Shell, 0, len(m.shells))
 	for id, sh := range m.shells {
@@ -536,6 +537,9 @@ func (m *Manager) closeShells(permanent bool) {
 
 	for _, sh := range shells {
 		sh.retire()
+	}
+	if spillWait != nil {
+		<-spillWait
 	}
 	if oldSpillDir != "" {
 		_ = os.RemoveAll(oldSpillDir)

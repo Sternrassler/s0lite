@@ -2,7 +2,7 @@
 
 - **Status:** Akzeptiert
 - **Datum:** 2026-12-24
-- **Bezug:** `internal/terminal/pty_darwin.go`, `internal/terminal/pty_linux.go`, `internal/terminal/shell_manager.go`, `internal/integration/platform_build_test.go`
+- **Bezug:** `internal/terminal/pty_darwin.go`, `internal/terminal/pty_darwin_test.go`, `internal/terminal/pty_linux.go`, `internal/terminal/shell_manager.go`, `internal/integration/platform_build_test.go`, `.github/workflows/ci.yml`
 
 ## Kontext
 
@@ -50,4 +50,5 @@ Die Cross-Kompilierbarkeit aller vier Zielplattformen wird im Integrations-Testg
 
 - Positiv: Vollständige Kompilierbarkeit auf Linux und Apple Silicon / Intel macOS ohne CGO, ohne externe Abhängigkeiten und ohne plattformspezifische CI-Lücken beim Build.
 - Positiv: Einheitlicher `PTY`-Vertrag und unverändertes Linux-Verhalten.
-- Einschränkung: Laufzeit-PTY-Tests (`pty_linux_test.go`, `shell_test.go`) werden auf Linux-Runnern ausgeführt; unter Darwin greift für laufende Shells bei `SessionCwd` das dokumentierte fail-closed-Verhalten bis zur etwaigen künftigen Einführung einer Stdlib-kompatiblen Alternative.
+- Positiv: Native Laufzeit- und Race-Tests laufen in `.github/workflows/ci.yml` sowohl auf `ubuntu-latest` (`pty_linux_test.go`, `shell_test.go`) als auch auf `macos-latest` (`pty_darwin_test.go`).
+- Einschränkung: Unter Darwin greift für laufende Shells bei `SessionCwd` das dokumentierte fail-closed-Verhalten (`"", false`) bis zur etwaigen künftigen Einführung einer Stdlib-kompatiblen Alternative.

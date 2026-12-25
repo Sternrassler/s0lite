@@ -58,12 +58,23 @@ func (m *Manager) captureMaxOutput() int {
 	return maxOut
 }
 
-func (m *Manager) ensureSpillDirLocked() (string, error) {
+type spillBucket struct {
+	dir           string
+	writers       int
+	retired       bool
+	drained       chan struct{}
+	drainedClosed bool
+}
+
+func (m *Manager) ensureSpillBucketLocked() (*spillBucket, error) {
 	if m.closed {
-		return "", errors.New("terminal manager closed")
+		return nil, errors.New("terminal manager closed")
 	}
 	if m.spillDir != "" {
-		return m.spillDir, nil
+		if m.spillBucket == nil || m.spillBucket.dir != m.spillDir {
+			m.spillBucket = &spillBucket{dir: m.spillDir}
+		}
+		return m.spillBucket, nil
 	}
 	mk := m.spillDirFn
 	if mk == nil {
@@ -73,10 +84,57 @@ func (m *Manager) ensureSpillDirLocked() (string, error) {
 	}
 	dir, err := mk()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	m.spillDir = dir
-	return dir, nil
+	m.spillBucket = &spillBucket{dir: dir}
+	return m.spillBucket, nil
+}
+
+func (m *Manager) ensureSpillDirLocked() (string, error) {
+	bucket, err := m.ensureSpillBucketLocked()
+	if err != nil {
+		return "", err
+	}
+	return bucket.dir, nil
+}
+
+func (m *Manager) detachSpillDirLocked() (string, <-chan struct{}) {
+	dir := m.spillDir
+	bucket := m.spillBucket
+	m.spillDir = ""
+	m.spillBucket = nil
+	if bucket == nil || bucket.dir != dir || bucket.writers <= 0 {
+		return dir, nil
+	}
+	bucket.retired = true
+	if bucket.drained == nil {
+		bucket.drained = make(chan struct{})
+	}
+	return dir, bucket.drained
+}
+
+func (m *Manager) releaseSpillBucket(bucket *spillBucket) {
+	if m == nil || bucket == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if bucket.writers > 0 {
+		bucket.writers--
+	}
+	if bucket.retired && bucket.writers == 0 && bucket.drained != nil && !bucket.drainedClosed {
+		bucket.drainedClosed = true
+		close(bucket.drained)
+	}
+}
+
+func (m *Manager) writeSpillFile(bucket *spillBucket, fn func(string, []byte, os.FileMode) error, path string, data []byte) error {
+	defer m.releaseSpillBucket(bucket)
+	if fn == nil {
+		fn = os.WriteFile
+	}
+	return fn(path, data, 0o600)
 }
 
 func (m *Manager) cleanupSpillDir() {
@@ -84,9 +142,11 @@ func (m *Manager) cleanupSpillDir() {
 		return
 	}
 	m.mu.Lock()
-	dir := m.spillDir
-	m.spillDir = ""
+	dir, wait := m.detachSpillDirLocked()
 	m.mu.Unlock()
+	if wait != nil {
+		<-wait
+	}
 	if dir != "" {
 		_ = os.RemoveAll(dir)
 	}
@@ -108,14 +168,17 @@ func (m *Manager) maybeSpillOutput(out string) string {
 	}
 
 	m.mu.Lock()
-	dir, err := m.ensureSpillDirLocked()
+	bucket, err := m.ensureSpillBucketLocked()
 	if err == nil {
+		bucket.writers++
 		m.spillSeq++
 		seq := m.spillSeq
+		dir := bucket.dir
+		writeFn := m.spillWriteFn
 		m.mu.Unlock()
 
 		path := filepath.Join(dir, fmt.Sprintf("out-%d.txt", seq))
-		if writeErr := os.WriteFile(path, []byte(out), 0o600); writeErr == nil {
+		if writeErr := m.writeSpillFile(bucket, writeFn, path, []byte(out)); writeErr == nil {
 			return formatSpillPreview(out, path, totalRunes)
 		} else {
 			err = writeErr

@@ -206,45 +206,127 @@ func TestSpillOutput_ResetSessionDetachesOldDirBeforeCleanup(t *testing.T) {
 	defer mgr.CloseAll()
 
 	large := "HEAD\n" + strings.Repeat("line-0123456789\n", 400) + "TAIL"
+	for iter := 0; iter < 50; iter++ {
+		_ = mgr.maybeSpillOutput(large)
+		mgr.mu.Lock()
+		oldDir := mgr.spillDir
+		mgr.mu.Unlock()
+		if oldDir == "" {
+			t.Fatalf("iter %d: erwartet gesetztes altes spillDir", iter)
+		}
+
+		// Parallele Operationen während ResetSession dürfen weder mit ENOENT scheitern
+		// noch ihre neue Spill-Datei verlieren.
+		start := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			<-start
+			mgr.ResetSession()
+		}()
+		close(start)
+		got := mgr.maybeSpillOutput(large)
+		<-done
+
+		if strings.HasPrefix(got, "[spill failed:") {
+			t.Fatalf("iter %d: paralleler Spill während ResetSession fehlgeschlagen: %q", iter, got[:min(len(got), 160)])
+		}
+		spillPath := extractSpillPathForTest(t, got)
+		if filepath.Dir(spillPath) != oldDir {
+			if _, err := os.Stat(spillPath); err != nil {
+				t.Fatalf("iter %d: neues Spill-File %q wurde von ResetSession fälschlich gelöscht: %v", iter, spillPath, err)
+			}
+		}
+		if _, err := os.Stat(oldDir); !os.IsNotExist(err) {
+			t.Fatalf("iter %d: altes spillDir %q wurde nicht gelöscht (stat err=%v)", iter, oldDir, err)
+		}
+	}
+}
+
+func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
+	mgr := NewManager(nil, nil)
+	defer mgr.CloseAll()
+
+	large := "HEAD\n" + strings.Repeat("line-0123456789\n", 400) + "TAIL"
 	_ = mgr.maybeSpillOutput(large)
 	mgr.mu.Lock()
 	oldDir := mgr.spillDir
 	mgr.mu.Unlock()
 	if oldDir == "" {
-		t.Fatal("erwartet gesetztes altes spillDir")
+		t.Fatal("erwartet initialisiertes oldDir")
 	}
 
-	// Parallele Operationen während ResetSession dürfen ihre neue Spill-Datei nicht verlieren.
-	done := make(chan struct{})
+	inOldWrite := make(chan struct{})
+	releaseOldWrite := make(chan struct{})
+	mgr.mu.Lock()
+	mgr.spillWriteFn = func(path string, data []byte, perm os.FileMode) error {
+		if filepath.Dir(path) == oldDir {
+			close(inOldWrite)
+			<-releaseOldWrite
+		}
+		return os.WriteFile(path, data, perm)
+	}
+	mgr.mu.Unlock()
+
+	oldSpillRes := make(chan string, 1)
 	go func() {
-		defer close(done)
+		oldSpillRes <- mgr.maybeSpillOutput(large)
+	}()
+
+	// Warten, bis der Writer m.mu freigegeben hat und unmittelbar vor os.WriteFile steht.
+	<-inOldWrite
+
+	resetDone := make(chan struct{})
+	go func() {
+		defer close(resetDone)
 		mgr.ResetSession()
 	}()
-	got := mgr.maybeSpillOutput(large)
-	<-done
 
-	if strings.HasPrefix(got, "[spill failed:") {
-		t.Fatalf("paralleler Spill während ResetSession fehlgeschlagen: %q", got[:min(len(got), 160)])
-	}
-	// Extrahiere den ausgegebenen Spill-Pfad und prüfe: entweder gehört er zur alten Session (vor Reset)
-	// oder die neue Datei existiert nach Reset noch vollständig (kein Löschen des neuen Verzeichnisses).
-	const prefix = "[Output spilled to file: "
-	if !strings.HasPrefix(got, prefix) {
-		t.Fatalf("erwartet Spill-Header, bekam: %q", got[:min(len(got), 120)])
-	}
-	rest := strings.TrimPrefix(got, prefix)
-	pathEnd := strings.Index(rest, " (")
-	if pathEnd <= 0 {
-		t.Fatalf("Spill-Pfad nicht parsbar: %q", got[:min(len(got), 160)])
-	}
-	spillPath := rest[:pathEnd]
-	if filepath.Dir(spillPath) != oldDir {
-		if _, err := os.Stat(spillPath); err != nil {
-			t.Fatalf("neues Spill-File %q wurde von ResetSession fälschlich gelöscht: %v", spillPath, err)
+	// Warten, bis ResetSession oldDir vom Manager abgekoppelt hat (während ResetSession auf Drain wartet).
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		mgr.mu.Lock()
+		curDir := mgr.spillDir
+		mgr.mu.Unlock()
+		if curDir == "" {
+			break
 		}
+		if time.Now().After(deadline) {
+			t.Fatal("Timeout beim Warten auf Detach von oldDir durch ResetSession")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// Solange der In-Flight-Writer läuft, darf ResetSession weder fertig sein noch oldDir gelöscht haben.
+	select {
+	case <-resetDone:
+		t.Fatal("ResetSession kehrte zurück, bevor der In-Flight-Writer abgeschlossen war")
+	default:
+	}
+	if _, err := os.Stat(oldDir); err != nil {
+		t.Fatalf("oldDir %q wurde gelöscht, während In-Flight-Writer noch aktiv war: %v", oldDir, err)
+	}
+
+	// Ein neuer Spill nach Detach muss sofort ein frisches Verzeichnis erhalten, ohne auf oldDir zu blockieren.
+	newGot := mgr.maybeSpillOutput(large)
+	newPath := extractSpillPathForTest(t, newGot)
+	if filepath.Dir(newPath) == oldDir {
+		t.Fatalf("neuer Spill nutzte abgetrenntes oldDir %q", oldDir)
+	}
+
+	// In-Flight-Writer freigeben: Schreibvorgang muss erfolgreich enden, danach räumt ResetSession oldDir auf.
+	close(releaseOldWrite)
+	oldGot := <-oldSpillRes
+	<-resetDone
+
+	if strings.HasPrefix(oldGot, "[spill failed:") {
+		t.Fatalf("In-Flight-Spill schlug trotz Drain-Schutz fehl: %q", oldGot[:min(len(oldGot), 160)])
 	}
 	if _, err := os.Stat(oldDir); !os.IsNotExist(err) {
-		t.Fatalf("altes spillDir %q wurde nicht gelöscht (stat err=%v)", oldDir, err)
+		t.Fatalf("oldDir %q wurde nach Drain nicht gelöscht (stat err=%v)", oldDir, err)
+	}
+	if _, err := os.Stat(newPath); err != nil {
+		t.Fatalf("neue Spill-Datei %q ging während ResetSession verloren: %v", newPath, err)
 	}
 }
 

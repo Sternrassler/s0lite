@@ -25,6 +25,9 @@ func TestCwdSectionAndCommand(t *testing.T) {
 	})
 
 	base := t.TempDir()
+	if realBase, err := filepath.EvalSymlinks(base); err == nil {
+		base = realBase
+	}
 	t.Setenv("HOME", filepath.Join(base, "user"))
 	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
 
