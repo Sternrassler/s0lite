@@ -28,11 +28,14 @@ case "$MODE" in
     go test ./...
     ;;
   --merge)
-    echo "==> [Gate: --merge] go test -race ./..."
-    go test -race ./...
+    echo "==> [Gate: --merge] go test -race -count=1 ./..."
+    go test -race -count=1 ./...
     if command -v govulncheck >/dev/null 2>&1; then
       echo "==> [Gate: --merge] govulncheck ./..."
       govulncheck ./...
+    elif [[ "${CI:-}" == "true" ]]; then
+      echo "FEHLER: govulncheck ist für --merge in CI erforderlich." >&2
+      exit 1
     else
       echo "Hinweis: govulncheck nicht installiert (übersprungen im lokalen --merge-Lauf)."
     fi

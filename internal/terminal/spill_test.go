@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -258,6 +259,14 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 
 	inOldWrite := make(chan struct{})
 	releaseOldWrite := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseWriter := func() {
+		releaseOnce.Do(func() {
+			close(releaseOldWrite)
+		})
+	}
+	defer releaseWriter()
+
 	mgr.mu.Lock()
 	mgr.spillWriteFn = func(path string, data []byte, perm os.FileMode) error {
 		if filepath.Dir(path) == oldDir {
@@ -282,17 +291,21 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 		mgr.ResetSession()
 	}()
 
-	// Warten, bis ResetSession oldDir vom Manager abgekoppelt hat (während ResetSession auf Drain wartet).
+	// Warten, bis ResetSession oldDir vom Manager abgekoppelt UND m.mu freigegeben hat.
+	// TryLock verhindert ein Hängen vor der Deadline, falls eine Regression m.mu während des Drains hielte.
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		mgr.mu.Lock()
-		curDir := mgr.spillDir
-		mgr.mu.Unlock()
-		if curDir == "" {
-			break
+		if mgr.mu.TryLock() {
+			curDir := mgr.spillDir
+			mgr.mu.Unlock()
+			if curDir == "" {
+				break
+			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("Timeout beim Warten auf Detach von oldDir durch ResetSession")
+			releaseWriter()
+			<-resetDone
+			t.Fatal("Timeout beim Warten auf Detach/Unlock von oldDir durch ResetSession")
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -308,14 +321,25 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 	}
 
 	// Ein neuer Spill nach Detach muss sofort ein frisches Verzeichnis erhalten, ohne auf oldDir zu blockieren.
-	newGot := mgr.maybeSpillOutput(large)
+	newSpillCh := make(chan string, 1)
+	go func() {
+		newSpillCh <- mgr.maybeSpillOutput(large)
+	}()
+	var newGot string
+	select {
+	case newGot = <-newSpillCh:
+	case <-time.After(3 * time.Second):
+		releaseWriter()
+		<-resetDone
+		t.Fatal("neuer Spill nach Detach blockierte auf In-Flight-Writer von oldDir")
+	}
 	newPath := extractSpillPathForTest(t, newGot)
 	if filepath.Dir(newPath) == oldDir {
 		t.Fatalf("neuer Spill nutzte abgetrenntes oldDir %q", oldDir)
 	}
 
 	// In-Flight-Writer freigeben: Schreibvorgang muss erfolgreich enden, danach räumt ResetSession oldDir auf.
-	close(releaseOldWrite)
+	releaseWriter()
 	oldGot := <-oldSpillRes
 	<-resetDone
 
