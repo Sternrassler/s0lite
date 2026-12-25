@@ -66,6 +66,8 @@ type spillBucket struct {
 	drainedClosed bool
 }
 
+// ensureSpillBucketLocked initialisiert das Session-Spill-Verzeichnis genau einmal pro Session
+// unter m.mu, damit parallele Erst-Spills kein zweites Temp-Verzeichnis anlegen (Single-Init-Invariante).
 func (m *Manager) ensureSpillBucketLocked() (*spillBucket, error) {
 	if m.closed {
 		return nil, errors.New("terminal manager closed")

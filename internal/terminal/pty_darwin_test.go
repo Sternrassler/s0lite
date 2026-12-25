@@ -145,17 +145,17 @@ func TestDarwinSpawnPTYIsolatesConfigManagedEnvSecrets(t *testing.T) {
 	home := filepath.Join(base, "s0home")
 	t.Setenv("HOME", filepath.Join(base, "user"))
 	t.Setenv("S0LITE_HOME", home)
-	t.Setenv("S0LITE_PTY_KEEP_VAR", "keep-visible")
-	_ = os.Unsetenv("S0LITE_PTY_SECRET_API_KEY")
+	t.Setenv("S0LITE_PTY_HOST_VAR", "host-visible")
+	_ = os.Unsetenv("S0LITE_PTY_DOTENV_VAR")
 	t.Cleanup(func() {
-		_ = os.Unsetenv("S0LITE_PTY_SECRET_API_KEY")
+		_ = os.Unsetenv("S0LITE_PTY_DOTENV_VAR")
 	})
 
 	globalRoot := filepath.Join(home, "config", ".s0lite")
 	if err := os.MkdirAll(globalRoot, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(globalRoot, ".env"), []byte("S0LITE_PTY_SECRET_API_KEY=sk-secret-must-not-leak-to-pty\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(globalRoot, ".env"), []byte("S0LITE_PTY_DOTENV_VAR=dotenv-managed-only\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -166,8 +166,8 @@ func TestDarwinSpawnPTYIsolatesConfigManagedEnvSecrets(t *testing.T) {
 	if err := cfg.ApplyEnv(); err != nil {
 		t.Fatal(err)
 	}
-	if os.Getenv("S0LITE_PTY_SECRET_API_KEY") == "" {
-		t.Fatal("S0LITE_PTY_SECRET_API_KEY sollte im Host-Prozess gesetzt sein")
+	if os.Getenv("S0LITE_PTY_DOTENV_VAR") == "" {
+		t.Fatal("S0LITE_PTY_DOTENV_VAR sollte im Host-Prozess gesetzt sein")
 	}
 
 	p, err := SpawnPTY(context.Background(), core.NewHookRegistry(), base)
@@ -181,17 +181,17 @@ func TestDarwinSpawnPTYIsolatesConfigManagedEnvSecrets(t *testing.T) {
 	if initCode != "0" {
 		t.Fatalf("Initialer Exit-Code = %q, erwartet 0", initCode)
 	}
-	if _, err := io.WriteString(p.Master, `printf "SECRET=%s KEEP=%s\n" "${S0LITE_PTY_SECRET_API_KEY:-}" "${S0LITE_PTY_KEEP_VAR:-}"`+"\n"); err != nil {
+	if _, err := io.WriteString(p.Master, `printf "DOTENV=%s HOST=%s\n" "${S0LITE_PTY_DOTENV_VAR:-}" "${S0LITE_PTY_HOST_VAR:-}"`+"\n"); err != nil {
 		t.Fatalf("Schreiben in PTY fehlgeschlagen: %v", err)
 	}
 	out, code := readDarwinUntilMarker(t, chunks, p.MarkerRe, 5*time.Second)
 	if code != "0" {
 		t.Fatalf("PTY Exit-Code = %q, erwartet 0; out=%q", code, out)
 	}
-	if strings.Contains(out, "sk-secret-must-not-leak-to-pty") {
+	if strings.Contains(out, "dotenv-managed-only") {
 		t.Fatalf("Secret aus .env wurde an PTY-Shell geleakt: %q", out)
 	}
-	if !strings.Contains(out, "SECRET= KEEP=keep-visible") {
+	if !strings.Contains(out, "DOTENV= HOST=host-visible") {
 		t.Fatalf("Unerwartete PTY-Ausgabe: %q", out)
 	}
 }
