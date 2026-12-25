@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -182,12 +183,15 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 		invalidUTF8Manifest     []byte
 		rawNulManifest          []byte
 		redirAssetManifest      []byte
+		manifestMu              sync.RWMutex
 		redirManifestHits       atomic.Int32
 		redirAssetHits          atomic.Int32
 		signedAssetHits         atomic.Int32
 	)
 
 	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		manifestMu.RLock()
+		defer manifestMu.RUnlock()
 		switch {
 		case r.URL.Path == "/release-pretty.json":
 			w.Header().Set("Content-Type", "application/json")
@@ -284,90 +288,94 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 		"notes":     []any{"compact,check", map[string]any{"emoji": "🚀"}},
 		"platforms": platforms,
 	}
-	var err error
-	prettyManifestBytes, err = json.MarshalIndent(manifestObj, "", "  ")
-	if err != nil {
-		t.Fatalf("MarshalIndent: %v", err)
-	}
-	prettyManifestBytes = append(prettyManifestBytes, '\n')
-	compactManifestBytes, err = json.Marshal(manifestObj)
-	if err != nil {
-		t.Fatalf("Marshal compact: %v", err)
-	}
+	func() {
+		manifestMu.Lock()
+		defer manifestMu.Unlock()
+		var err error
+		prettyManifestBytes, err = json.MarshalIndent(manifestObj, "", "  ")
+		if err != nil {
+			t.Fatalf("MarshalIndent: %v", err)
+		}
+		prettyManifestBytes = append(prettyManifestBytes, '\n')
+		compactManifestBytes, err = json.Marshal(manifestObj)
+		if err != nil {
+			t.Fatalf("Marshal compact: %v", err)
+		}
 
-	// Build a manifest containing JSON escapes (\u0026 from Go json.Marshal, uppercase \u003D, escaped \/,
-	// surrogate pairs, AND legal RFC 8259 \u0000 escapes in unknown metadata keys/values).
-	signedRawURL, err := json.Marshal(tlsSrv.URL + "/signed/s0lite_darwin_arm64?sig=ab%2Bcd&exp=1735084800")
-	if err != nil {
-		t.Fatalf("Marshal signed URL: %v", err)
-	}
-	if !bytes.Contains(signedRawURL, []byte(`\u0026`)) {
-		t.Fatalf("expected Go json.Marshal to emit \\u0026 in %s", signedRawURL)
-	}
-	escapedSignedURL := strings.Replace(string(signedRawURL), "/signed/", `\/signed\/`, 1)
-	escapedSignedURL = strings.Replace(escapedSignedURL, "exp=", `exp\u003D`, 1)
-	signedManifestBytes = []byte(fmt.Sprintf(
-		`{"version":"0.3.1\u002Brc1","extra\u0000key":"val\u0000ok","meta":{"\u0000":"line1\nline2\t\"quoted\"\\slash\uD83D\uDE80"},"platforms":{"\u0000ignored":{"url":"https://example.invalid/bin","sha256":"00"},"darwin\/arm64":{"\u0000meta":"ok","url":%s,"sha256":%q}}}`,
-		escapedSignedURL,
-		strings.ToUpper(hashes["darwin/arm64"]),
-	))
+		// Build a manifest containing JSON escapes (\u0026 from Go json.Marshal, uppercase \u003D, escaped \/,
+		// surrogate pairs, AND legal RFC 8259 \u0000 escapes in unknown metadata keys/values).
+		signedRawURL, err := json.Marshal(tlsSrv.URL + "/signed/s0lite_darwin_arm64?sig=ab%2Bcd&exp=1735084800")
+		if err != nil {
+			t.Fatalf("Marshal signed URL: %v", err)
+		}
+		if !bytes.Contains(signedRawURL, []byte(`\u0026`)) {
+			t.Fatalf("expected Go json.Marshal to emit \\u0026 in %s", signedRawURL)
+		}
+		escapedSignedURL := strings.Replace(string(signedRawURL), "/signed/", `\/signed\/`, 1)
+		escapedSignedURL = strings.Replace(escapedSignedURL, "exp=", `exp\u003D`, 1)
+		signedManifestBytes = []byte(fmt.Sprintf(
+			`{"version":"0.3.1\u002Brc1","extra\u0000key":"val\u0000ok","meta":{"\u0000":"line1\nline2\t\"quoted\"\\slash\uD83D\uDE80"},"platforms":{"\u0000ignored":{"url":"https://example.invalid/bin","sha256":"00"},"darwin\/arm64":{"\u0000meta":"ok","url":%s,"sha256":%q}}}`,
+			escapedSignedURL,
+			strings.ToUpper(hashes["darwin/arm64"]),
+		))
 
-	// Valid root object followed by an unterminated string on a new line -> must be rejected as malformed JSON.
-	trailingGarbageManifest = append(append([]byte{}, compactManifestBytes...), []byte("\n\"unterminated")...)
+		// Valid root object followed by an unterminated string on a new line -> must be rejected as malformed JSON.
+		trailingGarbageManifest = append(append([]byte{}, compactManifestBytes...), []byte("\n\"unterminated")...)
 
-	// Trailing comma before closing root brace -> invalid RFC 8259 JSON, must be rejected.
-	trailingCommaManifest = []byte(fmt.Sprintf(
-		`{"version":"0.3.1","platforms":{"darwin/arm64":{"url":%q,"sha256":%q}},}`,
-		tlsSrv.URL+"/dist/s0lite_darwin_arm64",
-		hashes["darwin/arm64"],
-	))
+		// Trailing comma before closing root brace -> invalid RFC 8259 JSON, must be rejected.
+		trailingCommaManifest = []byte(fmt.Sprintf(
+			`{"version":"0.3.1","platforms":{"darwin/arm64":{"url":%q,"sha256":%q}},}`,
+			tlsSrv.URL+"/dist/s0lite_darwin_arm64",
+			hashes["darwin/arm64"],
+		))
 
-	// NUL escape inside required asset URL -> must fail closed.
-	nulURLManifest = []byte(fmt.Sprintf(
-		`{"version":"0.3.1","platforms":{"darwin/arm64":{"url":"%s/dist/s0lite_darwin_arm64\u0000","sha256":%q}}}`,
-		tlsSrv.URL,
-		hashes["darwin/arm64"],
-	))
+		// NUL escape inside required asset URL -> must fail closed.
+		nulURLManifest = []byte(fmt.Sprintf(
+			`{"version":"0.3.1","platforms":{"darwin/arm64":{"url":"%s/dist/s0lite_darwin_arm64\u0000","sha256":%q}}}`,
+			tlsSrv.URL,
+			hashes["darwin/arm64"],
+		))
 
-	// Invalid UTF-8 byte (0xFF) inside an optional metadata string -> RFC 8259 §8.1 violation, must fail closed.
-	invalidUTF8Manifest = []byte(fmt.Sprintf(
-		"{\"version\":\"0.3.1\",\"note\":\"bad\xffbyte\",\"platforms\":{\"darwin/arm64\":{\"url\":%q,\"sha256\":%q}}}",
-		tlsSrv.URL+"/dist/s0lite_darwin_arm64",
-		hashes["darwin/arm64"],
-	))
+		// Invalid UTF-8 byte (0xFF) inside an optional metadata string -> RFC 8259 §8.1 violation, must fail closed.
+		invalidUTF8Manifest = []byte(fmt.Sprintf(
+			"{\"version\":\"0.3.1\",\"note\":\"bad\xffbyte\",\"platforms\":{\"darwin/arm64\":{\"url\":%q,\"sha256\":%q}}}",
+			tlsSrv.URL+"/dist/s0lite_darwin_arm64",
+			hashes["darwin/arm64"],
+		))
 
-	// Raw NUL byte (0x00) inside manifest -> must fail closed.
-	rawNulManifest = []byte(fmt.Sprintf(
-		"{\"version\":\"0.3.1\",\"note\":\"bad\x00nul\",\"platforms\":{\"darwin/arm64\":{\"url\":%q,\"sha256\":%q}}}",
-		tlsSrv.URL+"/dist/s0lite_darwin_arm64",
-		hashes["darwin/arm64"],
-	))
+		// Raw NUL byte (0x00) inside manifest -> must fail closed.
+		rawNulManifest = []byte(fmt.Sprintf(
+			"{\"version\":\"0.3.1\",\"note\":\"bad\x00nul\",\"platforms\":{\"darwin/arm64\":{\"url\":%q,\"sha256\":%q}}}",
+			tlsSrv.URL+"/dist/s0lite_darwin_arm64",
+			hashes["darwin/arm64"],
+		))
 
-	badSHAManifestBytes, err = json.Marshal(map[string]any{
-		"version": "0.3.1",
-		"platforms": map[string]platformEntry{
-			"darwin/arm64": {
-				URL:    tlsSrv.URL + "/dist/s0lite_darwin_arm64",
-				SHA256: strings.Repeat("0", 64),
+		badSHAManifestBytes, err = json.Marshal(map[string]any{
+			"version": "0.3.1",
+			"platforms": map[string]platformEntry{
+				"darwin/arm64": {
+					URL:    tlsSrv.URL + "/dist/s0lite_darwin_arm64",
+					SHA256: strings.Repeat("0", 64),
+				},
 			},
-		},
-	})
-	if err != nil {
-		t.Fatalf("Marshal bad SHA: %v", err)
-	}
+		})
+		if err != nil {
+			t.Fatalf("Marshal bad SHA: %v", err)
+		}
 
-	redirAssetManifest, err = json.Marshal(map[string]any{
-		"version": "0.3.1",
-		"platforms": map[string]platformEntry{
-			"darwin/arm64": {
-				URL:    tlsSrv.URL + "/redirect-asset",
-				SHA256: hashes["darwin/arm64"],
+		redirAssetManifest, err = json.Marshal(map[string]any{
+			"version": "0.3.1",
+			"platforms": map[string]platformEntry{
+				"darwin/arm64": {
+					URL:    tlsSrv.URL + "/redirect-asset",
+					SHA256: hashes["darwin/arm64"],
+				},
 			},
-		},
-	})
-	if err != nil {
-		t.Fatalf("Marshal redirAssetManifest: %v", err)
-	}
+		})
+		if err != nil {
+			t.Fatalf("Marshal redirAssetManifest: %v", err)
+		}
+	}()
 
 	runInstall := func(osOverride, archOverride, manifestURL, installDir string) (string, error) {
 		cmd := exec.Command("sh", scriptPath)

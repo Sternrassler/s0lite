@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -206,45 +207,187 @@ func TestSpillOutput_ResetSessionDetachesOldDirBeforeCleanup(t *testing.T) {
 	defer mgr.CloseAll()
 
 	large := "HEAD\n" + strings.Repeat("line-0123456789\n", 400) + "TAIL"
+	for iter := 0; iter < 50; iter++ {
+		_ = mgr.maybeSpillOutput(large)
+		mgr.mu.Lock()
+		oldDir := mgr.spillDir
+		mgr.mu.Unlock()
+		if oldDir == "" {
+			t.Fatalf("iter %d: erwartet gesetztes altes spillDir", iter)
+		}
+
+		// Parallele Operationen während ResetSession dürfen weder mit ENOENT scheitern
+		// noch ihre neue Spill-Datei verlieren.
+		start := make(chan struct{})
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			<-start
+			mgr.ResetSession()
+		}()
+		close(start)
+		got := mgr.maybeSpillOutput(large)
+		<-done
+
+		if strings.HasPrefix(got, "[spill failed:") {
+			t.Fatalf("iter %d: paralleler Spill während ResetSession fehlgeschlagen: %q", iter, got[:min(len(got), 160)])
+		}
+		spillPath := extractSpillPathForTest(t, got)
+		if filepath.Dir(spillPath) != oldDir {
+			if _, err := os.Stat(spillPath); err != nil {
+				t.Fatalf("iter %d: neues Spill-File %q wurde von ResetSession fälschlich gelöscht: %v", iter, spillPath, err)
+			}
+		}
+		if _, err := os.Stat(oldDir); !os.IsNotExist(err) {
+			t.Fatalf("iter %d: altes spillDir %q wurde nicht gelöscht (stat err=%v)", iter, oldDir, err)
+		}
+	}
+}
+
+func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
+	mgr := NewManager(nil, nil)
+
+	large := "HEAD\n" + strings.Repeat("line-0123456789\n", 400) + "TAIL"
 	_ = mgr.maybeSpillOutput(large)
 	mgr.mu.Lock()
 	oldDir := mgr.spillDir
 	mgr.mu.Unlock()
 	if oldDir == "" {
-		t.Fatal("erwartet gesetztes altes spillDir")
+		t.Fatal("erwartet initialisiertes oldDir")
 	}
 
-	// Parallele Operationen während ResetSession dürfen ihre neue Spill-Datei nicht verlieren.
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		mgr.ResetSession()
-	}()
-	got := mgr.maybeSpillOutput(large)
-	<-done
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	t.Cleanup(cancel)
 
-	if strings.HasPrefix(got, "[spill failed:") {
-		t.Fatalf("paralleler Spill während ResetSession fehlgeschlagen: %q", got[:min(len(got), 160)])
+	inOldWrite := make(chan struct{})
+	var inOldOnce sync.Once
+	releaseOldWrite := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseWriter := func() {
+		releaseOnce.Do(func() {
+			close(releaseOldWrite)
+		})
 	}
-	// Extrahiere den ausgegebenen Spill-Pfad und prüfe: entweder gehört er zur alten Session (vor Reset)
-	// oder die neue Datei existiert nach Reset noch vollständig (kein Löschen des neuen Verzeichnisses).
-	const prefix = "[Output spilled to file: "
-	if !strings.HasPrefix(got, prefix) {
-		t.Fatalf("erwartet Spill-Header, bekam: %q", got[:min(len(got), 120)])
-	}
-	rest := strings.TrimPrefix(got, prefix)
-	pathEnd := strings.Index(rest, " (")
-	if pathEnd <= 0 {
-		t.Fatalf("Spill-Pfad nicht parsbar: %q", got[:min(len(got), 160)])
-	}
-	spillPath := rest[:pathEnd]
-	if filepath.Dir(spillPath) != oldDir {
-		if _, err := os.Stat(spillPath); err != nil {
-			t.Fatalf("neues Spill-File %q wurde von ResetSession fälschlich gelöscht: %v", spillPath, err)
+
+	waitCtx := func(ch <-chan struct{}) bool {
+		select {
+		case <-ch:
+			return true
+		case <-ctx.Done():
+			return false
 		}
 	}
+	t.Cleanup(func() {
+		releaseWriter()
+		done := make(chan struct{})
+		go func() {
+			mgr.CloseAll()
+			close(done)
+		}()
+		if !waitCtx(done) {
+			t.Errorf("Timeout beim Warten auf CloseAll im Test-Cleanup")
+		}
+	})
+
+	mgr.mu.Lock()
+	mgr.spillWriteFn = func(path string, data []byte, perm os.FileMode) error {
+		if filepath.Dir(path) == oldDir {
+			inOldOnce.Do(func() {
+				close(inOldWrite)
+			})
+			<-releaseOldWrite
+		}
+		return os.WriteFile(path, data, perm)
+	}
+	mgr.mu.Unlock()
+
+	oldSpillRes := make(chan string, 1)
+	go func() {
+		oldSpillRes <- mgr.maybeSpillOutput(large)
+	}()
+
+	if !waitCtx(inOldWrite) {
+		t.Fatal("Timeout beim Warten auf Eintritt in spillWriteFn")
+	}
+
+	resetDone := make(chan struct{})
+	go func() {
+		defer close(resetDone)
+		mgr.ResetSession()
+	}()
+
+	for {
+		if mgr.mu.TryLock() {
+			curDir := mgr.spillDir
+			mgr.mu.Unlock()
+			if curDir == "" {
+				break
+			}
+		}
+		if ctx.Err() != nil {
+			releaseWriter()
+			waitCtx(resetDone)
+			t.Fatal("Timeout beim Warten auf Detach/Unlock von oldDir durch ResetSession")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	select {
+	case <-resetDone:
+		t.Fatal("ResetSession kehrte zurück, bevor der In-Flight-Writer abgeschlossen war")
+	default:
+	}
+	if _, err := os.Stat(oldDir); err != nil {
+		t.Fatalf("oldDir %q wurde gelöscht, während In-Flight-Writer noch aktiv war: %v", oldDir, err)
+	}
+
+	newSpillCh := make(chan string, 1)
+	go func() {
+		newSpillCh <- mgr.maybeSpillOutput(large)
+	}()
+	var newGot string
+	select {
+	case newGot = <-newSpillCh:
+	case <-ctx.Done():
+		releaseWriter()
+		waitCtx(resetDone)
+		t.Fatal("neuer Spill nach Detach blockierte auf In-Flight-Writer von oldDir")
+	}
+	newPath := extractSpillPathForTest(t, newGot)
+	if filepath.Dir(newPath) == oldDir {
+		t.Fatalf("neuer Spill nutzte abgetrenntes oldDir %q", oldDir)
+	}
+
+	releaseWriter()
+	var oldGot string
+	select {
+	case oldGot = <-oldSpillRes:
+	case <-ctx.Done():
+		t.Fatal("Timeout beim Warten auf Abschluss des In-Flight-Writers")
+	}
+	if !waitCtx(resetDone) {
+		t.Fatal("Timeout beim Warten auf Abschluss von ResetSession nach Drain")
+	}
+
+	if strings.HasPrefix(oldGot, "[spill failed:") {
+		t.Fatalf("In-Flight-Spill schlug trotz Drain-Schutz fehl: %q", oldGot[:min(len(oldGot), 160)])
+	}
+	oldPath := extractSpillPathForTest(t, oldGot)
+	if filepath.Dir(oldPath) == oldDir {
+		t.Fatalf("überlappender In-Flight-Spill lieferte Pfad im gelöschten oldDir %q zurück: %q", oldDir, oldPath)
+	}
+	oldData, err := os.ReadFile(oldPath)
+	if err != nil {
+		t.Fatalf("Spill-Datei %q aus überlappendem In-Flight-Spill ist nach ResetSession nicht lesbar: %v", oldPath, err)
+	}
+	if string(oldData) != large {
+		t.Fatalf("Inhalt von %q stimmt nicht überein (len=%d, erwartet %d)", oldPath, len(oldData), len(large))
+	}
 	if _, err := os.Stat(oldDir); !os.IsNotExist(err) {
-		t.Fatalf("altes spillDir %q wurde nicht gelöscht (stat err=%v)", oldDir, err)
+		t.Fatalf("oldDir %q wurde nach Drain nicht gelöscht (stat err=%v)", oldDir, err)
+	}
+	if _, err := os.Stat(newPath); err != nil {
+		t.Fatalf("neue Spill-Datei %q ging während ResetSession verloren: %v", newPath, err)
 	}
 }
 
@@ -338,8 +481,8 @@ func TestSpillOutput_CloseAllThenResetSessionStaysClosed(t *testing.T) {
 	closed := mgr.closed
 	spillDir := mgr.spillDir
 	spillSeq := mgr.spillSeq
-	dir, err := mgr.ensureSpillDirLocked()
 	mgr.mu.Unlock()
+	bucket, _, _, _, _, err := mgr.acquireSpillBucket()
 
 	if !closed {
 		t.Fatal("m.closed muss nach CloseAll() -> ResetSession() true bleiben")
@@ -351,10 +494,10 @@ func TestSpillOutput_CloseAllThenResetSessionStaysClosed(t *testing.T) {
 		t.Fatalf("spillSeq nach CloseAll() -> ResetSession() = %d, erwartet 0", spillSeq)
 	}
 	if err == nil || err.Error() != "terminal manager closed" {
-		t.Fatalf("ensureSpillDirLocked() Fehler = %v, erwartet \"terminal manager closed\"", err)
+		t.Fatalf("acquireSpillBucket() Fehler = %v, erwartet \"terminal manager closed\"", err)
 	}
-	if dir != "" {
-		t.Fatalf("ensureSpillDirLocked() lieferte unerwartetes dir %q", dir)
+	if bucket != nil {
+		t.Fatalf("acquireSpillBucket() lieferte unerwarteten Bucket %+v", bucket)
 	}
 
 	large := strings.Repeat("x", DefaultSpillThresholdChars+500)
@@ -368,4 +511,399 @@ func TestSpillOutput_CloseAllThenResetSessionStaysClosed(t *testing.T) {
 	if afterDir != "" {
 		t.Fatalf("nach CloseAll() -> ResetSession() darf kein spillDir angelegt werden, bekam %q", afterDir)
 	}
+}
+
+func TestSpillOutput_SlowDirInitDoesNotHoldMutexAndCleansUpOnReset(t *testing.T) {
+	mgr := NewManager(nil, nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	t.Cleanup(cancel)
+
+	inFirstMkdir := make(chan struct{})
+	releaseFirstMkdir := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseMkdir := func() {
+		releaseOnce.Do(func() {
+			close(releaseFirstMkdir)
+		})
+	}
+	waitCtx := func(ch <-chan struct{}) bool {
+		select {
+		case <-ch:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	t.Cleanup(func() {
+		releaseMkdir()
+		done := make(chan struct{})
+		go func() {
+			mgr.CloseAll()
+			close(done)
+		}()
+		if !waitCtx(done) {
+			t.Errorf("Timeout beim Warten auf CloseAll im Test-Cleanup")
+		}
+	})
+
+	var callMu sync.Mutex
+	var mkCalls int
+	var firstDir string
+	mgr.spillDirFn = func() (string, error) {
+		callMu.Lock()
+		mkCalls++
+		callNum := mkCalls
+		callMu.Unlock()
+
+		dir, err := os.MkdirTemp("", "s0lite-out-test-*")
+		if err != nil {
+			return "", err
+		}
+		if callNum == 1 {
+			callMu.Lock()
+			firstDir = dir
+			callMu.Unlock()
+			close(inFirstMkdir)
+			<-releaseFirstMkdir
+		}
+		return dir, nil
+	}
+
+	large := "HEAD\n" + strings.Repeat("line-0123456789\n", 400) + "TAIL"
+	firstResCh := make(chan string, 1)
+	go func() {
+		firstResCh <- mgr.maybeSpillOutput(large)
+	}()
+
+	if !waitCtx(inFirstMkdir) {
+		t.Fatal("Timeout beim Warten auf ersten spillDirFn-Aufruf")
+	}
+
+	// m.mu darf während spillDirFn (os.MkdirTemp) NICHT gehalten werden.
+	if !mgr.mu.TryLock() {
+		t.Fatal("m.mu wird während langsamer Spill-Verzeichnisanlage (spillDirFn) gehalten")
+	}
+	mgr.mu.Unlock()
+
+	resetDone := make(chan struct{})
+	go func() {
+		defer close(resetDone)
+		mgr.ResetSession()
+	}()
+
+	for {
+		if mgr.mu.TryLock() {
+			curBucket := mgr.spillBucket
+			mgr.mu.Unlock()
+			if curBucket == nil {
+				break
+			}
+		}
+		if ctx.Err() != nil {
+			releaseMkdir()
+			waitCtx(resetDone)
+			t.Fatal("Timeout beim Warten auf sofortigen Detach des initialisierenden Buckets durch ResetSession")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// Ein neuer Spill in der Folgesession darf nicht auf den noch blockierten ersten spillDirFn warten.
+	secondResCh := make(chan string, 1)
+	go func() {
+		secondResCh <- mgr.maybeSpillOutput(large)
+	}()
+	var secondGot string
+	select {
+	case secondGot = <-secondResCh:
+	case <-ctx.Done():
+		releaseMkdir()
+		waitCtx(resetDone)
+		t.Fatal("Spill in Folgesession blockierte auf langsamer Verzeichnisanlage der abgelösten Session")
+	}
+	secondPath := extractSpillPathForTest(t, secondGot)
+
+	releaseMkdir()
+	var firstGot string
+	select {
+	case firstGot = <-firstResCh:
+	case <-ctx.Done():
+		t.Fatal("Timeout beim Warten auf Abschluss des ersten Spills nach Freigabe von spillDirFn")
+	}
+	if !waitCtx(resetDone) {
+		t.Fatal("Timeout beim Warten auf ResetSession nach Abschluss von spillDirFn")
+	}
+
+	callMu.Lock()
+	retiredFirstDir := firstDir
+	callMu.Unlock()
+	if retiredFirstDir == "" {
+		t.Fatal("erwartet aufgezeichnetes firstDir")
+	}
+	if _, err := os.Stat(retiredFirstDir); !os.IsNotExist(err) {
+		t.Fatalf("abgelöstes erstes spillDir %q wurde nach Drain nicht bereinigt (stat err=%v)", retiredFirstDir, err)
+	}
+
+	firstPath := extractSpillPathForTest(t, firstGot)
+	if filepath.Dir(firstPath) == retiredFirstDir {
+		t.Fatalf("erster Spill lieferte Pfad im bereinigten firstDir %q", retiredFirstDir)
+	}
+	for _, p := range []string{firstPath, secondPath} {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("Spill-Datei %q im neuen Session-Verzeichnis nicht lesbar: %v", p, err)
+		}
+		if string(data) != large {
+			t.Fatalf("Inhalt von %q stimmt nicht überein", p)
+		}
+	}
+}
+
+func TestSpillOutput_InFlightWriteDuringCloseAllFallsBackWithoutDanglingPath(t *testing.T) {
+	mgr := NewManager(nil, nil)
+
+	large := "HEAD\n" + strings.Repeat("line-0123456789\n", 400) + "TAIL"
+	_ = mgr.maybeSpillOutput(large)
+	mgr.mu.Lock()
+	oldDir := mgr.spillDir
+	mgr.mu.Unlock()
+	if oldDir == "" {
+		t.Fatal("erwartet initialisiertes oldDir")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	t.Cleanup(cancel)
+
+	inWrite := make(chan struct{})
+	var inWriteOnce sync.Once
+	releaseWrite := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() {
+		releaseOnce.Do(func() {
+			close(releaseWrite)
+		})
+	}
+	t.Cleanup(release)
+
+	mgr.mu.Lock()
+	mgr.spillWriteFn = func(path string, data []byte, perm os.FileMode) error {
+		inWriteOnce.Do(func() {
+			close(inWrite)
+		})
+		<-releaseWrite
+		return os.WriteFile(path, data, perm)
+	}
+	mgr.mu.Unlock()
+
+	spillResCh := make(chan string, 1)
+	go func() {
+		spillResCh <- mgr.maybeSpillOutput(large)
+	}()
+
+	select {
+	case <-inWrite:
+	case <-ctx.Done():
+		t.Fatal("Timeout beim Warten auf Eintritt in spillWriteFn")
+	}
+
+	closeDone := make(chan struct{})
+	go func() {
+		defer close(closeDone)
+		mgr.CloseAll()
+	}()
+
+	for {
+		if mgr.mu.TryLock() {
+			isClosed := mgr.closed
+			mgr.mu.Unlock()
+			if isClosed {
+				break
+			}
+		}
+		if ctx.Err() != nil {
+			release()
+			t.Fatal("Timeout beim Warten auf CloseAll-Detach")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	release()
+	var got string
+	select {
+	case got = <-spillResCh:
+	case <-ctx.Done():
+		t.Fatal("Timeout beim Warten auf In-Flight-Spill während CloseAll")
+	}
+	select {
+	case <-closeDone:
+	case <-ctx.Done():
+		t.Fatal("Timeout beim Warten auf CloseAll nach Drain")
+	}
+
+	if !strings.HasPrefix(got, "[spill failed: terminal manager closed]") {
+		t.Fatalf("erwartet expliziten Fallback statt gelöschtem Spill-Pfad bei überlappendem CloseAll, bekam: %q", got[:min(len(got), 160)])
+	}
+	if _, err := os.Stat(oldDir); !os.IsNotExist(err) {
+		t.Fatalf("oldDir %q wurde durch CloseAll nicht gelöscht (stat err=%v)", oldDir, err)
+	}
+}
+
+func TestSpillOutput_RetiredBucketWriteOrInitErrorRetriesInFreshSession(t *testing.T) {
+	large := "HEAD\n" + strings.Repeat("line-0123456789\n", 400) + "TAIL"
+
+	t.Run("Schreibfehler in abgelöstem Bucket wiederholt im neuen Session-Bucket", func(t *testing.T) {
+		mgr := NewManager(nil, nil)
+		_ = mgr.maybeSpillOutput(large)
+		mgr.mu.Lock()
+		oldDir := mgr.spillDir
+		mgr.mu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		t.Cleanup(cancel)
+
+		inOldWrite := make(chan struct{})
+		releaseOldWrite := make(chan struct{})
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(releaseOldWrite) }) }
+		t.Cleanup(func() {
+			release()
+			mgr.CloseAll()
+		})
+
+		mgr.mu.Lock()
+		mgr.spillWriteFn = func(path string, data []byte, perm os.FileMode) error {
+			if filepath.Dir(path) == oldDir {
+				close(inOldWrite)
+				<-releaseOldWrite
+				return errors.New("stale write error on retired bucket")
+			}
+			return os.WriteFile(path, data, perm)
+		}
+		mgr.mu.Unlock()
+
+		resCh := make(chan string, 1)
+		go func() { resCh <- mgr.maybeSpillOutput(large) }()
+		select {
+		case <-inOldWrite:
+		case <-ctx.Done():
+			t.Fatal("Timeout beim Eintritt in alten spillWriteFn")
+		}
+
+		resetDone := make(chan struct{})
+		go func() {
+			defer close(resetDone)
+			mgr.ResetSession()
+		}()
+		for {
+			if mgr.mu.TryLock() {
+				cur := mgr.spillBucket
+				mgr.mu.Unlock()
+				if cur == nil {
+					break
+				}
+			}
+			if ctx.Err() != nil {
+				t.Fatal("Timeout beim Warten auf Detach")
+			}
+			time.Sleep(time.Millisecond)
+		}
+
+		release()
+		var got string
+		select {
+		case got = <-resCh:
+		case <-ctx.Done():
+			t.Fatal("Timeout beim Warten auf Retry-Spill")
+		}
+		select {
+		case <-resetDone:
+		case <-ctx.Done():
+			t.Fatal("Timeout beim Warten auf ResetSession")
+		}
+
+		newPath := extractSpillPathForTest(t, got)
+		if filepath.Dir(newPath) == oldDir {
+			t.Fatalf("erwartet Retry in neuem Verzeichnis statt %q", oldDir)
+		}
+		data, err := os.ReadFile(newPath)
+		if err != nil || string(data) != large {
+			t.Fatalf("Retry-Datei %q nicht lesbar oder Inhalt falsch: %v", newPath, err)
+		}
+	})
+
+	t.Run("Init-Fehler in abgelöstem Bucket wiederholt im neuen Session-Bucket", func(t *testing.T) {
+		mgr := NewManager(nil, nil)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		t.Cleanup(cancel)
+
+		inFirstInit := make(chan struct{})
+		releaseFirstInit := make(chan struct{})
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(releaseFirstInit) }) }
+		t.Cleanup(func() {
+			release()
+			mgr.CloseAll()
+		})
+
+		var mu sync.Mutex
+		var calls int
+		mgr.spillDirFn = func() (string, error) {
+			mu.Lock()
+			calls++
+			n := calls
+			mu.Unlock()
+			if n == 1 {
+				close(inFirstInit)
+				<-releaseFirstInit
+				return "", errors.New("transient init failure on retired bucket")
+			}
+			return os.MkdirTemp("", "s0lite-out-retry-*")
+		}
+
+		resCh := make(chan string, 1)
+		go func() { resCh <- mgr.maybeSpillOutput(large) }()
+		select {
+		case <-inFirstInit:
+		case <-ctx.Done():
+			t.Fatal("Timeout beim Eintritt in ersten spillDirFn")
+		}
+
+		resetDone := make(chan struct{})
+		go func() {
+			defer close(resetDone)
+			mgr.ResetSession()
+		}()
+		for {
+			if mgr.mu.TryLock() {
+				cur := mgr.spillBucket
+				mgr.mu.Unlock()
+				if cur == nil {
+					break
+				}
+			}
+			if ctx.Err() != nil {
+				t.Fatal("Timeout beim Warten auf Detach während Init")
+			}
+			time.Sleep(time.Millisecond)
+		}
+
+		release()
+		var got string
+		select {
+		case got = <-resCh:
+		case <-ctx.Done():
+			t.Fatal("Timeout beim Warten auf Retry nach Init-Fehler")
+		}
+		select {
+		case <-resetDone:
+		case <-ctx.Done():
+			t.Fatal("Timeout beim Warten auf ResetSession nach Init-Fehler")
+		}
+
+		newPath := extractSpillPathForTest(t, got)
+		data, err := os.ReadFile(newPath)
+		if err != nil || string(data) != large {
+			t.Fatalf("Retry-Datei %q nach Init-Fehler nicht lesbar: %v", newPath, err)
+		}
+	})
 }

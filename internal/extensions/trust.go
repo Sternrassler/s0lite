@@ -46,15 +46,24 @@ func shortenHome(path string) string {
 		return clean
 	}
 	cleanHome := absCleanPath(home)
-	if clean == cleanHome {
-		return "~"
+	candidates := []string{cleanHome}
+	if realHome, err := filepath.EvalSymlinks(cleanHome); err == nil {
+		realHome = filepath.Clean(realHome)
+		if realHome != "" && realHome != cleanHome {
+			candidates = append(candidates, realHome)
+		}
 	}
-	prefix := cleanHome
-	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
-		prefix += string(filepath.Separator)
-	}
-	if strings.HasPrefix(clean, prefix) {
-		return "~" + string(filepath.Separator) + strings.TrimPrefix(clean, prefix)
+	for _, candidate := range candidates {
+		if clean == candidate {
+			return "~"
+		}
+		prefix := candidate
+		if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+			prefix += string(filepath.Separator)
+		}
+		if strings.HasPrefix(clean, prefix) {
+			return "~" + string(filepath.Separator) + strings.TrimPrefix(clean, prefix)
+		}
 	}
 	return clean
 }

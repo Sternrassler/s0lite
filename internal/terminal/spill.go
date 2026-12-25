@@ -20,6 +20,10 @@ const (
 
 	// spillCaptureLimit begrenzt die Erfassung vor dem Auslagern, um OOM bei Endlosausgaben zu verhindern.
 	spillCaptureLimit = 128 * 1024
+
+	// maxSpillAttempts erlaubt Wiederholungen in einem frischen Session-Bucket, falls ein
+	// überlappender ResetSession-Aufruf den aktuellen Bucket während eines In-Flight-Spills ablöst.
+	maxSpillAttempts = 3
 )
 
 // SetSpillThreshold setzt die Schwelle für Spill-to-File in Runes.
@@ -58,25 +62,188 @@ func (m *Manager) captureMaxOutput() int {
 	return maxOut
 }
 
-func (m *Manager) ensureSpillDirLocked() (string, error) {
+type spillBucket struct {
+	ready         chan struct{}
+	dir           string
+	initErr       error
+	seq           uint64
+	writers       int
+	retired       bool
+	drained       chan struct{}
+	drainedClosed bool
+}
+
+// acquireSpillBucket reserviert den aktiven Session-Bucket mit Single-Flight-Initialisierung,
+// ohne m.mu während os.MkdirTemp oder beim Warten auf eine laufende Initialisierung zu halten.
+func (m *Manager) acquireSpillBucket() (
+	bucket *spillBucket,
+	seq uint64,
+	writeFn func(string, []byte, os.FileMode) error,
+	retired bool,
+	closed bool,
+	err error,
+) {
+	m.mu.Lock()
 	if m.closed {
-		return "", errors.New("terminal manager closed")
+		m.mu.Unlock()
+		return nil, 0, nil, false, true, errors.New("terminal manager closed")
+	}
+	writeFn = m.spillWriteFn
+	if m.spillBucket != nil && (m.spillDir == "" || m.spillBucket.dir == "" || m.spillBucket.dir == m.spillDir) {
+		b := m.spillBucket
+		b.writers++
+		b.seq++
+		seq = b.seq
+		m.spillSeq = seq
+		ready := b.ready
+		m.mu.Unlock()
+
+		if ready != nil {
+			<-ready
+		}
+		if b.initErr != nil {
+			ret, cls := m.releaseSpillBucket(b)
+			return nil, 0, nil, ret, cls, b.initErr
+		}
+		return b, seq, writeFn, false, false, nil
 	}
 	if m.spillDir != "" {
-		return m.spillDir, nil
+		b := &spillBucket{
+			dir:     m.spillDir,
+			seq:     m.spillSeq + 1,
+			writers: 1,
+		}
+		m.spillBucket = b
+		m.spillSeq = b.seq
+		seq = b.seq
+		m.mu.Unlock()
+		return b, seq, writeFn, false, false, nil
 	}
+
 	mk := m.spillDirFn
 	if mk == nil {
 		mk = func() (string, error) {
 			return os.MkdirTemp("", "s0lite-out-*")
 		}
 	}
-	dir, err := mk()
-	if err != nil {
-		return "", err
+	b := &spillBucket{
+		ready:   make(chan struct{}),
+		seq:     1,
+		writers: 1,
 	}
-	m.spillDir = dir
-	return dir, nil
+	m.spillBucket = b
+	m.spillSeq = 1
+	m.mu.Unlock()
+
+	dir, mkErr := mk()
+
+	m.mu.Lock()
+	b.dir = dir
+	b.initErr = mkErr
+	if mkErr == nil {
+		if m.spillBucket == b && !b.retired && !m.closed {
+			m.spillDir = dir
+		}
+	} else if m.spillBucket == b {
+		m.spillBucket = nil
+		m.spillSeq = 0
+	}
+	close(b.ready)
+	m.mu.Unlock()
+
+	if mkErr != nil {
+		ret, cls := m.releaseSpillBucket(b)
+		return nil, 0, nil, ret, cls, mkErr
+	}
+	return b, 1, writeFn, false, false, nil
+}
+
+func (m *Manager) detachSpillDirLocked() (string, *spillBucket, <-chan struct{}) {
+	dir := m.spillDir
+	bucket := m.spillBucket
+	m.spillDir = ""
+	m.spillBucket = nil
+	if bucket == nil {
+		return dir, nil, nil
+	}
+	bucket.retired = true
+	if bucket.writers <= 0 {
+		if dir == "" {
+			dir = bucket.dir
+		}
+		return dir, nil, nil
+	}
+	if bucket.drained == nil {
+		bucket.drained = make(chan struct{})
+	}
+	return dir, bucket, bucket.drained
+}
+
+func drainAndRemoveSpillDir(oldDir string, retiredBucket *spillBucket, wait <-chan struct{}) {
+	if wait != nil {
+		<-wait
+	}
+	if oldDir == "" && retiredBucket != nil {
+		oldDir = retiredBucket.dir
+	}
+	if oldDir != "" {
+		_ = os.RemoveAll(oldDir)
+	}
+}
+
+func (m *Manager) isSpillBucketRetired(bucket *spillBucket) bool {
+	if m == nil || bucket == nil {
+		return true
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return bucket.retired || m.closed
+}
+
+func (m *Manager) releaseSpillBucket(bucket *spillBucket) (retired bool, closed bool) {
+	if m == nil || bucket == nil {
+		return false, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if bucket.writers > 0 {
+		bucket.writers--
+	}
+	retired = bucket.retired
+	closed = m.closed
+	if bucket.retired && bucket.writers == 0 && bucket.drained != nil && !bucket.drainedClosed {
+		bucket.drainedClosed = true
+		close(bucket.drained)
+	}
+	return retired, closed
+}
+
+// finishSpillAttempt schreibt die Spill-Datei und formatiert die Erfolgsvorschau, solange die
+// Writer-Reservierung den Drain-Schutz hält. Erst die abschließende Freigabe linearisiert gegen
+// ResetSession/CloseAll und verwirft die Vorschau, falls der Bucket bis dahin abgelöst wurde.
+func (m *Manager) finishSpillAttempt(
+	bucket *spillBucket,
+	fn func(string, []byte, os.FileMode) error,
+	path string,
+	out string,
+	totalRunes int,
+) (preview string, writeErr error, retired bool, closed bool) {
+	defer func() {
+		retired, closed = m.releaseSpillBucket(bucket)
+		if retired {
+			preview = ""
+		}
+	}()
+	if m.isSpillBucketRetired(bucket) {
+		return "", nil, true, false
+	}
+	if fn == nil {
+		fn = os.WriteFile
+	}
+	if err := fn(path, []byte(out), 0o600); err != nil {
+		return "", err, false, false
+	}
+	return formatSpillPreview(out, path, totalRunes), nil, false, false
 }
 
 func (m *Manager) cleanupSpillDir() {
@@ -84,12 +251,10 @@ func (m *Manager) cleanupSpillDir() {
 		return
 	}
 	m.mu.Lock()
-	dir := m.spillDir
-	m.spillDir = ""
+	dir, bucket, wait := m.detachSpillDirLocked()
+	m.spillSeq = 0
 	m.mu.Unlock()
-	if dir != "" {
-		_ = os.RemoveAll(dir)
-	}
+	drainAndRemoveSpillDir(dir, bucket, wait)
 }
 
 // maybeSpillOutput lagert große Terminal-Ausgaben in eine Session-Tempdatei aus
@@ -107,21 +272,36 @@ func (m *Manager) maybeSpillOutput(out string) string {
 		return out
 	}
 
-	m.mu.Lock()
-	dir, err := m.ensureSpillDirLocked()
-	if err == nil {
-		m.spillSeq++
-		seq := m.spillSeq
-		m.mu.Unlock()
-
-		path := filepath.Join(dir, fmt.Sprintf("out-%d.txt", seq))
-		if writeErr := os.WriteFile(path, []byte(out), 0o600); writeErr == nil {
-			return formatSpillPreview(out, path, totalRunes)
-		} else {
-			err = writeErr
+	var err error
+	for attempt := 0; attempt < maxSpillAttempts; attempt++ {
+		bucket, seq, writeFn, acqRetired, acqClosed, acqErr := m.acquireSpillBucket()
+		if acqErr != nil {
+			if acqRetired && !acqClosed {
+				err = errors.New("spill directory retired during session reset")
+				continue
+			}
+			if acqClosed {
+				err = errors.New("terminal manager closed")
+			} else {
+				err = acqErr
+			}
+			break
 		}
-	} else {
-		m.mu.Unlock()
+		path := filepath.Join(bucket.dir, fmt.Sprintf("out-%d.txt", seq))
+		preview, writeErr, retired, closed := m.finishSpillAttempt(bucket, writeFn, path, out, totalRunes)
+		if retired {
+			if closed {
+				err = errors.New("terminal manager closed")
+				break
+			}
+			err = errors.New("spill directory retired during session reset")
+			continue
+		}
+		if writeErr != nil {
+			err = writeErr
+			break
+		}
+		return preview
 	}
 
 	// Expliziter Fallback: Ausfallsicherheit ohne stillen Datenverlust-Anspruch.

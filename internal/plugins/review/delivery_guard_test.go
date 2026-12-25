@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -405,6 +406,9 @@ func TestDeliveryGuardRepoSwitchViaCdAndGitCWithRealTerminal(t *testing.T) {
 	if resAfterCd.OK == nil || *resAfterCd.OK || termCalls.Load() != 1 {
 		t.Fatalf("git push nach Shell-cd in unreviewtes Repo B muss blockieren: %+v", resAfterCd)
 	}
+	if runtime.GOOS != "linux" && !strings.Contains(resAfterCd.Text, "Arbeitsverzeichnis für Session 0 nicht ermittelbar") {
+		t.Fatalf("Nicht-Linux Live-Shell muss gemäß ADR 0001 fail-closed blockieren, bekam: %+v", resAfterCd)
+	}
 
 	// Session 1 ist weiterhin in Repo A (vor Erststart Manager.Dir()) -> session=1 besteht!
 	resSess1 := invokeTerminalTool(t, h.toolsReg, map[string]any{"session": 1, "command": "git push"})
@@ -412,8 +416,8 @@ func TestDeliveryGuardRepoSwitchViaCdAndGitCWithRealTerminal(t *testing.T) {
 		t.Fatalf("git push in Session 1 (Repo A) hätte bestehen müssen: %+v", resSess1)
 	}
 
-	// 4. Für Repo B einen eigenen gültigen Commit-Review-Run erzeugen -> danach besteht git push in Session 0 (Repo B)
-	// sowie explizites cd/git -C von Session 1 aus nach Repo B.
+	// 4. Für Repo B einen eigenen gültigen Commit-Review-Run erzeugen -> danach besteht auf Linux git push in Session 0 (Repo B via /proc/<pid>/cwd),
+	// während auf Darwin/Nicht-Linux die aktive PTY-Shell gemäß ADR 0001 §3 fail-closed bleibt; explizites cd/git -C von Session 1 nach Repo B besteht plattformübergreifend.
 	baseB, err := ResolveCommitSHA(context.Background(), repoB, "HEAD")
 	if err != nil {
 		t.Fatal(err)
@@ -433,16 +437,27 @@ func TestDeliveryGuardRepoSwitchViaCdAndGitCWithRealTerminal(t *testing.T) {
 	}
 	h.reviewExt.RepoRoot = origRepoRoot
 
+	wantCalls := int32(2)
 	resRepoBReady := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push"})
-	if resRepoBReady.OK == nil || !*resRepoBReady.OK || termCalls.Load() != 3 {
-		t.Fatalf("git push in Session 0 (Repo B mit Review-Run) hätte bestehen müssen: %+v", resRepoBReady)
+	if runtime.GOOS == "linux" {
+		wantCalls++
+		if resRepoBReady.OK == nil || !*resRepoBReady.OK || termCalls.Load() != wantCalls {
+			t.Fatalf("git push in Session 0 (Repo B mit Review-Run) hätte bestehen müssen: %+v", resRepoBReady)
+		}
+	} else {
+		if resRepoBReady.OK == nil || *resRepoBReady.OK || termCalls.Load() != wantCalls ||
+			!strings.Contains(resRepoBReady.Text, "Arbeitsverzeichnis für Session 0 nicht ermittelbar") {
+			t.Fatalf("git push in aktiver Nicht-Linux-Shell muss gemäß ADR 0001 fail-closed bleiben, bekam: %+v", resRepoBReady)
+		}
 	}
+	wantCalls++
 	resCdB := invokeTerminalTool(t, h.toolsReg, map[string]any{"session": 1, "command": "cd " + repoB + " && git push"})
-	if resCdB.OK == nil || !*resCdB.OK || termCalls.Load() != 4 {
+	if resCdB.OK == nil || !*resCdB.OK || termCalls.Load() != wantCalls {
 		t.Fatalf("cd <repoB> && git push von Session 1 hätte bestehen müssen: %+v", resCdB)
 	}
+	wantCalls++
 	resGitCB := invokeTerminalTool(t, h.toolsReg, map[string]any{"session": 1, "command": "git -C " + repoB + " push"})
-	if resGitCB.OK == nil || !*resGitCB.OK || termCalls.Load() != 5 {
+	if resGitCB.OK == nil || !*resGitCB.OK || termCalls.Load() != wantCalls {
 		t.Fatalf("git -C <repoB> push von Session 1 hätte bestehen müssen: %+v", resGitCB)
 	}
 }
