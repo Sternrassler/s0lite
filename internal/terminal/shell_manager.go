@@ -526,7 +526,7 @@ func (m *Manager) closeShells(permanent bool) {
 	if permanent {
 		m.closed = true
 	}
-	oldSpillDir, spillWait := m.detachSpillDirLocked()
+	oldSpillDir, retiredBucket, spillWait := m.detachSpillDirLocked()
 	m.spillSeq = 0
 	shells := make([]*Shell, 0, len(m.shells))
 	for id, sh := range m.shells {
@@ -538,10 +538,5 @@ func (m *Manager) closeShells(permanent bool) {
 	for _, sh := range shells {
 		sh.retire()
 	}
-	if spillWait != nil {
-		<-spillWait
-	}
-	if oldSpillDir != "" {
-		_ = os.RemoveAll(oldSpillDir)
-	}
+	drainAndRemoveSpillDir(oldSpillDir, retiredBucket, spillWait)
 }
