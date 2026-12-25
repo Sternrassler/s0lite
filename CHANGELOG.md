@@ -3,6 +3,15 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.2] - 2026-12-25
+
+### Fixed
+- **Review rate-limit cooldown, `review_plan` partial failover & provider preflight (`internal/llm/`, `internal/plugins/review/`, `internal/plugins/codex/`, `internal/plugins/anthropic/`):**
+  - Honors HTTP `Retry-After` headers and multi-hour quota-window markers (including Kimi `exceeded_current_quota_error` / 5-hour usage limits) in `review` candidate cooldowns (15-minute cooldown instead of 60 s fallback) and immediate `Patient` retry abort.
+  - Fails over to the next cascade candidate in `review_plan` when parallel lenses hit partial HTTP 429 or `context.DeadlineExceeded` errors (retaining the best partial report if no fallback succeeds) and reports `limitSelfReview` eligibility in total-cascade failure diagnostics.
+  - Caches Codex and Anthropic rate-limit headers on both 2xx and 4xx/429 responses and serves them via the `llm.rate_limits` hook for cascade preflight checks.
+- **Terminal spill drain & native macOS CI gate (`internal/plugins/terminal/`, `.github/workflows/ci.yml`, #187):** Drains in-flight terminal spill writes before cleanup and runs the native `macos-latest` CI gate (`gofmt`, `go vet`, race tests, `govulncheck`).
+
 ## [0.3.1] - 2026-12-24
 
 ### Added

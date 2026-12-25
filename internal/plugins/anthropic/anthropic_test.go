@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -632,5 +633,70 @@ func TestAnthropicMessageStartOnlySSETimeoutStaysLocalTimeout(t *testing.T) {
 	}
 	if errors.Is(err, llm.ErrStreamLost) {
 		t.Fatalf("Timeout nach reinem message_start darf kein ErrStreamLost sein: %v", err)
+	}
+}
+
+func TestAnthropicCachesRateLimitsOn429AndServesHook(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", filepath.Join(tmp, "home"))
+	t.Setenv("S0LITE_HOME", filepath.Join(tmp, "s0lite"))
+	now := time.Date(2026, 12, 25, 22, 0, 0, 0, time.UTC)
+	resetAt := strconv.FormatInt(now.Add(20*time.Minute).Unix(), 10)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("anthropic-ratelimit-unified-5h-utilization", "1.0")
+		w.Header().Set("anthropic-ratelimit-unified-5h-reset", resetAt)
+		w.Header().Set("Retry-After", "1200")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"rate_limit_error","message":"Error"}}`))
+	}))
+	defer srv.Close()
+
+	adapter := NewAdapter()
+	adapter.Now = func() time.Time { return now }
+	hooks := core.NewHookRegistry()
+	plugins := core.NewPluginRegistry()
+	cfg, err := core.NewConfigWithHooks(t.TempDir(), "", hooks)
+	if err != nil {
+		t.Fatalf("NewConfigWithHooks: %v", err)
+	}
+	k := core.NewKernel(cfg, hooks, core.NewCommandRegistry(), plugins, nil)
+	plugins.RegisterBundled(adapter.Plugin())
+	if err := k.Configure(nil); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	client := llm.NewClient(cfg, hooks, srv.Client())
+	prov := llm.Provider{
+		Name:   "anthropic",
+		URL:    srv.URL,
+		API:    "anthropic",
+		Key:    "sk-ant-test",
+		HasKey: true,
+	}
+
+	_, err = adapter.Complete(context.Background(), client, llm.Request{
+		Provider: prov,
+		Model:    "claude-sonnet-4-6",
+		Messages: []llm.Message{{Role: "user", Content: "hi"}},
+		Body:     map[string]any{"max_tokens": 1024},
+	})
+	var httpErr *llm.HTTPError
+	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("erwartete HTTP 429 Fehler, bekam %v", err)
+	}
+
+	handled := false
+	res, hookErr := hooks.InvokeContext(context.Background(), "llm.rate_limits", nil, prov, "claude-sonnet-4-6", &handled)
+	if hookErr != nil {
+		t.Fatalf("llm.rate_limits Hook-Fehler: %v", hookErr)
+	}
+	if !handled {
+		t.Fatal("erwartete handled=true nach gecachter 429-Antwort")
+	}
+	rl, ok := res.(*llm.RateLimits)
+	if !ok || rl == nil || rl.Evidence == nil || rl.Evidence.RemainingPct == nil {
+		t.Fatalf("erwartete gecachte RateLimits mit Evidence, bekam %#v", res)
+	}
+	if *rl.Evidence.RemainingPct != 0 {
+		t.Fatalf("erwartete RemainingPct=0 bei 1.0 Auslastung, bekam %v", *rl.Evidence.RemainingPct)
 	}
 }

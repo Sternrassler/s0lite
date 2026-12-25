@@ -2331,3 +2331,27 @@ func TestPatientRetriesDailyLimitWhenRetryAfterFitsBudget(t *testing.T) {
 		t.Fatalf("calls=%d slept=%v, erwartet calls=2 slept=[20m0s]", calls4, slept4)
 	}
 }
+
+func TestPatientAbortsImmediatelyOnKimi5HourQuotaWithoutRetryAfter(t *testing.T) {
+	client := NewClient(nil, nil, nil)
+	client.MaxRetryAttempts = 3
+	sleeps := 0
+	client.Sleep = func(_ context.Context, _ time.Duration) error {
+		sleeps++
+		return nil
+	}
+	calls := 0
+	_, err := client.Patient(context.Background(), func(_ context.Context) (Response, error) {
+		calls++
+		return Response{}, &HTTPError{
+			StatusCode: http.StatusTooManyRequests,
+			Body:       `{"error":{"message":"You've reached your 5-hour usage limit. Your quota will reset when the current 5-hour window ends.","type":"exceeded_current_quota_error"}}`,
+		}
+	})
+	if err == nil {
+		t.Fatal("erwartete 429-Fehler bei Kimi-5h-Quota")
+	}
+	if calls != 1 || sleeps != 0 {
+		t.Fatalf("erwartete sofortigen Abbruch ohne Retry/Sleep, bekam calls=%d sleeps=%d err=%v", calls, sleeps, err)
+	}
+}

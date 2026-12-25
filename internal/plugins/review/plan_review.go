@@ -593,6 +593,10 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 		Hooks:      e.hooks(),
 		Now:        e.now,
 	}
+	var (
+		bestPartial       *PlanReviewReport
+		bestPartialErrors int
+	)
 	cascadeRes, selErr := sel.SelectAndRun(ctx, CascadeRequest{
 		Stage:                         Stage2,
 		Trigger:                       "stage2",
@@ -632,6 +636,17 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 				return CascadeInvokeResult{}, allErr
 			}
 			rep.Reviewer = cand.Name
+			if failoverErr := firstPartialFailoverLensError(rep.Results); failoverErr != nil {
+				errCount := countLensErrors(rep.Results)
+				if bestPartial == nil || errCount < bestPartialErrors {
+					cp := rep
+					ind := CheckVendorIndependence(writerSnap.WriterVendors, ResolveVendor(rc, cand.Provider.Name, cand.Model).Vendor)
+					cp.SameVendorFallback = !ind.Independent && !ind.Open
+					bestPartial = &cp
+					bestPartialErrors = errCount
+				}
+				return CascadeInvokeResult{}, failoverErr
+			}
 			return CascadeInvokeResult{
 				Verdict: rep.Verdict,
 				Payload: rep,
@@ -641,19 +656,26 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 	if selErr != nil {
 		return failToolResult(selErr), nil
 	}
+	var rep PlanReviewReport
 	if cascadeRes.Selected == nil || cascadeRes.Response == nil {
-		var reasons []string
-		for _, att := range cascadeRes.CandidatesTried {
-			reasons = append(reasons, fmt.Sprintf("%s=%s(%s)", att.Candidate, att.Outcome, att.Reason))
+		if bestPartial != nil {
+			rep = *bestPartial
+		} else {
+			var reasons []string
+			for _, att := range cascadeRes.CandidatesTried {
+				reasons = append(reasons, fmt.Sprintf("%s=%s(%s)", att.Candidate, att.Outcome, att.Reason))
+			}
+			return failToolResult(fmt.Errorf("review_plan: kein unabhängiger Reviewer erfolgreich: %s", core.SanitizeTerminalText(SanitizeAndScan(strings.Join(reasons, "; ")).Text))), nil
 		}
-		return failToolResult(fmt.Errorf("review_plan: kein unabhängiger Reviewer erfolgreich: %s", core.SanitizeTerminalText(SanitizeAndScan(strings.Join(reasons, "; ")).Text))), nil
-	}
-	rep, ok := cascadeRes.Response.Payload.(PlanReviewReport)
-	if !ok {
-		return failToolResult(errors.New("review_plan: unerwarteter CascadeInvokeResult-Payload-Typ")), nil
-	}
-	if cascadeRes.Selected != nil && cascadeRes.Selected.SameVendorDiff {
-		rep.SameVendorFallback = true
+	} else {
+		var ok bool
+		rep, ok = cascadeRes.Response.Payload.(PlanReviewReport)
+		if !ok {
+			return failToolResult(errors.New("review_plan: unerwarteter CascadeInvokeResult-Payload-Typ")), nil
+		}
+		if cascadeRes.Selected.SameVendorDiff {
+			rep.SameVendorFallback = true
+		}
 	}
 	encoded, mErr := marshalToolJSON(rep)
 	if mErr != nil {
@@ -699,4 +721,29 @@ func firstAllFailedLensError(results []PlanLensResult) error {
 		return rlErr
 	}
 	return firstErr
+}
+
+func firstPartialFailoverLensError(results []PlanLensResult) error {
+	if rlErr := firstRateLimitLensError(results); rlErr != nil {
+		return rlErr
+	}
+	for _, r := range results {
+		if r.callErr == nil {
+			continue
+		}
+		if errors.Is(r.callErr, context.DeadlineExceeded) {
+			return r.callErr
+		}
+	}
+	return nil
+}
+
+func countLensErrors(results []PlanLensResult) int {
+	n := 0
+	for _, r := range results {
+		if r.Error != "" {
+			n++
+		}
+	}
+	return n
 }

@@ -1187,4 +1187,37 @@ func TestExtensionRateLimitCooldown(t *testing.T) {
 	if !activeCap || !untilCap.Equal(now.Add(time.Hour)) {
 		t.Fatalf("erwartete 1h-Deckel, bekam active=%v until=%v", activeCap, untilCap)
 	}
+
+	// HTTP Retry-After-Header wird ausgewertet (und ebenfalls bei 1h gedeckelt).
+	ext.recordRateLimitCooldown("anthropic-ra", &llm.HTTPError{
+		StatusCode:    http.StatusTooManyRequests,
+		Body:          `{"type":"error","error":{"type":"rate_limit_error","message":"Error"}}`,
+		RetryAfter:    5 * time.Minute,
+		RawRetryAfter: 5 * time.Minute,
+	}, now)
+	untilRA, activeRA := ext.checkRateLimitCooldown("anthropic-ra", now)
+	if !activeRA || !untilRA.Equal(now.Add(5*time.Minute)) {
+		t.Fatalf("erwartete 5m-Cooldown aus Retry-After, bekam active=%v until=%v", activeRA, untilRA)
+	}
+
+	ext.recordRateLimitCooldown("anthropic-ra-cap", &llm.HTTPError{
+		StatusCode:    http.StatusTooManyRequests,
+		Body:          "rate limit",
+		RetryAfter:    15 * time.Minute,
+		RawRetryAfter: 3 * time.Hour,
+	}, now)
+	untilRACap, activeRACap := ext.checkRateLimitCooldown("anthropic-ra-cap", now)
+	if !activeRACap || !untilRACap.Equal(now.Add(time.Hour)) {
+		t.Fatalf("erwartete 1h-Deckel für RawRetryAfter, bekam active=%v until=%v", activeRACap, untilRACap)
+	}
+
+	// Kimi 5h-Quota ohne Zeitstempel erhält 15m-Cooldown statt 60s-Fallback.
+	ext.recordRateLimitCooldown("kimi-quota", &llm.HTTPError{
+		StatusCode: http.StatusTooManyRequests,
+		Body:       `{"error":{"message":"You've reached your 5-hour usage limit.","type":"exceeded_current_quota_error"}}`,
+	}, now)
+	untilQuota, activeQuota := ext.checkRateLimitCooldown("kimi-quota", now)
+	if !activeQuota || !untilQuota.Equal(now.Add(15*time.Minute)) {
+		t.Fatalf("erwartete 15m-Cooldown für Kimi-5h-Quota, bekam active=%v until=%v", activeQuota, untilQuota)
+	}
 }

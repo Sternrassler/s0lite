@@ -75,6 +75,9 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
+		if headerLimits := parseCodexRateLimitHeaders(resp.Header, req.Provider.Name, req.Model); headerLimits != nil {
+			a.populateAndCacheRateLimits(headerLimits, "codex-headers", req, resp, client, req.Model)
+		}
 		return llm.Response{}, llm.ReadHTTPError(resp)
 	}
 
@@ -459,26 +462,7 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 		evidenceSource = "codex-event"
 	}
 	if rateLimits != nil {
-		if model != "" {
-			rateLimits.Model = model
-		}
-		endpointURL := strings.TrimRight(strings.TrimSpace(req.Provider.URL), "/") + "/responses"
-		if resp.Request != nil && resp.Request.URL != nil {
-			endpointURL = resp.Request.URL.String()
-		}
-		authHash := a.checkAuthReady(req.Provider, a.resolveEffectiveConfig(client)).AuthContextHash
-		observedAt := a.now()
-		if (a == nil || a.Now == nil) && client != nil && client.Now != nil {
-			observedAt = client.Now()
-		}
-		rateLimits.PopulateEvidence(
-			observedAt,
-			llm.DefaultRateLimitMaxAgeSeconds,
-			evidenceSource,
-			endpointURL,
-			authHash,
-			rateLimits.Model,
-		)
+		a.populateAndCacheRateLimits(rateLimits, evidenceSource, req, resp, client, model)
 	}
 
 	return llm.Response{
@@ -488,4 +472,70 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 		Provider:   req.Provider.Name,
 		RateLimits: rateLimits,
 	}, nil
+}
+
+func codexRateLimitCacheKey(providerName, model string) string {
+	return strings.ToLower(strings.TrimSpace(providerName)) + "\x00" + strings.ToLower(strings.TrimSpace(model))
+}
+
+func (a *Adapter) populateAndCacheRateLimits(rateLimits *llm.RateLimits, evidenceSource string, req llm.Request, resp *http.Response, client *llm.Client, model string) {
+	if rateLimits == nil {
+		return
+	}
+	if model != "" {
+		rateLimits.Model = model
+	}
+	endpointURL := strings.TrimRight(strings.TrimSpace(req.Provider.URL), "/") + "/responses"
+	if resp != nil && resp.Request != nil && resp.Request.URL != nil {
+		endpointURL = resp.Request.URL.String()
+	}
+	authHash := a.checkAuthReady(req.Provider, a.resolveEffectiveConfig(client)).AuthContextHash
+	observedAt := a.now()
+	if (a == nil || a.Now == nil) && client != nil && client.Now != nil {
+		observedAt = client.Now()
+	}
+	rateLimits.PopulateEvidence(
+		observedAt,
+		llm.DefaultRateLimitMaxAgeSeconds,
+		evidenceSource,
+		endpointURL,
+		authHash,
+		rateLimits.Model,
+	)
+	a.cacheRateLimits(rateLimits)
+	if reqModel := strings.TrimSpace(req.Model); reqModel != "" && !strings.EqualFold(reqModel, rateLimits.Model) {
+		alias := rateLimits.Clone()
+		alias.Model = reqModel
+		if alias.Evidence != nil {
+			alias.Evidence.Model = reqModel
+		}
+		a.cacheRateLimits(alias)
+	}
+}
+
+func (a *Adapter) cacheRateLimits(rl *llm.RateLimits) {
+	if a == nil || rl == nil {
+		return
+	}
+	key := codexRateLimitCacheKey(rl.Provider, rl.Model)
+	a.rateLimitsMu.Lock()
+	if a.rateLimits == nil {
+		a.rateLimits = make(map[string]*llm.RateLimits)
+	}
+	a.rateLimits[key] = rl.Clone()
+	a.rateLimitsMu.Unlock()
+}
+
+func (a *Adapter) cachedRateLimits(providerName, model string) *llm.RateLimits {
+	if a == nil {
+		return nil
+	}
+	key := codexRateLimitCacheKey(providerName, model)
+	a.rateLimitsMu.RLock()
+	rl := a.rateLimits[key]
+	a.rateLimitsMu.RUnlock()
+	if rl == nil {
+		return nil
+	}
+	return rl.Clone()
 }

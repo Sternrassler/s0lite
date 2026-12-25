@@ -67,6 +67,8 @@ type Adapter struct {
 	cfgMu          sync.RWMutex
 	observedCfg    *core.Config
 	loginTimeout   time.Duration
+	rateLimitsMu   sync.RWMutex
+	rateLimits     map[string]*llm.RateLimits
 }
 
 // NewAdapter erzeugt einen neuen Anthropic-Provider-Adapter mit leerem max_tokens-Cache.
@@ -95,6 +97,7 @@ func (a *Adapter) Plugin() core.Plugin {
 			reg.Before("llm.auth_ready", 0, a.onLLMAuthReady)
 			reg.Before("llm.models", 0, a.onLLMModels)
 			reg.Before("llm.api", 0, a.onLLMAPI)
+			reg.Before("llm.rate_limits", 0, a.onRateLimits)
 			reg.Wrap("model.choose_provider", 0, a.wrapChooseProvider)
 			reg.Wrap("input.run", -100, a.wrapInputRun)
 		},
@@ -568,4 +571,38 @@ func buildAnthropicPayload(req llm.Request, maxTokens int, useSavedBlocks bool) 
 	}
 
 	return payload, usedSavedBlocks
+}
+
+func (a *Adapter) onRateLimits(call *core.Call) error {
+	if a == nil || call == nil || len(call.Args) == 0 {
+		return nil
+	}
+	var provName string
+	switch v := call.Args[0].(type) {
+	case llm.Provider:
+		if v.EffectiveAPI() != "anthropic" && !strings.EqualFold(strings.TrimSpace(v.Name), PresetName) {
+			return nil
+		}
+		provName = v.Name
+	case string:
+		if !strings.EqualFold(strings.TrimSpace(v), PresetName) {
+			return nil
+		}
+		provName = v
+	default:
+		return nil
+	}
+	model := ""
+	if len(call.Args) > 1 {
+		model, _ = call.Args[1].(string)
+	}
+	if cached := a.cachedRateLimits(provName, model); cached != nil {
+		if len(call.Args) > 2 {
+			if handled, ok := call.Args[2].(*bool); ok && handled != nil {
+				*handled = true
+			}
+		}
+		call.SetResult(cached)
+	}
+	return nil
 }
