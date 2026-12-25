@@ -410,7 +410,10 @@ func TestPluginsConcurrentRegistrationNotMisattributed(t *testing.T) {
 }
 
 func TestPluginsDiskOverrideReplacesBundledAndDisablesPriorHooks(t *testing.T) {
-	base := t.TempDir()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", filepath.Join(base, "user"))
 	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
 

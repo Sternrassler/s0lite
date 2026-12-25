@@ -10,8 +10,17 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 )
 
+func canonicalTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestBranchExtensionReadsBranchDetachedWorktreeAndGuardsSymlinks(t *testing.T) {
-	base := t.TempDir()
+	base := canonicalTempDir(t)
 
 	// 1. Außerhalb Git-Repo -> leer.
 	nonRepo := filepath.Join(base, "no-repo")
@@ -145,7 +154,7 @@ func TestBranchExtensionReadsBranchDetachedWorktreeAndGuardsSymlinks(t *testing.
 }
 
 func TestBranchRejectsSymlinkInCommonPrefix(t *testing.T) {
-	base := t.TempDir()
+	base := canonicalTempDir(t)
 	realRoot := filepath.Join(base, "real")
 	realWt := filepath.Join(realRoot, "worktree")
 	realGitDir := filepath.Join(realRoot, "gitdir")
@@ -187,7 +196,7 @@ func TestBranchRejectsSymlinkInCommonPrefix(t *testing.T) {
 }
 
 func TestBranchRejectsFIFOAndRelativeSymlinkAndResolvesTrustedWorkdir(t *testing.T) {
-	base := t.TempDir()
+	base := canonicalTempDir(t)
 
 	// 1. Named Pipe (FIFO) als .git im übergeordneten Verzeichnis darf nicht blockieren.
 	fifoParent := filepath.Join(base, "fifo-parent")

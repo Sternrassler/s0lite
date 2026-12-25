@@ -430,7 +430,10 @@ func TestACPWorkerAnswerFallbackPromptConcurrencyAndHooks(t *testing.T) {
 }
 
 func TestACPE2ERouterWorkerHandshakeToolsSetOptionCancelResumeAndEOF(t *testing.T) {
-	base := t.TempDir()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	home := filepath.Join(base, "s0home")
 	userHome := filepath.Join(base, "user")
 	workCwd := filepath.Join(base, "workspace")
