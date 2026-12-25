@@ -106,7 +106,7 @@ func TestExecute_SpillsLargeCommandOutput(t *testing.T) {
 	mgr.SetSpillThreshold(500)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	t.Cleanup(cancel)
+	defer cancel()
 
 	res := mgr.Execute(ctx, Request{
 		Session: 0,
@@ -257,7 +257,7 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 
 	inOldWrite := make(chan struct{})
 	var inOldOnce sync.Once
@@ -284,14 +284,8 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 			mgr.CloseAll()
 			close(done)
 		}()
-		select {
-		case <-done:
-		case <-ctx.Done():
-			select {
-			case <-done:
-			case <-time.After(50 * time.Millisecond):
-				t.Errorf("Timeout beim Warten auf CloseAll im Test-Cleanup")
-			}
+		if !waitCtx(done) {
+			t.Errorf("Timeout beim Warten auf CloseAll im Test-Cleanup")
 		}
 	})
 
