@@ -50,10 +50,12 @@ type Adapter struct {
 	Sleep       func(context.Context, time.Duration) error
 	Config      *core.Config
 
-	authMu      sync.Mutex
-	cfgMu       sync.RWMutex
-	observedCfg *core.Config
-	sessionID   string
+	authMu       sync.Mutex
+	cfgMu        sync.RWMutex
+	observedCfg  *core.Config
+	sessionID    string
+	rateLimitsMu sync.RWMutex
+	rateLimits   map[string]*llm.RateLimits
 }
 
 // NewAdapter erzeugt einen neuen Codex-Provider-Adapter.
@@ -80,6 +82,7 @@ func (a *Adapter) Plugin() core.Plugin {
 			reg.Before("llm.auth_ready", 0, a.onLLMAuthReady)
 			reg.Before("llm.models", 0, a.onLLMModels)
 			reg.Before("llm.api", 0, a.onLLMAPI)
+			reg.Before("llm.rate_limits", 0, a.onRateLimits)
 			reg.After("model.choose_provider", 0, a.onChooseProvider)
 		},
 	}
@@ -480,4 +483,38 @@ func buildCodexPayload(req llm.Request) map[string]any {
 	}
 
 	return payload
+}
+
+func (a *Adapter) onRateLimits(call *core.Call) error {
+	if a == nil || call == nil || len(call.Args) == 0 {
+		return nil
+	}
+	var provName string
+	switch v := call.Args[0].(type) {
+	case llm.Provider:
+		if v.EffectiveAPI() != "codex" && !strings.EqualFold(strings.TrimSpace(v.Name), PresetName) {
+			return nil
+		}
+		provName = v.Name
+	case string:
+		if !strings.EqualFold(strings.TrimSpace(v), PresetName) {
+			return nil
+		}
+		provName = v
+	default:
+		return nil
+	}
+	model := ""
+	if len(call.Args) > 1 {
+		model, _ = call.Args[1].(string)
+	}
+	if cached := a.cachedRateLimits(provName, model); cached != nil {
+		if len(call.Args) > 2 {
+			if handled, ok := call.Args[2].(*bool); ok && handled != nil {
+				*handled = true
+			}
+		}
+		call.SetResult(cached)
+	}
+	return nil
 }

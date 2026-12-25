@@ -72,6 +72,7 @@ func (e *Extension) recordRateLimitCooldown(candidate string, err error, now tim
 		return
 	}
 	until := now.Add(60 * time.Second)
+	hasExplicitReset := false
 	var body struct {
 		ResetsAt        int64 `json:"resets_at"`
 		ResetsInSeconds int64 `json:"resets_in_seconds"`
@@ -91,9 +92,24 @@ func (e *Extension) recordRateLimitCooldown(candidate string, err error, now tim
 		}
 		if ra > now.Unix() {
 			until = time.Unix(ra, 0)
+			hasExplicitReset = true
 		} else if ris > 0 {
 			until = now.Add(time.Duration(ris) * time.Second)
+			hasExplicitReset = true
 		}
+	}
+	if !hasExplicitReset {
+		retryAfter := httpErr.RawRetryAfter
+		if retryAfter <= 0 {
+			retryAfter = httpErr.RetryAfter
+		}
+		if retryAfter > 0 {
+			until = now.Add(retryAfter)
+			hasExplicitReset = true
+		}
+	}
+	if !hasExplicitReset && isQuotaWindowCooldownBody(httpErr.Body) {
+		until = now.Add(15 * time.Minute)
 	}
 	if maxUntil := now.Add(time.Hour); until.After(maxUntil) {
 		until = maxUntil
@@ -104,6 +120,31 @@ func (e *Extension) recordRateLimitCooldown(candidate string, err error, now tim
 	}
 	e.rateLimitCooldown[key] = until
 	e.mu.Unlock()
+}
+
+func isQuotaWindowCooldownBody(rawBody string) bool {
+	body := strings.ToLower(strings.TrimSpace(rawBody))
+	if body == "" {
+		return false
+	}
+	for _, marker := range []string{
+		"exceeded_current_quota_error",
+		"5-hour usage limit",
+		"exceeded your current quota",
+		"insufficient_quota",
+		"credit balance is too low",
+		"requests per day",
+		"limit_requests_per_day",
+		"daily quota",
+		"daily limit",
+		"weekly quota",
+		"weekly limit",
+	} {
+		if strings.Contains(body, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Extension) statuslineText() string {

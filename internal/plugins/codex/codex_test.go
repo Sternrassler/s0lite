@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -968,5 +969,68 @@ func TestCodexCheckAuthReadyScenarios(t *testing.T) {
 	preempted := client.CheckAuthReady(context.Background(), prov)
 	if preempted.Status != llm.AuthStatusExcluded || preempted.Reason != "preempted" {
 		t.Fatalf("*handled == true wurde nicht respektiert: %+v", preempted)
+	}
+}
+
+func TestCodexCachesRateLimitsOn429AndServesHook(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", filepath.Join(tmp, "home"))
+	t.Setenv("S0LITE_HOME", filepath.Join(tmp, "s0lite"))
+	now := time.Date(2026, 12, 25, 22, 0, 0, 0, time.UTC)
+	resetAt := strconv.FormatInt(now.Add(30*time.Minute).Unix(), 10)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("x-codex-primary-used-percent", "100")
+		w.Header().Set("x-codex-primary-window-minutes", "300")
+		w.Header().Set("x-codex-primary-reset-at", resetAt)
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"resets_in_seconds":1800}}`))
+	}))
+	defer srv.Close()
+
+	adapter := NewAdapter()
+	adapter.Now = func() time.Time { return now }
+	hooks := core.NewHookRegistry()
+	plugins := core.NewPluginRegistry()
+	cfg, err := core.NewConfigWithHooks(t.TempDir(), "", hooks)
+	if err != nil {
+		t.Fatalf("NewConfigWithHooks: %v", err)
+	}
+	k := core.NewKernel(cfg, hooks, core.NewCommandRegistry(), plugins, nil)
+	plugins.RegisterBundled(adapter.Plugin())
+	if err := k.Configure(nil); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	client := llm.NewClient(cfg, hooks, srv.Client())
+	prov := llm.Provider{
+		Name:    "codex",
+		URL:     srv.URL,
+		API:     "codex",
+		Headers: map[string]string{"Authorization": "Bearer sk-codex-test"},
+	}
+
+	_, err = adapter.Complete(context.Background(), client, llm.Request{
+		Provider: prov,
+		Model:    "gpt-6.2-sol",
+		Messages: []llm.Message{{Role: "user", Content: "hi"}},
+	})
+	var httpErr *llm.HTTPError
+	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("erwartete HTTP 429 Fehler, bekam %v", err)
+	}
+
+	handled := false
+	res, hookErr := hooks.InvokeContext(context.Background(), "llm.rate_limits", nil, prov, "gpt-6.2-sol", &handled)
+	if hookErr != nil {
+		t.Fatalf("llm.rate_limits Hook-Fehler: %v", hookErr)
+	}
+	if !handled {
+		t.Fatal("erwartete handled=true nach gecachter 429-Antwort")
+	}
+	rl, ok := res.(*llm.RateLimits)
+	if !ok || rl == nil || rl.Evidence == nil || rl.Evidence.RemainingPct == nil {
+		t.Fatalf("erwartete gecachte RateLimits mit Evidence, bekam %#v", res)
+	}
+	if *rl.Evidence.RemainingPct != 0 {
+		t.Fatalf("erwartete RemainingPct=0 bei 100%% Auslastung, bekam %v", *rl.Evidence.RemainingPct)
 	}
 }

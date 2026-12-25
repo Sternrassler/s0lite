@@ -194,7 +194,11 @@ func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, 
 			for _, att := range cascadeRes.CandidatesTried {
 				reasons = append(reasons, fmt.Sprintf("%s=%s(%s)", att.Candidate, att.Outcome, att.Reason))
 			}
-			return RunReport{}, fmt.Errorf("kein Reviewer in der Kaskade erfolgreich: %s", core.SanitizeTerminalText(strings.Join(reasons, "; ")))
+			msg := fmt.Sprintf("kein Reviewer in der Kaskade erfolgreich: %s", core.SanitizeTerminalText(strings.Join(reasons, "; ")))
+			if cascadeRes.LimitSelfReview.Allowed {
+				msg = fmt.Sprintf("%s [limitSelfReview=zulässig: %s]", msg, core.SanitizeTerminalText(cascadeRes.LimitSelfReview.Reason))
+			}
+			return RunReport{}, errors.New(msg)
 		}
 		revRes, ok := cascadeRes.Response.Payload.(ReviewerResult)
 		if !ok {

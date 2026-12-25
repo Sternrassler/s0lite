@@ -90,6 +90,9 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 			return llm.Response{}, err
 		}
 		if resp.StatusCode >= 400 {
+			if rl := parseAnthropicRateLimits(resp.Header, req.Provider.Name, req.Model); rl != nil {
+				a.populateAndCacheRateLimits(rl, req, resp, client, req.Model)
+			}
 			httpErr := llm.ReadHTTPError(resp)
 			_ = resp.Body.Close()
 			if attempt == 0 && usedSaved && isInvalidThinking400(httpErr) {
@@ -103,23 +106,7 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 		if streamErr == nil {
 			outResp.RateLimits = parseAnthropicRateLimits(resp.Header, req.Provider.Name, outResp.Model)
 			if outResp.RateLimits != nil {
-				endpointURL := strings.TrimRight(strings.TrimSpace(req.Provider.URL), "/") + "/messages"
-				if resp.Request != nil && resp.Request.URL != nil {
-					endpointURL = resp.Request.URL.String()
-				}
-				authHash := a.checkAuthReady(req.Provider, a.resolveEffectiveConfig(client)).AuthContextHash
-				observedAt := a.now()
-				if (a == nil || a.Now == nil) && client != nil && client.Now != nil {
-					observedAt = client.Now()
-				}
-				outResp.RateLimits.PopulateEvidence(
-					observedAt,
-					llm.DefaultRateLimitMaxAgeSeconds,
-					"anthropic-headers",
-					endpointURL,
-					authHash,
-					outResp.Model,
-				)
+				a.populateAndCacheRateLimits(outResp.RateLimits, req, resp, client, outResp.Model)
 			}
 		}
 		return outResp, streamErr
@@ -624,4 +611,70 @@ func parseAnthropicRateLimits(hdr http.Header, providerName, model string) *llm.
 		Secondary:      secondary,
 		SecondaryLabel: secLabel,
 	}
+}
+
+func anthropicRateLimitCacheKey(providerName, model string) string {
+	return strings.ToLower(strings.TrimSpace(providerName)) + "\x00" + strings.ToLower(strings.TrimSpace(model))
+}
+
+func (a *Adapter) populateAndCacheRateLimits(rl *llm.RateLimits, req llm.Request, resp *http.Response, client *llm.Client, model string) {
+	if rl == nil {
+		return
+	}
+	if model != "" {
+		rl.Model = model
+	}
+	endpointURL := strings.TrimRight(strings.TrimSpace(req.Provider.URL), "/") + "/messages"
+	if resp != nil && resp.Request != nil && resp.Request.URL != nil {
+		endpointURL = resp.Request.URL.String()
+	}
+	authHash := a.checkAuthReady(req.Provider, a.resolveEffectiveConfig(client)).AuthContextHash
+	observedAt := a.now()
+	if (a == nil || a.Now == nil) && client != nil && client.Now != nil {
+		observedAt = client.Now()
+	}
+	rl.PopulateEvidence(
+		observedAt,
+		llm.DefaultRateLimitMaxAgeSeconds,
+		"anthropic-headers",
+		endpointURL,
+		authHash,
+		rl.Model,
+	)
+	a.cacheRateLimits(rl)
+	if reqModel := strings.TrimSpace(req.Model); reqModel != "" && !strings.EqualFold(reqModel, rl.Model) {
+		alias := rl.Clone()
+		alias.Model = reqModel
+		if alias.Evidence != nil {
+			alias.Evidence.Model = reqModel
+		}
+		a.cacheRateLimits(alias)
+	}
+}
+
+func (a *Adapter) cacheRateLimits(rl *llm.RateLimits) {
+	if a == nil || rl == nil {
+		return
+	}
+	key := anthropicRateLimitCacheKey(rl.Provider, rl.Model)
+	a.rateLimitsMu.Lock()
+	if a.rateLimits == nil {
+		a.rateLimits = make(map[string]*llm.RateLimits)
+	}
+	a.rateLimits[key] = rl.Clone()
+	a.rateLimitsMu.Unlock()
+}
+
+func (a *Adapter) cachedRateLimits(providerName, model string) *llm.RateLimits {
+	if a == nil {
+		return nil
+	}
+	key := anthropicRateLimitCacheKey(providerName, model)
+	a.rateLimitsMu.RLock()
+	rl := a.rateLimits[key]
+	a.rateLimitsMu.RUnlock()
+	if rl == nil {
+		return nil
+	}
+	return rl.Clone()
 }

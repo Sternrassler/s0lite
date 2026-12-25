@@ -353,6 +353,8 @@ func isQuotaWindowError(httpErr *HTTPError) bool {
 	}
 	for _, marker := range []string{
 		"exceeded your current quota",
+		"exceeded_current_quota_error",
+		"5-hour usage limit",
 		"requests per day",
 		"limit_requests_per_day",
 		"daily quota",
