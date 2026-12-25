@@ -246,7 +246,6 @@ func TestSpillOutput_ResetSessionDetachesOldDirBeforeCleanup(t *testing.T) {
 
 func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 	mgr := NewManager(nil, nil)
-	defer mgr.CloseAll()
 
 	large := "HEAD\n" + strings.Repeat("line-0123456789\n", 400) + "TAIL"
 	_ = mgr.maybeSpillOutput(large)
@@ -265,7 +264,21 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 			close(releaseOldWrite)
 		})
 	}
-	defer releaseWriter()
+	waitBounded := func(ch <-chan struct{}, d time.Duration) {
+		select {
+		case <-ch:
+		case <-time.After(d):
+		}
+	}
+	t.Cleanup(func() {
+		releaseWriter()
+		done := make(chan struct{})
+		go func() {
+			mgr.CloseAll()
+			close(done)
+		}()
+		waitBounded(done, 200*time.Millisecond)
+	})
 
 	mgr.mu.Lock()
 	mgr.spillWriteFn = func(path string, data []byte, perm os.FileMode) error {
@@ -304,7 +317,7 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 		}
 		if time.Now().After(deadline) {
 			releaseWriter()
-			<-resetDone
+			waitBounded(resetDone, 200*time.Millisecond)
 			t.Fatal("Timeout beim Warten auf Detach/Unlock von oldDir durch ResetSession")
 		}
 		time.Sleep(time.Millisecond)
@@ -330,7 +343,7 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 	case newGot = <-newSpillCh:
 	case <-time.After(3 * time.Second):
 		releaseWriter()
-		<-resetDone
+		waitBounded(resetDone, 200*time.Millisecond)
 		t.Fatal("neuer Spill nach Detach blockierte auf In-Flight-Writer von oldDir")
 	}
 	newPath := extractSpillPathForTest(t, newGot)
@@ -340,8 +353,17 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 
 	// In-Flight-Writer freigeben: Schreibvorgang muss erfolgreich enden, danach räumt ResetSession oldDir auf.
 	releaseWriter()
-	oldGot := <-oldSpillRes
-	<-resetDone
+	var oldGot string
+	select {
+	case oldGot = <-oldSpillRes:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Timeout beim Warten auf Abschluss des In-Flight-Writers")
+	}
+	select {
+	case <-resetDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Timeout beim Warten auf Abschluss von ResetSession nach Drain")
+	}
 
 	if strings.HasPrefix(oldGot, "[spill failed:") {
 		t.Fatalf("In-Flight-Spill schlug trotz Drain-Schutz fehl: %q", oldGot[:min(len(oldGot), 160)])
