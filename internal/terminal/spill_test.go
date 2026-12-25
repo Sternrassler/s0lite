@@ -257,6 +257,7 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 	}
 
 	inOldWrite := make(chan struct{})
+	var inOldOnce sync.Once
 	releaseOldWrite := make(chan struct{})
 	var releaseOnce sync.Once
 	releaseWriter := func() {
@@ -264,10 +265,12 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 			close(releaseOldWrite)
 		})
 	}
-	waitBounded := func(ch <-chan struct{}, d time.Duration) {
+	waitBounded := func(ch <-chan struct{}, d time.Duration) bool {
 		select {
 		case <-ch:
+			return true
 		case <-time.After(d):
+			return false
 		}
 	}
 	t.Cleanup(func() {
@@ -277,13 +280,17 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 			mgr.CloseAll()
 			close(done)
 		}()
-		waitBounded(done, 200*time.Millisecond)
+		if !waitBounded(done, 500*time.Millisecond) && !t.Failed() {
+			t.Errorf("Timeout beim Warten auf CloseAll im Test-Cleanup")
+		}
 	})
 
 	mgr.mu.Lock()
 	mgr.spillWriteFn = func(path string, data []byte, perm os.FileMode) error {
 		if filepath.Dir(path) == oldDir {
-			close(inOldWrite)
+			inOldOnce.Do(func() {
+				close(inOldWrite)
+			})
 			<-releaseOldWrite
 		}
 		return os.WriteFile(path, data, perm)
@@ -296,7 +303,9 @@ func TestSpillOutput_InFlightWriteDrainsBeforeResetCleanup(t *testing.T) {
 	}()
 
 	// Warten, bis der Writer m.mu freigegeben hat und unmittelbar vor os.WriteFile steht.
-	<-inOldWrite
+	if !waitBounded(inOldWrite, 3*time.Second) {
+		t.Fatal("Timeout beim Warten auf Eintritt in spillWriteFn")
+	}
 
 	resetDone := make(chan struct{})
 	go func() {
