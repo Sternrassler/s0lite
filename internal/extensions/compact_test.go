@@ -65,7 +65,7 @@ func setupCompactTestEnv(
 	ctxExt := NewContextExtension(cfg, hooks)
 	skillsExt := NewSkillsExtension(cfg, hooks, nil)
 	compactExt := NewCompactExtension(cfg, hooks, store, client, ag, ui, ctxExt, skillsExt)
-	compactExt.Register(hooks, cmds)
+	core.InitPlugin(compactExt.Plugin(), hooks, cmds)
 
 	return compactExt, ag, store, cfg, hooks, cmds, ui, &stdout
 }
@@ -835,7 +835,7 @@ func TestContextCommandBreakdownCacheReportAndLimitSaving(t *testing.T) {
 
 	// CacheExtension registrieren und mit 2 Requests befüllen (1. Request wird ignoriert).
 	cacheExt := NewCacheExtension(cfg, hooks)
-	cacheExt.RegisterHooks(hooks)
+	core.InitPlugin(cacheExt.Plugin(), hooks, nil)
 	_, _ = hooks.Invoke("llm.complete", nil, llm.Response{
 		Usage: llm.Usage{PromptTokens: 10000, CachedTokens: 0},
 	})

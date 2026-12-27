@@ -29,7 +29,7 @@ func TestTodaySectionFormatsYYYYMMDD(t *testing.T) {
 	todayExt.Now = func() time.Time {
 		return time.Date(2026, 12, 16, 14, 30, 0, 0, time.UTC)
 	}
-	todayExt.Register(hooks, cmds)
+	core.InitPlugin(todayExt.Plugin(), hooks, cmds)
 
 	secs := ag.Sections(context.Background())
 	if len(secs) != 1 || secs[0].Name != "date" {

@@ -2,17 +2,15 @@ package kimi
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
@@ -49,22 +47,13 @@ const (
 	authModeAPIKey      = "api-key"
 	authModeOAuth       = "oauth"
 	authModeOAuthAI     = "oauth-ai"
-	maxOAuthErrorLen    = 300
 )
 
-type oauthTokens struct {
-	accessToken  string
-	refreshToken string
-	expiresAt    string
-}
-
-type tokenResponse struct {
-	AccessToken  string          `json:"access_token"`
-	RefreshToken string          `json:"refresh_token"`
-	ExpiresIn    int64           `json:"expires_in"`
-	TokenType    string          `json:"token_type"`
-	Error        json.RawMessage `json:"error"`
-	ErrorDesc    string          `json:"error_description"`
+var tokenSpec = auth.EnvTokenSpec{
+	AccessKey:     EnvAccessToken,
+	RefreshKey:    EnvRefreshToken,
+	ExpiresAtKey:  EnvExpiresAt,
+	ProviderLabel: "Kimi-OAuth",
 }
 
 type deviceCodeResponse struct {
@@ -171,13 +160,6 @@ func (a *Adapter) authBaseURL() string {
 	return DefaultAuthBaseURL
 }
 
-func (a *Adapter) deviceAuthURL() string {
-	if a != nil && strings.TrimSpace(a.DeviceURL) != "" {
-		return strings.TrimSpace(a.DeviceURL)
-	}
-	return a.authBaseURL() + DefaultDeviceAuthPath
-}
-
 func (a *Adapter) tokenURL() string {
 	if a != nil && strings.TrimSpace(a.TokenURL) != "" {
 		return strings.TrimSpace(a.TokenURL)
@@ -189,88 +171,18 @@ func (a *Adapter) clientID(cfg *core.Config) string {
 	if a != nil && strings.TrimSpace(a.ClientID) != "" {
 		return strings.TrimSpace(a.ClientID)
 	}
-	if v := readEnvKey(cfg, EnvClientID); v != "" {
+	if v := auth.ReadEnvKey(cfg, EnvClientID); v != "" {
 		return v
 	}
 	return DefaultClientID
 }
 
 func (a *Adapter) scopes(cfg *core.Config) []string {
-	if a != nil && len(a.Scopes) > 0 {
-		out := make([]string, 0, len(a.Scopes))
-		for _, s := range a.Scopes {
-			if trimmed := strings.TrimSpace(s); trimmed != "" {
-				out = append(out, trimmed)
-			}
-		}
-		if len(out) > 0 {
-			return out
-		}
+	var override []string
+	if a != nil {
+		override = a.Scopes
 	}
-	if raw := readEnvKey(cfg, EnvScopes); raw != "" {
-		fields := strings.FieldsFunc(raw, func(r rune) bool {
-			return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
-		})
-		if len(fields) > 0 {
-			return fields
-		}
-	}
-	return nil
-}
-
-func readEnvKey(cfg *core.Config, key string) string {
-	if cfg != nil {
-		if v := strings.TrimSpace(cfg.Env()[key]); v != "" {
-			return v
-		}
-	}
-	return strings.TrimSpace(os.Getenv(key))
-}
-
-func readTokensFromEnv(cfg *core.Config) oauthTokens {
-	var t oauthTokens
-	if cfg != nil {
-		envMap := cfg.Env()
-		t.accessToken = strings.TrimSpace(envMap[EnvAccessToken])
-		t.refreshToken = strings.TrimSpace(envMap[EnvRefreshToken])
-		t.expiresAt = strings.TrimSpace(envMap[EnvExpiresAt])
-	}
-	if t.accessToken == "" {
-		t.accessToken = strings.TrimSpace(os.Getenv(EnvAccessToken))
-	}
-	if t.refreshToken == "" {
-		t.refreshToken = strings.TrimSpace(os.Getenv(EnvRefreshToken))
-	}
-	if t.expiresAt == "" {
-		t.expiresAt = strings.TrimSpace(os.Getenv(EnvExpiresAt))
-	}
-	return t
-}
-
-func saveTokens(cfg *core.Config, accessToken, refreshToken string, expiresAt time.Time) error {
-	if cfg == nil {
-		var err error
-		cfg, err = core.DefaultConfig()
-		if err != nil || cfg == nil {
-			return errors.New("keine Konfiguration zum Speichern der Kimi-OAuth-Tokens verfügbar")
-		}
-	}
-	if trimmed := strings.TrimSpace(accessToken); trimmed != "" {
-		if err := cfg.SetEnv(EnvAccessToken, trimmed); err != nil {
-			return err
-		}
-	}
-	if trimmed := strings.TrimSpace(refreshToken); trimmed != "" {
-		if err := cfg.SetEnv(EnvRefreshToken, trimmed); err != nil {
-			return err
-		}
-	}
-	if !expiresAt.IsZero() {
-		if err := cfg.SetEnv(EnvExpiresAt, strconv.FormatInt(expiresAt.Unix(), 10)); err != nil {
-			return err
-		}
-	}
-	return nil
+	return auth.ParseScopes(override, cfg, EnvScopes, nil)
 }
 
 func setKimiAuthMode(cfg *core.Config, mode string) error {
@@ -290,22 +202,6 @@ func setKimiAuthMode(cfg *core.Config, mode string) error {
 			},
 		},
 	}, true)
-}
-
-func effectiveAuthMode(prov llm.Provider, cfg *core.Config) string {
-	if prov.Extras != nil {
-		if auth, ok := prov.Extras["auth"].(string); ok && strings.TrimSpace(auth) != "" {
-			return strings.ToLower(strings.TrimSpace(auth))
-		}
-	}
-	if cfg != nil && strings.TrimSpace(prov.Name) != "" {
-		if v, ok := cfg.Get("providers", prov.Name, "extras", "auth"); ok {
-			if auth, ok := v.(string); ok && strings.TrimSpace(auth) != "" {
-				return strings.ToLower(strings.TrimSpace(auth))
-			}
-		}
-	}
-	return ""
 }
 
 func isKimiDomainURL(u *url.URL) bool {
@@ -334,23 +230,11 @@ func isKimiAPIURL(u *url.URL) bool {
 }
 
 func validateOAuthTargetURL(u *url.URL) error {
-	if isKimiAPIURL(u) {
-		return nil
-	}
-	target := "<leer>"
-	if u != nil {
-		raw := strings.TrimSpace(u.String())
-		if u.Scheme != "" || u.Host != "" {
-			target = core.SanitizeTerminalText(u.Scheme + "://" + u.Host)
-		} else if raw != "" {
-			target = core.SanitizeTerminalText(raw)
-		}
-	}
-	return fmt.Errorf("Kimi-OAuth-Subscription-Token darf aus Sicherheitsgründen nur an HTTPS-Endpoints unter *.kimi.com, *.moonshot.ai oder *.moonshot.cn gesendet werden (Ziel: %s) – bitte Ziel-URL prüfen oder auf API-Key-Auth wechseln", target)
+	return auth.ValidateOAuthTargetURL(u, isKimiAPIURL, "Kimi", "*.kimi.com, *.moonshot.ai oder *.moonshot.cn")
 }
 
-func isSubscriptionAuthActive(prov llm.Provider, cfg *core.Config, req *http.Request, resolvedKey string, toks oauthTokens) bool {
-	switch effectiveAuthMode(prov, cfg) {
+func isSubscriptionAuthActive(prov llm.Provider, cfg *core.Config, req *http.Request, resolvedKey string, toks auth.EnvTokens) bool {
+	switch auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg) {
 	case authModeOAuth:
 		return true
 	case authModeAPIKey, "apikey", "api_key":
@@ -362,14 +246,14 @@ func isSubscriptionAuthActive(prov llm.Provider, cfg *core.Config, req *http.Req
 	if req != nil && strings.TrimSpace(req.Header.Get("Authorization")) != "" {
 		return false
 	}
-	if toks.accessToken == "" && toks.refreshToken == "" {
+	if toks.AccessToken == "" && toks.RefreshToken == "" {
 		return false
 	}
 	return req != nil && isKimiAPIURL(req.URL)
 }
 
-func (a *Adapter) isOAuthMode(prov llm.Provider, cfg *core.Config, targetURL *url.URL, toks oauthTokens) bool {
-	switch effectiveAuthMode(prov, cfg) {
+func (a *Adapter) isOAuthMode(prov llm.Provider, cfg *core.Config, targetURL *url.URL, toks auth.EnvTokens) bool {
+	switch auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg) {
 	case authModeOAuth:
 		return true
 	case authModeAPIKey, "apikey", "api_key":
@@ -381,26 +265,26 @@ func (a *Adapter) isOAuthMode(prov llm.Provider, cfg *core.Config, targetURL *ur
 	if _, _, hasHdr := llm.ResolveProviderAuthHeader(cfg, prov.Headers, "authorization"); hasHdr {
 		return false
 	}
-	if toks.accessToken == "" && toks.refreshToken == "" {
+	if toks.AccessToken == "" && toks.RefreshToken == "" {
 		return false
 	}
 	return targetURL != nil && isKimiAPIURL(targetURL)
 }
 
-func (a *Adapter) oauthContextHash(prov llm.Provider, toks oauthTokens) string {
+func (a *Adapter) oauthContextHash(prov llm.Provider, toks auth.EnvTokens) string {
 	return llm.BuildAuthContextHash(
 		prov.Name,
 		prov.EffectiveAPI(),
 		prov.URL,
 		llm.AuthModeOAuth,
 		"oauth:env",
-		toks.accessToken+"\x00"+toks.refreshToken,
+		toks.AccessToken+"\x00"+toks.RefreshToken,
 	)
 }
 
 func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthReadiness {
 	prov.Normalize()
-	toks := readTokensFromEnv(cfg)
+	toks := auth.ReadEnvTokens(cfg, tokenSpec)
 	parsedURL, parseErr := url.Parse(strings.TrimSpace(prov.URL))
 	if parseErr != nil {
 		parsedURL = nil
@@ -413,15 +297,15 @@ func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthRe
 		}
 		var expTime time.Time
 		hasExp := false
-		if strings.TrimSpace(toks.expiresAt) != "" {
-			expTime, hasExp = parseExpiresAt(toks.expiresAt)
-		} else if expUnix, ok := parseJWTExp(toks.accessToken); ok {
+		if strings.TrimSpace(toks.ExpiresAt) != "" {
+			expTime, hasExp = auth.ParseExpiresAt(toks.ExpiresAt)
+		} else if expUnix, ok := auth.ParseJWTExp(toks.AccessToken); ok {
 			expTime = time.Unix(expUnix, 0)
 			hasExp = true
 		}
 		return llm.EvaluateOAuthReadiness(llm.OAuthTokenState{
-			AccessToken:  toks.accessToken,
-			RefreshToken: toks.refreshToken,
+			AccessToken:  toks.AccessToken,
+			RefreshToken: toks.RefreshToken,
 			ExpiresAt:    expTime,
 			HasExpiresAt: hasExp,
 			Now:          a.now(),
@@ -433,76 +317,17 @@ func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthRe
 	return llm.EvaluateAPIKeyReadiness(cfg, prov, "authorization")
 }
 
-func parseExpiresAt(raw string) (time.Time, bool) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return time.Time{}, false
+func (a *Adapter) validateStaticToken(toks auth.EnvTokens) error {
+	if toks.AccessToken == "" && toks.RefreshToken == "" {
+		return errors.New("keine Kimi-OAuth-Tokens konfiguriert – bitte über den interaktiven /provider-Dialog (kimi) anmelden")
 	}
-	if n, err := strconv.ParseInt(trimmed, 10, 64); err == nil && n > 0 {
-		if n > 1_000_000_000_000 {
-			return time.UnixMilli(n), true
-		}
-		return time.Unix(n, 0), true
-	}
-	if t, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
-		return t, true
-	}
-	if t, err := time.Parse(time.RFC3339, trimmed); err == nil {
-		return t, true
-	}
-	return time.Time{}, false
-}
-
-func parseJWTExp(token string) (int64, bool) {
-	parts := strings.Split(strings.TrimSpace(token), ".")
-	if len(parts) < 2 {
-		return 0, false
-	}
-	payloadRaw, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return 0, false
-	}
-	var claims map[string]any
-	if err := json.Unmarshal(payloadRaw, &claims); err != nil || claims == nil {
-		return 0, false
-	}
-	switch v := claims["exp"].(type) {
-	case float64:
-		if v > 0 {
-			return int64(v), true
-		}
-	case int64:
-		if v > 0 {
-			return v, true
-		}
-	case json.Number:
-		if n, err := v.Int64(); err == nil && n > 0 {
-			return n, true
-		}
-	}
-	return 0, false
-}
-
-// TokenExpiringSoon meldet true, wenn der hinterlegte Ablaufzeitpunkt fehlt,
-// nicht parsebar ist, weniger als skew in der Zukunft liegt oder bereits abgelaufen ist.
-func TokenExpiringSoon(expiresAtRaw string, now time.Time, skew time.Duration) bool {
-	exp, ok := parseExpiresAt(expiresAtRaw)
-	if !ok {
-		return true
-	}
-	return exp.Sub(now) < skew
-}
-
-func (a *Adapter) validateStaticToken(toks oauthTokens) error {
-	if toks.accessToken == "" && toks.refreshToken == "" {
-		return errors.New("nicht bei Kimi angemeldet (keine Kimi-OAuth-Tokens gefunden) – wähle kimi → Kimi-Subscription-OAuth im interaktiven /provider-Dialog zur Anmeldung")
-	}
-	if toks.refreshToken == "" {
-		if exp, ok := parseExpiresAt(toks.expiresAt); ok && !exp.After(a.now()) {
-			return errors.New("Kimi-OAuth-Access-Token ist abgelaufen und es ist kein Refresh-Token vorhanden – bitte über den interaktiven /provider-Dialog (kimi) erneut anmelden")
-		}
-		if strings.TrimSpace(toks.expiresAt) == "" {
-			if expUnix, ok := parseJWTExp(toks.accessToken); ok && !time.Unix(expUnix, 0).After(a.now()) {
+	if toks.RefreshToken == "" {
+		if strings.TrimSpace(toks.ExpiresAt) != "" {
+			if exp, ok := auth.ParseExpiresAt(toks.ExpiresAt); ok && !exp.After(a.now()) {
+				return errors.New("Kimi-OAuth-Access-Token ist abgelaufen und es ist kein Refresh-Token vorhanden – bitte über den interaktiven /provider-Dialog (kimi) erneut anmelden")
+			}
+		} else if expUnix, ok := auth.ParseJWTExp(toks.AccessToken); ok {
+			if !time.Unix(expUnix, 0).After(a.now()) {
 				return errors.New("Kimi-OAuth-Access-Token ist abgelaufen und es ist kein Refresh-Token vorhanden – bitte über den interaktiven /provider-Dialog (kimi) erneut anmelden")
 			}
 		}
@@ -510,73 +335,20 @@ func (a *Adapter) validateStaticToken(toks oauthTokens) error {
 	return nil
 }
 
-func (a *Adapter) needsRefresh(toks oauthTokens) bool {
-	if toks.refreshToken == "" {
+func (a *Adapter) needsRefresh(toks auth.EnvTokens) bool {
+	if toks.RefreshToken == "" {
 		return false
 	}
-	if toks.accessToken == "" {
+	if toks.AccessToken == "" {
 		return true
 	}
-	if strings.TrimSpace(toks.expiresAt) != "" {
-		return TokenExpiringSoon(toks.expiresAt, a.now(), RefreshSkew)
+	if strings.TrimSpace(toks.ExpiresAt) != "" {
+		return auth.TokenExpiringSoon(toks.ExpiresAt, a.now(), RefreshSkew)
 	}
-	if expUnix, ok := parseJWTExp(toks.accessToken); ok {
+	if expUnix, ok := auth.ParseJWTExp(toks.AccessToken); ok {
 		return time.Unix(expUnix, 0).Sub(a.now()) < RefreshSkew
 	}
 	return false
-}
-
-func (a *Adapter) computeExpiresAt(expiresIn int64) time.Time {
-	if expiresIn <= 0 {
-		expiresIn = 3600
-	}
-	return a.now().Add(time.Duration(expiresIn) * time.Second)
-}
-
-func truncateOAuthErrorText(raw string) string {
-	clean := core.SanitizeTerminalText(strings.TrimSpace(raw))
-	runes := []rune(clean)
-	if len(runes) > maxOAuthErrorLen {
-		return string(runes[:maxOAuthErrorLen]) + "…"
-	}
-	return clean
-}
-
-func extractOAuthErrorCode(rawErr json.RawMessage) string {
-	if len(rawErr) == 0 {
-		return ""
-	}
-	var errStr string
-	if err := json.Unmarshal(rawErr, &errStr); err == nil && strings.TrimSpace(errStr) != "" {
-		return strings.TrimSpace(errStr)
-	}
-	var errObj struct {
-		Type    string `json:"type"`
-		Code    string `json:"code"`
-		Message string `json:"message"`
-	}
-	if err := json.Unmarshal(rawErr, &errObj); err == nil {
-		if c := strings.TrimSpace(errObj.Code); c != "" {
-			return c
-		}
-		if t := strings.TrimSpace(errObj.Type); t != "" {
-			return t
-		}
-		if m := strings.TrimSpace(errObj.Message); m != "" {
-			return m
-		}
-	}
-	return ""
-}
-
-func parseOAuthErrorMessage(rawErr json.RawMessage, errDesc string, raw []byte) string {
-	if desc := strings.TrimSpace(errDesc); desc != "" {
-		return truncateOAuthErrorText(desc)
-	}
-	if code := extractOAuthErrorCode(rawErr); code != "" {
-		return truncateOAuthErrorText(code)
-	}
-	return truncateOAuthErrorText(string(raw))
 }
 
 func parseDurationSeconds(v any, fallback time.Duration) time.Duration {

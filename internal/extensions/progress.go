@@ -590,16 +590,5 @@ func (p *ProgressExtension) compactLineLocked(now time.Time, width int) string {
 	return u.Cut("  "+b.String(), width)
 }
 
-// CompactLine liefert die kompakte Symbolzeile ("⬢ ⬢13s ⬢─⬢15s─⬢") für den laufenden Turn.
-func (p *ProgressExtension) CompactLine(width int) string {
-	if width <= 0 {
-		width = p.ui().Columns()
-	}
-	now := p.now()
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.compactLineLocked(now, width)
-}
-
 // splitStableMarkdown trennt buf in sofort flushbare abgeschlossene Markdown-Zeilen (stable)
 // und zurückzuhaltende angebrochene Zeilen, offene Code-Fences oder offene Tabellen (pending).

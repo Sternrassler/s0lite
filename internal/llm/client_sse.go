@@ -126,11 +126,6 @@ func (c *Client) Calling(ctx context.Context, args ...any) {
 	_, _ = c.hooks().InvokeContext(ctx, "llm.calling", nil, args...)
 }
 
-// Calling verwendet DefaultClient.Calling.
-func Calling(ctx context.Context, args ...any) {
-	DefaultClient.Calling(ctx, args...)
-}
-
 // ReadHTTPError liest den begrenzten Fehler-Body und Retry-After-Header einer HTTP-Fehlerantwort.
 func ReadHTTPError(resp *http.Response) error {
 	return readHTTPError(resp)
@@ -305,11 +300,6 @@ func (c *Client) defaultModels(ctx context.Context, provider Provider) ([]string
 		return cmp.Compare(a, b)
 	})
 	return ids, nil
-}
-
-// Models verwendet DefaultClient.Models.
-func Models(ctx context.Context, provider Provider) ([]string, error) {
-	return DefaultClient.Models(ctx, provider)
 }
 
 // Patient umschließt einen LLM-Aufruf mit der gestuften Retry-Schleife WAITS
@@ -573,12 +563,6 @@ func hasNonSpaceRune(s string) bool {
 		}
 	}
 	return false
-}
-
-// StreamSSE liest einen Server-Sent-Events-Stream unter Einhaltung der Zeilen- und
-// Stream-Größenlimits sowie des Standard-Idle-Timeouts und ruft onEvent für jedes Event auf.
-func StreamSSE(ctx context.Context, body io.Reader, onEvent func(event, data string) error) error {
-	return StreamSSEWithIdleTimeout(ctx, body, DefaultSSEIdleTimeout, onEvent)
 }
 
 // StreamSSE liest einen Server-Sent-Events-Stream mit dem auf dem Client konfigurierten

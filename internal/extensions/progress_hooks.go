@@ -550,37 +550,6 @@ func (p *ProgressExtension) runVerbosityCommand(ctx context.Context, args string
 	return 0, nil
 }
 
-// RegisterHooks registriert alle Turn-/Step-Hooks der ProgressExtension.
-func (p *ProgressExtension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.Wrap("agent.work", 0, p.wrapWork)
-	hooks.After("agent.state", 0, p.onAgentState)
-	hooks.After("agent.stream", 0, p.onAgentStream)
-	hooks.After("agent.count", 0, p.onAgentCount)
-	hooks.After("agent.say", 0, p.onAgentSay)
-	hooks.Before("llm.calling", 0, p.onLLMCalling)
-	hooks.After("llm.waiting", 0, p.onLLMWaiting)
-	hooks.After("tools.group", 0, p.onToolsGroup)
-	hooks.After("tools.start", 0, p.onToolsStart)
-	hooks.After("tools.finish", 0, p.onToolsFinish)
-}
-
-// RegisterCommands registriert /verbosity (Alias /verbose) in cmds.
-func (p *ProgressExtension) RegisterCommands(cmds *core.CommandRegistry) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(p.verbosityCommand())
-}
-
-// Register registriert Hooks und Commands der ProgressExtension.
-func (p *ProgressExtension) Register(hooks *core.HookRegistry, cmds *core.CommandRegistry) {
-	p.RegisterHooks(hooks)
-	p.RegisterCommands(cmds)
-}
-
 // Plugin liefert das gebündelte progress-Plugin für die PluginRegistry.
 func (p *ProgressExtension) Plugin() core.Plugin {
 	return core.Plugin{

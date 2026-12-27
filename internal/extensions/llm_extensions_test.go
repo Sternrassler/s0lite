@@ -71,8 +71,8 @@ func TestParamsMergeCleanAndSlashPaths(t *testing.T) {
 
 	modelExt := NewModelExtension(cfg, hooks, nil, ui)
 	paramsExt := NewParamsExtension(cfg, hooks, ui)
-	modelExt.Register(hooks, cmds)
-	paramsExt.Register(hooks, cmds)
+	core.InitPlugin(modelExt.Plugin(), hooks, cmds)
+	core.InitPlugin(paramsExt.Plugin(), hooks, cmds)
 
 	cur, err := modelExt.Current(context.Background())
 	if err != nil {
@@ -128,9 +128,9 @@ func TestReasoningAliasesOptionsFieldAndDefaultNull(t *testing.T) {
 	modelExt := NewModelExtension(cfg, hooks, nil, ui)
 	paramsExt := NewParamsExtension(cfg, hooks, ui)
 	reasonExt := NewReasoningExtension(cfg, hooks, ui)
-	modelExt.Register(hooks, cmds)
-	paramsExt.Register(hooks, cmds)
-	reasonExt.Register(hooks, cmds)
+	core.InitPlugin(modelExt.Plugin(), hooks, cmds)
+	core.InitPlugin(paramsExt.Plugin(), hooks, cmds)
+	core.InitPlugin(reasonExt.Plugin(), hooks, cmds)
 
 	// Alle 8 Optionen inklusive Aliase /thinking und /effort testen
 	for _, opt := range []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"} {
@@ -213,9 +213,9 @@ func TestCacheTrackingResetContextAndStatusline(t *testing.T) {
 	cfg, hooks, cmds, ui, _ := setupExtensionTestEnv(t)
 
 	cacheExt := NewCacheExtension(cfg, hooks)
-	cacheExt.RegisterHooks(hooks)
+	core.InitPlugin(cacheExt.Plugin(), hooks, nil)
 	modelExt := NewModelExtension(cfg, hooks, nil, ui)
-	modelExt.Register(hooks, cmds)
+	core.InitPlugin(modelExt.Plugin(), hooks, cmds)
 
 	// 1. Request wird noch nicht getrackt ("ab dem 2. Request").
 	if _, err := hooks.Invoke("llm.complete", nil, llm.Response{
@@ -340,10 +340,10 @@ func TestModelExtensionCommandsAndHooksAndCompleteIntegration(t *testing.T) {
 	reasonExt := NewReasoningExtension(cfg, hooks, ui)
 	cacheExt := NewCacheExtension(cfg, hooks)
 
-	modelExt.Register(hooks, cmds)
-	paramsExt.Register(hooks, cmds)
-	reasonExt.Register(hooks, cmds)
-	cacheExt.RegisterHooks(hooks)
+	core.InitPlugin(modelExt.Plugin(), hooks, cmds)
+	core.InitPlugin(paramsExt.Plugin(), hooks, cmds)
+	core.InitPlugin(reasonExt.Plugin(), hooks, cmds)
+	core.InitPlugin(cacheExt.Plugin(), hooks, nil)
 
 	// /provider ohne Argumente im CLI-Modus listet Provider auf.
 	stdout.Reset()
@@ -424,7 +424,7 @@ func TestModelExtensionCommandsAndHooksAndCompleteIntegration(t *testing.T) {
 func TestCacheExtensionIgnoresErrorInLLMComplete(t *testing.T) {
 	cfg, hooks, _, _, _ := setupExtensionTestEnv(t)
 	cacheExt := NewCacheExtension(cfg, hooks)
-	cacheExt.RegisterHooks(hooks)
+	core.InitPlugin(cacheExt.Plugin(), hooks, nil)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, `{"error":"rejected"}`, http.StatusBadRequest)

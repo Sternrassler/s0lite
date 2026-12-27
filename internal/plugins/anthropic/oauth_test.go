@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
@@ -154,9 +155,9 @@ func TestAnthropicOAuthPKCELoopbackStateAndEnvPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("startPKCELogin Fehler: %v", err)
 	}
-	defer sess.close()
+	defer sess.Close()
 
-	parsedAuth, err := url.Parse(sess.authURL)
+	parsedAuth, err := url.Parse(sess.AuthURL)
 	if err != nil {
 		t.Fatalf("Auth-URL ungültig: %v", err)
 	}
@@ -261,8 +262,12 @@ func TestAnthropicOAuthPKCELoopbackStateAndEnvPersistence(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := sess.waitAndExchange(ctx); err != nil {
-		t.Fatalf("waitAndExchange Fehler: %v", err)
+	tok, err := sess.WaitAndExchange(ctx)
+	if err != nil {
+		t.Fatalf("WaitAndExchange Fehler: %v", err)
+	}
+	if err := auth.SaveEnvTokens(cfg, tokenSpec, tok.AccessToken, tok.RefreshToken, auth.ComputeExpiresAt(adapter.now(), tok.ExpiresIn)); err != nil {
+		t.Fatalf("SaveEnvTokens Fehler: %v", err)
 	}
 
 	if tokenHits.Load() != 1 {
@@ -643,7 +648,7 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 	var stdout, stderr bytes.Buffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
 	modelExt := extensions.NewModelExtension(cfg, hooks, llm.NewClient(cfg, hooks, tokenSrv.Client()), ui)
-	modelExt.Register(hooks, cmds)
+	core.InitPlugin(modelExt.Plugin(), hooks, cmds)
 
 	// 1. CLI `/provider anthropic` startet keinen Dialog und keinen OAuth-Flow.
 	if code, err := cmds.Run(context.Background(), "/provider anthropic"); err != nil || code != 0 {
@@ -1015,7 +1020,7 @@ func TestAnthropicOAuthErrorPathsSuppressionAndConfigConsistency(t *testing.T) {
 	fakeNow := time.Unix(1_750_000_000, 0)
 
 	// 1. TokenExpiringSoon bei fehlendem/ungültigem EXPIRES_AT -> true.
-	if !TokenExpiringSoon("", fakeNow, RefreshSkew) || !TokenExpiringSoon("not-a-timestamp", fakeNow, RefreshSkew) {
+	if !auth.TokenExpiringSoon("", fakeNow, RefreshSkew) || !auth.TokenExpiringSoon("not-a-timestamp", fakeNow, RefreshSkew) {
 		t.Fatal("TokenExpiringSoon muss bei fehlendem oder unparsebarem Ablaufzeitpunkt true liefern")
 	}
 
@@ -1146,8 +1151,8 @@ func TestAnthropicOAuthErrorPathsSuppressionAndConfigConsistency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("startPKCELogin Fehler: %v", err)
 	}
-	defer sess.close()
-	parsedAuth, err := url.Parse(sess.authURL)
+	defer sess.Close()
+	parsedAuth, err := url.Parse(sess.AuthURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1165,7 +1170,7 @@ func TestAnthropicOAuthErrorPathsSuppressionAndConfigConsistency(t *testing.T) {
 	}
 	cbCtx, cbCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cbCancel()
-	if _, err := sess.waitAndExchange(cbCtx); err == nil || !strings.Contains(err.Error(), "Autorisierungscode") {
+	if _, err := sess.WaitAndExchange(cbCtx); err == nil || !strings.Contains(err.Error(), "Autorisierungscode") {
 		t.Fatalf("waitAndExchange hätte fehlenden code sofort melden müssen, bekam: %v", err)
 	}
 
@@ -1174,8 +1179,8 @@ func TestAnthropicOAuthErrorPathsSuppressionAndConfigConsistency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("startPKCELogin Fehler: %v", err)
 	}
-	defer errSess.close()
-	errParsed, _ := url.Parse(errSess.authURL)
+	defer errSess.Close()
+	errParsed, _ := url.Parse(errSess.AuthURL)
 	errCB, _ := url.Parse(errParsed.Query().Get("redirect_uri"))
 	ecq := errCB.Query()
 	ecq.Set("state", errParsed.Query().Get("state"))
@@ -1189,7 +1194,7 @@ func TestAnthropicOAuthErrorPathsSuppressionAndConfigConsistency(t *testing.T) {
 	_ = errResp.Body.Close()
 	errCtx, errCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer errCancel()
-	_, cbErr := errSess.waitAndExchange(errCtx)
+	_, cbErr := errSess.WaitAndExchange(errCtx)
 	if cbErr == nil || !strings.Contains(cbErr.Error(), "access_denied") || strings.Contains(cbErr.Error(), "\x1b") || strings.Contains(cbErr.Error(), "\x07") {
 		t.Fatalf("Callback-Fehler hätte bereinigt werden müssen, bekam: %v", cbErr)
 	}
@@ -1228,10 +1233,10 @@ func TestAnthropicOAuthErrorPathsSuppressionAndConfigConsistency(t *testing.T) {
 		t.Fatalf("Login-Timeout hätte verständliche deutsche Meldung liefern müssen, bekam: %v", err)
 	}
 
-	// 10. Lange Token-Endpoint-Fehlerbodies werden bereinigt und auf maxOAuthErrorLen gekürzt.
+	// 10. Lange Token-Endpoint-Fehlerbodies werden bereinigt und auf auth.DefaultOAuthErrorMaxRunes gekürzt.
 	longRaw := []byte("<html>" + strings.Repeat("A", 1024) + "\x1b[31m</html>")
-	truncated := parseOAuthErrorMessage(tokenResponse{}, longRaw)
-	if strings.Contains(truncated, "\x1b") || !strings.HasSuffix(truncated, "…") || len([]rune(truncated)) != maxOAuthErrorLen+1 {
+	truncated := auth.ParseOAuthErrorMessage(nil, "", longRaw)
+	if strings.Contains(truncated, "\x1b") || !strings.HasSuffix(truncated, "…") || len([]rune(truncated)) != auth.DefaultOAuthErrorMaxRunes+1 {
 		t.Fatalf("parseOAuthErrorMessage hätte langen Body bereinigen und kürzen müssen: len=%d val=%q", len([]rune(truncated)), truncated)
 	}
 }

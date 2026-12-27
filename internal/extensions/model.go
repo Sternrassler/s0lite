@@ -157,11 +157,6 @@ func (m *ModelExtension) onLLMCurrent(call *core.Call) error {
 	return nil
 }
 
-// ResolveProviderKey löst input exakt oder case-insensitiv gegen cfg.Providers() auf.
-func ResolveProviderKey(cfg *core.Config, input string) (string, llm.Provider, bool) {
-	return resolveProviderKey(cfg, input)
-}
-
 func resolveProviderKey(cfg *core.Config, input string) (string, llm.Provider, bool) {
 	name, ok := core.ResolveProviderKey(cfg, input)
 	if !ok {
@@ -680,30 +675,6 @@ func (m *ModelExtension) onStatuslineItems(call *core.Call) error {
 		Text:  text,
 	})
 	return nil
-}
-
-// RegisterHooks registriert den llm.current-Hook sowie das Statusline-Item "model".
-func (m *ModelExtension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.After("llm.current", -10, m.onLLMCurrent)
-	hooks.After("statusline.items", -4, m.onStatuslineItems)
-}
-
-// RegisterCommands registriert /provider und /model in cmds.
-func (m *ModelExtension) RegisterCommands(cmds *core.CommandRegistry) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(m.providerCommand())
-	cmds.Register(m.modelCommand())
-}
-
-// Register registriert Hooks und Commands von ModelExtension.
-func (m *ModelExtension) Register(hooks *core.HookRegistry, cmds *core.CommandRegistry) {
-	m.RegisterHooks(hooks)
-	m.RegisterCommands(cmds)
 }
 
 // Plugin liefert das gebündelte model-Plugin für die PluginRegistry.

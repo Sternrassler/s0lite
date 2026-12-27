@@ -28,7 +28,7 @@ func TestTitleCommandSetsAndReadsMetaTitle(t *testing.T) {
 	store := chat.NewStore(cfg, hooks, cmds, ui)
 
 	titleExt := NewTitleExtension(store, ui)
-	titleExt.Register(hooks, cmds)
+	core.InitPlugin(titleExt.Plugin(), hooks, cmds)
 
 	// Ohne Titel zeigt /title "No title".
 	if code, err := cmds.Run(context.Background(), "/title"); err != nil || code != 0 {

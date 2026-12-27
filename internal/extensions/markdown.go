@@ -92,21 +92,6 @@ func (m *MarkdownExtension) onUIClear(_ *core.Call) error {
 	return nil
 }
 
-// RegisterHooks registriert den Before-Hook auf "input.layout" für Mark "md"
-// sowie den After-Hook auf "core.ui.clear" zur Cache-Invalidierung.
-func (m *MarkdownExtension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.Before("input.layout", 0, m.onInputLayout)
-	hooks.After("core.ui.clear", 0, m.onUIClear)
-}
-
-// Register registriert die Hooks der MarkdownExtension.
-func (m *MarkdownExtension) Register(hooks *core.HookRegistry, _ *core.CommandRegistry) {
-	m.RegisterHooks(hooks)
-}
-
 // Plugin liefert das gebündelte markdown-Plugin für die PluginRegistry.
 func (m *MarkdownExtension) Plugin() core.Plugin {
 	return core.Plugin{
@@ -119,11 +104,6 @@ func (m *MarkdownExtension) Plugin() core.Plugin {
 			reg.After("core.ui.clear", 0, m.onUIClear)
 		},
 	}
-}
-
-// Inline rendert Inline-Markdown (Inline-Code, Fett, Kursiv, Links) über DefaultUI.
-func Inline(text string) string {
-	return renderInlineTop(core.DefaultUI, text)
 }
 
 // Inline rendert Inline-Markdown (Inline-Code, Fett, Kursiv, Links) wortweise gepaintet,

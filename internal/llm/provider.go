@@ -424,16 +424,6 @@ func (r *PresetRegistry) Delete(name string) {
 	delete(r.presets, strings.TrimSpace(name))
 }
 
-// Clear leert alle registrierten Presets.
-func (r *PresetRegistry) Clear() {
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.presets = make(map[string]Provider)
-}
-
 // Get liefert ein registriertes Preset als Kopie.
 func (r *PresetRegistry) Get(name string) (Provider, bool) {
 	if r == nil {

@@ -1443,7 +1443,7 @@ func TestProcessKeyNonVoiceHookCompatibilityWithKeyMap(t *testing.T) {
 	ui := core.NewUI(strings.NewReader(""), io.Discard, io.Discard, func() bool { return false })
 	inp := NewInputExtension(nil, hooks, cmds, nil, nil, ui)
 	paste := NewPasteExtension(nil, hooks, nil, nil, ui)
-	paste.RegisterHooks(hooks)
+	core.InitPlugin(paste.Plugin(), hooks, nil)
 
 	var events []string
 	// Pass-through-Hook auf f8 (analog s0lite/update) darf keyHandler-Map nicht blockieren.

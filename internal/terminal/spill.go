@@ -246,17 +246,6 @@ func (m *Manager) finishSpillAttempt(
 	return formatSpillPreview(out, path, totalRunes), nil, false, false
 }
 
-func (m *Manager) cleanupSpillDir() {
-	if m == nil {
-		return
-	}
-	m.mu.Lock()
-	dir, bucket, wait := m.detachSpillDirLocked()
-	m.spillSeq = 0
-	m.mu.Unlock()
-	drainAndRemoveSpillDir(dir, bucket, wait)
-}
-
 // maybeSpillOutput lagert große Terminal-Ausgaben in eine Session-Tempdatei aus
 // und liefert eine kompakte Vorschau (Kopf + Fuß + Dateipfad) für den LLM-Kontext zurück.
 func (m *Manager) maybeSpillOutput(out string) string {

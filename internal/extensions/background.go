@@ -347,21 +347,6 @@ func (b *BackgroundExtension) onStatuslineItems(call *core.Call) error {
 	return nil
 }
 
-// RegisterHooks registriert die Hooks agent.more, agent.turn, statusline, statusline.items und chat.end.
-func (b *BackgroundExtension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.After("agent.more", 0, b.onAgentMore)
-	hooks.After("agent.turn", 0, b.onAgentTurn)
-	hooks.After("statusline", 0, b.onStatusline)
-	hooks.After("statusline.items", -2, b.onStatuslineItems)
-	hooks.After("chat.end", 10, func(_ *core.Call) error {
-		b.Stop()
-		return nil
-	})
-}
-
 // Plugin liefert das gebündelte background-Plugin für die PluginRegistry.
 func (b *BackgroundExtension) Plugin() core.Plugin {
 	return core.Plugin{

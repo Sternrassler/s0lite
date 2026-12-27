@@ -298,7 +298,7 @@ func TestKimiDeviceCodeLoginKeepNewEscSanitizeAndAPIKey(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
 	modelExt := extensions.NewModelExtension(cfg, hooks, llm.NewClient(cfg, hooks, authSrv.Client()), ui)
-	modelExt.Register(hooks, cmds)
+	core.InitPlugin(modelExt.Plugin(), hooks, cmds)
 
 	// 1. Nicht-interaktives CLI `/provider kimi` startet keinen OAuth-Flow.
 	if code, err := cmds.Run(context.Background(), "/provider kimi"); err != nil || code != 0 {
@@ -1397,9 +1397,9 @@ func TestKimiStatuslineLimitsClearedOnAPIKeySwitchAndLogout(t *testing.T) {
 	t.Cleanup(store.End)
 
 	usageExt := extensions.NewUsageExtension(cfg, hooks, store)
-	usageExt.RegisterHooks(hooks)
+	core.InitPlugin(usageExt.Plugin(), hooks, nil)
 	statuslineExt := extensions.NewStatuslineExtension(cfg, hooks, ui)
-	statuslineExt.RegisterHooks(hooks)
+	core.InitPlugin(statuslineExt.Plugin(), hooks, nil)
 
 	t.Setenv(EnvAccessToken, "kimi-tok-sl")
 	t.Setenv(EnvRefreshToken, "kimi-rt-sl")

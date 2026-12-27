@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
@@ -142,7 +143,7 @@ func (a *Adapter) onLLMAuth(call *core.Call) error {
 	}
 
 	cfg := a.config()
-	toks := readTokensFromEnv(cfg)
+	toks := auth.ReadEnvTokens(cfg, tokenSpec)
 	if isOAuthActive(prov, cfg, req, resolvedKey, toks) {
 		ctx := call.Context
 		if ctx == nil {

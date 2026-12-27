@@ -22,7 +22,7 @@ func TestStatsHookIntegrationAllKinds(t *testing.T) {
 	cfg, _ := core.DefaultConfig()
 	ext := stats.NewExtension(cfg, hooks, nil)
 	ext.Store = stats.NewStore(storePath)
-	ext.RegisterHooks(hooks)
+	core.InitPlugin(ext.Plugin(), hooks, nil)
 
 	// 1. tools.finish records tool calls (ok and error)
 	okTrue, okFalse := true, false

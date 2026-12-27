@@ -201,7 +201,7 @@ func TestStatuslineCommandWithArgsAndPersistence(t *testing.T) {
 	})
 
 	s := NewStatuslineExtension(cfg, hooks, ui)
-	s.Register(hooks, cmds)
+	core.InitPlugin(s.Plugin(), hooks, cmds)
 
 	if code, err := cmds.Run(context.Background(), "/statusline cache model"); err != nil || code != 0 {
 		t.Fatalf("/statusline Fehler (%d, %v)", code, err)
@@ -265,7 +265,7 @@ func TestStatuslineInteractiveDialogLeftRightEnterAndLivePreview(t *testing.T) {
 	})
 
 	s := NewStatuslineExtension(cfg, hooks, ui)
-	s.Register(hooks, cmds)
+	core.InitPlugin(s.Plugin(), hooks, cmds)
 
 	hooks.Before("input.asking", 0, func(c *core.Call) error {
 		c.SetResult(true)
@@ -372,7 +372,7 @@ func TestStatuslineModelItemWithReasoningEffort(t *testing.T) {
 			}
 			hooks := core.NewHookRegistry()
 			ui := core.NewUI(nil, &bytes.Buffer{}, &bytes.Buffer{}, func() bool { return false })
-			NewModelExtension(cfg, hooks, nil, ui).RegisterHooks(hooks)
+			core.InitPlugin((NewModelExtension(cfg, hooks, nil, ui)).Plugin(), hooks, nil)
 			sl := NewStatuslineExtension(cfg, hooks, ui)
 
 			items := sl.Items()

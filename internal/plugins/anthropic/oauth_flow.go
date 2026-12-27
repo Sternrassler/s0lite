@@ -2,246 +2,29 @@ package anthropic
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"io"
-	"net"
-	"net/http"
-	"net/url"
 	"strings"
-	"sync"
-	"time"
 
+	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
-func generateRandomURLSafe(numBytes int) (string, error) {
-	buf := make([]byte, numBytes)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(buf), nil
-}
-
-func codeChallengeS256(verifier string) string {
-	sum := sha256.Sum256([]byte(verifier))
-	return base64.RawURLEncoding.EncodeToString(sum[:])
-}
-
-func buildAuthURL(baseAuthURL, clientID, redirectURI, state, challenge string, scopes []string) (string, error) {
-	cleanBase := core.SanitizeTerminalText(strings.TrimSpace(baseAuthURL))
-	u, err := url.Parse(cleanBase)
-	if err != nil {
-		return "", fmt.Errorf("ungültige Auth-URL: %w", err)
-	}
-	q := u.Query()
-	q.Set("code", "true")
-	q.Set("response_type", "code")
-	q.Set("client_id", clientID)
-	q.Set("redirect_uri", redirectURI)
-	if len(scopes) > 0 {
-		q.Set("scope", strings.Join(scopes, " "))
-	}
-	q.Set("state", state)
-	q.Set("code_challenge", challenge)
-	q.Set("code_challenge_method", "S256")
-	u.RawQuery = q.Encode()
-	return u.String(), nil
-}
-
-type callbackResult struct {
-	code string
-	err  error
-}
-
-type pkceLoginSession struct {
-	adapter      *Adapter
-	cfg          *core.Config
-	authURL      string
-	redirectURI  string
-	expectedHost string
-	state        string
-	codeVerifier string
-	ln           net.Listener
-	srv          *http.Server
-	resultCh     chan callbackResult
-	once         sync.Once
-	closeOnce    sync.Once
-}
-
-func (a *Adapter) startPKCELogin(cfg *core.Config) (*pkceLoginSession, error) {
+func (a *Adapter) startPKCELogin(cfg *core.Config) (*auth.PKCELoginSession, error) {
 	clientID := a.clientID(cfg)
 	if clientID == "" {
 		return nil, fmt.Errorf("keine Anthropic-OAuth-Client-ID konfiguriert – bitte %s in .env oder der Umgebung setzen", EnvClientID)
 	}
-
-	verifier, err := generateRandomURLSafe(32)
-	if err != nil {
-		return nil, fmt.Errorf("PKCE-Verifier erzeugen: %w", err)
-	}
-	state, err := generateRandomURLSafe(24)
-	if err != nil {
-		return nil, fmt.Errorf("OAuth-State erzeugen: %w", err)
-	}
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, fmt.Errorf("Loopback-Listener starten: %w", err)
-	}
-
-	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
-	if !ok {
-		_ = ln.Close()
-		return nil, errors.New("unerwarteter Loopback-Adresstyp")
-	}
-	expectedHost := fmt.Sprintf("localhost:%d", tcpAddr.Port)
-	redirectURI := "http://" + expectedHost + "/callback"
-
-	authURL, err := buildAuthURL(
-		a.authURL(),
-		clientID,
-		redirectURI,
-		state,
-		codeChallengeS256(verifier),
-		a.scopes(cfg),
-	)
-	if err != nil {
-		_ = ln.Close()
-		return nil, err
-	}
-
-	sess := &pkceLoginSession{
-		adapter:      a,
-		cfg:          cfg,
-		authURL:      authURL,
-		redirectURI:  redirectURI,
-		expectedHost: expectedHost,
-		state:        state,
-		codeVerifier: verifier,
-		ln:           ln,
-		resultCh:     make(chan callbackResult, 1),
-	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/callback", sess.handleCallback)
-	sess.srv = &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
-	go func() {
-		_ = sess.srv.Serve(ln)
-	}()
-
-	return sess, nil
-}
-
-func (s *pkceLoginSession) isValidCallbackHost(hostHeader string) bool {
-	h := strings.TrimSpace(hostHeader)
-	if h == "" {
-		return false
-	}
-	if s.expectedHost != "" && strings.EqualFold(h, s.expectedHost) {
-		return true
-	}
-	return strings.EqualFold(h, "localhost") || h == "127.0.0.1"
-}
-
-func (s *pkceLoginSession) handleCallback(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "Methode nicht erlaubt", http.StatusMethodNotAllowed)
-		return
-	}
-	if !s.isValidCallbackHost(r.Host) {
-		http.Error(w, "Ungültiger Callback-Host", http.StatusForbidden)
-		return
-	}
-	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && !strings.EqualFold(origin, "null") {
-		http.Error(w, "Ungültiger Callback-Origin", http.StatusForbidden)
-		return
-	}
-
-	q := r.URL.Query()
-	gotState := q.Get("state")
-	if gotState == "" || subtle.ConstantTimeCompare([]byte(gotState), []byte(s.state)) != 1 {
-		http.Error(w, "Ungültiger OAuth-State", http.StatusBadRequest)
-		return
-	}
-
-	if oauthErr := strings.TrimSpace(q.Get("error")); oauthErr != "" {
-		desc := strings.TrimSpace(q.Get("error_description"))
-		msg := core.SanitizeTerminalText(oauthErr)
-		if desc != "" {
-			msg = core.SanitizeTerminalText(oauthErr + ": " + desc)
-		}
-		http.Error(w, "OAuth-Fehler: "+msg, http.StatusBadRequest)
-		s.once.Do(func() {
-			s.resultCh <- callbackResult{err: fmt.Errorf("OAuth-Callback-Fehler: %s", msg)}
-		})
-		return
-	}
-
-	code := strings.TrimSpace(q.Get("code"))
-	if code == "" {
-		http.Error(w, "Fehlender OAuth-Autorisierungscode", http.StatusBadRequest)
-		s.once.Do(func() {
-			s.resultCh <- callbackResult{err: errors.New("OAuth-Callback enthält keinen Autorisierungscode")}
-		})
-		return
-	}
-
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = io.WriteString(w, `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Anmeldung erfolgreich – s0lite</title></head><body><h1>Anmeldung erfolgreich</h1><p>Du kannst dieses Fenster schließen und zu s0lite zurückkehren.</p></body></html>`)
-
-	s.once.Do(func() {
-		s.resultCh <- callbackResult{code: code}
-	})
-}
-
-func (s *pkceLoginSession) exchangeCallback(ctx context.Context) (tokenResponse, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	var res callbackResult
-	select {
-	case <-ctx.Done():
-		return tokenResponse{}, ctx.Err()
-	case res = <-s.resultCh:
-	}
-	if res.err != nil {
-		return tokenResponse{}, res.err
-	}
-
-	return s.adapter.exchangeAuthCode(ctx, s.cfg, res.code, s.state, s.redirectURI, s.codeVerifier)
-}
-
-func (s *pkceLoginSession) waitAndExchange(ctx context.Context) (tokenResponse, error) {
-	tok, err := s.exchangeCallback(ctx)
-	if err != nil {
-		return tokenResponse{}, err
-	}
-	if err := saveTokens(s.cfg, tok.AccessToken, tok.RefreshToken, s.adapter.computeExpiresAt(tok.ExpiresIn)); err != nil {
-		return tokenResponse{}, err
-	}
-	return tok, nil
-}
-
-func (s *pkceLoginSession) close() {
-	s.closeOnce.Do(func() {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if s.srv != nil {
-			_ = s.srv.Shutdown(shutdownCtx)
-		}
-		if s.ln != nil {
-			_ = s.ln.Close()
-		}
+	return auth.StartPKCELogin(auth.PKCELoginOptions{
+		BaseAuthURL:        a.authURL(),
+		ClientID:           clientID,
+		Scopes:             a.scopes(cfg),
+		RedirectHost:       "localhost",
+		ValidateHostHeader: true,
+		Exchange: func(ctx context.Context, code, state, redirectURI, verifier string) (auth.TokenResponse, error) {
+			return a.exchangeAuthCode(ctx, cfg, code, state, redirectURI, verifier)
+		},
 	})
 }
 
@@ -341,10 +124,10 @@ func (a *Adapter) wrapChooseProvider(call *core.Call, next func() error) error {
 
 func (a *Adapter) handleChooseProvider(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
 	prov, _ := llm.ProviderFromConfig(cfg, PresetName)
-	curMode := effectiveAuthMode(prov, cfg)
+	curMode := auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg)
 	if curMode == "" {
-		toks := readTokensFromEnv(cfg)
-		if strings.TrimSpace(core.Resolve(prov.EffectiveKey())) == "" && (toks.accessToken != "" || toks.refreshToken != "") {
+		toks := auth.ReadEnvTokens(cfg, tokenSpec)
+		if strings.TrimSpace(core.Resolve(prov.EffectiveKey())) == "" && (toks.AccessToken != "" || toks.RefreshToken != "") {
 			curMode = authModeOAuth
 		} else {
 			curMode = authModeAPIKey
@@ -464,8 +247,8 @@ func (a *Adapter) handleAPIKeyAuth(ctx context.Context, call *core.Call, cfg *co
 }
 
 func (a *Adapter) handleOAuthLogin(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
-	toks := readTokensFromEnv(cfg)
-	if toks.accessToken != "" || toks.refreshToken != "" {
+	toks := auth.ReadEnvTokens(cfg, tokenSpec)
+	if toks.AccessToken != "" || toks.RefreshToken != "" {
 		choiceBox := core.NewBox()
 		choiceBox.Label = "Claude Subscription OAuth Login"
 		choiceBox.Note = core.SanitizeTerminalText("Bestehender Claude-OAuth-Login gefunden")
@@ -491,9 +274,9 @@ func (a *Adapter) handleOAuthLogin(ctx context.Context, call *core.Call, cfg *co
 	if err != nil {
 		return fmt.Errorf("Claude-OAuth-Start fehlgeschlagen: %s", core.SanitizeTerminalText(err.Error()))
 	}
-	defer sess.close()
+	defer sess.Close()
 
-	safeURL := core.SanitizeTerminalText(sess.authURL)
+	safeURL := core.SanitizeTerminalText(sess.AuthURL)
 	if ui != nil {
 		ui.Write(fmt.Sprintf("Claude-OAuth-Anmeldung im Browser öffnen:\n%s\n", safeURL), core.WriteOptions{})
 	}
@@ -513,13 +296,13 @@ func (a *Adapter) handleOAuthLogin(ctx context.Context, call *core.Call, cfg *co
 
 	loginDone := make(chan struct{})
 	var (
-		loginTok tokenResponse
+		loginTok auth.TokenResponse
 		loginOK  bool
 		loginErr error
 	)
 	go func() {
 		defer close(loginDone)
-		tok, err := sess.exchangeCallback(loginCtx)
+		tok, err := sess.WaitAndExchange(loginCtx)
 		if err != nil {
 			loginErr = err
 			dialogCancel()
@@ -532,7 +315,7 @@ func (a *Adapter) handleOAuthLogin(ctx context.Context, call *core.Call, cfg *co
 
 	_, cancelled, dlgErr := core.RunDialog(dialogCtx, hooks, ui, box)
 	loginCancel()
-	sess.close()
+	sess.Close()
 	<-loginDone
 
 	if cancelled {
@@ -540,7 +323,7 @@ func (a *Adapter) handleOAuthLogin(ctx context.Context, call *core.Call, cfg *co
 		return nil
 	}
 	if loginOK {
-		if err := saveTokens(cfg, loginTok.AccessToken, loginTok.RefreshToken, a.computeExpiresAt(loginTok.ExpiresIn)); err != nil {
+		if err := auth.SaveEnvTokens(cfg, tokenSpec, loginTok.AccessToken, loginTok.RefreshToken, auth.ComputeExpiresAt(a.now(), loginTok.ExpiresIn)); err != nil {
 			return err
 		}
 		return setAnthropicAuthMode(cfg, authModeOAuth)

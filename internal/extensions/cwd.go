@@ -257,30 +257,6 @@ func (c *CwdExtension) onStatuslineItems(call *core.Call) error {
 	return nil
 }
 
-// RegisterHooks registriert die Section "cwd" am Hook agent.sections (Order -1)
-// sowie das Statusline-Item "cwd" an statusline.items (Order -5).
-func (c *CwdExtension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.After("agent.sections", -1, c.onAgentSections)
-	hooks.After("statusline.items", -5, c.onStatuslineItems)
-}
-
-// RegisterCommands registriert /cwd in cmds.
-func (c *CwdExtension) RegisterCommands(cmds *core.CommandRegistry) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(c.cwdCommand())
-}
-
-// Register registriert Hooks und Commands der CwdExtension.
-func (c *CwdExtension) Register(hooks *core.HookRegistry, cmds *core.CommandRegistry) {
-	c.RegisterHooks(hooks)
-	c.RegisterCommands(cmds)
-}
-
 // Plugin liefert das gebündelte cwd-Plugin für die PluginRegistry.
 func (c *CwdExtension) Plugin() core.Plugin {
 	return core.Plugin{

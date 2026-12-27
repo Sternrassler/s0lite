@@ -155,23 +155,6 @@ func NewExtension(
 	}
 }
 
-func (e *Extension) hooks() *core.HookRegistry {
-	if e != nil && e.Hooks != nil {
-		return e.Hooks
-	}
-	return core.Hooks
-}
-
-func (e *Extension) commands() *core.CommandRegistry {
-	if e != nil && e.Commands != nil {
-		return e.Commands
-	}
-	if e != nil && e.Kernel != nil && e.Kernel.Commands != nil {
-		return e.Kernel.Commands
-	}
-	return core.Commands
-}
-
 func (e *Extension) ui() *core.UI {
 	if e != nil && e.UI != nil {
 		return e.UI
@@ -279,33 +262,6 @@ func (e *Extension) acpCommand() core.Command {
 		Description: "Startet den Agent Client Protocol v1 JSON-RPC-Server ([worker])",
 		Run:         e.runACPCommand,
 	}
-}
-
-// RegisterHooks registriert die benötigten Worker-Hooks für ACP.
-func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.Before("chat.change", 0, e.onChatChange)
-	hooks.Before("progress.begin", 0, e.onProgressBegin)
-	hooks.Before("session.receive", 0, e.onSessionReceive)
-	hooks.After("agent.stream", 0, e.onAgentStream)
-	hooks.After("tools.start", 10, e.onToolsStart)
-	hooks.After("tools.finish", 10, e.onToolsFinish)
-}
-
-// RegisterCommands registriert den Befehl acp.
-func (e *Extension) RegisterCommands(cmds *core.CommandRegistry) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(e.acpCommand())
-}
-
-// Register registriert Hooks und Commands der ACP-Extension.
-func (e *Extension) Register(hooks *core.HookRegistry, cmds *core.CommandRegistry) {
-	e.RegisterHooks(hooks)
-	e.RegisterCommands(cmds)
 }
 
 // Plugin liefert das gebündelte Plugin s0lite/acp für die PluginRegistry.

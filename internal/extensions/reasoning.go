@@ -103,19 +103,8 @@ func (r *ReasoningExtension) resolveCurrentProviderAndModel(ctx context.Context)
 	return prov, modelID, nil
 }
 
-// ReasoningFieldPath zerlegt das provider-spezifische reasoning.field (Fallback DefaultReasoningField)
-// in einen verschachtelten Schlüsselpfad.
-func ReasoningFieldPath(prov llm.Provider) ([]string, error) {
-	return reasoningFieldPath(prov)
-}
-
 func reasoningFieldPath(prov llm.Provider) ([]string, error) {
 	return core.ReasoningFieldPath(prov.Reasoning.Field)
-}
-
-// AllowedReasoningLevels liefert die zulässigen Reasoning-Stufen für prov inklusive "default".
-func AllowedReasoningLevels(prov llm.Provider) []string {
-	return allowedReasoningLevels(prov)
 }
 
 func allowedReasoningLevels(prov llm.Provider) []string {
@@ -131,11 +120,6 @@ func allowedReasoningLevels(prov llm.Provider) []string {
 		levels = append(levels, norm)
 	}
 	return levels
-}
-
-// CurrentReasoningLevel liest die konfigurierte Reasoning-Stufe für provName/modelID aus cfg.
-func CurrentReasoningLevel(cfg *core.Config, provName, modelID string, fieldPath []string) string {
-	return currentReasoningLevel(cfg, provName, modelID, fieldPath)
 }
 
 func currentReasoningLevel(cfg *core.Config, provName, modelID string, fieldPath []string) string {
@@ -233,19 +217,6 @@ func (r *ReasoningExtension) reasoningCommand() core.Command {
 		},
 		Run: r.runReasoningCommand,
 	}
-}
-
-// RegisterCommands registriert /reasoning (Aliase /thinking, /effort) in cmds.
-func (r *ReasoningExtension) RegisterCommands(cmds *core.CommandRegistry) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(r.reasoningCommand())
-}
-
-// Register registriert Commands von ReasoningExtension.
-func (r *ReasoningExtension) Register(_ *core.HookRegistry, cmds *core.CommandRegistry) {
-	r.RegisterCommands(cmds)
 }
 
 // Plugin liefert das gebündelte reasoning-Plugin für die PluginRegistry.

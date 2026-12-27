@@ -38,17 +38,6 @@ func (c *CompactExtension) SummaryContext(ctx context.Context, text string) (str
 	return rendered, nil
 }
 
-// Summary formatiert die User-Nachricht nach einer Compaction über
-// compaction-summary und den Hook "compact.summary".
-func (c *CompactExtension) Summary(text string) string {
-	out, err := c.SummaryContext(context.Background(), text)
-	if err != nil {
-		tmpl := strings.TrimRight(c.loadPrompt("compaction-summary", defaultCompactionSummaryPrompt), "\r\n")
-		return strings.ReplaceAll(tmpl, "{summary}", strings.TrimSpace(text))
-	}
-	return out
-}
-
 // Compact fasst die laufende Konversation über das LLM zusammen, baut System-Prompt
 // (falls vorhanden) und Summary-Nachricht neu auf und archiviert über agent.Restart.
 // Bei Fehler oder Abbruch bleibt die Konversation unverändert.
@@ -643,44 +632,6 @@ func (c *CompactExtension) onStatuslineItems(call *core.Call) error {
 		Text:  c.StatusItem(),
 	})
 	return nil
-}
-
-// RegisterHooks registriert alle Lebenszyklus-, Auto-Compaction- und Statusline-Hooks.
-func (c *CompactExtension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.After("agent.count", 0, c.onAgentCount)
-	hooks.After("agent.keep", 0, c.onAgentKeep)
-	for _, name := range []string{
-		"chat.start",
-		"chat.new",
-		"agent.restart",
-		"compaction.finish",
-	} {
-		hooks.After(name, 0, c.onResetUsage)
-	}
-	hooks.Before("agent.turn", -1, c.onAgentTurnResetTools)
-	hooks.After("tools.group", 0, c.onToolsGroup)
-	hooks.After("agent.more", -1, c.onAgentMore)
-	hooks.Before("kernel.message", 0, c.onKernelMessage)
-	hooks.After("statusline", -3, c.onStatusline)
-	hooks.After("statusline.items", -3, c.onStatuslineItems)
-}
-
-// RegisterCommands registriert /compact und /context in cmds.
-func (c *CompactExtension) RegisterCommands(cmds *core.CommandRegistry) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(c.compactCommand())
-	cmds.Register(c.contextCommand())
-}
-
-// Register registriert Hooks und Commands der CompactExtension.
-func (c *CompactExtension) Register(hooks *core.HookRegistry, cmds *core.CommandRegistry) {
-	c.RegisterHooks(hooks)
-	c.RegisterCommands(cmds)
 }
 
 // Plugin liefert das gebündelte compact-Plugin für die PluginRegistry.

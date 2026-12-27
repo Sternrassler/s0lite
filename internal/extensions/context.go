@@ -165,19 +165,6 @@ func (c *ContextExtension) onAgentSections(call *core.Call) error {
 	return nil
 }
 
-// RegisterHooks registriert die Section "context" am Hook agent.sections.
-func (c *ContextExtension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.After("agent.sections", 0, c.onAgentSections)
-}
-
-// Register registriert die Hooks der ContextExtension.
-func (c *ContextExtension) Register(hooks *core.HookRegistry, _ *core.CommandRegistry) {
-	c.RegisterHooks(hooks)
-}
-
 // Plugin liefert das gebündelte context-Plugin für die PluginRegistry.
 func (c *ContextExtension) Plugin() core.Plugin {
 	return core.Plugin{

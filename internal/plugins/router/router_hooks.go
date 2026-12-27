@@ -321,23 +321,6 @@ func setCurrentOnCall(call *core.Call, cur llm.Current, isPtr bool) {
 	}
 }
 
-func (e *Extension) currentContextTier(rc RouterConfig) (tier TierSpec, ok bool, baseProv, baseModel string) {
-	cfg := e.config()
-	baseProv, baseModel = core.ActiveProviderAndModel(cfg)
-	tierMap, _ := tiersForProvider(rc, baseProv)
-	if len(tierMap) == 0 {
-		return TierSpec{}, false, baseProv, baseModel
-	}
-	e.mu.Lock()
-	activeName := e.activeTier
-	e.mu.Unlock()
-	if activeName == "" {
-		return TierSpec{}, false, baseProv, baseModel
-	}
-	spec, found := resolveTierInMap(tierMap, activeName)
-	return spec, found, baseProv, baseModel
-}
-
 func (e *Extension) onLLMCurrentPhaseA(call *core.Call) error {
 	if call == nil || !e.isPluginActive() {
 		return nil

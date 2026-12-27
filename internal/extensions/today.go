@@ -78,19 +78,6 @@ func (t *TodayExtension) onAgentSections(call *core.Call) error {
 	return nil
 }
 
-// RegisterHooks registriert die Section "date" am Hook agent.sections.
-func (t *TodayExtension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.After("agent.sections", 0, t.onAgentSections)
-}
-
-// Register registriert die Hooks der TodayExtension.
-func (t *TodayExtension) Register(hooks *core.HookRegistry, _ *core.CommandRegistry) {
-	t.RegisterHooks(hooks)
-}
-
 // Plugin liefert das gebündelte today-Plugin für die PluginRegistry.
 func (t *TodayExtension) Plugin() core.Plugin {
 	return core.Plugin{

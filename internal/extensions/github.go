@@ -517,20 +517,6 @@ func (g *GitHubExtension) onDownload(call *core.Call) error {
 	return nil
 }
 
-// RegisterHooks registriert Before-Hooks auf plugins.manifest und plugins.download.
-func (g *GitHubExtension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.Before("plugins.manifest", 0, g.onManifest)
-	hooks.Before("plugins.download", 0, g.onDownload)
-}
-
-// Register registriert die Hooks der GitHubExtension.
-func (g *GitHubExtension) Register(hooks *core.HookRegistry, _ *core.CommandRegistry) {
-	g.RegisterHooks(hooks)
-}
-
 // Plugin liefert das gebündelte github-Plugin für die PluginRegistry.
 func (g *GitHubExtension) Plugin() core.Plugin {
 	return core.Plugin{

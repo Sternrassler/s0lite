@@ -183,7 +183,7 @@ func TestSkillsFrontmatterParserListingAndSection(t *testing.T) {
 	ag := agent.NewAgent(store, nil, nil, hooks, cmds, cfg)
 
 	skillsExt := NewSkillsExtension(cfg, hooks, plugins)
-	skillsExt.Register(hooks, cmds)
+	core.InitPlugin(skillsExt.Plugin(), hooks, cmds)
 
 	if listing := skillsExt.Listing(); listing != "" {
 		t.Fatalf("Listing() ohne Skills = %q, erwartet leer", listing)

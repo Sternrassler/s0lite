@@ -559,22 +559,6 @@ func (e *Extension) onChatEnd(_ *core.Call) error {
 	return nil
 }
 
-// RegisterHooks registriert alle Hooks von s0lite/voice direkt auf hooks.
-func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.Before("input.key", -10, e.onInputKey)
-	hooks.After("input.notes", 0, e.onInputNotes)
-	hooks.After("kernel.configure", 0, e.onKernelConfigure)
-	hooks.After("chat.end", 0, e.onChatEnd)
-}
-
-// Register registriert Hooks (und etwaige Commands) der Voice-Extension.
-func (e *Extension) Register(hooks *core.HookRegistry, _ *core.CommandRegistry) {
-	e.RegisterHooks(hooks)
-}
-
 // Plugin liefert das gebündelte Plugin s0lite/voice für die PluginRegistry.
 func (e *Extension) Plugin() core.Plugin {
 	return core.Plugin{

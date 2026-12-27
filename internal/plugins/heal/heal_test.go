@@ -55,7 +55,7 @@ func setupHealTest(t *testing.T, handler http.HandlerFunc) (*core.Config, *core.
 	})
 	store := chat.NewStore(cfg, hooks, cmds, nil)
 	ext := NewExtension(cfg, hooks, client)
-	ext.RegisterHooks(hooks)
+	core.InitPlugin(ext.Plugin(), hooks, nil)
 	return cfg, hooks, client, store, srv
 }
 

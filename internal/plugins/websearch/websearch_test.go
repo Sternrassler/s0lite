@@ -125,7 +125,7 @@ func TestToolAndCommandIntegration(t *testing.T) {
 	ext.BaseURL = srv.URL
 	ext.APIKeyFunc = func() string { return "test-key" }
 	ext.RegisterTools(reg)
-	ext.RegisterCommands(cmds)
+	core.InitPlugin(ext.Plugin(), nil, cmds)
 
 	toolRes := reg.Run(context.Background(), llm.ToolCall{Function: llm.ToolCallFunction{Name: "web_search", Arguments: `{"query":"hello"}`}})
 	if toolRes.OK != nil && !*toolRes.OK {

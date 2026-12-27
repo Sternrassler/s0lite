@@ -71,14 +71,14 @@ func TestInfoCommandFullDiagnosticsAndHook(t *testing.T) {
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
 	store := chat.NewStore(cfg, hooks, cmds, ui)
 	modelExt := NewModelExtension(cfg, hooks, nil, ui)
-	modelExt.Register(hooks, cmds)
+	core.InitPlugin(modelExt.Plugin(), hooks, cmds)
 	ctxExt := NewContextExtension(cfg, hooks)
 	skillsExt := NewSkillsExtension(cfg, hooks, plugins)
 	headerExt := NewHeaderExtension(cfg, hooks, plugins, ui, ctxExt, skillsExt)
 	infoExt := NewInfoExtension(cfg, hooks, plugins, store, nil, ui, headerExt, ctxExt, skillsExt, modelExt)
 	infoExt.ExecutableFunc = func() (string, error) { return "/usr/local/bin/s0lite", nil }
 	infoExt.CommandPathFunc = func() string { return "s0" }
-	infoExt.Register(hooks, cmds)
+	core.InitPlugin(infoExt.Plugin(), hooks, cmds)
 
 	hooks.After("extensions.info.info", 0, func(c *core.Call) error {
 		if len(c.Args) > 1 {
@@ -166,7 +166,7 @@ func TestInfoCommandOmitsEmptySections(t *testing.T) {
 	skillsExt := NewSkillsExtension(cfg, hooks, plugins)
 	headerExt := NewHeaderExtension(cfg, hooks, plugins, ui, ctxExt, skillsExt)
 	infoExt := NewInfoExtension(cfg, hooks, plugins, nil, nil, ui, headerExt, ctxExt, skillsExt, nil)
-	infoExt.Register(hooks, cmds)
+	core.InitPlugin(infoExt.Plugin(), hooks, cmds)
 
 	code, err := cmds.Run(context.Background(), "/info")
 	if err != nil || code != 0 {
@@ -226,7 +226,7 @@ func TestInfoCollectAndCommandSanitizeTerminalSequences(t *testing.T) {
 	skillsExt := NewSkillsExtension(cfg, hooks, plugins)
 	headerExt := NewHeaderExtension(cfg, hooks, plugins, ui, ctxExt, skillsExt)
 	infoExt := NewInfoExtension(cfg, hooks, plugins, nil, nil, ui, headerExt, ctxExt, skillsExt, nil)
-	infoExt.Register(hooks, cmds)
+	core.InitPlugin(infoExt.Plugin(), hooks, cmds)
 
 	hooks.After("extensions.info.info", 0, func(c *core.Call) error {
 		if len(c.Args) > 0 {

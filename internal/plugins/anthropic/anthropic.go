@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
@@ -136,7 +137,7 @@ func (a *Adapter) onLLMAuth(call *core.Call) error {
 	}
 
 	cfg := a.config()
-	toks := readTokensFromEnv(cfg)
+	toks := auth.ReadEnvTokens(cfg, tokenSpec)
 	if isSubscriptionAuthActive(prov, cfg, req, resolvedKey, toks) {
 		if err := validateOAuthTargetURL(req.URL); err != nil {
 			return err

@@ -202,7 +202,7 @@ func TestMarkdownInputLayoutMarkAndClearInvalidatesCache(t *testing.T) {
 
 	inp := NewInputExtension(nil, hooks, cmds, nil, nil, ui)
 	md := NewMarkdownExtension(hooks, ui)
-	md.RegisterHooks(hooks)
+	core.InitPlugin(md.Plugin(), hooks, nil)
 	inp.install()
 	defer inp.uninstall()
 

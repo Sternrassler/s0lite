@@ -66,11 +66,6 @@ func (s *StatuslineExtension) config() *core.Config {
 	return cfg
 }
 
-// AppendItem hängt ein Statusline-Item an einen "statusline.items"-Hook-Call an.
-func AppendItem(call *core.Call, item Item) {
-	core.AppendStatusItem(call, item)
-}
-
 func appendStatuslineItem(call *core.Call, item Item) {
 	core.AppendStatusItem(call, item)
 }
@@ -720,29 +715,6 @@ func (s *StatuslineExtension) onInputAbovePreview(call *core.Call) error {
 		return nil
 	}
 	return s.onInputAbove(call)
-}
-
-// RegisterHooks registriert den "ui.bottom_lines"-Hook der StatuslineExtension.
-func (s *StatuslineExtension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.After("ui.bottom_lines", 0, s.onInputAbove)
-	hooks.After("input.above", 0, s.onInputAbovePreview)
-}
-
-// RegisterCommands registriert /statusline in cmds.
-func (s *StatuslineExtension) RegisterCommands(cmds *core.CommandRegistry) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(s.statuslineCommand())
-}
-
-// Register registriert Hooks und Commands der StatuslineExtension.
-func (s *StatuslineExtension) Register(hooks *core.HookRegistry, cmds *core.CommandRegistry) {
-	s.RegisterHooks(hooks)
-	s.RegisterCommands(cmds)
 }
 
 // Plugin liefert das gebündelte statusline-Plugin für die PluginRegistry.

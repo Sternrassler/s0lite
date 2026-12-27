@@ -144,19 +144,6 @@ func (e *Extension) onLLMComplete(call *core.Call, resp llm.Response, req llm.Re
 	return errors.New(ThreeEmptyRepliesErr)
 }
 
-// RegisterHooks registriert den Hook llm.complete der Heal-Extension.
-func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
-	if e == nil || hooks == nil {
-		return
-	}
-	core.AfterTyped2(hooks, "llm.complete", 0, e.onLLMComplete)
-}
-
-// Register registriert Hooks der Heal-Extension.
-func (e *Extension) Register(hooks *core.HookRegistry, _ *core.CommandRegistry) {
-	e.RegisterHooks(hooks)
-}
-
 // Plugin liefert das gebündelte Plugin s0lite/heal für die PluginRegistry.
 func (e *Extension) Plugin() core.Plugin {
 	return core.Plugin{

@@ -9,7 +9,6 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
-	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
 func effectiveReasoningDisplay(cfg *core.Config, prov llm.Provider, modelID string, tier TierSpec) string {
@@ -602,40 +601,6 @@ func (e *Extension) registerHooksOn(target hookRegistrar) {
 	target.Before("tools.invoke", 0, e.onToolsInvoke)
 	target.After("statusline.items", 0, e.onStatuslineItems)
 	target.After("input.notes", 0, e.onInputNotes)
-}
-
-// RegisterHooks registriert sämtliche Lifecycle-, Routing-, Guard- und UI-Hooks.
-func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	e.registerHooksOn(hooks)
-}
-
-// RegisterCommands registriert /router in cmds.
-func (e *Extension) RegisterCommands(cmds *core.CommandRegistry) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(e.routerCommand())
-}
-
-// RegisterTools registriert bzw. synchronisiert das Tool switch_model_tier in reg.
-func (e *Extension) RegisterTools(reg *tools.Registry) {
-	if e == nil {
-		return
-	}
-	if reg != nil {
-		e.Tools = reg
-	}
-	e.syncTools()
-}
-
-// Register registriert Hooks, Commands und Tools der Router-Extension.
-func (e *Extension) Register(hooks *core.HookRegistry, cmds *core.CommandRegistry) {
-	e.RegisterHooks(hooks)
-	e.RegisterCommands(cmds)
-	e.RegisterTools(e.toolsRegistry())
 }
 
 // Plugin liefert das gebündelte Plugin s0lite/router für die PluginRegistry.

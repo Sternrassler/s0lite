@@ -614,19 +614,6 @@ func (u *UsageExtension) onStatuslineItems(call *core.Call) error {
 	return nil
 }
 
-// RegisterHooks registriert llm.complete, Chat-Lifecycle-Hooks und statusline.items (Order -3).
-func (u *UsageExtension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.After("llm.complete", 10, u.onLLMComplete)
-	hooks.After("review.usage", 0, u.onReviewUsage)
-	hooks.After("chat.start", 0, u.onChatStart)
-	hooks.After("chat.new", 0, u.onChatReset)
-	hooks.After("chat.reset", 0, u.onChatReset)
-	hooks.After("statusline.items", -3, u.onStatuslineItems)
-}
-
 // Plugin liefert das gebündelte usage-Plugin für die PluginRegistry.
 func (u *UsageExtension) Plugin() core.Plugin {
 	return core.Plugin{

@@ -340,19 +340,6 @@ func (i *InfoExtension) infoCommand() core.Command {
 	}
 }
 
-// RegisterCommands registriert /info in cmds.
-func (i *InfoExtension) RegisterCommands(cmds *core.CommandRegistry) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(i.infoCommand())
-}
-
-// Register registriert Commands der InfoExtension.
-func (i *InfoExtension) Register(_ *core.HookRegistry, cmds *core.CommandRegistry) {
-	i.RegisterCommands(cmds)
-}
-
 // Plugin liefert das gebündelte info-Plugin für die PluginRegistry.
 func (i *InfoExtension) Plugin() core.Plugin {
 	return core.Plugin{

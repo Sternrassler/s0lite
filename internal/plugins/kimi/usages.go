@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
@@ -100,7 +101,7 @@ func (a *Adapter) hasExplicitAPIKey(prov llm.Provider, cfg *core.Config) bool {
 	}
 	if strings.HasPrefix(keyExpr, "$") {
 		envName := strings.TrimSpace(strings.TrimPrefix(keyExpr, "$"))
-		return envName != "" && readEnvKey(cfg, envName) != ""
+		return envName != "" && auth.ReadEnvKey(cfg, envName) != ""
 	}
 	return true
 }
@@ -130,10 +131,10 @@ func (a *Adapter) canFetchUsages(prov llm.Provider, cfg *core.Config) (*url.URL,
 	if !ok {
 		return nil, false
 	}
-	toks := readTokensFromEnv(cfg)
-	switch effectiveAuthMode(prov, cfg) {
+	toks := auth.ReadEnvTokens(cfg, tokenSpec)
+	switch auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg) {
 	case authModeOAuth:
-		if toks.accessToken == "" && toks.refreshToken == "" {
+		if toks.AccessToken == "" && toks.RefreshToken == "" {
 			return nil, false
 		}
 		return u, true
@@ -146,7 +147,7 @@ func (a *Adapter) canFetchUsages(prov llm.Provider, cfg *core.Config) (*url.URL,
 	if _, _, hasHdr := llm.ResolveProviderAuthHeader(cfg, prov.Headers, "authorization"); hasHdr {
 		return nil, false
 	}
-	if toks.accessToken == "" && toks.refreshToken == "" {
+	if toks.AccessToken == "" && toks.RefreshToken == "" {
 		return nil, false
 	}
 	if a.UsagesURL == "" && !isKimiAPIURL(u) {
@@ -160,12 +161,12 @@ func (a *Adapter) usageAuthContext(prov llm.Provider, cfg *core.Config) (*url.UR
 	if !ok || targetURL == nil {
 		return nil, "", false
 	}
-	toks := readTokensFromEnv(cfg)
+	toks := auth.ReadEnvTokens(cfg, tokenSpec)
 	sum := sha256.Sum256([]byte(
-		effectiveAuthMode(prov, cfg) + "\x00" +
+		auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg) + "\x00" +
 			targetURL.String() + "\x00" +
-			toks.accessToken + "\x00" +
-			toks.refreshToken,
+			toks.AccessToken + "\x00" +
+			toks.RefreshToken,
 	))
 	return targetURL, hex.EncodeToString(sum[:]), true
 }
@@ -334,7 +335,7 @@ func (a *Adapter) triggerUsageRefresh(prov llm.Provider, model string) {
 			provForHash.URL = DefaultURL
 		}
 		provForHash.Normalize()
-		authHash := a.oauthContextHash(provForHash, readTokensFromEnv(curCfg))
+		authHash := a.oauthContextHash(provForHash, auth.ReadEnvTokens(curCfg, tokenSpec))
 		stored := limits.Clone()
 		stored.PopulateEvidence(
 			fetchedAt,

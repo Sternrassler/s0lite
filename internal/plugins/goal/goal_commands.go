@@ -229,34 +229,6 @@ func (e *Extension) goalCommand() core.Command {
 	}
 }
 
-// RegisterHooks registriert alle Lifecycle-, Tool-, Turn- und Statusline-Hooks.
-func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.Before("agent.turn", 0, e.onBeforeTurn)
-	hooks.After("tools.start", 0, e.onToolsStart)
-	hooks.After("agent.turn", 10, e.onAfterTurn)
-	hooks.After("chat.new", 0, e.onChatReset)
-	hooks.After("chat.start", 0, e.onChatReset)
-	hooks.After("chat.end", 0, e.onChatReset)
-	hooks.After("statusline.items", 1, e.onStatuslineItems)
-}
-
-// RegisterCommands registriert /goal in cmds.
-func (e *Extension) RegisterCommands(cmds *core.CommandRegistry) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(e.goalCommand())
-}
-
-// Register registriert Hooks und Commands der Goal-Extension.
-func (e *Extension) Register(hooks *core.HookRegistry, cmds *core.CommandRegistry) {
-	e.RegisterHooks(hooks)
-	e.RegisterCommands(cmds)
-}
-
 // Plugin liefert das gebündelte Plugin s0lite/goal für die PluginRegistry.
 func (e *Extension) Plugin() core.Plugin {
 	return core.Plugin{

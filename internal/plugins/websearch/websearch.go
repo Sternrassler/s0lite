@@ -323,14 +323,6 @@ func (e *Extension) RegisterTools(reg *tools.Registry) {
 	reg.Register(e.webSearchTool())
 }
 
-// RegisterCommands registriert /search in cmds.
-func (e *Extension) RegisterCommands(cmds *core.CommandRegistry) {
-	if e == nil || cmds == nil {
-		return
-	}
-	cmds.Register(e.searchCommand())
-}
-
 // Plugin liefert das gebündelte Plugin s0lite/websearch für die PluginRegistry.
 func (e *Extension) Plugin() core.Plugin {
 	return core.Plugin{

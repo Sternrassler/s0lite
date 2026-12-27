@@ -104,11 +104,6 @@ func (e *ReviewToolExecutor) Budget() *BudgetTracker {
 	return e.budget
 }
 
-// Policy liefert die aktive ReadPolicy.
-func (e *ReviewToolExecutor) Policy() ReadPolicy {
-	return e.policy
-}
-
 func (e *ReviewToolExecutor) gitNeutralizationArgs(ctx context.Context) ([]string, error) {
 	e.mu.Lock()
 	if e.extraCfgLoaded {

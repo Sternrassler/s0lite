@@ -27,7 +27,7 @@ func TestTerminalsCommandPlainScreenAndKill(t *testing.T) {
 	times.Grace = 50 * time.Millisecond
 	mgr.SetTimes(times)
 
-	Register(hooks, cmds, mgr, ui)
+	core.InitPlugin(Plugin(mgr, ui), hooks, cmds)
 
 	// Alias /terminal ohne laufende Sessions.
 	code, err := cmds.Run(context.Background(), "/terminal")

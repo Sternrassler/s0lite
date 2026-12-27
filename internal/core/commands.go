@@ -425,23 +425,3 @@ func (r *CommandRegistry) RunArgv(ctx context.Context, argv []string) (int, erro
 	runCtx = context.WithValue(runCtx, commandSlashContextKey{}, false)
 	return cmd.Run(runCtx, formatCLIArgs(rawArgs))
 }
-
-// RegisterCommand registriert einen Befehl in der globalen Command-Registry.
-func RegisterCommand(cmd Command) {
-	Commands.Register(cmd)
-}
-
-// ListCommands listet alle Befehle der globalen Command-Registry.
-func ListCommands() []*Command {
-	return Commands.ListCommands()
-}
-
-// Find sucht einen Befehl in der globalen Command-Registry.
-func Find(input string) (*Command, bool) {
-	return Commands.Find(input)
-}
-
-// Run führt einen Befehl in der globalen Command-Registry aus.
-func Run(ctx context.Context, input string) (int, error) {
-	return Commands.Run(ctx, input)
-}
