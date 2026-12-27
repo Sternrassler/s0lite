@@ -610,7 +610,7 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 			if until, ok := e.checkRateLimitCooldown(cand.Name, e.now()); ok {
 				return CascadeInvokeResult{}, &llm.HTTPError{
 					StatusCode: http.StatusTooManyRequests,
-					Body:       fmt.Sprintf("lokaler Rate-Limit-Cooldown bis %s", until.UTC().Format(time.RFC3339)),
+					Body:       "lokaler Rate-Limit-Cooldown bis " + until.UTC().Format(time.RFC3339),
 				}
 			}
 			rep, runErr := RunPlanReview(candCtx, e.client(), PlanReviewRequest{

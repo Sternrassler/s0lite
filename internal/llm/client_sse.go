@@ -86,11 +86,6 @@ func (c *Client) CheckAuthReady(ctx context.Context, provider Provider) AuthRead
 	return c.defaultCheckAuthReady(prov)
 }
 
-// CheckAuthReady verwendet DefaultClient.CheckAuthReady.
-func CheckAuthReady(ctx context.Context, provider Provider) AuthReadiness {
-	return DefaultClient.CheckAuthReady(ctx, provider)
-}
-
 type isolatedContextKey struct{}
 
 // WithIsolatedContext markiert ctx für einen isolierten LLM-Aufruf, sodass
@@ -289,9 +284,7 @@ func (c *Client) defaultModels(ctx context.Context, provider Provider) ([]string
 	if len(ids) == 0 {
 		collect(parsed.Models)
 	}
-	slices.SortFunc(ids, func(a, b string) int {
-		return cmp.Compare(a, b)
-	})
+	slices.SortFunc(ids, cmp.Compare)
 	return ids, nil
 }
 
@@ -330,8 +323,6 @@ type SSEErrorPayload struct {
 	Code    any    `json:"code"`
 	Status  int    `json:"status"`
 }
-
-type sseErrorPayload = SSEErrorPayload
 
 // ErrStopSSE signalisiert StreamSSE, das Lesen des Streams regulär ohne Fehler zu beenden.
 var ErrStopSSE = errors.New("SSE-Stream regulär beendet")
@@ -375,7 +366,7 @@ func SSEErrorToHTTPError(e *SSEErrorPayload) *HTTPError {
 	return sseErrorToHTTPError(e)
 }
 
-func sseErrorToHTTPError(e *sseErrorPayload) *HTTPError {
+func sseErrorToHTTPError(e *SSEErrorPayload) *HTTPError {
 	body := strings.TrimSpace(e.Message)
 	var codeStr string
 	status := 0
@@ -546,7 +537,7 @@ type sseChunk struct {
 	Model   string           `json:"model"`
 	Choices []sseChoice      `json:"choices"`
 	Usage   *sseUsage        `json:"usage"`
-	Error   *sseErrorPayload `json:"error"`
+	Error   *SSEErrorPayload `json:"error"`
 }
 
 func hasNonSpaceRune(s string) bool {
@@ -749,12 +740,12 @@ func ClassifyStreamError(ctx context.Context, err error, receivedToken bool) err
 			if errors.Is(err, ErrStreamLost) {
 				return err
 			}
-			return fmt.Errorf("%w: %v", ErrStreamLost, err)
+			return fmt.Errorf("%w: %s", ErrStreamLost, err.Error())
 		}
 		if errors.Is(err, ErrUnavailable) && !errors.Is(err, ErrStreamLost) {
 			return err
 		}
-		return fmt.Errorf("%w (%w): %v", ErrUnavailable, ErrLocalTimeout, err)
+		return fmt.Errorf("%w (%w): %s", ErrUnavailable, ErrLocalTimeout, err.Error())
 	}
 	if errors.Is(err, ErrResponseTooLarge) || errors.Is(err, ErrStreamLost) || errors.Is(err, context.Canceled) || (ctx != nil && ctx.Err() != nil) {
 		return err
@@ -763,7 +754,7 @@ func ClassifyStreamError(ctx context.Context, err error, receivedToken bool) err
 		return err
 	}
 	if receivedToken {
-		return fmt.Errorf("%w: %v", ErrStreamLost, err)
+		return fmt.Errorf("%w: %s", ErrStreamLost, err.Error())
 	}
 	if errors.Is(err, ErrUnavailable) {
 		return err

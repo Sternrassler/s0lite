@@ -41,11 +41,11 @@ var (
 )
 
 func init() {
-	METHODS["session/new"] = opened
-	METHODS["session/resume"] = opened
-	METHODS["session/set_config_option"] = setOption
-	METHODS["session/prompt"] = prompt
-	METHODS["session/cancel"] = cancel
+	RegisterMethod("session/new", opened)
+	RegisterMethod("session/resume", opened)
+	RegisterMethod("session/set_config_option", setOption)
+	RegisterMethod("session/prompt", prompt)
+	RegisterMethod("session/cancel", cancel)
 }
 
 // RegisterMethod registriert oder überschreibt einen ACP-Worker-Handler in METHODS threadsicher.
@@ -208,10 +208,6 @@ func (e *Extension) configOptions() []map[string]any {
 	}
 }
 
-func resolveProviderInConfig(cfg *core.Config, input string) (string, bool) {
-	return core.ResolveProviderKey(cfg, input)
-}
-
 func opened(mctx *MethodContext) (any, error) {
 	ext := mctx.Extension
 	if ext == nil || ext.Store == nil {
@@ -260,7 +256,7 @@ func setOption(mctx *MethodContext) (any, error) {
 		return nil, &RPCError{Code: -32602, Message: "ungültiges Modellformat, erwartet <provider>/<model-id>"}
 	}
 
-	canonicalProv, found := resolveProviderInConfig(cfg, provInput)
+	canonicalProv, found := core.ResolveProviderKey(cfg, provInput)
 	if !found {
 		return nil, &RPCError{Code: -32602, Message: fmt.Sprintf("unbekannter Provider %q", provInput)}
 	}
@@ -552,7 +548,7 @@ func (e *Extension) onSessionReceive(call *core.Call) error {
 	handler := lookupMethod(msg.Method)
 	if handler == nil {
 		if msg.hasID() {
-			sendRPCError(lw, msg.ID, -32601, fmt.Sprintf("Method not found: %s", msg.Method))
+			sendRPCError(lw, msg.ID, -32601, "Method not found: "+msg.Method)
 		}
 		return nil
 	}

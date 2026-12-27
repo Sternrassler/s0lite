@@ -7,8 +7,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/Sternrassler/s0lite/assets"
-	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/core"
 )
 
@@ -43,18 +41,7 @@ func (c *ContextExtension) currentCwd() string {
 }
 
 func (c *ContextExtension) loadPromptTemplate() string {
-	if cfg := c.config(); cfg != nil {
-		if content, err := cfg.Prompt("context"); err == nil && strings.TrimSpace(content) != "" {
-			return content
-		}
-	}
-	if content, err := core.Prompt("context"); err == nil && strings.TrimSpace(content) != "" {
-		return content
-	}
-	if raw, err := assets.FS.ReadFile("prompts/context.md"); err == nil {
-		return string(raw)
-	}
-	return "Instructions from AGENTS.md files that apply here. Follow them; later file overrides earlier.\n\n{files}"
+	return loadPromptTemplate(c.config(), "context", "prompts/context.md", "Instructions from AGENTS.md files that apply here. Follow them; later file overrides earlier.\n\n{files}")
 }
 
 // Files sammelt alle existierenden AGENTS.md-Dateien nächstgelegener-zuerst je Verzeichnis
@@ -145,24 +132,7 @@ func (c *ContextExtension) Text() string {
 }
 
 func (c *ContextExtension) onAgentSections(call *core.Call) error {
-	if call == nil || len(call.Args) == 0 {
-		return nil
-	}
-	dst, ok := call.Args[0].(*[]agent.Section)
-	if !ok || dst == nil {
-		return nil
-	}
-	filesText := c.Text()
-	if strings.TrimSpace(filesText) == "" {
-		return nil
-	}
-	tmpl := strings.TrimRight(c.loadPromptTemplate(), "\r\n")
-	rendered := strings.ReplaceAll(tmpl, "{files}", filesText)
-	*dst = append(*dst, agent.Section{
-		Name:  "context",
-		Text:  rendered,
-		Order: 0,
-	})
+	appendRenderedSection(call, "context", 0, c.loadPromptTemplate(), "{files}", c.Text())
 	return nil
 }
 

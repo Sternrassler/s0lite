@@ -17,18 +17,6 @@ const DefaultTaskID = "default"
 
 type taskIDContextKey struct{}
 
-// WithTaskID bindet eine Session-/Task-ID an ctx für das Writer-Tracking.
-func WithTaskID(ctx context.Context, taskID string) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	trimmed := strings.TrimSpace(taskID)
-	if trimmed == "" {
-		return ctx
-	}
-	return context.WithValue(ctx, taskIDContextKey{}, trimmed)
-}
-
 // TaskIDFromContext liest eine per WithTaskID gebundene Session-/Task-ID aus ctx.
 func TaskIDFromContext(ctx context.Context) string {
 	if ctx == nil {
@@ -290,7 +278,7 @@ func (t *WriterTracker) resolveTaskID(call *core.Call) string {
 				}
 			}
 		}
-		if st := storeFromCall(call); st != nil {
+		if st, ok := core.FindCallArg[*chat.Store](call); ok {
 			if id := strings.TrimSpace(st.ID()); id != "" {
 				return id
 			}
@@ -508,16 +496,4 @@ func extractResponseFromCall(call *core.Call) (llm.Response, bool) {
 		}
 	}
 	return llm.Response{}, false
-}
-
-func storeFromCall(call *core.Call) *chat.Store {
-	if call == nil {
-		return nil
-	}
-	for _, arg := range call.Args {
-		if st, ok := arg.(*chat.Store); ok && st != nil {
-			return st
-		}
-	}
-	return nil
 }

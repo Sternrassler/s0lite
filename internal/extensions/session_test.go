@@ -185,7 +185,7 @@ func TestSessionJSONLineIPCReceiveHookAskingFalseAndLocalFalse(t *testing.T) {
 		Run: func(ctx context.Context, args string) (int, error) {
 			sawLocal = sess.Local()
 			sawAskingDirect = inp.Asking()
-			sawAskingHook = asking(ctx, hooks, ui)
+			sawAskingHook = core.Asking(ctx, hooks, ui)
 			rawArgs, _ := core.CommandArgsFromContext(ctx)
 			ui.Write("remote-out:"+strings.Join(rawArgs, "|")+"\n", core.WriteOptions{})
 			return 0, nil
@@ -486,4 +486,75 @@ func TestSessionConcurrentResumeClaimStaleCleanupAndChatOldProtection(t *testing
 	if _, err := os.Stat(inactiveDir); !os.IsNotExist(err) {
 		t.Fatalf("Inaktiver alter Chat %s hätte gelöscht werden müssen: %v", inactiveStore.ID(), err)
 	}
+}
+
+func TestSessionBeforeKernelRunHandlesMaxStepsLaunchOption(t *testing.T) {
+	base := t.TempDir()
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	cfg, err := core.NewConfigWithHooks(base, "", hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := chat.NewStore(cfg, hooks, cmds, nil)
+	sess := NewSessionExtension(cfg, hooks, cmds, nil, store, nil, nil)
+	t.Setenv("S0LITE_SESSION", "")
+
+	t.Run("strips valid leading --max-steps=<n>", func(t *testing.T) {
+		call := &core.Call{
+			Context: context.Background(),
+			Args:    []any{[]string{"--max-steps=50", "hello"}},
+		}
+		if err := sess.onBeforeKernelRun(call); err != nil {
+			t.Fatalf("unerwarteter Fehler: %v", err)
+		}
+		got, _ := call.Args[0].([]string)
+		if !slices.Equal(got, []string{"hello"}) {
+			t.Fatalf("rest = %v, erwartet [hello]", got)
+		}
+	})
+
+	t.Run("rejects bare --max-steps", func(t *testing.T) {
+		call := &core.Call{
+			Context: context.Background(),
+			Args:    []any{[]string{"--max-steps", "50"}},
+		}
+		err := sess.onBeforeKernelRun(call)
+		if err == nil || !strings.Contains(err.Error(), "--max-steps=<n>") {
+			t.Fatalf("erwartet Format-Fehler, bekam %v", err)
+		}
+	})
+
+	t.Run("rejects non-integer --max-steps", func(t *testing.T) {
+		call := &core.Call{
+			Context: context.Background(),
+			Args:    []any{[]string{"--max-steps=abc"}},
+		}
+		err := sess.onBeforeKernelRun(call)
+		if err == nil || !strings.Contains(err.Error(), "ganze Zahl") {
+			t.Fatalf("erwartet Integer-Fehler, bekam %v", err)
+		}
+	})
+
+	t.Run("rejects trailing --max-steps", func(t *testing.T) {
+		call := &core.Call{
+			Context: context.Background(),
+			Args:    []any{[]string{"hello", "--max-steps=10"}},
+		}
+		err := sess.onBeforeKernelRun(call)
+		if err == nil || !strings.Contains(err.Error(), "muss vor Befehlen angegeben werden") {
+			t.Fatalf("erwartet Reihenfolge-Fehler, bekam %v", err)
+		}
+	})
+
+	t.Run("rejects combination with --session=<id>", func(t *testing.T) {
+		call := &core.Call{
+			Context: context.Background(),
+			Args:    []any{[]string{"--max-steps=10", "--session=abc", "hello"}},
+		}
+		err := sess.onBeforeKernelRun(call)
+		if err == nil || !strings.Contains(err.Error(), "nicht kombiniert werden") {
+			t.Fatalf("erwartet Kombinations-Fehler, bekam %v", err)
+		}
+	})
 }

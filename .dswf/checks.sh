@@ -13,4 +13,12 @@ if [[ -n "${unformatted}" ]]; then
   exit 1
 fi
 go vet ./...
+if command -v golangci-lint >/dev/null 2>&1; then
+  golangci-lint run ./...
+elif [[ "${CI:-}" == "true" ]]; then
+  echo "FEHLER: golangci-lint ist in CI erforderlich." >&2
+  exit 1
+else
+  echo "Hinweis: golangci-lint nicht im PATH (übersprungen)." >&2
+fi
 go test ./...

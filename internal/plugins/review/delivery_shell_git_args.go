@@ -154,23 +154,8 @@ func checkGitRebaseArgs(args []shellWord) string {
 			for j := 0; j < len(flags); j++ {
 				switch flags[j] {
 				case 'x':
-					var cmdStr string
-					if j+1 < len(flags) {
-						cmdStr = flags[j+1:]
-					} else {
-						if i+1 >= len(args) {
-							return "git rebase -x ohne Kommando ist im Modus enforce blockiert"
-						}
-						if args[i+1].isDynamic() {
-							return "dynamisches Kommando bei git rebase -x ist im Modus enforce blockiert"
-						}
-						cmdStr = args[i+1].value
-						i++
-					}
-					if subIntent, reason := analyzeShellScript(cmdStr, true); reason != "" {
+					if reason := checkFlagInlineScript(flags, j, args, &i, "git rebase -x"); reason != "" {
 						return reason
-					} else if subIntent != nil {
-						return fmt.Sprintf("Delivery-Konstrukt über git rebase -x (%s) ist im Modus enforce blockiert", subIntent.CommandLabel)
 					}
 					j = len(flags)
 				case 's', 'X', 'S', 'C':
@@ -287,90 +272,109 @@ func checkGitTransportBuiltinArgs(sub string, args []shellWord) string {
 		if !strings.HasPrefix(val, "-") || val == "-" {
 			continue
 		}
-		switch sub {
-		case "archive":
-			if isGitLongOptAbbrev(val, "--exec") {
-				return fmt.Sprintf("git archive %s (--exec) ist im Modus enforce blockiert", val)
-			}
-		case "clone", "fetch", "pull", "ls-remote":
-			if isGitLongOptAbbrev(val, "--upload-pack") {
-				return fmt.Sprintf("git %s %s (--upload-pack) ist im Modus enforce blockiert", sub, val)
-			}
-			if sub == "ls-remote" && isGitLongOptAbbrev(val, "--exec") {
-				return fmt.Sprintf("git ls-remote %s (--exec) ist im Modus enforce blockiert", val)
-			}
-			if sub == "ls-remote" && !strings.HasPrefix(val, "--") && len(val) > 1 {
-				flags := val[1:]
-				for j := 0; j < len(flags); j++ {
-					switch flags[j] {
-					case 'u':
-						return fmt.Sprintf("git ls-remote %s (--upload-pack) ist im Modus enforce blockiert", val)
-					case 'o':
-						if j+1 >= len(flags) && i+1 < len(args) {
-							i++
-						}
-						j = len(flags)
-					}
-				}
-			}
-			if sub == "clone" {
-				if isGitLongOptAbbrev(val, "--config") {
-					var rawKV string
-					if strings.ContainsRune(val, '=') {
-						_, rawKV, _ = strings.Cut(val, "=")
-					} else {
-						if i+1 >= len(args) {
-							return "git clone --config ohne Wert ist im Modus enforce blockiert"
-						}
-						if args[i+1].isDynamic() {
-							return "dynamischer Wert bei git clone --config ist im Modus enforce blockiert"
-						}
-						rawKV = args[i+1].value
-						i++
-					}
-					key, _, _ := strings.Cut(strings.TrimSpace(rawKV), "=")
-					keyLower := strings.ToLower(strings.TrimSpace(key))
-					if isForbiddenGitConfigKey(keyLower) {
-						return fmt.Sprintf("git clone --config %s ist im Modus enforce blockiert", keyLower)
-					}
-				} else if !strings.HasPrefix(val, "--") && len(val) > 1 {
-					flags := val[1:]
-					for j := 0; j < len(flags); j++ {
-						switch flags[j] {
-						case 'u':
-							return fmt.Sprintf("git clone %s (--upload-pack) ist im Modus enforce blockiert", val)
-						case 'c':
-							var rawKV string
-							if j+1 < len(flags) {
-								rawKV = flags[j+1:]
-							} else {
-								if i+1 >= len(args) {
-									return "git clone -c ohne Wert ist im Modus enforce blockiert"
-								}
-								if args[i+1].isDynamic() {
-									return "dynamischer Wert bei git clone -c ist im Modus enforce blockiert"
-								}
-								rawKV = args[i+1].value
-								i++
-							}
-							key, _, _ := strings.Cut(strings.TrimSpace(rawKV), "=")
-							keyLower := strings.ToLower(strings.TrimSpace(key))
-							if isForbiddenGitConfigKey(keyLower) {
-								return fmt.Sprintf("git clone -c %s ist im Modus enforce blockiert", keyLower)
-							}
-							j = len(flags)
-						case 'b', 'o', 'j':
-							if j+1 >= len(flags) && i+1 < len(args) {
-								i++
-							}
-							j = len(flags)
-						}
-					}
-				}
-			}
+		step, reason := checkGitTransportOption(sub, args, i)
+		if reason != "" {
+			return reason
 		}
+		i += step
 	}
 	return ""
+}
+
+func checkGitTransportOption(sub string, args []shellWord, i int) (int, string) {
+	val := args[i].value
+	switch sub {
+	case "archive":
+		if isGitLongOptAbbrev(val, "--exec") {
+			return 0, fmt.Sprintf("git archive %s (--exec) ist im Modus enforce blockiert", val)
+		}
+	case "clone", "fetch", "pull", "ls-remote":
+		if isGitLongOptAbbrev(val, "--upload-pack") {
+			return 0, fmt.Sprintf("git %s %s (--upload-pack) ist im Modus enforce blockiert", sub, val)
+		}
+		if sub == "ls-remote" {
+			return checkGitLsRemoteOption(args, i)
+		}
+		if sub == "clone" {
+			return checkGitCloneOption(args, i)
+		}
+	}
+	return 0, ""
+}
+
+func checkGitLsRemoteOption(args []shellWord, i int) (int, string) {
+	val := args[i].value
+	if isGitLongOptAbbrev(val, "--exec") {
+		return 0, fmt.Sprintf("git ls-remote %s (--exec) ist im Modus enforce blockiert", val)
+	}
+	if strings.HasPrefix(val, "--") || len(val) <= 1 {
+		return 0, ""
+	}
+	flags := val[1:]
+	for j := range len(flags) {
+		switch flags[j] {
+		case 'u':
+			return 0, fmt.Sprintf("git ls-remote %s (--upload-pack) ist im Modus enforce blockiert", val)
+		case 'o':
+			if j+1 >= len(flags) && i+1 < len(args) {
+				return 1, ""
+			}
+			return 0, ""
+		}
+	}
+	return 0, ""
+}
+
+func checkGitCloneOption(args []shellWord, i int) (int, string) {
+	val := args[i].value
+	if isGitLongOptAbbrev(val, "--config") {
+		return checkGitCloneConfigFlag(args, i, "--config", "")
+	}
+	if strings.HasPrefix(val, "--") || len(val) <= 1 {
+		return 0, ""
+	}
+	flags := val[1:]
+	for j := range len(flags) {
+		switch flags[j] {
+		case 'u':
+			return 0, fmt.Sprintf("git clone %s (--upload-pack) ist im Modus enforce blockiert", val)
+		case 'c':
+			return checkGitCloneConfigFlag(args, i, "-c", flags[j+1:])
+		case 'b', 'o', 'j':
+			if j+1 >= len(flags) && i+1 < len(args) {
+				return 1, ""
+			}
+			return 0, ""
+		}
+	}
+	return 0, ""
+}
+
+func checkGitCloneConfigFlag(args []shellWord, i int, optLabel, inlineRest string) (int, string) {
+	val := args[i].value
+	var rawKV string
+	step := 0
+	switch {
+	case optLabel == "--config" && strings.ContainsRune(val, '='):
+		_, rawKV, _ = strings.Cut(val, "=")
+	case optLabel == "-c" && inlineRest != "":
+		rawKV = inlineRest
+	default:
+		if i+1 >= len(args) {
+			return 0, fmt.Sprintf("git clone %s ohne Wert ist im Modus enforce blockiert", optLabel)
+		}
+		if args[i+1].isDynamic() {
+			return 0, fmt.Sprintf("dynamischer Wert bei git clone %s ist im Modus enforce blockiert", optLabel)
+		}
+		rawKV = args[i+1].value
+		step = 1
+	}
+	key, _, _ := strings.Cut(strings.TrimSpace(rawKV), "=")
+	keyLower := strings.ToLower(strings.TrimSpace(key))
+	if isForbiddenGitConfigKey(keyLower) {
+		return 0, fmt.Sprintf("git clone %s %s ist im Modus enforce blockiert", optLabel, keyLower)
+	}
+	return step, ""
 }
 
 type gitPushArgsResult struct {
@@ -383,14 +387,18 @@ type gitPushArgsResult struct {
 	errMsg          string
 }
 
+type gitPushFlagState struct {
+	hasRepoFlag  bool
+	repoFlagVal  string
+	safeRecurse  bool
+	noFollowTags bool
+	noVerify     bool
+}
+
 func parseGitPushArgs(args []shellWord) gitPushArgsResult {
 	var pos []shellWord
+	var st gitPushFlagState
 	afterEnd := false
-	hasRepoFlag := false
-	repoFlagVal := ""
-	safeRecurse := false
-	noFollowTags := false
-	noVerify := false
 
 	for i := 0; i < len(args); i++ {
 		w := args[i]
@@ -403,109 +411,140 @@ func parseGitPushArgs(args []shellWord) gitPushArgsResult {
 			continue
 		}
 		if !afterEnd && strings.HasPrefix(val, "-") && val != "-" {
-			switch {
-			case val == "--git-dir" || strings.HasPrefix(val, "--git-dir="):
-				return gitPushArgsResult{errMsg: "--git-dir ist bei git push im Modus enforce blockiert"}
-			case val == "--work-tree" || strings.HasPrefix(val, "--work-tree="):
-				return gitPushArgsResult{errMsg: "--work-tree ist bei git push im Modus enforce blockiert"}
-			case val == "--all":
-				return gitPushArgsResult{errMsg: "git push --all ist im Modus enforce wegen nicht eindeutiger Ziel-Ref blockiert"}
-			case val == "--mirror":
-				return gitPushArgsResult{errMsg: "git push --mirror ist im Modus enforce wegen nicht eindeutiger Ziel-Ref blockiert"}
-			case val == "--tags":
-				return gitPushArgsResult{errMsg: "git push --tags ist im Modus enforce wegen nicht eindeutiger Ziel-Ref blockiert"}
-			case val == "--follow-tags":
-				return gitPushArgsResult{errMsg: "git push --follow-tags ist im Modus enforce wegen zusätzlicher Tag-Refs blockiert"}
-			case val == "--no-follow-tags":
-				noFollowTags = true
-			case val == "--recurse-submodules":
-				return gitPushArgsResult{errMsg: "git push --recurse-submodules ohne sicheren Modus (=no/=check) ist im Modus enforce blockiert"}
-			case val == "--no-recurse-submodules":
-				safeRecurse = true
-			case strings.HasPrefix(val, "--recurse-submodules="):
-				subMode := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(val, "--recurse-submodules=")))
-				if subMode != "no" && subMode != "check" {
-					return gitPushArgsResult{errMsg: fmt.Sprintf("git push %s ist im Modus enforce wegen unverifizierter Submodul-Pushes blockiert", val)}
-				}
-				safeRecurse = true
-			case val == "--delete" || val == "-d":
-				return gitPushArgsResult{errMsg: fmt.Sprintf("git push %s ist im Modus enforce blockiert", val)}
-			case !strings.HasPrefix(val, "--") && strings.ContainsRune(val[1:], 'd'):
-				return gitPushArgsResult{errMsg: fmt.Sprintf("git push %s (delete) ist im Modus enforce blockiert", val)}
-			case val == "--repo":
-				if i+1 >= len(args) {
-					return gitPushArgsResult{errMsg: "git push --repo ohne Wert"}
-				}
-				if args[i+1].isDynamic() {
-					return gitPushArgsResult{errMsg: "dynamisches --repo bei git push ist im Modus enforce blockiert"}
-				}
-				hasRepoFlag = true
-				repoFlagVal = strings.TrimSpace(args[i+1].value)
-				i++
-			case strings.HasPrefix(val, "--repo="):
-				hasRepoFlag = true
-				repoFlagVal = strings.TrimSpace(strings.TrimPrefix(val, "--repo="))
-			case val == "--receive-pack" || strings.HasPrefix(val, "--receive-pack=") ||
-				val == "--exec" || strings.HasPrefix(val, "--exec="):
-				return gitPushArgsResult{errMsg: fmt.Sprintf("git push %s ist im Modus enforce blockiert", val)}
-			case val == "-o" || val == "--push-option":
-				if i+1 >= len(args) {
-					return gitPushArgsResult{errMsg: fmt.Sprintf("git push Option %q ohne Wert", val)}
-				}
-				if args[i+1].isDynamic() {
-					return gitPushArgsResult{errMsg: fmt.Sprintf("dynamischer Wert für git push %s ist im Modus enforce blockiert", val)}
-				}
-				i++
-			case val == "--no-verify":
-				noVerify = true
-			case val == "--verify":
-				noVerify = false
-			case strings.HasPrefix(val, "-o") && len(val) > 2:
-			case strings.HasPrefix(val, "--push-option=") || strings.HasPrefix(val, "--signed=") ||
-				strings.HasPrefix(val, "--force-with-lease="):
-			case val == "-f" || val == "--force" || val == "--force-with-lease" || val == "--force-if-includes" ||
-				val == "-u" || val == "--set-upstream" || val == "-n" || val == "--dry-run" ||
-				val == "-v" || val == "--verbose" || val == "-q" || val == "--quiet" ||
-				val == "--porcelain" || val == "--progress" || val == "--no-progress" ||
-				val == "--atomic" || val == "--no-atomic" ||
-				val == "--signed" || val == "--no-signed" || val == "--thin" || val == "--no-thin" ||
-				val == "--ipv4" || val == "-4" || val == "--ipv6" || val == "-6":
-			case !strings.HasPrefix(val, "--") && len(val) > 2 && isValidPushShortFlagCluster(val[1:]):
-			default:
-				return gitPushArgsResult{errMsg: fmt.Sprintf("unbekannte Option %q bei git push ist im Modus enforce blockiert", val)}
+			step, errMsg := st.consumeFlag(args, i)
+			if errMsg != "" {
+				return gitPushArgsResult{errMsg: errMsg}
 			}
+			i += step
 			continue
 		}
 		pos = append(pos, w)
 	}
 
-	if hasRepoFlag && len(pos) > 0 {
+	if st.hasRepoFlag && len(pos) > 0 {
 		return gitPushArgsResult{errMsg: "Kombination aus --repo und Positionsargumenten bei git push ist nicht eindeutig"}
 	}
+	return st.buildResult(pos)
+}
 
+func (st *gitPushFlagState) consumeFlag(args []shellWord, i int) (int, string) {
+	val := args[i].value
+	if errMsg := checkBlockedGitPushFlag(val); errMsg != "" {
+		return 0, errMsg
+	}
+	switch {
+	case val == "--no-follow-tags":
+		st.noFollowTags = true
+	case val == "--no-recurse-submodules":
+		st.safeRecurse = true
+	case strings.HasPrefix(val, "--recurse-submodules="):
+		subMode := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(val, "--recurse-submodules=")))
+		if subMode != "no" && subMode != "check" {
+			return 0, fmt.Sprintf("git push %s ist im Modus enforce wegen unverifizierter Submodul-Pushes blockiert", val)
+		}
+		st.safeRecurse = true
+	case val == "--repo":
+		if i+1 >= len(args) {
+			return 0, "git push --repo ohne Wert"
+		}
+		if args[i+1].isDynamic() {
+			return 0, "dynamisches --repo bei git push ist im Modus enforce blockiert"
+		}
+		st.hasRepoFlag = true
+		st.repoFlagVal = strings.TrimSpace(args[i+1].value)
+		return 1, ""
+	case strings.HasPrefix(val, "--repo="):
+		st.hasRepoFlag = true
+		st.repoFlagVal = strings.TrimSpace(strings.TrimPrefix(val, "--repo="))
+	case val == "-o" || val == "--push-option":
+		if i+1 >= len(args) {
+			return 0, fmt.Sprintf("git push Option %q ohne Wert", val)
+		}
+		if args[i+1].isDynamic() {
+			return 0, fmt.Sprintf("dynamischer Wert für git push %s ist im Modus enforce blockiert", val)
+		}
+		return 1, ""
+	case val == "--no-verify":
+		st.noVerify = true
+	case val == "--verify":
+		st.noVerify = false
+	case isAllowedGitPushNoArgFlag(val):
+	default:
+		return 0, fmt.Sprintf("unbekannte Option %q bei git push ist im Modus enforce blockiert", val)
+	}
+	return 0, ""
+}
+
+func checkBlockedGitPushFlag(val string) string {
+	switch {
+	case val == "--git-dir" || strings.HasPrefix(val, "--git-dir="):
+		return "--git-dir ist bei git push im Modus enforce blockiert"
+	case val == "--work-tree" || strings.HasPrefix(val, "--work-tree="):
+		return "--work-tree ist bei git push im Modus enforce blockiert"
+	case val == "--all":
+		return "git push --all ist im Modus enforce wegen nicht eindeutiger Ziel-Ref blockiert"
+	case val == "--mirror":
+		return "git push --mirror ist im Modus enforce wegen nicht eindeutiger Ziel-Ref blockiert"
+	case val == "--tags":
+		return "git push --tags ist im Modus enforce wegen nicht eindeutiger Ziel-Ref blockiert"
+	case val == "--follow-tags":
+		return "git push --follow-tags ist im Modus enforce wegen zusätzlicher Tag-Refs blockiert"
+	case val == "--recurse-submodules":
+		return "git push --recurse-submodules ohne sicheren Modus (=no/=check) ist im Modus enforce blockiert"
+	case val == "--delete" || val == "-d":
+		return fmt.Sprintf("git push %s ist im Modus enforce blockiert", val)
+	case !strings.HasPrefix(val, "--") && strings.ContainsRune(val[1:], 'd'):
+		return fmt.Sprintf("git push %s (delete) ist im Modus enforce blockiert", val)
+	case val == "--receive-pack" || strings.HasPrefix(val, "--receive-pack=") ||
+		val == "--exec" || strings.HasPrefix(val, "--exec="):
+		return fmt.Sprintf("git push %s ist im Modus enforce blockiert", val)
+	}
+	return ""
+}
+
+func isAllowedGitPushNoArgFlag(val string) bool {
+	if strings.HasPrefix(val, "-o") && len(val) > 2 {
+		return true
+	}
+	if strings.HasPrefix(val, "--push-option=") || strings.HasPrefix(val, "--signed=") ||
+		strings.HasPrefix(val, "--force-with-lease=") {
+		return true
+	}
+	switch val {
+	case "-f", "--force", "--force-with-lease", "--force-if-includes",
+		"-u", "--set-upstream", "-n", "--dry-run",
+		"-v", "--verbose", "-q", "--quiet",
+		"--porcelain", "--progress", "--no-progress",
+		"--atomic", "--no-atomic",
+		"--signed", "--no-signed", "--thin", "--no-thin",
+		"--ipv4", "-4", "--ipv6", "-6":
+		return true
+	}
+	return !strings.HasPrefix(val, "--") && len(val) > 2 && isValidPushShortFlagCluster(val[1:])
+}
+
+func (st *gitPushFlagState) buildResult(pos []shellWord) gitPushArgsResult {
+	base := gitPushArgsResult{
+		safeRecurse:  st.safeRecurse,
+		noFollowTags: st.noFollowTags,
+		noVerify:     st.noVerify,
+	}
 	switch len(pos) {
 	case 0:
-		if hasRepoFlag && isDangerousGitTransportURL(repoFlagVal) {
-			return gitPushArgsResult{errMsg: fmt.Sprintf("git push mit gefährlichem Transport-Präfix (%s) ist im Modus enforce blockiert", repoFlagVal)}
+		if st.hasRepoFlag && isDangerousGitTransportURL(st.repoFlagVal) {
+			return gitPushArgsResult{errMsg: fmt.Sprintf("git push mit gefährlichem Transport-Präfix (%s) ist im Modus enforce blockiert", st.repoFlagVal)}
 		}
-		if hasRepoFlag && (repoFlagVal == "" || strings.ContainsAny(repoFlagVal, "*?[")) {
-			return gitPushArgsResult{errMsg: fmt.Sprintf("Ziel-Repository %q bei git push --repo ist nicht eindeutig", repoFlagVal)}
+		if st.hasRepoFlag && (st.repoFlagVal == "" || strings.ContainsAny(st.repoFlagVal, "*?[")) {
+			return gitPushArgsResult{errMsg: fmt.Sprintf("Ziel-Repository %q bei git push --repo ist nicht eindeutig", st.repoFlagVal)}
 		}
-		return gitPushArgsResult{
-			targetRef:       "HEAD",
-			implicitRefspec: true,
-			remote:          repoFlagVal,
-			safeRecurse:     safeRecurse,
-			noFollowTags:    noFollowTags,
-			noVerify:        noVerify,
-		}
+		base.targetRef = "HEAD"
+		base.implicitRefspec = true
+		base.remote = st.repoFlagVal
+		return base
 	case 1:
 		repo := strings.TrimSpace(pos[0].value)
-		if isDangerousGitTransportURL(repo) {
-			return gitPushArgsResult{errMsg: fmt.Sprintf("git push mit gefährlichem Transport-Präfix (%s) ist im Modus enforce blockiert", repo)}
-		}
-		if repo == "" || pos[0].hasWildcard || strings.ContainsAny(repo, "*?[") {
-			return gitPushArgsResult{errMsg: fmt.Sprintf("Ziel-Repository %q bei git push ist nicht eindeutig", pos[0].value)}
+		if errMsg := validateGitPushRepoWord(pos[0], repo); errMsg != "" {
+			return gitPushArgsResult{errMsg: errMsg}
 		}
 		if strings.HasPrefix(repo, ":") || strings.HasPrefix(repo, "+:") {
 			return gitPushArgsResult{errMsg: fmt.Sprintf("Refspec %q (:dst) ohne Quell-Ref ist im Modus enforce blockiert", repo)}
@@ -513,39 +552,37 @@ func parseGitPushArgs(args []shellWord) gitPushArgsResult {
 		if strings.Contains(repo, ":") && !looksLikeRemoteURL(repo) {
 			return gitPushArgsResult{errMsg: fmt.Sprintf("Zielargument %q bei git push ist ohne explizites Remote nicht eindeutig", repo)}
 		}
-		return gitPushArgsResult{
-			targetRef:       "HEAD",
-			implicitRefspec: true,
-			remote:          repo,
-			safeRecurse:     safeRecurse,
-			noFollowTags:    noFollowTags,
-			noVerify:        noVerify,
-		}
+		base.targetRef = "HEAD"
+		base.implicitRefspec = true
+		base.remote = repo
+		return base
 	case 2:
 		repo := strings.TrimSpace(pos[0].value)
-		if isDangerousGitTransportURL(repo) {
-			return gitPushArgsResult{errMsg: fmt.Sprintf("git push mit gefährlichem Transport-Präfix (%s) ist im Modus enforce blockiert", repo)}
-		}
-		if repo == "" || pos[0].hasWildcard || strings.ContainsAny(repo, "*?[") {
-			return gitPushArgsResult{errMsg: fmt.Sprintf("Ziel-Repository %q bei git push ist nicht eindeutig", pos[0].value)}
+		if errMsg := validateGitPushRepoWord(pos[0], repo); errMsg != "" {
+			return gitPushArgsResult{errMsg: errMsg}
 		}
 		ref, refErr := parseGitPushRefspec(pos[1])
-		return gitPushArgsResult{
-			targetRef:       ref,
-			implicitRefspec: false,
-			remote:          repo,
-			safeRecurse:     safeRecurse,
-			noFollowTags:    noFollowTags,
-			noVerify:        noVerify,
-			errMsg:          refErr,
-		}
+		base.targetRef = ref
+		base.remote = repo
+		base.errMsg = refErr
+		return base
 	default:
 		return gitPushArgsResult{errMsg: "mehrere Ziel-Refs bei git push sind im Modus enforce nicht eindeutig"}
 	}
 }
 
+func validateGitPushRepoWord(w shellWord, repo string) string {
+	if isDangerousGitTransportURL(repo) {
+		return fmt.Sprintf("git push mit gefährlichem Transport-Präfix (%s) ist im Modus enforce blockiert", repo)
+	}
+	if repo == "" || w.hasWildcard || strings.ContainsAny(repo, "*?[") {
+		return fmt.Sprintf("Ziel-Repository %q bei git push ist nicht eindeutig", w.value)
+	}
+	return ""
+}
+
 func isValidPushShortFlagCluster(cluster string) bool {
-	for i := 0; i < len(cluster); i++ {
+	for i := range len(cluster) {
 		switch cluster[i] {
 		case 'f', 'u', 'n', 'v', 'q', '4', '6':
 		default:

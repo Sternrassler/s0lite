@@ -182,7 +182,7 @@ func (e *Extension) runRouterCheck() (int, error) {
 				)
 				u.Write(singleLineSanitized(line)+"\n", core.WriteOptions{})
 			default:
-				line := fmt.Sprintf("  FAIL %s", r.Warning)
+				line := "  FAIL " + r.Warning
 				u.Write(singleLineSanitized(line)+"\n", core.WriteOptions{Color: "warning"})
 			}
 		}
@@ -322,9 +322,9 @@ func (e *Extension) runRouterTest(prompt string) (int, error) {
 	cacheDesc := e.cacheGuardContextReport(rc, tierMap, cfg, baseProv, baseModel, selectedTier)
 
 	u := e.ui()
-	u.Write(singleLineSanitized(fmt.Sprintf("Router test: prompt=%s", singleLineSanitized(prompt)))+"\n", core.WriteOptions{})
-	u.Write(singleLineSanitized(fmt.Sprintf("  mode: %s", modeDesc))+"\n", core.WriteOptions{})
-	u.Write(singleLineSanitized(fmt.Sprintf("  cache_guard: %s", cacheDesc))+"\n", core.WriteOptions{})
+	u.Write(singleLineSanitized("Router test: prompt="+singleLineSanitized(prompt))+"\n", core.WriteOptions{})
+	u.Write(singleLineSanitized("  mode: "+modeDesc)+"\n", core.WriteOptions{})
+	u.Write(singleLineSanitized("  cache_guard: "+cacheDesc)+"\n", core.WriteOptions{})
 
 	if selectedMatch != nil && selectedTier != nil {
 		targetProv := effectiveProviderForTier(cfg, llm.Provider{Name: baseProv}, baseProv, *selectedTier)

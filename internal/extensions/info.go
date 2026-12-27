@@ -182,10 +182,10 @@ func (i *InfoExtension) Collect(ctx context.Context) ([]InfoSection, error) {
 	var envLines []string
 	envLines = append(envLines, fmt.Sprintf("Version: s0lite %s (%s)", core.Version, runtime.Version()))
 	if exe, err := exeFn(); err == nil && strings.TrimSpace(exe) != "" {
-		envLines = append(envLines, fmt.Sprintf("Binary: %s", exe))
+		envLines = append(envLines, "Binary: "+exe)
 	}
-	envLines = append(envLines, fmt.Sprintf("Command: %s", i.commandPath()))
-	envLines = append(envLines, fmt.Sprintf("CWD: %s", cwd))
+	envLines = append(envLines, "Command: "+i.commandPath())
+	envLines = append(envLines, "CWD: "+cwd)
 
 	sections := []InfoSection{
 		{Title: "System", Lines: envLines},

@@ -49,152 +49,162 @@ type PreparedDiff struct {
 // excludeGlobs, Traversal, Symlinks, FIFOs/nicht-reguläre Dateien) sowie maxDiffBytes und
 // SanitizeAndScan vor Promptaufbau und Persistierung auf direkt übergebene Commit- und
 // Arbeitsbaum-Diffs an.
-func PrepareDiffForReview(ctx context.Context, input DiffPrepareInput) (PreparedDiff, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+type diffPreparer struct {
+	input            DiffPrepareInput
+	maxDiffBytes     int
+	baseTree         map[string]headTreeEntry
+	headTree         map[string]headTreeEntry
+	snapshotFiles    map[string]SnapshotFile
+	skippedSymlinks  map[string]struct{}
+	snapshotExcluded map[string]struct{}
+	blockedByPath    map[string]string
+	res              PreparedDiff
+}
+
+func newDiffPreparer(ctx context.Context, input DiffPrepareInput) (*diffPreparer, error) {
 	maxDiffBytes := input.Config.MaxDiffBytes
 	if maxDiffBytes <= 0 {
 		maxDiffBytes = DefaultMaxDiffBytes
 	}
-
-	var (
-		baseTree     map[string]headTreeEntry
-		headTree     map[string]headTreeEntry
-		extraCfgArgs []string
-	)
-	if input.SnapshotMode == SnapshotModeCommit && strings.TrimSpace(input.RepoDir) != "" {
-		var err error
-		extraCfgArgs, err = collectLocalConfigNeutralizationArgs(ctx, input.RepoDir)
-		if err != nil {
-			return PreparedDiff{}, err
-		}
-		if IsValidSHA40(input.BaseSHA) {
-			baseTree, err = loadHeadTree(ctx, input.RepoDir, extraCfgArgs, input.BaseSHA)
-			if err != nil {
-				return PreparedDiff{}, err
-			}
-		}
-		if IsValidSHA40(input.HeadSHA) {
-			headTree, err = loadHeadTree(ctx, input.RepoDir, extraCfgArgs, input.HeadSHA)
-			if err != nil {
-				return PreparedDiff{}, err
-			}
-		}
+	dp := &diffPreparer{
+		input:            input,
+		maxDiffBytes:     maxDiffBytes,
+		snapshotFiles:    make(map[string]SnapshotFile),
+		skippedSymlinks:  make(map[string]struct{}),
+		snapshotExcluded: make(map[string]struct{}),
+		blockedByPath:    make(map[string]string),
 	}
-
-	snapshotFiles := make(map[string]SnapshotFile)
-	skippedSymlinks := make(map[string]struct{})
-	snapshotExcluded := make(map[string]struct{})
+	if err := dp.loadCommitTrees(ctx); err != nil {
+		return nil, err
+	}
 	if input.Snapshot != nil {
 		for _, f := range input.Snapshot.Files {
-			snapshotFiles[f.Path] = f
+			dp.snapshotFiles[f.Path] = f
 		}
 		for _, s := range input.Snapshot.SkippedSymlinks {
-			skippedSymlinks[normalizeRepoPath(s)] = struct{}{}
+			dp.skippedSymlinks[normalizeRepoPath(s)] = struct{}{}
 		}
 		for _, e := range input.Snapshot.Excluded {
-			snapshotExcluded[normalizeRepoPath(e)] = struct{}{}
+			dp.snapshotExcluded[normalizeRepoPath(e)] = struct{}{}
 		}
 	}
+	return dp, nil
+}
 
-	checkDiffPath := func(rawPath string) error {
-		norm, err := input.Policy.CheckPath(rawPath)
+func (dp *diffPreparer) loadCommitTrees(ctx context.Context) error {
+	if dp.input.SnapshotMode != SnapshotModeCommit || strings.TrimSpace(dp.input.RepoDir) == "" {
+		return nil
+	}
+	extraCfgArgs, err := collectLocalConfigNeutralizationArgs(ctx, dp.input.RepoDir)
+	if err != nil {
+		return err
+	}
+	if IsValidSHA40(dp.input.BaseSHA) {
+		dp.baseTree, err = loadHeadTree(ctx, dp.input.RepoDir, extraCfgArgs, dp.input.BaseSHA)
 		if err != nil {
 			return err
 		}
-		if input.SnapshotMode == SnapshotModeCommit {
-			if e, ok := headTree[norm]; ok {
-				if e.Mode == "120000" {
-					return fmt.Errorf("%w: Symlink (120000) %q im HEAD-Baum blockiert", ErrPathNotAllowed, norm)
-				}
-				if e.Type != "blob" || (e.Mode != "100644" && e.Mode != "100755") {
-					return fmt.Errorf("%w: nicht-regulärer Git-Eintrag (%s/%s) %q im HEAD-Baum blockiert", ErrPathNotAllowed, e.Type, e.Mode, norm)
-				}
-			}
-			if e, ok := baseTree[norm]; ok {
-				if e.Mode == "120000" {
-					return fmt.Errorf("%w: Symlink (120000) %q im BASE-Baum blockiert", ErrPathNotAllowed, norm)
-				}
-				if e.Type != "blob" || (e.Mode != "100644" && e.Mode != "100755") {
-					return fmt.Errorf("%w: nicht-regulärer Git-Eintrag (%s/%s) %q im BASE-Baum blockiert", ErrPathNotAllowed, e.Type, e.Mode, norm)
-				}
-			}
-			return nil
+	}
+	if IsValidSHA40(dp.input.HeadSHA) {
+		dp.headTree, err = loadHeadTree(ctx, dp.input.RepoDir, extraCfgArgs, dp.input.HeadSHA)
+		if err != nil {
+			return err
 		}
+	}
+	return nil
+}
 
-		// Arbeitsbaum-Modus: Snapshot-Metadaten prüfen + nicht-blockierendes os.Lstat auf Disk (kein Open auf FIFO!).
-		if _, isSym := skippedSymlinks[norm]; isSym {
-			return fmt.Errorf("%w: Symlink %q im Arbeitsbaum-Snapshot blockiert", ErrPathNotAllowed, norm)
-		}
-		if _, isExcl := snapshotExcluded[norm]; isExcl {
-			return fmt.Errorf("%w: ausgeschlossener Pfad %q im Arbeitsbaum-Snapshot blockiert", ErrPathNotAllowed, norm)
-		}
-		if sf, ok := snapshotFiles[norm]; ok {
-			if sf.Mode&os.ModeSymlink != 0 {
-				return fmt.Errorf("%w: Symlink %q im Snapshot blockiert", ErrPathNotAllowed, norm)
-			}
-			if sf.Mode&os.ModeType != 0 {
-				return fmt.Errorf("%w: nicht-reguläre Datei (%s) %q im Snapshot blockiert", ErrPathNotAllowed, sf.Mode.String(), norm)
-			}
-		}
-		diskRoot := strings.TrimSpace(input.RepoDir)
-		if diskRoot == "" && input.Snapshot != nil {
-			diskRoot = strings.TrimSpace(input.Snapshot.RepoDir)
-		}
-		if diskRoot != "" {
-			if err := checkWorkingTreeDiskPathLstat(diskRoot, norm); err != nil {
-				return err
-			}
-		}
+func checkCommitTreeEntry(tree map[string]headTreeEntry, norm, label string) error {
+	e, ok := tree[norm]
+	if !ok {
 		return nil
 	}
+	if e.Mode == "120000" {
+		return fmt.Errorf("%w: Symlink (120000) %q im %s-Baum blockiert", ErrPathNotAllowed, norm, label)
+	}
+	if e.Type != "blob" || (e.Mode != "100644" && e.Mode != "100755") {
+		return fmt.Errorf("%w: nicht-regulärer Git-Eintrag (%s/%s) %q im %s-Baum blockiert", ErrPathNotAllowed, e.Type, e.Mode, norm, label)
+	}
+	return nil
+}
 
-	var (
-		res           PreparedDiff
-		blockedByPath = make(map[string]string)
-		filteredMan   []ManifestEntry
-		keptPatchBuf  bytes.Buffer
-	)
-	recordBlocked := func(p, reason string) error {
-		cleanReason := redact.Scan(reason).Text
-		if input.FailOnDisallowed {
-			return fmt.Errorf("%w: %s (%s)", ErrPathNotAllowed, p, cleanReason)
+func (dp *diffPreparer) checkDiffPath(rawPath string) error {
+	norm, err := dp.input.Policy.CheckPath(rawPath)
+	if err != nil {
+		return err
+	}
+	if dp.input.SnapshotMode == SnapshotModeCommit {
+		if err := checkCommitTreeEntry(dp.headTree, norm, "HEAD"); err != nil {
+			return err
 		}
-		if _, exists := blockedByPath[p]; !exists {
-			blockedByPath[p] = cleanReason
-			res.BlockedPaths = append(res.BlockedPaths, BlockedDiffPath{
-				Path:   p,
-				Reason: cleanReason,
-			})
-		}
-		res.CoverageDeficit = true
-		msg := fmt.Sprintf("Diff-Pfad %q ausgelassen: %s", p, cleanReason)
-		if !slices.Contains(res.CoverageDeficitReasons, msg) {
-			res.CoverageDeficitReasons = append(res.CoverageDeficitReasons, msg)
-		}
-		if input.Budget != nil {
-			input.Budget.RecordDeficit(msg)
-		}
-		return nil
+		return checkCommitTreeEntry(dp.baseTree, norm, "BASE")
 	}
 
-	// 1. Manifest prüfen und filtern.
-	for _, entry := range input.Manifest {
+	// Arbeitsbaum-Modus: Snapshot-Metadaten prüfen + nicht-blockierendes os.Lstat auf Disk (kein Open auf FIFO!).
+	if _, isSym := dp.skippedSymlinks[norm]; isSym {
+		return fmt.Errorf("%w: Symlink %q im Arbeitsbaum-Snapshot blockiert", ErrPathNotAllowed, norm)
+	}
+	if _, isExcl := dp.snapshotExcluded[norm]; isExcl {
+		return fmt.Errorf("%w: ausgeschlossener Pfad %q im Arbeitsbaum-Snapshot blockiert", ErrPathNotAllowed, norm)
+	}
+	if sf, ok := dp.snapshotFiles[norm]; ok {
+		if sf.Mode&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: Symlink %q im Snapshot blockiert", ErrPathNotAllowed, norm)
+		}
+		if sf.Mode&os.ModeType != 0 {
+			return fmt.Errorf("%w: nicht-reguläre Datei (%s) %q im Snapshot blockiert", ErrPathNotAllowed, sf.Mode.String(), norm)
+		}
+	}
+	diskRoot := strings.TrimSpace(dp.input.RepoDir)
+	if diskRoot == "" && dp.input.Snapshot != nil {
+		diskRoot = strings.TrimSpace(dp.input.Snapshot.RepoDir)
+	}
+	if diskRoot != "" {
+		return checkWorkingTreeDiskPathLstat(diskRoot, norm)
+	}
+	return nil
+}
+
+func (dp *diffPreparer) recordBlocked(p, reason string) error {
+	cleanReason := redact.Scan(reason).Text
+	if dp.input.FailOnDisallowed {
+		return fmt.Errorf("%w: %s (%s)", ErrPathNotAllowed, p, cleanReason)
+	}
+	if _, exists := dp.blockedByPath[p]; !exists {
+		dp.blockedByPath[p] = cleanReason
+		dp.res.BlockedPaths = append(dp.res.BlockedPaths, BlockedDiffPath{
+			Path:   p,
+			Reason: cleanReason,
+		})
+	}
+	dp.res.CoverageDeficit = true
+	msg := fmt.Sprintf("Diff-Pfad %q ausgelassen: %s", p, cleanReason)
+	if !slices.Contains(dp.res.CoverageDeficitReasons, msg) {
+		dp.res.CoverageDeficitReasons = append(dp.res.CoverageDeficitReasons, msg)
+	}
+	if dp.input.Budget != nil {
+		dp.input.Budget.RecordDeficit(msg)
+	}
+	return nil
+}
+
+func (dp *diffPreparer) filterManifest() ([]ManifestEntry, error) {
+	var filteredMan []ManifestEntry
+	for _, entry := range dp.input.Manifest {
 		var entryErr error
 		if entry.Path != "" {
-			if err := checkDiffPath(entry.Path); err != nil {
+			if err := dp.checkDiffPath(entry.Path); err != nil {
 				entryErr = err
-				if rErr := recordBlocked(entry.Path, err.Error()); rErr != nil {
-					return PreparedDiff{}, rErr
+				if rErr := dp.recordBlocked(entry.Path, err.Error()); rErr != nil {
+					return nil, rErr
 				}
 			}
 		}
 		if entryErr == nil && entry.OldPath != "" {
-			if err := checkDiffPath(entry.OldPath); err != nil {
+			if err := dp.checkDiffPath(entry.OldPath); err != nil {
 				entryErr = err
-				if rErr := recordBlocked(entry.OldPath, err.Error()); rErr != nil {
-					return PreparedDiff{}, rErr
+				if rErr := dp.recordBlocked(entry.OldPath, err.Error()); rErr != nil {
+					return nil, rErr
 				}
 			}
 		}
@@ -202,91 +212,118 @@ func PrepareDiffForReview(ctx context.Context, input DiffPrepareInput) (Prepared
 			filteredMan = append(filteredMan, entry)
 		}
 	}
+	return filteredMan, nil
+}
 
-	// 2. Patch sektionsweise prüfen und filtern.
-	rawPatch := []byte(input.Patch)
-	if len(rawPatch) > 0 {
-		sections, prefix := parseDiffSections(rawPatch)
-		if len(sections) == 0 && len(bytes.TrimSpace(prefix)) > 0 {
-			// Nicht als diff --git strukturierter Text (z. B. einfaches Patch-Fragment):
-			// zumindest keine unkontrollierten Spezialdateien; bei Strukturfehler fail-closed prüfen.
-			if strings.Contains(string(prefix), "120000") {
-				if rErr := recordBlocked("<patch>", "Symlink-Modus 120000 im Diff blockiert"); rErr != nil {
-					return PreparedDiff{}, rErr
-				}
-			} else {
-				keptPatchBuf.Write(prefix)
+func (dp *diffPreparer) filterPatch() (string, error) {
+	rawPatch := []byte(dp.input.Patch)
+	if len(rawPatch) == 0 {
+		return "", nil
+	}
+	var keptPatchBuf bytes.Buffer
+	sections, prefix := parseDiffSections(rawPatch)
+	if len(sections) == 0 && len(bytes.TrimSpace(prefix)) > 0 {
+		// Nicht als diff --git strukturierter Text (z. B. einfaches Patch-Fragment):
+		// zumindest keine unkontrollierten Spezialdateien; bei Strukturfehler fail-closed prüfen.
+		if strings.Contains(string(prefix), "120000") {
+			if rErr := dp.recordBlocked("<patch>", "Symlink-Modus 120000 im Diff blockiert"); rErr != nil {
+				return "", rErr
 			}
 		} else {
-			if len(prefix) > 0 {
-				keptPatchBuf.Write(prefix)
-			}
-			for _, sec := range sections {
-				paths, modeErr := inspectDiffSectionPathsAndModes(sec)
-				if modeErr != nil {
-					label := "<unknown>"
-					if len(paths) > 0 {
-						label = paths[0]
-					}
-					if rErr := recordBlocked(label, modeErr.Error()); rErr != nil {
-						return PreparedDiff{}, rErr
-					}
-					continue
-				}
-				if len(paths) == 0 {
-					if rErr := recordBlocked(sec.headerLine, "Diff-Abschnitt ohne eindeutig zuordenbaren Pfad blockiert"); rErr != nil {
-						return PreparedDiff{}, rErr
-					}
-					continue
-				}
-				blocked := false
-				for _, p := range paths {
-					if err := checkDiffPath(p); err != nil {
-						blocked = true
-						if rErr := recordBlocked(p, err.Error()); rErr != nil {
-							return PreparedDiff{}, rErr
-						}
-						break
-					}
-				}
-				if !blocked {
-					keptPatchBuf.Write(sec.raw)
-				}
-			}
+			keptPatchBuf.Write(prefix)
 		}
+		return keptPatchBuf.String(), nil
+	}
+	if len(prefix) > 0 {
+		keptPatchBuf.Write(prefix)
+	}
+	for _, sec := range sections {
+		if err := dp.filterDiffSection(sec, &keptPatchBuf); err != nil {
+			return "", err
+		}
+	}
+	return keptPatchBuf.String(), nil
+}
+
+func (dp *diffPreparer) filterDiffSection(sec parsedDiffSection, dst *bytes.Buffer) error {
+	paths, modeErr := inspectDiffSectionPathsAndModes(sec)
+	if modeErr != nil {
+		label := "<unknown>"
+		if len(paths) > 0 {
+			label = paths[0]
+		}
+		return dp.recordBlocked(label, modeErr.Error())
+	}
+	if len(paths) == 0 {
+		return dp.recordBlocked(sec.headerLine, "Diff-Abschnitt ohne eindeutig zuordenbaren Pfad blockiert")
+	}
+	for _, p := range paths {
+		if err := dp.checkDiffPath(p); err != nil {
+			return dp.recordBlocked(p, err.Error())
+		}
+	}
+	dst.Write(sec.raw)
+	return nil
+}
+
+func (dp *diffPreparer) applyDiffBudget(patchStr string) string {
+	if len(patchStr) > dp.maxDiffBytes {
+		dp.res.Truncated = true
+		dp.res.CoverageDeficit = true
+		const suffix = "\n[truncated: maxDiffBytes]\n"
+		if dp.maxDiffBytes <= len(suffix) {
+			patchStr = truncateUTF8Bytes(patchStr, dp.maxDiffBytes)
+		} else {
+			patchStr = truncateUTF8Bytes(patchStr, dp.maxDiffBytes-len(suffix)) + suffix
+		}
+		reason := fmt.Sprintf("maxDiffBytes-Budget (%d Bytes) überschritten", dp.maxDiffBytes)
+		if !slices.Contains(dp.res.CoverageDeficitReasons, reason) {
+			dp.res.CoverageDeficitReasons = append(dp.res.CoverageDeficitReasons, reason)
+		}
+		if dp.input.Budget != nil {
+			dp.input.Budget.RecordDiffBytes(len(patchStr), true)
+		}
+		return patchStr
+	}
+	if dp.input.Budget != nil {
+		dp.input.Budget.RecordDiffBytes(len(patchStr), false)
+	}
+	return patchStr
+}
+
+func PrepareDiffForReview(ctx context.Context, input DiffPrepareInput) (PreparedDiff, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	dp, err := newDiffPreparer(ctx, input)
+	if err != nil {
+		return PreparedDiff{}, err
+	}
+
+	// 1. Manifest prüfen und filtern.
+	filteredMan, err := dp.filterManifest()
+	if err != nil {
+		return PreparedDiff{}, err
+	}
+
+	// 2. Patch sektionsweise prüfen und filtern.
+	keptPatch, err := dp.filterPatch()
+	if err != nil {
+		return PreparedDiff{}, err
 	}
 
 	// 3. SanitizeAndScan vor Promptaufbau und Persistierung.
-	sanRes := redact.Scan(keptPatchBuf.String())
-	patchStr := sanRes.Text
-	res.Redacted = sanRes.Redacted
+	sanRes := redact.Scan(keptPatch)
+	dp.res.Redacted = sanRes.Redacted
 
 	// 4. maxDiffBytes-Budget erzwingen.
-	if len(patchStr) > maxDiffBytes {
-		res.Truncated = true
-		res.CoverageDeficit = true
-		const suffix = "\n[truncated: maxDiffBytes]\n"
-		if maxDiffBytes <= len(suffix) {
-			patchStr = truncateUTF8Bytes(patchStr, maxDiffBytes)
-		} else {
-			patchStr = truncateUTF8Bytes(patchStr, maxDiffBytes-len(suffix)) + suffix
-		}
-		reason := fmt.Sprintf("maxDiffBytes-Budget (%d Bytes) überschritten", maxDiffBytes)
-		if !slices.Contains(res.CoverageDeficitReasons, reason) {
-			res.CoverageDeficitReasons = append(res.CoverageDeficitReasons, reason)
-		}
-		if input.Budget != nil {
-			input.Budget.RecordDiffBytes(len(patchStr), true)
-		}
-	} else if input.Budget != nil {
-		input.Budget.RecordDiffBytes(len(patchStr), false)
-	}
+	patchStr := dp.applyDiffBudget(sanRes.Text)
 
-	res.Patch = patchStr
-	res.DiffBytes = len(patchStr)
-	res.DiffSHA256 = sha256HexBytes([]byte(patchStr))
-	res.Manifest = filteredMan
-	return res, nil
+	dp.res.Patch = patchStr
+	dp.res.DiffBytes = len(patchStr)
+	dp.res.DiffSHA256 = sha256HexBytes([]byte(patchStr))
+	dp.res.Manifest = filteredMan
+	return dp.res, nil
 }
 
 // checkWorkingTreeDiskPathLstat prüft über os.Lstat (niemals Open, daher kein Blockieren auf FIFOs!),

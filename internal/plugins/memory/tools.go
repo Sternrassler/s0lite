@@ -101,7 +101,25 @@ func (e *Extension) RegisterTools(reg *tools.Registry) {
 		return
 	}
 
-	reg.Register(tools.Tool{
+	reg.Register(e.recallTool())
+	reg.Register(e.rememberTool())
+	reg.Register(e.forgetTool())
+	reg.Register(e.listTool())
+	reg.Register(e.getTool())
+
+	if e.Client.HasTool("update") {
+		reg.Register(e.updateTool())
+	}
+	if e.Client.HasTool("consolidate") {
+		reg.Register(e.consolidateTool())
+	}
+	if e.Client.HasTool("health") {
+		reg.Register(e.healthTool())
+	}
+}
+
+func (e *Extension) recallTool() tools.Tool {
+	return tools.Tool{
 		Name:        "memory_recall",
 		Description: "Suche relevante Langzeiterinnerungen im konfigurierten Memory-Adapter.",
 		Parameters: map[string]any{
@@ -151,9 +169,11 @@ func (e *Extension) RegisterTools(reg *tools.Registry) {
 			}
 			return okResult(raw), nil
 		},
-	})
+	}
+}
 
-	reg.Register(tools.Tool{
+func (e *Extension) rememberTool() tools.Tool {
+	return tools.Tool{
 		Name:        "memory_remember",
 		Description: "Speichert eine neue Langzeiterinnerung (erfordert standardmäßig Nutzerbestätigung).",
 		Parameters: map[string]any{
@@ -207,9 +227,11 @@ func (e *Extension) RegisterTools(reg *tools.Registry) {
 			}
 			return okResult(raw), nil
 		},
-	})
+	}
+}
 
-	reg.Register(tools.Tool{
+func (e *Extension) forgetTool() tools.Tool {
+	return tools.Tool{
 		Name:        "memory_forget",
 		Description: "Entfernt eine Erinnerung anhand ihrer ID aus dem aktiven Bestand.",
 		Parameters: map[string]any{
@@ -253,9 +275,11 @@ func (e *Extension) RegisterTools(reg *tools.Registry) {
 			}
 			return okResult(raw), nil
 		},
-	})
+	}
+}
 
-	reg.Register(tools.Tool{
+func (e *Extension) listTool() tools.Tool {
+	return tools.Tool{
 		Name:        "memory_list",
 		Description: "Listet Erinnerungen stabil paginiert (created_at DESC, id ASC).",
 		Parameters: map[string]any{
@@ -301,9 +325,11 @@ func (e *Extension) RegisterTools(reg *tools.Registry) {
 			}
 			return okResult(raw), nil
 		},
-	})
+	}
+}
 
-	reg.Register(tools.Tool{
+func (e *Extension) getTool() tools.Tool {
+	return tools.Tool{
 		Name:        "memory_get",
 		Description: "Lädt eine einzelne Erinnerung vollständig anhand ihrer ID.",
 		Parameters: map[string]any{
@@ -340,120 +366,120 @@ func (e *Extension) RegisterTools(reg *tools.Registry) {
 			}
 			return okResult(raw), nil
 		},
-	})
-
-	if e.Client.HasTool("update") {
-		reg.Register(tools.Tool{
-			Name:        "memory_update",
-			Description: "Aktualisiert eine bestehende Erinnerung anhand ihrer ID.",
-			Parameters: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"id":      map[string]any{"type": "string"},
-					"scope":   map[string]any{"type": "string", "enum": []string{ScopeProject, ScopeGlobal}},
-					"content": map[string]any{"type": "string"},
-					"kind":    map[string]any{"type": "string", "enum": []string{"semantic", "episodic", "procedural"}},
-					"tags":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				},
-				"required": []string{"id"},
-			},
-			Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
-				id := strArg(args, "id")
-				if id == "" {
-					return errResult(&Error{Code: ErrInvalidArgument, Message: "id is required"}), nil
-				}
-				content := strArg(args, "content")
-				kind := strArg(args, "kind")
-				tags, hasTags := args["tags"]
-				if content == "" && kind == "" && !hasTags {
-					return errResult(&Error{Code: ErrInvalidArgument, Message: "at least one field (content, kind, tags) is required"}), nil
-				}
-				scope, pid, err := e.resolveScope("update", args)
-				if err != nil {
-					return errResult(err), nil
-				}
-				if err := CheckWriteGate(e.Config.WritePolicy, e.Interactive, e.Confirm, WriteRequest{
-					Operation: "update",
-					Scope:     scope,
-					Kind:      kind,
-					TargetID:  id,
-					Preview:   previewText(content, 160),
-				}); err != nil {
-					return errResult(err), nil
-				}
-				callArgs := map[string]any{"id": id, "scope": scope}
-				if pid != "" {
-					callArgs["project_id"] = pid
-				}
-				if content != "" {
-					callArgs["content"] = content
-				}
-				if kind != "" {
-					callArgs["kind"] = kind
-				}
-				if hasTags && tags != nil {
-					callArgs["tags"] = tags
-				}
-				raw, err := e.Client.CallTool(ctx, "update", callArgs)
-				if err != nil {
-					return errResult(err), nil
-				}
-				res, err := UnmarshalResult[UpdateResult](raw)
-				if err != nil {
-					return errResult(err), nil
-				}
-				if err := ValidateIDItem(id, scope, pid, res.Item); err != nil {
-					return errResult(err), nil
-				}
-				return okResult(raw), nil
-			},
-		})
 	}
+}
 
-	if e.Client.HasTool("consolidate") {
-		reg.Register(tools.Tool{
-			Name:        "memory_consolidate",
-			Description: "Erzeugt ein read-only Konsolidierungs-/Dreaming-Protokoll mit Vorschlägen (dry_run: true).",
-			Parameters: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"scope": map[string]any{"type": "string", "enum": []string{ScopeProject, ScopeGlobal}},
-				},
+func (e *Extension) updateTool() tools.Tool {
+	return tools.Tool{
+		Name:        "memory_update",
+		Description: "Aktualisiert eine bestehende Erinnerung anhand ihrer ID.",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id":      map[string]any{"type": "string"},
+				"scope":   map[string]any{"type": "string", "enum": []string{ScopeProject, ScopeGlobal}},
+				"content": map[string]any{"type": "string"},
+				"kind":    map[string]any{"type": "string", "enum": []string{"semantic", "episodic", "procedural"}},
+				"tags":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 			},
-			Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
-				scope, pid, err := e.resolveScope("consolidate", args)
-				if err != nil {
-					return errResult(err), nil
-				}
-				callArgs := map[string]any{"scope": scope, "dry_run": true}
-				if pid != "" {
-					callArgs["project_id"] = pid
-				}
-				raw, err := e.Client.CallTool(ctx, "consolidate", callArgs)
-				if err != nil {
-					return errResult(err), nil
-				}
-				return okResult(raw), nil
-			},
-		})
+			"required": []string{"id"},
+		},
+		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
+			id := strArg(args, "id")
+			if id == "" {
+				return errResult(&Error{Code: ErrInvalidArgument, Message: "id is required"}), nil
+			}
+			content := strArg(args, "content")
+			kind := strArg(args, "kind")
+			tags, hasTags := args["tags"]
+			if content == "" && kind == "" && !hasTags {
+				return errResult(&Error{Code: ErrInvalidArgument, Message: "at least one field (content, kind, tags) is required"}), nil
+			}
+			scope, pid, err := e.resolveScope("update", args)
+			if err != nil {
+				return errResult(err), nil
+			}
+			if err := CheckWriteGate(e.Config.WritePolicy, e.Interactive, e.Confirm, WriteRequest{
+				Operation: "update",
+				Scope:     scope,
+				Kind:      kind,
+				TargetID:  id,
+				Preview:   previewText(content, 160),
+			}); err != nil {
+				return errResult(err), nil
+			}
+			callArgs := map[string]any{"id": id, "scope": scope}
+			if pid != "" {
+				callArgs["project_id"] = pid
+			}
+			if content != "" {
+				callArgs["content"] = content
+			}
+			if kind != "" {
+				callArgs["kind"] = kind
+			}
+			if hasTags && tags != nil {
+				callArgs["tags"] = tags
+			}
+			raw, err := e.Client.CallTool(ctx, "update", callArgs)
+			if err != nil {
+				return errResult(err), nil
+			}
+			res, err := UnmarshalResult[UpdateResult](raw)
+			if err != nil {
+				return errResult(err), nil
+			}
+			if err := ValidateIDItem(id, scope, pid, res.Item); err != nil {
+				return errResult(err), nil
+			}
+			return okResult(raw), nil
+		},
 	}
+}
 
-	if e.Client.HasTool("health") {
-		reg.Register(tools.Tool{
-			Name:        "memory_health",
-			Description: "Prüft Status und Metadaten des konfigurierten Memory-Adapters (auch im Isolationsmodus).",
-			Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
-			Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
-				raw, err := e.Client.CallTool(ctx, "health", map[string]any{})
-				if err != nil {
-					return errResult(err), nil
-				}
-				if _, err := UnmarshalResult[HealthResult](raw); err != nil {
-					return errResult(err), nil
-				}
-				return okResult(raw), nil
+func (e *Extension) consolidateTool() tools.Tool {
+	return tools.Tool{
+		Name:        "memory_consolidate",
+		Description: "Erzeugt ein read-only Konsolidierungs-/Dreaming-Protokoll mit Vorschlägen (dry_run: true).",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"scope": map[string]any{"type": "string", "enum": []string{ScopeProject, ScopeGlobal}},
 			},
-		})
+		},
+		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
+			scope, pid, err := e.resolveScope("consolidate", args)
+			if err != nil {
+				return errResult(err), nil
+			}
+			callArgs := map[string]any{"scope": scope, "dry_run": true}
+			if pid != "" {
+				callArgs["project_id"] = pid
+			}
+			raw, err := e.Client.CallTool(ctx, "consolidate", callArgs)
+			if err != nil {
+				return errResult(err), nil
+			}
+			return okResult(raw), nil
+		},
+	}
+}
+
+func (e *Extension) healthTool() tools.Tool {
+	return tools.Tool{
+		Name:        "memory_health",
+		Description: "Prüft Status und Metadaten des konfigurierten Memory-Adapters (auch im Isolationsmodus).",
+		Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
+		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
+			raw, err := e.Client.CallTool(ctx, "health", map[string]any{})
+			if err != nil {
+				return errResult(err), nil
+			}
+			if _, err := UnmarshalResult[HealthResult](raw); err != nil {
+				return errResult(err), nil
+			}
+			return okResult(raw), nil
+		},
 	}
 }
 

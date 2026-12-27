@@ -72,7 +72,7 @@ func parseEnvValue(s string) string {
 		return b.String()
 	}
 
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		if s[i] == '#' && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t') {
 			return strings.TrimSpace(s[:i])
 		}
@@ -328,7 +328,7 @@ func Resolve(value string) string {
 }
 
 func isValidEnvName(name string) bool {
-	for i := 0; i < len(name); i++ {
+	for i := range len(name) {
 		ch := name[i]
 		isAlpha := (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '_'
 		isDigit := ch >= '0' && ch <= '9'

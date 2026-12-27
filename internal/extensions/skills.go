@@ -11,8 +11,6 @@ import (
 	"sync"
 	"unicode"
 
-	"github.com/Sternrassler/s0lite/assets"
-	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/core"
 )
 
@@ -74,18 +72,7 @@ func (s *SkillsExtension) currentCwd() string {
 }
 
 func (s *SkillsExtension) loadPromptTemplate() string {
-	if cfg := s.config(); cfg != nil {
-		if content, err := cfg.Prompt("skills"); err == nil && strings.TrimSpace(content) != "" {
-			return content
-		}
-	}
-	if content, err := core.Prompt("skills"); err == nil && strings.TrimSpace(content) != "" {
-		return content
-	}
-	if raw, err := assets.FS.ReadFile("prompts/skills.md"); err == nil {
-		return string(raw)
-	}
-	return "Read and follow only relevant skills, once each\npath | name | description\n{skills}"
+	return loadPromptTemplate(s.config(), "skills", "prompts/skills.md", "Read and follow only relevant skills, once each\npath | name | description\n{skills}")
 }
 
 func isPersonalConfigRoot(root, home string) bool {
@@ -324,7 +311,7 @@ func (s *SkillsExtension) Discover() []Skill {
 	home := core.Home()
 	var userAgents string
 	if !isolated {
-		if uh := userHomeDir(); uh != "" {
+		if uh := core.UserHomeDir(); uh != "" && uh != "." {
 			userAgents = absCleanPath(filepath.Join(uh, ".agents"))
 		}
 	}
@@ -550,24 +537,7 @@ func (s *SkillsExtension) onPluginsChanged(_ *core.Call) error {
 }
 
 func (s *SkillsExtension) onAgentSections(call *core.Call) error {
-	if call == nil || len(call.Args) == 0 {
-		return nil
-	}
-	dst, ok := call.Args[0].(*[]agent.Section)
-	if !ok || dst == nil {
-		return nil
-	}
-	listing := s.Listing()
-	if strings.TrimSpace(listing) == "" {
-		return nil
-	}
-	tmpl := strings.TrimRight(s.loadPromptTemplate(), "\r\n")
-	rendered := strings.ReplaceAll(tmpl, "{skills}", listing)
-	*dst = append(*dst, agent.Section{
-		Name:  "skills",
-		Text:  rendered,
-		Order: 0,
-	})
+	appendRenderedSection(call, "skills", 0, s.loadPromptTemplate(), "{skills}", s.Listing())
 	return nil
 }
 

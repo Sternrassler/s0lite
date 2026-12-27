@@ -67,10 +67,6 @@ func (s *StatuslineExtension) config() *core.Config {
 	return cfg
 }
 
-func appendStatuslineItem(call *core.Call, item Item) {
-	core.AppendStatusItem(call, item)
-}
-
 func coerceConfigStringSlice(v any) []string {
 	switch val := v.(type) {
 	case []string:
@@ -257,7 +253,7 @@ func (s *StatuslineExtension) Pack(texts []string, width int) []string {
 		if strings.TrimSpace(clean) == "" {
 			continue
 		}
-		w := Cells(clean)
+		w := core.Cells(clean)
 		if w <= 0 {
 			continue
 		}
@@ -389,7 +385,7 @@ func (s *StatuslineExtension) runStatuslineCommand(ctx context.Context, args str
 		return s.applyStatuslineArgs(cfg, ui, items, fields)
 	}
 
-	if !asking(ctx, s.hooks(), ui) {
+	if !core.Asking(ctx, s.hooks(), ui) {
 		var active, off []string
 		for _, it := range items {
 			if it.Off {

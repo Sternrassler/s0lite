@@ -29,14 +29,6 @@ func singleLineSanitized(s string) string {
 	return strings.TrimSpace(cleaned)
 }
 
-// StatusLine formatiert die aktuelle separate Router-Statuszeile (ohne Breitenkürzung).
-// Sie wird bewusst angezeigt, sobald Tiers für den aktiven Provider konfiguriert sind
-// (inkl. Modus "off", damit Status und /router sichtbar bleiben); onInputAbove blendet sie
-// aus, wenn das Plugin deaktiviert ist, keine passenden Tiers existieren oder statusline == false.
-func (e *Extension) StatusLine() string {
-	return e.statusLineWithConfig(e.LoadConfig())
-}
-
 func (e *Extension) statusLineWithConfig(rc RouterConfig) string {
 	cfg := e.config()
 	baseProv, baseModel := core.ActiveProviderAndModel(cfg)
@@ -197,7 +189,7 @@ func (e *Extension) onInputNotes(call *core.Call) error {
 		if hintReason != "" {
 			msg += " (" + singleLineSanitized(hintReason) + ")"
 		}
-		msg += fmt.Sprintf(" — /router set %s", singleLineSanitized(hintTier))
+		msg += " — /router set " + singleLineSanitized(hintTier)
 		notes = append(notes, u.Paint(core.SanitizeTerminalText(msg), "warning", false))
 	}
 	if len(rc.Errors) > 0 {
@@ -332,11 +324,12 @@ func (e *Extension) runRouterStatus() (int, error) {
 	u.Write(fmt.Sprintf("Base: %s/%s\n", singleLineSanitized(emptyDash(baseProv)), singleLineSanitized(emptyDash(baseModel))), core.WriteOptions{})
 	activeLine := fmt.Sprintf("Active tier: %s (source: %s)", singleLineSanitized(activeTier), singleLineSanitized(emptyDash(activeSource)))
 	if activeSource == "manual" {
-		if rc.Mode == ModeOff {
+		switch {
+		case rc.Mode == ModeOff:
 			activeLine += " — inaktiv (Modus off)"
-		} else if rc.AutoReset {
+		case rc.AutoReset:
 			activeLine += " — Regel-Routing pausiert; wird nach dem Turn zurückgesetzt"
-		} else {
+		default:
 			activeLine += " — Regel-Routing pausiert bis /router reset"
 		}
 	}

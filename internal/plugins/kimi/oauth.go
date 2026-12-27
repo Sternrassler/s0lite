@@ -3,7 +3,6 @@ package kimi
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -196,102 +195,20 @@ func isSubscriptionAuthActive(prov llm.Provider, cfg *core.Config, req *http.Req
 }
 
 func (a *Adapter) isOAuthMode(prov llm.Provider, cfg *core.Config, targetURL *url.URL, toks auth.EnvTokens) bool {
-	switch auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg) {
-	case authModeOAuth:
-		return true
-	case authModeAPIKey, "apikey", "api_key":
-		return false
-	}
-	if _, resolvedKey := llm.ResolveProviderKey(cfg, prov); resolvedKey != "" {
-		return false
-	}
-	if _, _, hasHdr := llm.ResolveProviderAuthHeader(cfg, prov.Headers, "authorization"); hasHdr {
-		return false
-	}
-	if toks.AccessToken == "" && toks.RefreshToken == "" {
-		return false
-	}
-	return targetURL != nil && isKimiAPIURL(targetURL)
-}
-
-func (a *Adapter) oauthContextHash(prov llm.Provider, toks auth.EnvTokens) string {
-	return llm.BuildAuthContextHash(
-		prov.Name,
-		prov.EffectiveAPI(),
-		prov.URL,
-		llm.AuthModeOAuth,
-		"oauth:env",
-		toks.AccessToken+"\x00"+toks.RefreshToken,
-	)
+	_, resolvedKey := llm.ResolveProviderKey(cfg, prov)
+	_, _, hasHdr := llm.ResolveProviderAuthHeader(cfg, prov.Headers, "authorization")
+	return auth.IsOAuthMode(auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg), resolvedKey != "", hasHdr, targetURL, toks, isKimiAPIURL)
 }
 
 func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthReadiness {
 	prov.Normalize()
 	toks := auth.ReadEnvTokens(cfg, tokenSpec)
-	parsedURL, parseErr := url.Parse(strings.TrimSpace(prov.URL))
-	if parseErr != nil {
-		parsedURL = nil
-	}
+	parsedURL, _ := url.Parse(strings.TrimSpace(prov.URL))
 	if a.isOAuthMode(prov, cfg, parsedURL, toks) {
-		urlErr := validateOAuthTargetURL(parsedURL)
-		urlReason := ""
-		if urlErr != nil {
-			urlReason = urlErr.Error()
-		}
-		var expTime time.Time
-		hasExp := false
-		if strings.TrimSpace(toks.ExpiresAt) != "" {
-			expTime, hasExp = auth.ParseExpiresAt(toks.ExpiresAt)
-		} else if expUnix, ok := auth.ParseJWTExp(toks.AccessToken); ok {
-			expTime = time.Unix(expUnix, 0)
-			hasExp = true
-		}
-		return llm.EvaluateOAuthReadiness(llm.OAuthTokenState{
-			AccessToken:  toks.AccessToken,
-			RefreshToken: toks.RefreshToken,
-			ExpiresAt:    expTime,
-			HasExpiresAt: hasExp,
-			Now:          a.now(),
-			RefreshSkew:  RefreshSkew,
-			URLValid:     urlErr == nil,
-			URLReason:    urlReason,
-		}, a.oauthContextHash(prov, toks))
+		expTime, hasExp := auth.ResolveTokenExpiry(toks, true)
+		return llm.EvaluateProviderEnvOAuthReadiness(prov, toks.AccessToken, toks.RefreshToken, expTime, hasExp, a.now(), RefreshSkew, validateOAuthTargetURL(parsedURL))
 	}
 	return llm.EvaluateAPIKeyReadiness(cfg, prov, "authorization")
-}
-
-func (a *Adapter) validateStaticToken(toks auth.EnvTokens) error {
-	if toks.AccessToken == "" && toks.RefreshToken == "" {
-		return errors.New("keine Kimi-OAuth-Tokens konfiguriert – bitte über den interaktiven /provider-Dialog (kimi) anmelden")
-	}
-	if toks.RefreshToken == "" {
-		if strings.TrimSpace(toks.ExpiresAt) != "" {
-			if exp, ok := auth.ParseExpiresAt(toks.ExpiresAt); ok && !exp.After(a.now()) {
-				return errors.New("Kimi-OAuth-Access-Token ist abgelaufen und es ist kein Refresh-Token vorhanden – bitte über den interaktiven /provider-Dialog (kimi) erneut anmelden")
-			}
-		} else if expUnix, ok := auth.ParseJWTExp(toks.AccessToken); ok {
-			if !time.Unix(expUnix, 0).After(a.now()) {
-				return errors.New("Kimi-OAuth-Access-Token ist abgelaufen und es ist kein Refresh-Token vorhanden – bitte über den interaktiven /provider-Dialog (kimi) erneut anmelden")
-			}
-		}
-	}
-	return nil
-}
-
-func (a *Adapter) needsRefresh(toks auth.EnvTokens) bool {
-	if toks.RefreshToken == "" {
-		return false
-	}
-	if toks.AccessToken == "" {
-		return true
-	}
-	if strings.TrimSpace(toks.ExpiresAt) != "" {
-		return auth.TokenExpiringSoon(toks.ExpiresAt, a.now(), RefreshSkew)
-	}
-	if expUnix, ok := auth.ParseJWTExp(toks.AccessToken); ok {
-		return time.Unix(expUnix, 0).Sub(a.now()) < RefreshSkew
-	}
-	return false
 }
 
 func parseDurationSeconds(v any, fallback time.Duration) time.Duration {

@@ -2,7 +2,6 @@ package goal
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -249,24 +248,15 @@ func (e *Extension) Limit() int {
 }
 
 func parsePositiveInt(v any) (int, bool) {
+	if n, ok := core.ParseIntValue(v); ok {
+		return n, n > 0
+	}
 	switch val := v.(type) {
-	case int:
-		return val, val > 0
-	case int64:
-		if val <= 0 || val > int64(math.MaxInt) {
-			return 0, false
-		}
-		return int(val), true
 	case float64:
 		if math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 || val > float64(math.MaxInt) {
 			return 0, false
 		}
 		return int(math.Round(val)), true
-	case json.Number:
-		if n, err := val.Int64(); err == nil && n > 0 && n <= int64(math.MaxInt) {
-			return int(n), true
-		}
-		return 0, false
 	case string:
 		n, err := strconv.Atoi(strings.TrimSpace(val))
 		return n, err == nil && n > 0

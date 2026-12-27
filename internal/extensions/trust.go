@@ -16,16 +16,6 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 )
 
-func userHomeDir() string {
-	if h, err := os.UserHomeDir(); err == nil && strings.TrimSpace(h) != "" {
-		return filepath.Clean(h)
-	}
-	if h := strings.TrimSpace(os.Getenv("HOME")); h != "" {
-		return filepath.Clean(h)
-	}
-	return ""
-}
-
 func absCleanPath(path string) string {
 	if strings.TrimSpace(path) == "" {
 		if wd, err := os.Getwd(); err == nil {
@@ -41,8 +31,8 @@ func absCleanPath(path string) string {
 
 func shortenHome(path string) string {
 	clean := absCleanPath(path)
-	home := userHomeDir()
-	if home == "" {
+	home := core.UserHomeDir()
+	if home == "" || home == "." {
 		return clean
 	}
 	cleanHome := absCleanPath(home)
@@ -176,15 +166,7 @@ func NewTrustExtension(
 	ag *agent.Agent,
 	ui *core.UI,
 ) *TrustExtension {
-	if hooks == nil {
-		hooks = core.Hooks
-	}
-	if cmds == nil {
-		cmds = core.Commands
-	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	hooks, cmds, ui = defaultExtensionDeps(hooks, cmds, ui)
 	return &TrustExtension{
 		Config:   cfg,
 		Hooks:    hooks,
@@ -348,7 +330,7 @@ func (t *TrustExtension) promptChooseStdin(ctx context.Context, dirs []string) (
 }
 
 func (t *TrustExtension) restartWithOriginalArgs(argv []string) error {
-	exe, err := resolveExecutableForExec(t.ExecutableFunc, t.ExecFunc != nil)
+	exe, err := core.ResolveExecutableForExec(t.ExecutableFunc, t.ExecFunc != nil)
 	if err != nil {
 		return err
 	}
@@ -360,7 +342,7 @@ func (t *TrustExtension) restartWithOriginalArgs(argv []string) error {
 		origArgs = append([]string(nil), argv...)
 	}
 	execArgv := append([]string{exe}, origArgs...)
-	envv := startedEnvSlice(t.config())
+	envv := core.StartedEnvSlice(t.config())
 
 	execFn := syscall.Exec
 	if t.ExecFunc != nil {
@@ -426,7 +408,7 @@ func (t *TrustExtension) onKernelRun(call *core.Call) error {
 		if t.ChooseFunc != nil {
 			return t.ChooseFunc(callCtx, unasked)
 		}
-		if asking(callCtx, t.hooks(), ui) {
+		if core.Asking(callCtx, t.hooks(), ui) {
 			return t.promptChooseDialog(callCtx, unasked)
 		}
 		return t.promptChooseStdin(callCtx, unasked)
@@ -457,7 +439,8 @@ func (t *TrustExtension) runTrustCommand(ctx context.Context, args string) (int,
 	_, fromArgv := core.CommandArgsFromContext(ctx)
 	ui := t.ui()
 	trusted := true
-	if len(fields) == 0 && !fromArgv && asking(ctx, t.hooks(), ui) {
+	switch {
+	case len(fields) == 0 && !fromArgv && core.Asking(ctx, t.hooks(), ui):
 		box := NewBox()
 		box.Label = "Trust project folders"
 		box.Choices = []Choice{
@@ -473,13 +456,13 @@ func (t *TrustExtension) runTrustCommand(ctx context.Context, args string) (int,
 			return 0, nil
 		}
 		trusted = chosen != "off"
-	} else if len(fields) == 1 {
+	case len(fields) == 1:
 		opt := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(fields[0])), "--")
 		if opt != "off" {
 			return 1, errors.New("Usage: /trust [off]")
 		}
 		trusted = false
-	} else if len(fields) > 1 {
+	case len(fields) > 1:
 		return 1, errors.New("Usage: /trust [off]")
 	}
 
@@ -517,7 +500,7 @@ func (t *TrustExtension) runTrustCommand(ctx context.Context, args string) (int,
 		return 0, nil
 	}
 	if t.ExecFunc != nil {
-		if err := reloadProcess(
+		if err := ReloadProcess(
 			ctx,
 			t.config(),
 			t.hooks(),
@@ -536,7 +519,7 @@ func (t *TrustExtension) runTrustCommand(ctx context.Context, args string) (int,
 			return cmds.Run(ctx, "/reload")
 		}
 	}
-	if err := reloadProcess(
+	if err := ReloadProcess(
 		ctx,
 		t.config(),
 		t.hooks(),

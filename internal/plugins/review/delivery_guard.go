@@ -230,13 +230,13 @@ func (e *Extension) tryBeginDelivery(call *core.Call, label string) string {
 	e.guardMu.Lock()
 	defer e.guardMu.Unlock()
 	if e.parallelBatchActive || e.parallelBatchRemaining > 1 {
-		return fmt.Sprintf("%s: parallele Tool-Aufrufe in derselben Nachricht sind im Modus enforce wegen TOCTOU-Gefahr blockiert", label)
+		return label + ": parallele Tool-Aufrufe in derselben Nachricht sind im Modus enforce wegen TOCTOU-Gefahr blockiert"
 	}
 	if e.inFlightToolInvokes > 1 {
-		return fmt.Sprintf("%s: parallele Tool-Ausführung ist im Modus enforce wegen TOCTOU-Gefahr blockiert", label)
+		return label + ": parallele Tool-Ausführung ist im Modus enforce wegen TOCTOU-Gefahr blockiert"
 	}
 	if e.activeDeliveryCount > 0 {
-		return fmt.Sprintf("%s: parallele Delivery-Ausführung ist im Modus enforce blockiert", label)
+		return label + ": parallele Delivery-Ausführung ist im Modus enforce blockiert"
 	}
 	if call != nil && call.Extras != nil {
 		if wrapped, _ := call.Extras[reviewInvokeWrappedExtra].(bool); wrapped {
@@ -250,7 +250,7 @@ func (e *Extension) tryBeginDelivery(call *core.Call, label string) string {
 func (e *Extension) checkRunningTerminalSessions(ctx context.Context, label string) string {
 	if e.TerminalBusyFunc != nil {
 		if e.TerminalBusyFunc() {
-			return fmt.Sprintf("%s: aktive oder im Hintergrund laufende Terminal-Sessions sind im Modus enforce wegen TOCTOU-Gefahr blockiert", label)
+			return label + ": aktive oder im Hintergrund laufende Terminal-Sessions sind im Modus enforce wegen TOCTOU-Gefahr blockiert"
 		}
 		return ""
 	}
@@ -265,7 +265,7 @@ func (e *Extension) checkRunningTerminalSessions(ctx context.Context, label stri
 		}
 	case bool:
 		if v {
-			return fmt.Sprintf("%s: aktive oder im Hintergrund laufende Terminal-Sessions sind im Modus enforce wegen TOCTOU-Gefahr blockiert", label)
+			return label + ": aktive oder im Hintergrund laufende Terminal-Sessions sind im Modus enforce wegen TOCTOU-Gefahr blockiert"
 		}
 	case nil:
 		return ""
@@ -397,7 +397,7 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 		ctx = context.Background()
 	}
 	if req.Reset {
-		e.blockTerminalCall(call, fmt.Sprintf("%s mit reset=true ist im Modus enforce blockiert, da der Reset das Shell-Arbeitsverzeichnis zurücksetzt", intent.CommandLabel))
+		e.blockTerminalCall(call, intent.CommandLabel+" mit reset=true ist im Modus enforce blockiert, da der Reset das Shell-Arbeitsverzeichnis zurücksetzt")
 		return nil
 	}
 	if concurrencyErr := e.tryBeginDelivery(call, intent.CommandLabel); concurrencyErr != "" {
@@ -420,84 +420,74 @@ func (e *Extension) blockTerminalCall(call *core.Call, reason string) {
 	})
 }
 
-func (e *Extension) verifyDeliveryIntent(
-	ctx context.Context,
-	call *core.Call,
-	rc Config,
-	session int,
-	intent *deliveryIntent,
-) {
+func (e *Extension) resolveSessionCwd(ctx context.Context, session int, label string) (string, string) {
 	var cwdStr string
 	if e.TerminalCwdFunc != nil {
 		got, ok := e.TerminalCwdFunc(session)
 		if !ok || strings.TrimSpace(got) == "" {
-			e.blockTerminalCall(call, fmt.Sprintf("%s: aktuelles Shell-Arbeitsverzeichnis für Session %d fehlt", intent.CommandLabel, session))
-			return
+			return "", fmt.Sprintf("%s: aktuelles Shell-Arbeitsverzeichnis für Session %d fehlt", label, session)
 		}
 		cwdStr = got
 	} else {
 		cwdRes, cwdErr := e.hooks().InvokeContext(ctx, "terminal.cwd", nil, session)
 		if cwdErr != nil {
-			e.blockTerminalCall(call, fmt.Sprintf("%s: Shell-Arbeitsverzeichnis für Session %d nicht ermittelbar: %v", intent.CommandLabel, session, cwdErr))
-			return
+			return "", fmt.Sprintf("%s: Shell-Arbeitsverzeichnis für Session %d nicht ermittelbar: %v", label, session, cwdErr)
 		}
 		var ok bool
 		cwdStr, ok = cwdRes.(string)
 		if !ok || strings.TrimSpace(cwdStr) == "" {
-			e.blockTerminalCall(call, fmt.Sprintf("%s: aktuelles Shell-Arbeitsverzeichnis für Session %d fehlt", intent.CommandLabel, session))
-			return
+			return "", fmt.Sprintf("%s: aktuelles Shell-Arbeitsverzeichnis für Session %d fehlt", label, session)
 		}
 	}
 	effectiveCwd := filepath.Clean(strings.TrimSpace(cwdStr))
 	if info, statErr := os.Stat(effectiveCwd); statErr != nil || !info.IsDir() {
-		e.blockTerminalCall(call, fmt.Sprintf("%s: Shell-Arbeitsverzeichnis %q ist kein erreichbares Verzeichnis", intent.CommandLabel, effectiveCwd))
-		return
+		return "", fmt.Sprintf("%s: Shell-Arbeitsverzeichnis %q ist kein erreichbares Verzeichnis", label, effectiveCwd)
 	}
 	if resolvedCwd, evalErr := filepath.EvalSymlinks(effectiveCwd); evalErr == nil && strings.TrimSpace(resolvedCwd) != "" {
 		effectiveCwd = filepath.Clean(resolvedCwd)
 	}
+	return effectiveCwd, ""
+}
 
-	hasRelativeCd := false
+func intentHasRelativeCd(intent *deliveryIntent) bool {
 	for _, dc := range intent.DirChanges {
 		if dc.IsCd && !filepath.IsAbs(dc.Path) {
-			hasRelativeCd = true
-			break
+			return true
 		}
 	}
-	if !hasRelativeCd {
-		for _, pa := range intent.PendingAliases {
-			for _, dc := range pa.DirChanges {
-				if dc.IsCd && !filepath.IsAbs(dc.Path) {
-					hasRelativeCd = true
-					break
-				}
-			}
-			if hasRelativeCd {
-				break
+	for _, pa := range intent.PendingAliases {
+		for _, dc := range pa.DirChanges {
+			if dc.IsCd && !filepath.IsAbs(dc.Path) {
+				return true
 			}
 		}
 	}
-	if envErr := checkInheritedProcessEnv(intent.IsGhDelivery, hasRelativeCd); envErr != "" {
-		e.blockTerminalCall(call, fmt.Sprintf("%s: %s", intent.CommandLabel, envErr))
-		return
-	}
+	return false
+}
 
+func applyPhysicalDirChanges(baseCwd string, changes []dirChange, label string) (string, string) {
+	cwd := baseCwd
+	for _, dc := range changes {
+		nextDir, dirErr := resolvePhysicalDirStep(cwd, dc.Path)
+		if dirErr != nil {
+			return "", fmt.Sprintf("%s: Zielverzeichnis %q existiert nicht oder ist kein Verzeichnis", label, dc.Path)
+		}
+		cwd = nextDir
+	}
+	return cwd, ""
+}
+
+func resolvePendingDeliveryIntent(ctx context.Context, effectiveCwd string, intent *deliveryIntent) (*deliveryIntent, string, bool, string) {
 	if len(intent.PendingAliases) > 0 {
 		var resolvedDelivery *deliveryIntent
 		var resolvedCwd string
 		for _, pa := range intent.PendingAliases {
 			if pa.DirErr != "" {
-				e.blockTerminalCall(call, pa.DirErr)
-				return
+				return nil, "", false, pa.DirErr
 			}
-			aliasCwd := effectiveCwd
-			for _, dc := range pa.DirChanges {
-				nextDir, dirErr := resolvePhysicalDirStep(aliasCwd, dc.Path)
-				if dirErr != nil {
-					e.blockTerminalCall(call, fmt.Sprintf("git %s: Zielverzeichnis %q existiert nicht oder ist kein Verzeichnis", pa.Subcommand, dc.Path))
-					return
-				}
-				aliasCwd = nextDir
+			aliasCwd, dirErr := applyPhysicalDirChanges(effectiveCwd, pa.DirChanges, "git "+pa.Subcommand)
+			if dirErr != "" {
+				return nil, "", false, dirErr
 			}
 			aliasIntent := &deliveryIntent{
 				CommandLabel:     "git " + pa.Subcommand,
@@ -513,70 +503,113 @@ func (e *Extension) verifyDeliveryIntent(
 			}
 			resolved, isDeliv, extraDirs, aliasErr := resolveConfiguredGitAlias(ctx, aliasCwd, aliasIntent)
 			if aliasErr != "" {
-				e.blockTerminalCall(call, aliasErr)
-				return
+				return nil, "", false, aliasErr
 			}
 			if pa.PreCmdErr != "" {
-				e.blockTerminalCall(call, pa.PreCmdErr)
-				return
+				return nil, "", false, pa.PreCmdErr
 			}
 			if !isDeliv {
 				continue
 			}
 			if pa.ChainErr != "" {
-				e.blockTerminalCall(call, pa.ChainErr)
-				return
+				return nil, "", false, pa.ChainErr
 			}
 			if resolvedDelivery != nil {
-				e.blockTerminalCall(call, "mehrere verkettete Delivery-Kommandos sind im Modus enforce blockiert")
-				return
+				return nil, "", false, "mehrere verkettete Delivery-Kommandos sind im Modus enforce blockiert"
 			}
-			for _, dc := range extraDirs {
-				nextDir, dirErr := resolvePhysicalDirStep(aliasCwd, dc.Path)
-				if dirErr != nil {
-					e.blockTerminalCall(call, fmt.Sprintf("%s: Zielverzeichnis %q existiert nicht oder ist kein Verzeichnis", resolved.CommandLabel, dc.Path))
-					return
-				}
-				aliasCwd = nextDir
+			finalCwd, extraErr := applyPhysicalDirChanges(aliasCwd, extraDirs, resolved.CommandLabel)
+			if extraErr != "" {
+				return nil, "", false, extraErr
 			}
 			resolvedDelivery = resolved
-			resolvedCwd = aliasCwd
+			resolvedCwd = finalCwd
 		}
 		if resolvedDelivery == nil {
-			return
+			return nil, "", false, ""
 		}
-		intent = resolvedDelivery
-		effectiveCwd = resolvedCwd
-	} else {
-		for _, dc := range intent.DirChanges {
-			nextDir, dirErr := resolvePhysicalDirStep(effectiveCwd, dc.Path)
-			if dirErr != nil {
-				e.blockTerminalCall(call, fmt.Sprintf("%s: Zielverzeichnis %q existiert nicht oder ist kein Verzeichnis", intent.CommandLabel, dc.Path))
-				return
-			}
-			effectiveCwd = nextDir
-		}
+		return resolvedDelivery, resolvedCwd, true, ""
+	}
 
-		if intent.PendingGitAlias {
-			resolved, isDeliv, extraDirs, aliasErr := resolveConfiguredGitAlias(ctx, effectiveCwd, intent)
-			if aliasErr != "" {
-				e.blockTerminalCall(call, aliasErr)
-				return
+	cwd, dirErr := applyPhysicalDirChanges(effectiveCwd, intent.DirChanges, intent.CommandLabel)
+	if dirErr != "" {
+		return nil, "", false, dirErr
+	}
+	if !intent.PendingGitAlias {
+		return intent, cwd, true, ""
+	}
+	resolved, isDeliv, extraDirs, aliasErr := resolveConfiguredGitAlias(ctx, cwd, intent)
+	if aliasErr != "" {
+		return nil, "", false, aliasErr
+	}
+	if !isDeliv {
+		return nil, "", false, ""
+	}
+	finalCwd, extraErr := applyPhysicalDirChanges(cwd, extraDirs, resolved.CommandLabel)
+	if extraErr != "" {
+		return nil, "", false, extraErr
+	}
+	return resolved, finalCwd, true, ""
+}
+
+func resolveDeliveryTargetRef(ctx context.Context, repoRoot string, intent *deliveryIntent) (string, string) {
+	targetRef := strings.TrimSpace(intent.TargetRef)
+	if intent.IsGitPush {
+		effectiveRemote, pushCfgErr := checkGitPushRepoConfig(ctx, repoRoot, intent)
+		if pushCfgErr != "" {
+			return "", fmt.Sprintf("%s: %s", intent.CommandLabel, pushCfgErr)
+		}
+		if intent.ImplicitPushRefspec {
+			resolvedRef, refCfgErr := resolveImplicitGitPushTargetRef(ctx, repoRoot, effectiveRemote)
+			if refCfgErr != "" {
+				return "", fmt.Sprintf("%s: %s", intent.CommandLabel, refCfgErr)
 			}
-			if !isDeliv {
-				return
-			}
-			intent = resolved
-			for _, dc := range extraDirs {
-				nextDir, dirErr := resolvePhysicalDirStep(effectiveCwd, dc.Path)
-				if dirErr != nil {
-					e.blockTerminalCall(call, fmt.Sprintf("%s: Zielverzeichnis %q existiert nicht oder ist kein Verzeichnis", intent.CommandLabel, dc.Path))
-					return
-				}
-				effectiveCwd = nextDir
-			}
+			targetRef = resolvedRef
 		}
 	}
+	if intent.IsGhDelivery && intent.GhReleaseTag != "" {
+		resolvedGhRef, ghRefErr := resolveGhReleaseTargetRef(ctx, repoRoot, intent.GhReleaseTag, targetRef)
+		if ghRefErr != "" {
+			return "", fmt.Sprintf("%s: %s", intent.CommandLabel, ghRefErr)
+		}
+		targetRef = resolvedGhRef
+	}
+	if targetRef == "" {
+		targetRef = "HEAD"
+	}
+	cleanRef, refErr := validateDeliveryTargetRef(targetRef)
+	if refErr != nil {
+		return "", fmt.Sprintf("%s: Ziel-Ref nicht eindeutig: %v", intent.CommandLabel, refErr)
+	}
+	return cleanRef, ""
+}
+
+func (e *Extension) verifyDeliveryIntent(
+	ctx context.Context,
+	call *core.Call,
+	rc Config,
+	session int,
+	intent *deliveryIntent,
+) {
+	effectiveCwd, cwdErr := e.resolveSessionCwd(ctx, session, intent.CommandLabel)
+	if cwdErr != "" {
+		e.blockTerminalCall(call, cwdErr)
+		return
+	}
+	if envErr := checkInheritedProcessEnv(intent.IsGhDelivery, intentHasRelativeCd(intent)); envErr != "" {
+		e.blockTerminalCall(call, fmt.Sprintf("%s: %s", intent.CommandLabel, envErr))
+		return
+	}
+
+	resolvedIntent, resolvedCwd, isDelivery, resolveErr := resolvePendingDeliveryIntent(ctx, effectiveCwd, intent)
+	if resolveErr != "" {
+		e.blockTerminalCall(call, resolveErr)
+		return
+	}
+	if !isDelivery {
+		return
+	}
+	intent = resolvedIntent
+	effectiveCwd = resolvedCwd
 
 	topRaw, topErr := runGit(ctx, effectiveCwd, "rev-parse", "--show-toplevel")
 	if topErr != nil || strings.TrimSpace(string(topRaw)) == "" {
@@ -607,36 +640,9 @@ func (e *Extension) verifyDeliveryIntent(
 		return
 	}
 
-	targetRef := strings.TrimSpace(intent.TargetRef)
-	if intent.IsGitPush {
-		effectiveRemote, pushCfgErr := checkGitPushRepoConfig(ctx, repoRoot, intent)
-		if pushCfgErr != "" {
-			e.blockTerminalCall(call, fmt.Sprintf("%s: %s", intent.CommandLabel, pushCfgErr))
-			return
-		}
-		if intent.ImplicitPushRefspec {
-			resolvedRef, refCfgErr := resolveImplicitGitPushTargetRef(ctx, repoRoot, effectiveRemote)
-			if refCfgErr != "" {
-				e.blockTerminalCall(call, fmt.Sprintf("%s: %s", intent.CommandLabel, refCfgErr))
-				return
-			}
-			targetRef = resolvedRef
-		}
-	}
-	if intent.IsGhDelivery && intent.GhReleaseTag != "" {
-		resolvedGhRef, ghRefErr := resolveGhReleaseTargetRef(ctx, repoRoot, intent.GhReleaseTag, targetRef)
-		if ghRefErr != "" {
-			e.blockTerminalCall(call, fmt.Sprintf("%s: %s", intent.CommandLabel, ghRefErr))
-			return
-		}
-		targetRef = resolvedGhRef
-	}
-	if targetRef == "" {
-		targetRef = "HEAD"
-	}
-	cleanRef, refErr := validateDeliveryTargetRef(targetRef)
-	if refErr != nil {
-		e.blockTerminalCall(call, fmt.Sprintf("%s: Ziel-Ref nicht eindeutig: %v", intent.CommandLabel, refErr))
+	cleanRef, refErr := resolveDeliveryTargetRef(ctx, repoRoot, intent)
+	if refErr != "" {
+		e.blockTerminalCall(call, refErr)
 		return
 	}
 

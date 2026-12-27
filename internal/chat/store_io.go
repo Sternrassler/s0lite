@@ -87,11 +87,12 @@ func (s *Store) Cleanup(days int) (int, error) {
 		}
 		trashDir := filepath.Join(base, fmt.Sprintf(".deleting-%x", time.Now().UnixNano()))
 		err := os.Rename(dir, trashDir)
-		if err == nil {
+		switch {
+		case err == nil:
 			err = os.RemoveAll(trashDir)
-		} else if errors.Is(err, os.ErrNotExist) {
+		case errors.Is(err, os.ErrNotExist):
 			err = nil
-		} else if !preLockModTime.IsZero() {
+		case !preLockModTime.IsZero():
 			if chtErr := os.Chtimes(dir, preLockModTime, preLockModTime); chtErr != nil {
 				errs = append(errs, chtErr)
 			}

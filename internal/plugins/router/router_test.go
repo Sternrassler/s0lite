@@ -476,7 +476,7 @@ func TestRouterRuleClassificationModesEnvAndInvalidConfig(t *testing.T) {
 	})
 
 	// Ungültige Regex erzeugt klaren Validierungshinweis ohne Panic.
-	errs := h.routerExt.Validate()
+	errs := h.routerExt.LoadConfig().Errors
 	if len(errs) == 0 || !strings.Contains(errs[0], "ungültige Regex") {
 		t.Fatalf("erwartete Regex-Validierungshinweis, bekam %#v", errs)
 	}
@@ -508,7 +508,7 @@ func TestRouterRuleClassificationModesEnvAndInvalidConfig(t *testing.T) {
 	if !strings.Contains(joinedNotes, "fast") || !strings.Contains(joinedNotes, "kurz") {
 		t.Fatalf("input.notes fehlt Hint-Empfehlung: %q", joinedNotes)
 	}
-	if sl := h.routerExt.StatusLine(); !strings.Contains(sl, "router: hint") || !strings.Contains(sl, "hint -> fast") {
+	if sl := h.routerExt.statusLineWithConfig(h.routerExt.LoadConfig()); !strings.Contains(sl, "router: hint") || !strings.Contains(sl, "hint -> fast") {
 		t.Fatalf("Statusline fehlt Hint-Info: %q", sl)
 	}
 
@@ -853,8 +853,8 @@ func TestRouterStatuslineInputAboveAndSlashCommands(t *testing.T) {
 			t.Fatalf("erwartete Router-Item auch bei Breite 40, bekam %#v", narrow)
 		}
 		for _, l := range narrow {
-			if extensions.Cells(l) > 40 {
-				t.Fatalf("Statusline-Zeile überschreitet Terminalbreite 40: cells=%d line=%q", extensions.Cells(l), l)
+			if core.Cells(l) > 40 {
+				t.Fatalf("Statusline-Zeile überschreitet Terminalbreite 40: cells=%d line=%q", core.Cells(l), l)
 			}
 		}
 		return nil, nil
@@ -991,7 +991,7 @@ func TestRouterGuardsNoProviderTiersInvalidPatternsMessagesAndSanitization(t *te
 		},
 	})
 
-	errs := h.routerExt.Validate()
+	errs := h.routerExt.LoadConfig().Errors
 	joinedErrs := strings.Join(errs, "\n")
 	if !strings.Contains(joinedErrs, "ungültiger Glob") || !strings.Contains(joinedErrs, "ungültige Regex") || !strings.Contains(joinedErrs, "unbekanntes Tier") {
 		t.Fatalf("erwartete Validierungswarnungen für Glob, Regex und unbekanntes minTier, bekam: %v", errs)
@@ -1222,7 +1222,7 @@ func TestRouterHintPersistenceContinueModeSwitchingSanitizationAndNoDoubleRegist
 	if !strings.Contains(joinedNotes, "deep") || !strings.Contains(joinedNotes, "Architektur-Check") {
 		t.Fatalf("Hint-Empfehlung hätte nach Turn-Ende sichtbar bleiben müssen: %q", joinedNotes)
 	}
-	if sl := h.routerExt.StatusLine(); !strings.Contains(sl, "hint -> deep") || !strings.Contains(sl, "tier: base") {
+	if sl := h.routerExt.statusLineWithConfig(h.routerExt.LoadConfig()); !strings.Contains(sl, "hint -> deep") || !strings.Contains(sl, "tier: base") {
 		t.Fatalf("Statusline nach Hint-Turn unerwartet: %q", sl)
 	}
 	cur, _ = h.modelExt.Current(context.Background())
@@ -1231,7 +1231,7 @@ func TestRouterHintPersistenceContinueModeSwitchingSanitizationAndNoDoubleRegist
 	}
 	// chat.end räumt Hint sauber ab.
 	_, _ = h.hooks.Invoke("chat.end", nil, h.store)
-	if sl := h.routerExt.StatusLine(); strings.Contains(sl, "hint ->") {
+	if sl := h.routerExt.statusLineWithConfig(h.routerExt.LoadConfig()); strings.Contains(sl, "hint ->") {
 		t.Fatalf("chat.end hätte Hint entfernen müssen: %q", sl)
 	}
 

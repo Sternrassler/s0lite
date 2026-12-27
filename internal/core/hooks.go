@@ -109,34 +109,32 @@ func (r *HookRegistry) resolveActivePlugin() string {
 	return currentActivePluginForHookRegistry(r)
 }
 
+func registerHookEntry[T any](r *HookRegistry, target map[string][]hookEntry[T], name string, order int, pluginName string, fn T) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.seq++
+	target[name] = append(target[name], hookEntry[T]{order: order, seq: r.seq, plugin: pluginName, fn: fn})
+}
+
 func (r *HookRegistry) beforeForPlugin(name string, order int, pluginName string, fn BeforeFunc) {
 	if fn == nil {
 		return
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.seq++
-	r.before[name] = append(r.before[name], hookEntry[BeforeFunc]{order: order, seq: r.seq, plugin: pluginName, fn: fn})
+	registerHookEntry(r, r.before, name, order, pluginName, fn)
 }
 
 func (r *HookRegistry) afterForPlugin(name string, order int, pluginName string, fn AfterFunc) {
 	if fn == nil {
 		return
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.seq++
-	r.after[name] = append(r.after[name], hookEntry[AfterFunc]{order: order, seq: r.seq, plugin: pluginName, fn: fn})
+	registerHookEntry(r, r.after, name, order, pluginName, fn)
 }
 
 func (r *HookRegistry) wrapForPlugin(name string, order int, pluginName string, fn WrapFunc) {
 	if fn == nil {
 		return
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.seq++
-	r.wrap[name] = append(r.wrap[name], hookEntry[WrapFunc]{order: order, seq: r.seq, plugin: pluginName, fn: fn})
+	registerHookEntry(r, r.wrap, name, order, pluginName, fn)
 }
 
 // Before registriert einen Before-Hook für name mit Sortiergewicht order.

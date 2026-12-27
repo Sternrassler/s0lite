@@ -37,6 +37,7 @@ s0lite [flags] [command [args...]]
 | `s0lite` | Starts an interactive session in the current working directory |
 | `s0lite --isolated` | Starts an isolated chat with its own local `config.json` and `.env` (does **not** isolate `AGENTS.md` or global skill discovery) |
 | `s0lite --session=<id>` | Sends commands to a running session via Unix domain socket IPC |
+| `s0lite --max-steps=<n>` | Sets the maximum number of agent loop steps per turn (`<= 0` = unlimited, default `200`; overrides `S0LITE_MAX_STEPS` and `agent.maxSteps`) |
 | `s0lite resume <id> [cmd]` | Resumes a saved chat |
 | `s0lite -v` / `--version` | Prints the version |
 | `s0lite -h` / `--help` | Prints CLI flags and all registered commands |

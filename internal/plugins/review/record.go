@@ -206,7 +206,7 @@ func IsValidSHA256Hex(s string) bool {
 	if len(s) != 64 {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		c := s[i]
 		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
 			return false
@@ -409,20 +409,7 @@ func RenderReviewMarkdown(rec *ReviewRecord) string {
 		if rev.Summary != "" {
 			fmt.Fprintf(&b, "\n%s\n", rev.Summary)
 		}
-		if len(rev.Findings) > 0 {
-			b.WriteString("\n### Befunde\n\n")
-			for _, f := range rev.Findings {
-				loc := f.File
-				if f.Line > 0 && loc != "" {
-					loc = fmt.Sprintf("%s:%d", loc, f.Line)
-				}
-				if loc != "" {
-					fmt.Fprintf(&b, "- **[%s]** `%s`: %s\n", f.Severity, loc, f.Detail)
-				} else {
-					fmt.Fprintf(&b, "- **[%s]** %s\n", f.Severity, f.Detail)
-				}
-			}
-		}
+		writeMarkdownFindings(&b, "### Befunde", rev.Findings)
 	}
 	return redact.Scan(b.String()).Text
 }
@@ -774,4 +761,22 @@ func syncDirBestEffort(dir string) error {
 		return syncErr
 	}
 	return closeErr
+}
+
+func writeMarkdownFindings(b *strings.Builder, heading string, findings []ReviewFinding) {
+	if len(findings) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "\n%s\n\n", heading)
+	for _, f := range findings {
+		loc := f.File
+		if f.Line > 0 && loc != "" {
+			loc = fmt.Sprintf("%s:%d", loc, f.Line)
+		}
+		if loc != "" {
+			fmt.Fprintf(b, "- **[%s]** `%s`: %s\n", f.Severity, loc, f.Detail)
+		} else {
+			fmt.Fprintf(b, "- **[%s]** %s\n", f.Severity, f.Detail)
+		}
+	}
 }

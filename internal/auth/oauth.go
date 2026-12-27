@@ -379,7 +379,7 @@ func (m *Manager) StartLoopbackLogin(ctx context.Context, cfg OAuthConfig, openB
 		redirectPath = "/" + redirectPath
 	}
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		return TokenSet{}, fmt.Errorf("auth: Loopback-Listener fehlgeschlagen: %w", err)
 	}

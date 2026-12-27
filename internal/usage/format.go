@@ -40,11 +40,6 @@ func groupThousands(digits string) string {
 	return b.String()
 }
 
-// FormatTokens liefert die deutsche Tausendertrennung: 1234567 -> "1.234.567".
-func FormatTokens(value int) string {
-	return groupThousands(strconv.Itoa(value))
-}
-
 // FormatUSD zeigt einen USD-Betrag mit deutschem Komma; gerundet wird erst hier
 // (ROUND_HALF_UP auf Cent). nil (unbekannt) und 0 bleiben unterscheidbar:
 // "unbekannt" gegenüber "0,00 $". Ab 0,01 $ mit zwei Nachkommastellen

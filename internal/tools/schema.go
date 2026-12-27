@@ -289,13 +289,14 @@ func isValidJSONNumber(s string) bool {
 			return false
 		}
 	}
-	if s[i] == '0' {
+	switch {
+	case s[i] == '0':
 		i++
-	} else if s[i] >= '1' && s[i] <= '9' {
+	case s[i] >= '1' && s[i] <= '9':
 		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
 			i++
 		}
-	} else {
+	default:
 		return false
 	}
 	if i < len(s) && s[i] == '.' {

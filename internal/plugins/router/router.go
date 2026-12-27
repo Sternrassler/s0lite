@@ -281,11 +281,6 @@ func (e *Extension) Sync() {
 	e.syncTools()
 }
 
-// Validate prüft die aktuelle Router-Konfiguration und liefert etwaige Validierungshinweise.
-func (e *Extension) Validate() []string {
-	return e.LoadConfig().Errors
-}
-
 func parseRouterSection(rawRouter any, exists bool) parsedRouterSection {
 	parsed := parsedRouterSection{
 		autoReset:  true,
@@ -479,13 +474,14 @@ func (e *Extension) LoadConfig() RouterConfig {
 		out.ModeFromEnv = false
 		out.ModeFromRuntime = true
 	} else if out.Mode == "" {
-		if invalidEnvMode || parsed.invalidConfigMode {
+		switch {
+		case invalidEnvMode || parsed.invalidConfigMode:
 			out.Mode = ModeOff
-		} else if parsed.hasConfigMode {
+		case parsed.hasConfigMode:
 			out.Mode = parsed.configMode
-		} else if len(out.Tiers) > 0 {
+		case len(out.Tiers) > 0:
 			out.Mode = ModeAuto
-		} else {
+		default:
 			out.Mode = ModeOff
 		}
 	}
@@ -571,28 +567,6 @@ func parseConfigBool(val any) (bool, bool) {
 		}
 	}
 	return false, false
-}
-
-func parseIntValue(val any) (int, bool) {
-	switch v := val.(type) {
-	case int:
-		return v, true
-	case int64:
-		return int(v), true
-	case float64:
-		if float64(int(v)) != v {
-			return 0, false
-		}
-		return int(v), true
-	case json.Number:
-		n, err := v.Int64()
-		if err != nil {
-			return 0, false
-		}
-		return int(n), true
-	default:
-		return 0, false
-	}
 }
 
 func parseStringSlice(val any, field string) ([]string, error) {
@@ -696,7 +670,7 @@ func parseTiersMap(raw map[string]any, dst map[string]map[string]TierSpec, errs 
 			}
 			for _, rankKey := range []string{"rank", "order"} {
 				if v, exists := specMap[rankKey]; exists && v != nil {
-					if r, ok := parseIntValue(v); ok {
+					if r, ok := core.ParseIntValue(v); ok {
 						spec.Rank = r
 						spec.HasRank = true
 					}
@@ -749,7 +723,7 @@ func parseRulesSlice(raw []any, errs *[]string) []RuleSpec {
 			}
 		}
 		if v, exists := m["minLen"]; exists && v != nil {
-			n, ok := parseIntValue(v)
+			n, ok := core.ParseIntValue(v)
 			if !ok || n < 0 {
 				*errs = append(*errs, fmt.Sprintf("router.rules[%d].minLen: nicht-negative Ganzzahl erwartet", idx))
 				rule.invalid = true
@@ -758,7 +732,7 @@ func parseRulesSlice(raw []any, errs *[]string) []RuleSpec {
 			}
 		}
 		if v, exists := m["maxLen"]; exists && v != nil {
-			n, ok := parseIntValue(v)
+			n, ok := core.ParseIntValue(v)
 			if !ok || n < 0 {
 				*errs = append(*errs, fmt.Sprintf("router.rules[%d].maxLen: nicht-negative Ganzzahl erwartet", idx))
 				rule.invalid = true

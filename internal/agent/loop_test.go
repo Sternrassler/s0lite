@@ -2,8 +2,10 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -1263,4 +1265,217 @@ func TestAgentClientNilReturnsDeterministicErrorWithoutDefaultClient(t *testing.
 	if hits := defaultClientCalls.Load(); hits != 0 {
 		t.Fatalf("llm.DefaultClient wurde %d-mal aufgerufen, erwartet 0", hits)
 	}
+}
+
+func TestMaxStepsConfigAndEnvResolution(t *testing.T) {
+	t.Setenv("S0LITE_MAX_STEPS", "")
+
+	newCfgAgent := func(val any, hasKey bool) *Agent {
+		base := t.TempDir()
+		hooks := core.NewHookRegistry()
+		cfg, err := core.NewConfigWithHooks(base, "", hooks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hasKey {
+			if err := cfg.Save(map[string]any{
+				"agent": map[string]any{
+					"maxSteps": val,
+				},
+			}, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return &Agent{Config: cfg}
+	}
+
+	var nilAgent *Agent
+	if got := nilAgent.maxSteps(); got != DefaultMaxSteps {
+		t.Fatalf("nil-Agent maxSteps = %d, erwartet %d", got, DefaultMaxSteps)
+	}
+
+	agMissing := newCfgAgent(nil, false)
+	if got := agMissing.maxSteps(); got != DefaultMaxSteps {
+		t.Fatalf("fehlendes Config-Feld = %d, erwartet %d", got, DefaultMaxSteps)
+	}
+
+	for _, tc := range []struct {
+		name string
+		val  any
+		want int
+	}{
+		{name: "positive float64", val: float64(50), want: 50},
+		{name: "positive json.Number", val: json.Number("75"), want: 75},
+		{name: "zero int unlimited", val: 0, want: 0},
+		{name: "zero float64 unlimited", val: float64(0), want: 0},
+		{name: "negative unlimited", val: -5, want: 0},
+		{name: "string invalid defaults", val: "50", want: DefaultMaxSteps},
+		{name: "bool invalid defaults", val: false, want: DefaultMaxSteps},
+		{name: "fractional float invalid defaults", val: 12.5, want: DefaultMaxSteps},
+		{name: "NaN invalid defaults", val: math.NaN(), want: DefaultMaxSteps},
+	} {
+		t.Run("config/"+tc.name, func(t *testing.T) {
+			t.Setenv("S0LITE_MAX_STEPS", "")
+			ag := newCfgAgent(tc.val, true)
+			if got := ag.maxSteps(); got != tc.want {
+				t.Fatalf("maxSteps(%v) = %d, erwartet %d", tc.val, got, tc.want)
+			}
+		})
+	}
+
+	t.Run("env overrides config", func(t *testing.T) {
+		t.Setenv("S0LITE_MAX_STEPS", "42")
+		ag := newCfgAgent(10, true)
+		if got := ag.maxSteps(); got != 42 {
+			t.Fatalf("S0LITE_MAX_STEPS=42: maxSteps = %d, erwartet 42", got)
+		}
+	})
+
+	t.Run("env <= 0 disables limit", func(t *testing.T) {
+		for _, raw := range []string{"0", "-1", " -10 "} {
+			t.Setenv("S0LITE_MAX_STEPS", raw)
+			ag := newCfgAgent(10, true)
+			if got := ag.maxSteps(); got != 0 {
+				t.Fatalf("S0LITE_MAX_STEPS=%q: maxSteps = %d, erwartet 0", raw, got)
+			}
+		}
+	})
+
+	t.Run("invalid env falls back to config then default", func(t *testing.T) {
+		t.Setenv("S0LITE_MAX_STEPS", "not-a-number")
+		agCfg := newCfgAgent(33, true)
+		if got := agCfg.maxSteps(); got != 33 {
+			t.Fatalf("ungültiges S0LITE_MAX_STEPS mit Config: maxSteps = %d, erwartet 33", got)
+		}
+		agNoCfg := newCfgAgent(nil, false)
+		if got := agNoCfg.maxSteps(); got != DefaultMaxSteps {
+			t.Fatalf("ungültiges S0LITE_MAX_STEPS ohne Config: maxSteps = %d, erwartet %d", got, DefaultMaxSteps)
+		}
+	})
+
+	t.Run("struct field overrides env and config", func(t *testing.T) {
+		t.Setenv("S0LITE_MAX_STEPS", "99")
+		agPositive := newCfgAgent(10, true)
+		agPositive.MaxSteps = 7
+		if got := agPositive.maxSteps(); got != 7 {
+			t.Fatalf("MaxSteps=7: maxSteps = %d, erwartet 7", got)
+		}
+
+		agUnlimited := newCfgAgent(10, true)
+		agUnlimited.MaxSteps = -1
+		if got := agUnlimited.maxSteps(); got != 0 {
+			t.Fatalf("MaxSteps=-1: maxSteps = %d, erwartet 0", got)
+		}
+	})
+}
+
+func TestAgentRunLoopRespectsConfiguredMaxSteps(t *testing.T) {
+	t.Run("config agent.maxSteps limits steps", func(t *testing.T) {
+		t.Setenv("S0LITE_MAX_STEPS", "")
+		var apiCalls atomic.Int32
+		ag, _, toolsReg, _, _ := setupLoopTestAgent(t, func(_ context.Context, _ *llm.Client, _ llm.Request) (llm.Response, error) {
+			n := apiCalls.Add(1)
+			return llm.Response{
+				Message: llm.Message{
+					Role: "assistant",
+					ToolCalls: []llm.ToolCall{
+						{ID: fmt.Sprintf("c%d", n), Type: "function", Function: llm.ToolCallFunction{Name: "noop", Arguments: `{}`}},
+					},
+				},
+			}, nil
+		})
+		if err := ag.Config.Save(map[string]any{
+			"agent": map[string]any{"maxSteps": 2},
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+		toolsReg.Register(tools.Tool{
+			Name: "noop",
+			Run: func(context.Context, map[string]any) (tools.Result, error) {
+				return tools.Result{Text: "ok", OK: new(true)}, nil
+			},
+		})
+
+		err := ag.Turn(context.Background(), "config-limit")
+		if !errors.Is(err, ErrMaxStepsExceeded) {
+			t.Fatalf("erwartet ErrMaxStepsExceeded, bekam %v", err)
+		}
+		if apiCalls.Load() != 2 {
+			t.Fatalf("erwartet 2 API-Calls gemäß config agent.maxSteps=2, bekam %d", apiCalls.Load())
+		}
+	})
+
+	t.Run("env S0LITE_MAX_STEPS overrides config", func(t *testing.T) {
+		t.Setenv("S0LITE_MAX_STEPS", "4")
+		var apiCalls atomic.Int32
+		ag, _, toolsReg, _, _ := setupLoopTestAgent(t, func(_ context.Context, _ *llm.Client, _ llm.Request) (llm.Response, error) {
+			n := apiCalls.Add(1)
+			return llm.Response{
+				Message: llm.Message{
+					Role: "assistant",
+					ToolCalls: []llm.ToolCall{
+						{ID: fmt.Sprintf("c%d", n), Type: "function", Function: llm.ToolCallFunction{Name: "noop", Arguments: `{}`}},
+					},
+				},
+			}, nil
+		})
+		if err := ag.Config.Save(map[string]any{
+			"agent": map[string]any{"maxSteps": 2},
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+		toolsReg.Register(tools.Tool{
+			Name: "noop",
+			Run: func(context.Context, map[string]any) (tools.Result, error) {
+				return tools.Result{Text: "ok", OK: new(true)}, nil
+			},
+		})
+
+		err := ag.Turn(context.Background(), "env-limit")
+		if !errors.Is(err, ErrMaxStepsExceeded) {
+			t.Fatalf("erwartet ErrMaxStepsExceeded, bekam %v", err)
+		}
+		if apiCalls.Load() != 4 {
+			t.Fatalf("erwartet 4 API-Calls gemäß S0LITE_MAX_STEPS=4, bekam %d", apiCalls.Load())
+		}
+	})
+
+	t.Run("config agent.maxSteps=0 allows unlimited steps", func(t *testing.T) {
+		t.Setenv("S0LITE_MAX_STEPS", "")
+		var apiCalls atomic.Int32
+		ag, _, toolsReg, _, _ := setupLoopTestAgent(t, func(_ context.Context, _ *llm.Client, _ llm.Request) (llm.Response, error) {
+			n := apiCalls.Add(1)
+			if n <= 3 {
+				return llm.Response{
+					Message: llm.Message{
+						Role: "assistant",
+						ToolCalls: []llm.ToolCall{
+							{ID: fmt.Sprintf("c%d", n), Type: "function", Function: llm.ToolCallFunction{Name: "noop", Arguments: `{}`}},
+						},
+					},
+				}, nil
+			}
+			return llm.Response{
+				Message: llm.Message{Role: "assistant", Content: "fertig"},
+			}, nil
+		})
+		if err := ag.Config.Save(map[string]any{
+			"agent": map[string]any{"maxSteps": 0},
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+		toolsReg.Register(tools.Tool{
+			Name: "noop",
+			Run: func(context.Context, map[string]any) (tools.Result, error) {
+				return tools.Result{Text: "ok", OK: new(true)}, nil
+			},
+		})
+
+		if err := ag.Turn(context.Background(), "unlimited"); err != nil {
+			t.Fatalf("unerwarteter Fehler bei agent.maxSteps=0: %v", err)
+		}
+		if apiCalls.Load() != 4 {
+			t.Fatalf("erwartet 4 API-Calls, bekam %d", apiCalls.Load())
+		}
+	})
 }

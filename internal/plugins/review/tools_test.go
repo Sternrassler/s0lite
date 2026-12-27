@@ -442,7 +442,7 @@ func TestToolBudgetsAndOutputSanitizationTriggerCoverageDeficit(t *testing.T) {
 		if strings.Contains(out, "sk-proj-SecretInToolOut1234567890") {
 			t.Fatalf("Tool-Ausgabe wurde nicht sanitisiert: %q", out)
 		}
-		if !exec.Budget().CoverageDeficit() {
+		if !exec.budget.CoverageDeficit() {
 			t.Fatal("erwartete coverageDeficit=true bei maxToolOutputBytes-Überschreitung")
 		}
 	})
@@ -468,7 +468,7 @@ func TestToolBudgetsAndOutputSanitizationTriggerCoverageDeficit(t *testing.T) {
 		if _, err := exec.Execute(context.Background(), ToolReviewReadFile, `{"path":"a.txt"}`); !errors.Is(err, ErrBudgetExceeded) {
 			t.Fatalf("erwartete ErrBudgetExceeded bei maxReadBytesTotal, bekam: %v", err)
 		}
-		if !exec.Budget().CoverageDeficit() {
+		if !exec.budget.CoverageDeficit() {
 			t.Fatal("erwartete coverageDeficit=true bei maxReadBytesTotal")
 		}
 	})
@@ -495,8 +495,8 @@ func TestToolBudgetsAndOutputSanitizationTriggerCoverageDeficit(t *testing.T) {
 		if err != nil {
 			t.Fatalf("review_list_files: %v", err)
 		}
-		if !strings.Contains(out, "[truncated: maxFilesScanned]") || !exec.Budget().CoverageDeficit() {
-			t.Fatalf("erwartete maxFilesScanned-Truncation + coverageDeficit=true, bekam out=%q deficit=%v", out, exec.Budget().CoverageDeficit())
+		if !strings.Contains(out, "[truncated: maxFilesScanned]") || !exec.budget.CoverageDeficit() {
+			t.Fatalf("erwartete maxFilesScanned-Truncation + coverageDeficit=true, bekam out=%q deficit=%v", out, exec.budget.CoverageDeficit())
 		}
 	})
 

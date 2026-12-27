@@ -159,7 +159,7 @@ func (s *SteerExtension) isLocal(ctx context.Context) bool {
 	if s != nil && s.IsLocalFunc != nil {
 		return s.IsLocalFunc(ctx)
 	}
-	if IsRemoteSession(ctx) {
+	if core.IsRemoteSession(ctx) {
 		return false
 	}
 	if s != nil && s.Session != nil {

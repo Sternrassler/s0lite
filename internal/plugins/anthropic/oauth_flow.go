@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
@@ -38,150 +37,30 @@ func (a *Adapter) wrapChooseProvider(call *core.Call, next func() error) error {
 
 func (a *Adapter) handleChooseProvider(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
 	prov, _ := llm.ProviderFromConfig(cfg, PresetName)
-	curMode := auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg)
-	if curMode == "" {
-		toks := auth.ReadEnvTokens(cfg, tokenSpec)
-		if strings.TrimSpace(core.Resolve(prov.EffectiveKey())) == "" && (toks.AccessToken != "" || toks.RefreshToken != "") {
-			curMode = authModeOAuth
-		} else {
-			curMode = authModeAPIKey
-		}
-	}
-
-	modeBox := core.NewBox()
-	modeBox.Label = "Anthropic Auth"
-	modeBox.Note = "Authentifizierungsmethode für Anthropic wählen"
-	modeBox.Choices = []core.Choice{
-		{
-			Value:       authModeAPIKey,
-			Label:       "API-Key",
-			Description: "Anthropic API-Key ($ANTHROPIC_API_KEY)",
-			Current:     curMode != authModeOAuth,
-		},
-		{
+	return auth.HandleChooseAuthMode(ctx, call, cfg, hooks, ui, auth.ChooseAuthModeSpec{
+		PresetName:    PresetName,
+		ProviderLabel: "Anthropic",
+		DialogLabel:   "Anthropic Auth",
+		DialogNote:    "Authentifizierungsmethode für Anthropic wählen",
+		APIKeyDesc:    "Anthropic API-Key ($ANTHROPIC_API_KEY)",
+		OAuthChoices: []auth.OAuthModeChoice{{
 			Value:       authModeOAuth,
 			Label:       "Claude-Subscription-OAuth",
 			Description: "Claude Pro/Max Subscription (OAuth 2.0 PKCE)",
-			Current:     curMode == authModeOAuth,
-		},
-	}
-
-	selectedMode, cancelled, dlgErr := core.RunDialog(ctx, hooks, ui, modeBox)
-	if dlgErr != nil {
-		return dlgErr
-	}
-	if cancelled || strings.TrimSpace(selectedMode) == "" {
-		call.SetResult("")
-		return nil
-	}
-
-	switch strings.ToLower(strings.TrimSpace(selectedMode)) {
-	case authModeAPIKey, "api_key", "apikey":
-		return a.handleAPIKeyAuth(ctx, call, cfg, hooks, ui, prov)
-	case authModeOAuth, "claude-subscription-oauth", "subscription":
-		return a.handleOAuthLogin(ctx, call, cfg, hooks, ui)
-	default:
-		call.SetResult("")
-		return nil
-	}
-}
-
-func (a *Adapter) handleAPIKeyAuth(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI, prov llm.Provider) error {
-	keyExpr := prov.EffectiveKey()
-	if keyExpr == "" {
-		keyExpr = "$ANTHROPIC_API_KEY"
-	}
-	keyDisplay := keyExpr
-	if !strings.HasPrefix(keyExpr, "$") {
-		keyDisplay = "configured"
-	}
-	resolved := keyExpr
-	envName := "ANTHROPIC_API_KEY"
-	if strings.HasPrefix(keyExpr, "$") {
-		resolved = core.Resolve(keyExpr)
-		envName = keyExpr[1:]
-	}
-
-	if resolved != "" {
-		actBox := core.NewBox()
-		actBox.Label = fmt.Sprintf("API Key (%s)", keyDisplay)
-		actBox.Choices = []core.Choice{
-			{Value: "use", Label: "use", Description: fmt.Sprintf("Use existing key (%s)", keyDisplay)},
-			{Value: "change", Label: "change", Description: "Enter a new API key"},
-		}
-		act, actCancelled, actErr := core.RunDialog(ctx, hooks, ui, actBox)
-		if actErr != nil {
-			return actErr
-		}
-		if actCancelled {
-			call.SetResult("")
-			return nil
-		}
-		if strings.EqualFold(strings.TrimSpace(act), "change") {
-			secBox := core.NewBox()
-			secBox.Label = fmt.Sprintf("API Key (%s)", keyDisplay)
-			secBox.Secret = true
-			newKey, secCancelled, secErr := core.RunDialog(ctx, hooks, ui, secBox)
-			if secErr != nil {
-				return secErr
-			}
-			if secCancelled {
-				call.SetResult("")
-				return nil
-			}
-			if strings.TrimSpace(newKey) != "" {
-				if err := cfg.SetEnv(envName, newKey); err != nil {
-					return err
-				}
-				if !strings.HasPrefix(keyExpr, "$") {
-					_ = cfg.Save(map[string]any{"providers": map[string]any{PresetName: map[string]any{"key": "$" + envName}}}, true)
-				}
-			}
-		}
-	} else {
-		secBox := core.NewBox()
-		secBox.Label = fmt.Sprintf("API Key (%s)", keyDisplay)
-		secBox.Secret = true
-		newKey, secCancelled, secErr := core.RunDialog(ctx, hooks, ui, secBox)
-		if secErr != nil {
-			return secErr
-		}
-		if secCancelled {
-			call.SetResult("")
-			return nil
-		}
-		if strings.TrimSpace(newKey) != "" {
-			if err := cfg.SetEnv(envName, newKey); err != nil {
-				return err
-			}
-		}
-	}
-
-	return setAnthropicAuthMode(cfg, authModeAPIKey)
+			Aliases:     []string{"claude-subscription-oauth", "subscription"},
+			OnSelect:    a.handleOAuthLogin,
+		}},
+		DefaultKeyEnv:    "ANTHROPIC_API_KEY",
+		TokenSpec:        tokenSpec,
+		CurrentMode:      auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg),
+		EffectiveKeyExpr: prov.EffectiveKey(),
+	})
 }
 
 func (a *Adapter) handleOAuthLogin(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
-	toks := auth.ReadEnvTokens(cfg, tokenSpec)
-	if toks.AccessToken != "" || toks.RefreshToken != "" {
-		choiceBox := core.NewBox()
-		choiceBox.Label = "Claude Subscription OAuth Login"
-		choiceBox.Note = core.SanitizeTerminalText("Bestehender Claude-OAuth-Login gefunden")
-		choiceBox.Choices = []core.Choice{
-			{Value: "keep", Label: "keep", Description: "Bestehenden Login beibehalten", Current: true},
-			{Value: "new", Label: "new", Description: "Neuen Claude-OAuth-Login starten"},
-		}
-		act, cancelled, dlgErr := core.RunDialog(ctx, hooks, ui, choiceBox)
-		if dlgErr != nil {
-			return dlgErr
-		}
-		if cancelled {
-			call.SetResult("")
-			return nil
-		}
-		switch strings.ToLower(strings.TrimSpace(act)) {
-		case "", "keep", "use":
-			return setAnthropicAuthMode(cfg, authModeOAuth)
-		}
+	proceed, err := auth.PromptKeepOrNewOAuthLogin(ctx, call, cfg, hooks, ui, tokenSpec, PresetName, "Anthropic", "Claude Subscription OAuth Login", "Bestehender Claude-OAuth-Login gefunden", "Neuen Claude-OAuth-Login starten")
+	if err != nil || !proceed {
+		return err
 	}
 
 	sess, err := a.startPKCELogin(cfg)
@@ -198,10 +77,7 @@ func (a *Adapter) handleOAuthLogin(ctx context.Context, call *core.Call, cfg *co
 	box := core.NewBox()
 	box.Label = "Claude Subscription OAuth Login"
 	box.KeysOnly = true
-	box.Note = core.SanitizeTerminalText(fmt.Sprintf(
-		"Browser-Login (Esc zum Abbrechen): %s",
-		safeURL,
-	))
+	box.Note = core.SanitizeTerminalText("Browser-Login (Esc zum Abbrechen): " + safeURL)
 
 	loginCtx, loginCancel := context.WithTimeout(ctx, a.effectiveLoginTimeout())
 	defer loginCancel()

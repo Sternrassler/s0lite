@@ -54,23 +54,8 @@ func checkScriptInvocation(assigns []envAssign, args []shellWord) string {
 			for j := 0; j < len(flags); j++ {
 				switch flags[j] {
 				case 'c':
-					var cmdStr string
-					if j+1 < len(flags) {
-						cmdStr = flags[j+1:]
-					} else {
-						if i+1 >= len(args) {
-							return "script -c ohne Kommando ist im Modus enforce blockiert"
-						}
-						if args[i+1].isDynamic() {
-							return "dynamisches Kommando bei script -c ist im Modus enforce blockiert"
-						}
-						cmdStr = args[i+1].value
-						i++
-					}
-					if subIntent, reason := analyzeShellScript(cmdStr, true); reason != "" {
+					if reason := checkFlagInlineScript(flags, j, args, &i, "script -c"); reason != "" {
 						return reason
-					} else if subIntent != nil {
-						return fmt.Sprintf("Delivery-Konstrukt über script -c (%s) ist im Modus enforce blockiert", subIntent.CommandLabel)
 					}
 					j = len(flags)
 				case 'B', 'I', 'O', 'T', 'o', 'E':
@@ -85,18 +70,17 @@ func checkScriptInvocation(assigns []envAssign, args []shellWord) string {
 	return ""
 }
 
-func checkFlockInvocation(assigns []envAssign, args []shellWord, depth int) string {
-	if reason := checkGitConfigOverrideAssigns(assigns, "flock"); reason != "" {
+func analyzeFlockCmdString(cmdStr string) string {
+	if subIntent, reason := analyzeShellScript(cmdStr, true); reason != "" {
 		return reason
+	} else if subIntent != nil {
+		return fmt.Sprintf("Delivery-Konstrukt über flock -c (%s) ist im Modus enforce blockiert", subIntent.CommandLabel)
 	}
-	analyzeFlockCmd := func(cmdStr string) string {
-		if subIntent, reason := analyzeShellScript(cmdStr, true); reason != "" {
-			return reason
-		} else if subIntent != nil {
-			return fmt.Sprintf("Delivery-Konstrukt über flock -c (%s) ist im Modus enforce blockiert", subIntent.CommandLabel)
-		}
-		return ""
-	}
+	return ""
+}
+
+func skipFlockFlags(args []shellWord) (int, string) {
+	analyzeFlockCmd := analyzeFlockCmdString
 	i := 0
 	for i < len(args) {
 		w := args[i]
@@ -106,7 +90,7 @@ func checkFlockInvocation(assigns []envAssign, args []shellWord, depth int) stri
 			break
 		}
 		if w.isDynamic() && strings.HasPrefix(val, "-") {
-			return "dynamische Option bei flock ist im Modus enforce blockiert"
+			return 0, "dynamische Option bei flock ist im Modus enforce blockiert"
 		}
 		if !strings.HasPrefix(val, "-") || val == "-" {
 			break
@@ -114,18 +98,18 @@ func checkFlockInvocation(assigns []envAssign, args []shellWord, depth int) stri
 		switch {
 		case val == "-c" || val == "--command":
 			if i+1 >= len(args) {
-				return fmt.Sprintf("flock %s ohne Kommando ist im Modus enforce blockiert", val)
+				return 0, fmt.Sprintf("flock %s ohne Kommando ist im Modus enforce blockiert", val)
 			}
 			if args[i+1].isDynamic() {
-				return fmt.Sprintf("dynamisches Kommando bei flock %s ist im Modus enforce blockiert", val)
+				return 0, fmt.Sprintf("dynamisches Kommando bei flock %s ist im Modus enforce blockiert", val)
 			}
 			if reason := analyzeFlockCmd(args[i+1].value); reason != "" {
-				return reason
+				return 0, reason
 			}
 			i += 2
 		case strings.HasPrefix(val, "--command="):
 			if reason := analyzeFlockCmd(strings.TrimPrefix(val, "--command=")); reason != "" {
-				return reason
+				return 0, reason
 			}
 			i++
 		case val == "-w" || val == "--wait" || val == "--timeout" || val == "-E" || val == "--conflict-exit-code":
@@ -144,16 +128,16 @@ func checkFlockInvocation(assigns []envAssign, args []shellWord, depth int) stri
 						cmdStr = flags[j+1:]
 					} else {
 						if i+1 >= len(args) {
-							return "flock -c ohne Kommando ist im Modus enforce blockiert"
+							return 0, "flock -c ohne Kommando ist im Modus enforce blockiert"
 						}
 						if args[i+1].isDynamic() {
-							return "dynamisches Kommando bei flock -c ist im Modus enforce blockiert"
+							return 0, "dynamisches Kommando bei flock -c ist im Modus enforce blockiert"
 						}
 						cmdStr = args[i+1].value
 						i++
 					}
 					if reason := analyzeFlockCmd(cmdStr); reason != "" {
-						return reason
+						return 0, reason
 					}
 					j = len(flags)
 				case 'w', 'E':
@@ -168,6 +152,18 @@ func checkFlockInvocation(assigns []envAssign, args []shellWord, depth int) stri
 			i++
 		}
 	}
+	return i, ""
+}
+
+func checkFlockInvocation(assigns []envAssign, args []shellWord, depth int) string {
+	if reason := checkGitConfigOverrideAssigns(assigns, "flock"); reason != "" {
+		return reason
+	}
+	i, errReason := skipFlockFlags(args)
+	if errReason != "" {
+		return errReason
+	}
+	analyzeFlockCmd := analyzeFlockCmdString
 	if i >= len(args) {
 		return ""
 	}
@@ -314,7 +310,7 @@ func checkSuInvocation(cmdBase string, assigns []envAssign, args []shellWord) st
 				cmdStr = val[idx+1:]
 			} else {
 				if i+1 >= len(args) {
-					return fmt.Sprintf("%s -c ohne Kommando ist im Modus enforce blockiert", cmdBase)
+					return cmdBase + " -c ohne Kommando ist im Modus enforce blockiert"
 				}
 				if args[i+1].isDynamic() {
 					return fmt.Sprintf("dynamisches Kommando bei %s -c ist im Modus enforce blockiert", cmdBase)
@@ -459,6 +455,28 @@ func scanLiteralDeliveryWords(label string, args []shellWord) string {
 				return reason
 			}
 		}
+	}
+	return ""
+}
+
+func checkFlagInlineScript(flags string, j int, args []shellWord, i *int, label string) string {
+	var cmdStr string
+	if j+1 < len(flags) {
+		cmdStr = flags[j+1:]
+	} else {
+		if *i+1 >= len(args) {
+			return label + " ohne Kommando ist im Modus enforce blockiert"
+		}
+		if args[*i+1].isDynamic() {
+			return fmt.Sprintf("dynamisches Kommando bei %s ist im Modus enforce blockiert", label)
+		}
+		cmdStr = args[*i+1].value
+		*i++
+	}
+	if subIntent, reason := analyzeShellScript(cmdStr, true); reason != "" {
+		return reason
+	} else if subIntent != nil {
+		return fmt.Sprintf("Delivery-Konstrukt über %s (%s) ist im Modus enforce blockiert", label, subIntent.CommandLabel)
 	}
 	return ""
 }

@@ -82,16 +82,14 @@ func NewExtension(cfg *core.Config, hooks *core.HookRegistry, cmds *core.Command
 	bridge := NewBridgeServer(mcpMgr)
 
 	ext := &Extension{
-		Config:   cfg,
-		Hooks:    hooks,
-		Commands: cmds,
-		UI:       ui,
-		Auth:     authMgr,
-		MCP:      mcpMgr,
-		Bridge:   bridge,
-		BrowserOpener: func(url string) error {
-			return defaultOpenBrowser(url)
-		},
+		Config:        cfg,
+		Hooks:         hooks,
+		Commands:      cmds,
+		UI:            ui,
+		Auth:          authMgr,
+		MCP:           mcpMgr,
+		Bridge:        bridge,
+		BrowserOpener: defaultOpenBrowser,
 	}
 	ext.Bridge.EnsureFresh = ext.ensureFresh
 	ext.Bridge.IsReserved = ext.IsReserved
@@ -577,11 +575,11 @@ func defaultOpenBrowser(targetURL string) error {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
-		cmd = exec.Command("open", targetURL)
+		cmd = exec.CommandContext(context.Background(), "open", targetURL)
 	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", targetURL)
+		cmd = exec.CommandContext(context.Background(), "rundll32", "url.dll,FileProtocolHandler", targetURL)
 	default:
-		cmd = exec.Command("xdg-open", targetURL)
+		cmd = exec.CommandContext(context.Background(), "xdg-open", targetURL)
 	}
 	return cmd.Start()
 }

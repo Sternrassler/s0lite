@@ -32,11 +32,6 @@ const (
 // ErrDialogCancelled wird zurückgegeben, wenn ein interaktiver Dialog per Esc/Ctrl+C/Ctrl+D abgebrochen wurde.
 var ErrDialogCancelled = core.ErrDialogCancelled
 
-// Mark umschließt einen Markernamen als APC-Sequenz.
-func Mark(name string) string {
-	return "\x1b_" + name + "\x1b\\"
-}
-
 // KeyEvent beschreibt eine geparste Tastatur- oder Paste-Eingabe.
 type KeyEvent = core.KeyEvent
 
@@ -48,17 +43,6 @@ var (
 	// KEYS hält global registrierte erweiterbare Key-Handler nach Tastennamen.
 	KEYS = map[string]KeyHandler{}
 )
-
-// On registriert einen globalen Key-Handler in KEYS.
-func On(keyName string, handler KeyHandler) {
-	name := strings.ToLower(strings.TrimSpace(keyName))
-	if name == "" || handler == nil {
-		return
-	}
-	keysMu.Lock()
-	KEYS[name] = handler
-	keysMu.Unlock()
-}
 
 func getGlobalKeyHandler(keyName string) KeyHandler {
 	keysMu.RLock()
@@ -110,12 +94,6 @@ func scanC1(s string, start int) int {
 	}
 }
 
-// Cells misst die sichtbare Terminal-Spaltenbreite eines Texts
-// (ANSI/Steuersequenzen = 0, CJK/Emoji = 2, Combining = 0, Backspace = -1).
-func Cells(text string) int {
-	return core.Cells(text)
-}
-
 func isSGRSeq(seq string) (isSGR bool, isReset bool) {
 	if len(seq) >= 3 && seq[0] == 0x1b && seq[1] == '[' && seq[len(seq)-1] == 'm' {
 		return true, seq == "\x1b[0m" || seq == "\x1b[m"
@@ -135,8 +113,8 @@ func Cut(line string, width int) string {
 		head = line[:idx]
 		tail = line[idx:]
 	}
-	tailWidth := Cells(tail)
-	if Cells(head)+tailWidth <= width {
+	tailWidth := core.Cells(tail)
+	if core.Cells(head)+tailWidth <= width {
 		return line
 	}
 	avail := width - tailWidth
@@ -280,7 +258,7 @@ func wrapWithSpans(text string, width int) []wrappedSpan {
 					segStartRune = lastSpaceRune + 1
 					lastSpaceByte = -1
 					lastSpaceRune = -1
-					curWidth = Cells(logical[segStartByte:i])
+					curWidth = core.Cells(logical[segStartByte:i])
 					if curWidth+rw > width && curWidth > 0 {
 						out = append(out, wrappedSpan{
 							text:      logical[segStartByte:i],
@@ -328,25 +306,6 @@ func wrapWithSpans(text string, width int) []wrappedSpan {
 
 	if len(out) == 0 {
 		out = append(out, wrappedSpan{})
-	}
-	return out
-}
-
-// Wrap bricht text an Wortgrenzen (Leerzeichen) auf höchstens width sichtbare Spalten um.
-func Wrap(text string, width int) []string {
-	return core.WrapText(text, width)
-}
-
-// Layout bricht text auf width Spalten um, kürzt per Cut und rahmt optional mit mark ein.
-func Layout(text string, width int, mark string) []string {
-	wrapped := Wrap(text, width)
-	out := make([]string, len(wrapped))
-	for i, line := range wrapped {
-		if mark != "" {
-			out[i] = Cut(Mark(mark)+line+CutSequence, width)
-		} else {
-			out[i] = Cut(line, width)
-		}
 	}
 	return out
 }

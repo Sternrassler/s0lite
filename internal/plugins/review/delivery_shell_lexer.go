@@ -6,283 +6,356 @@ import (
 	"strings"
 )
 
+type pendingHeredoc struct {
+	delim     string
+	stripTabs bool
+	quoted    bool
+	stmtIdx   int
+}
+
+type shellStmtLexer struct {
+	src               string
+	i                 int
+	stmts             []shellStmt
+	cur               shellStmt
+	pending           []pendingHeredoc
+	expectRedirTarget bool
+	expectHereString  bool
+	inSubshellDepth   int
+	inBraceGroup      bool
+	lastWordEnd       int
+}
+
 func parseShellStatements(src string) ([]shellStmt, error) {
-	type pendingHeredoc struct {
-		delim     string
-		stripTabs bool
-		quoted    bool
-		stmtIdx   int
+	l := shellStmtLexer{src: src, lastWordEnd: -1}
+	return l.parse()
+}
+
+func (l *shellStmtLexer) hasCurContent() bool {
+	c := &l.cur
+	return len(c.words) > 0 || len(c.cmdSubs) > 0 || len(c.arithExprs) > 0 ||
+		len(c.blockReasons) > 0 || len(c.condExprs) > 0 || len(c.heredocBodies) > 0 ||
+		len(c.hereStrings) > 0 || c.hasInputRedir
+}
+
+func (l *shellStmtLexer) flushStmt(sep string) {
+	if sep == "&" || l.hasCurContent() || l.cur.hasSubshell || l.cur.hasCompound {
+		l.cur.sepAfter = sep
+		l.stmts = append(l.stmts, l.cur)
 	}
-	var stmts []shellStmt
-	var cur shellStmt
-	var pending []pendingHeredoc
-	expectRedirTarget := false
-	expectHereString := false
-	inSubshellDepth := 0
-	inBraceGroup := false
-	lastWordEnd := -1
-
-	flushStmt := func(sep string) {
-		if sep == "&" || len(cur.words) > 0 || len(cur.cmdSubs) > 0 || len(cur.arithExprs) > 0 || len(cur.blockReasons) > 0 || len(cur.condExprs) > 0 || len(cur.heredocBodies) > 0 || len(cur.hereStrings) > 0 || cur.hasInputRedir || cur.hasSubshell || cur.hasCompound {
-			cur.sepAfter = sep
-			stmts = append(stmts, cur)
-		}
-		nextPipe := sep == "|" || sep == "|&"
-		cur = shellStmt{
-			pipeFromPrev: nextPipe,
-			hasSubshell:  inSubshellDepth > 0,
-			hasCompound:  inBraceGroup,
-		}
-		expectRedirTarget = false
-		expectHereString = false
-		lastWordEnd = -1
+	nextPipe := sep == "|" || sep == "|&"
+	l.cur = shellStmt{
+		pipeFromPrev: nextPipe,
+		hasSubshell:  l.inSubshellDepth > 0,
+		hasCompound:  l.inBraceGroup,
 	}
+	l.expectRedirTarget = false
+	l.expectHereString = false
+	l.lastWordEnd = -1
+}
 
-	n := len(src)
-	i := 0
-	for i < n {
-		// Whitespace (außer \n).
-		if src[i] == ' ' || src[i] == '\t' || src[i] == '\r' {
-			i++
+func (l *shellStmtLexer) parse() ([]shellStmt, error) {
+	n := len(l.src)
+	for l.i < n {
+		if l.skipTrivial() {
 			continue
 		}
-		// Zeilenfortsetzung \<newline>.
-		if src[i] == '\\' && i+1 < n && (src[i+1] == '\n' || (src[i+1] == '\r' && i+2 < n && src[i+2] == '\n')) {
-			if src[i+1] == '\r' {
-				i += 3
-			} else {
-				i += 2
+		if l.src[l.i] == '\n' {
+			if err := l.consumeNewlineAndHeredocs(); err != nil {
+				return nil, err
 			}
 			continue
 		}
-		// Kommentar am Wortanfang.
-		if src[i] == '#' {
-			for i < n && src[i] != '\n' {
-				i++
-			}
+		if handled, err := l.tryTwoCharOp(); err != nil {
+			return nil, err
+		} else if handled {
 			continue
 		}
-		// Newline-Trenner + ggf. Heredoc-Bodies einlesen.
-		if src[i] == '\n' {
-			flushStmt("\n")
-			i++
-			for _, hd := range pending {
-				nextPos, body, err := readHeredocBody(src, i, hd.delim, hd.stripTabs)
-				if err != nil {
-					return nil, err
-				}
-				i = nextPos
-				if hd.stmtIdx >= 0 && hd.stmtIdx < len(stmts) {
-					stmts[hd.stmtIdx].heredocBodies = append(stmts[hd.stmtIdx].heredocBodies, body)
-					if !hd.quoted {
-						subWord, hdErr := scanUnquotedHeredoc(body)
-						if hdErr != nil {
-							return nil, hdErr
-						}
-						stmts[hd.stmtIdx].cmdSubs = append(stmts[hd.stmtIdx].cmdSubs, subWord.cmdSubs...)
-						stmts[hd.stmtIdx].arithExprs = append(stmts[hd.stmtIdx].arithExprs, subWord.arithExprs...)
-						stmts[hd.stmtIdx].blockReasons = append(stmts[hd.stmtIdx].blockReasons, subWord.blockReasons...)
-					}
-				}
-			}
-			pending = nil
+		if handled, err := l.tryDoubleParenArith(); err != nil {
+			return nil, err
+		} else if handled {
 			continue
 		}
-		// Zwei-Zeichen-Operatoren.
-		if i+1 < n {
-			two := src[i : i+2]
-			switch two {
-			case "&&", "||", "|&":
-				flushStmt(two)
-				i += 2
-				continue
-			case ";;":
-				flushStmt(";")
-				i += 2
-				continue
-			case "&>", "<<":
-				if two == "<<" {
-					if i+2 < n && src[i+2] == '<' {
-						// Here-String <<<
-						cur.hasInputRedir = true
-						i += 3
-						expectRedirTarget = true
-						expectHereString = true
-						continue
-					}
-					cur.hasInputRedir = true
-					nextPos, hdDelim, hdStrip, hdQuoted, err := parseHeredocSpec(src, i+2)
-					if err != nil {
-						return nil, err
-					}
-					if hdDelim != "" {
-						pending = append(pending, pendingHeredoc{
-							delim:     hdDelim,
-							stripTabs: hdStrip,
-							quoted:    hdQuoted,
-							stmtIdx:   len(stmts),
-						})
-					}
-					i = nextPos
-					continue
-				}
-				if i+2 < n && src[i+2] == '>' {
-					i += 3
-				} else {
-					i += 2
-				}
-				expectRedirTarget = true
-				continue
-			case ">>", "<>", ">&", "<&":
-				if two == "<>" || two == "<&" {
-					cur.hasInputRedir = true
-					cur.hasFileInputRedir = true
-				}
-				i += 2
-				if (two == ">&" || two == "<&") && i < n && (src[i] == '-' || (src[i] >= '0' && src[i] <= '9')) {
-					for i < n && (src[i] == '-' || (src[i] >= '0' && src[i] <= '9')) {
-						i++
-					}
-					continue
-				}
-				expectRedirTarget = true
-				continue
-			}
-		}
-
-		// Arithmetische Kommandos ((...)) und C-Stil for ((...)).
-		if src[i] == '(' && i+1 < n && src[i+1] == '(' {
-			isForArith := wordsEndWithKeyword(cur.words, "for") ||
-				(len(cur.words) == 0 && len(stmts) > 0 && stmts[len(stmts)-1].sepAfter == "\n" && wordsEndWithKeyword(stmts[len(stmts)-1].words, "for"))
-			arithExpr, nextPos, ok, arithErr := tryScanDoubleParenArith(src, i, isForArith)
-			if arithErr != nil {
-				return nil, arithErr
-			}
-			if ok {
-				label := "((...))"
-				if isForArith {
-					label = "for ((...))"
-				}
-				cur.arithExprs = append(cur.arithExprs, shellArithExpr{expr: arithExpr, label: label})
-				cur.hasCompound = true
-				i = nextPos
-				continue
-			}
-		}
-
-		// Einzelzeichen-Operatoren.
-		switch src[i] {
-		case ';', '|', '&':
-			op := src[i : i+1]
-			flushStmt(op)
-			i++
-			continue
-		case '(':
-			if lastWordEnd == i && len(cur.words) > 0 {
-				prev := cur.words[len(cur.words)-1]
-				if prev.isEnvAssign && prev.envRHS == "" && strings.HasSuffix(prev.value, "=") {
-					nextPos, arrErr := scanArrayLiteral(src, i+1, &cur)
-					if arrErr != nil {
-						return nil, arrErr
-					}
-					i = nextPos
-					lastWordEnd = -1
-					continue
-				}
-			}
-			inSubshellDepth++
-			cur.hasSubshell = true
-			flushStmt("(")
-			i++
-			continue
-		case ')':
-			flushStmt(")")
-			if inSubshellDepth > 0 {
-				inSubshellDepth--
-			}
-			cur.hasSubshell = inSubshellDepth > 0
-			i++
-			continue
-		case '>', '<':
-			if src[i] == '<' {
-				cur.hasInputRedir = true
-				cur.hasFileInputRedir = true
-			}
-			if src[i] == '>' && i+1 < n && src[i+1] == '|' {
-				i += 2
-			} else {
-				i++
-			}
-			expectRedirTarget = true
+		if handled, err := l.trySingleCharOp(); err != nil {
+			return nil, err
+		} else if handled {
 			continue
 		}
-
-		// Numerisches FD-Redirection-Präfix (z. B. 2>&1, 2>/dev/null).
-		if src[i] >= '0' && src[i] <= '9' {
-			j := i
-			for j < n && src[j] >= '0' && src[j] <= '9' {
-				j++
-			}
-			if j < n && (src[j] == '>' || src[j] == '<') {
-				i = j
-				continue
-			}
+		if l.skipNumericFDRedirPrefix() {
+			continue
 		}
-
-		// Reguläres Wort parsen.
-		w, nextPos, err := parseShellWord(src, i)
-		if err != nil {
+		if err := l.consumeWord(); err != nil {
 			return nil, err
 		}
-		i = nextPos
-		if !w.anyQuoted && !w.isDynamic() && w.value == "{" {
-			inBraceGroup = true
-			cur.hasCompound = true
-		}
-		if !w.anyQuoted && !w.isDynamic() && w.value == "}" {
-			inBraceGroup = false
-		}
-
-		if expectRedirTarget {
-			expectRedirTarget = false
-			if expectHereString {
-				expectHereString = false
-				cur.hereStrings = append(cur.hereStrings, w)
-			}
-			lastWordEnd = -1
-			cur.cmdSubs = append(cur.cmdSubs, w.cmdSubs...)
-			cur.arithExprs = append(cur.arithExprs, w.arithExprs...)
-			cur.blockReasons = append(cur.blockReasons, w.blockReasons...)
-			continue
-		}
-		if !w.anyQuoted && !w.isDynamic() && w.value == "[[" && isDoubleBracketCommandStart(cur.words) {
-			condWords, condEnd, condErr := scanDoubleBracketCond(src, i)
-			if condErr != nil {
-				return nil, condErr
-			}
-			cur.hasCompound = true
-			cur.words = append(cur.words, w)
-			for _, cw := range condWords {
-				cur.cmdSubs = append(cur.cmdSubs, cw.cmdSubs...)
-				cur.arithExprs = append(cur.arithExprs, cw.arithExprs...)
-				cur.blockReasons = append(cur.blockReasons, cw.blockReasons...)
-			}
-			cur.condExprs = append(cur.condExprs, condWords)
-			i = condEnd
-			lastWordEnd = -1
-			continue
-		}
-		cur.words = append(cur.words, w)
-		lastWordEnd = i
 	}
 
-	if len(cur.words) > 0 || len(cur.cmdSubs) > 0 || len(cur.arithExprs) > 0 || len(cur.blockReasons) > 0 || len(cur.condExprs) > 0 || len(cur.heredocBodies) > 0 || len(cur.hereStrings) > 0 || cur.hasInputRedir {
-		stmts = append(stmts, cur)
+	if l.hasCurContent() {
+		l.stmts = append(l.stmts, l.cur)
 	}
-	if len(pending) > 0 {
-		return nil, fmt.Errorf("ungeschlossenes Heredoc (%q)", pending[0].delim)
+	if len(l.pending) > 0 {
+		return nil, fmt.Errorf("ungeschlossenes Heredoc (%q)", l.pending[0].delim)
 	}
-	return stmts, nil
+	return l.stmts, nil
+}
+
+func (l *shellStmtLexer) skipTrivial() bool {
+	n := len(l.src)
+	ch := l.src[l.i]
+	// Whitespace (außer \n).
+	if ch == ' ' || ch == '\t' || ch == '\r' {
+		l.i++
+		return true
+	}
+	// Zeilenfortsetzung \<newline>.
+	if ch == '\\' && l.i+1 < n && (l.src[l.i+1] == '\n' || (l.src[l.i+1] == '\r' && l.i+2 < n && l.src[l.i+2] == '\n')) {
+		if l.src[l.i+1] == '\r' {
+			l.i += 3
+		} else {
+			l.i += 2
+		}
+		return true
+	}
+	// Kommentar am Wortanfang.
+	if ch == '#' {
+		for l.i < n && l.src[l.i] != '\n' {
+			l.i++
+		}
+		return true
+	}
+	return false
+}
+
+func (l *shellStmtLexer) consumeNewlineAndHeredocs() error {
+	l.flushStmt("\n")
+	l.i++
+	for _, hd := range l.pending {
+		nextPos, body, err := readHeredocBody(l.src, l.i, hd.delim, hd.stripTabs)
+		if err != nil {
+			return err
+		}
+		l.i = nextPos
+		if hd.stmtIdx >= 0 && hd.stmtIdx < len(l.stmts) {
+			l.stmts[hd.stmtIdx].heredocBodies = append(l.stmts[hd.stmtIdx].heredocBodies, body)
+			if !hd.quoted {
+				subWord, hdErr := scanUnquotedHeredoc(body)
+				if hdErr != nil {
+					return hdErr
+				}
+				l.stmts[hd.stmtIdx].cmdSubs = append(l.stmts[hd.stmtIdx].cmdSubs, subWord.cmdSubs...)
+				l.stmts[hd.stmtIdx].arithExprs = append(l.stmts[hd.stmtIdx].arithExprs, subWord.arithExprs...)
+				l.stmts[hd.stmtIdx].blockReasons = append(l.stmts[hd.stmtIdx].blockReasons, subWord.blockReasons...)
+			}
+		}
+	}
+	l.pending = nil
+	return nil
+}
+
+func (l *shellStmtLexer) tryTwoCharOp() (bool, error) {
+	n := len(l.src)
+	if l.i+1 >= n {
+		return false, nil
+	}
+	two := l.src[l.i : l.i+2]
+	switch two {
+	case "&&", "||", "|&":
+		l.flushStmt(two)
+		l.i += 2
+		return true, nil
+	case ";;":
+		l.flushStmt(";")
+		l.i += 2
+		return true, nil
+	case "&>", "<<":
+		return true, l.consumeHeredocOrAmpRedir(two)
+	case ">>", "<>", ">&", "<&":
+		if two == "<>" || two == "<&" {
+			l.cur.hasInputRedir = true
+			l.cur.hasFileInputRedir = true
+		}
+		l.i += 2
+		if (two == ">&" || two == "<&") && l.i < n && (l.src[l.i] == '-' || (l.src[l.i] >= '0' && l.src[l.i] <= '9')) {
+			for l.i < n && (l.src[l.i] == '-' || (l.src[l.i] >= '0' && l.src[l.i] <= '9')) {
+				l.i++
+			}
+			return true, nil
+		}
+		l.expectRedirTarget = true
+		return true, nil
+	}
+	return false, nil
+}
+
+func (l *shellStmtLexer) consumeHeredocOrAmpRedir(two string) error {
+	n := len(l.src)
+	if two == "<<" {
+		if l.i+2 < n && l.src[l.i+2] == '<' {
+			// Here-String <<<
+			l.cur.hasInputRedir = true
+			l.i += 3
+			l.expectRedirTarget = true
+			l.expectHereString = true
+			return nil
+		}
+		l.cur.hasInputRedir = true
+		nextPos, hdDelim, hdStrip, hdQuoted, err := parseHeredocSpec(l.src, l.i+2)
+		if err != nil {
+			return err
+		}
+		if hdDelim != "" {
+			l.pending = append(l.pending, pendingHeredoc{
+				delim:     hdDelim,
+				stripTabs: hdStrip,
+				quoted:    hdQuoted,
+				stmtIdx:   len(l.stmts),
+			})
+		}
+		l.i = nextPos
+		return nil
+	}
+	if l.i+2 < n && l.src[l.i+2] == '>' {
+		l.i += 3
+	} else {
+		l.i += 2
+	}
+	l.expectRedirTarget = true
+	return nil
+}
+
+func (l *shellStmtLexer) tryDoubleParenArith() (bool, error) {
+	if l.src[l.i] != '(' || l.i+1 >= len(l.src) || l.src[l.i+1] != '(' {
+		return false, nil
+	}
+	isForArith := wordsEndWithKeyword(l.cur.words, "for") ||
+		(len(l.cur.words) == 0 && len(l.stmts) > 0 && l.stmts[len(l.stmts)-1].sepAfter == "\n" && wordsEndWithKeyword(l.stmts[len(l.stmts)-1].words, "for"))
+	arithExpr, nextPos, ok, arithErr := tryScanDoubleParenArith(l.src, l.i, isForArith)
+	if arithErr != nil {
+		return false, arithErr
+	}
+	if !ok {
+		return false, nil
+	}
+	label := "((...))"
+	if isForArith {
+		label = "for ((...))"
+	}
+	l.cur.arithExprs = append(l.cur.arithExprs, shellArithExpr{expr: arithExpr, label: label})
+	l.cur.hasCompound = true
+	l.i = nextPos
+	return true, nil
+}
+
+func (l *shellStmtLexer) trySingleCharOp() (bool, error) {
+	n := len(l.src)
+	switch l.src[l.i] {
+	case ';', '|', '&':
+		l.flushStmt(l.src[l.i : l.i+1])
+		l.i++
+		return true, nil
+	case '(':
+		if l.lastWordEnd == l.i && len(l.cur.words) > 0 {
+			prev := l.cur.words[len(l.cur.words)-1]
+			if prev.isEnvAssign && prev.envRHS == "" && strings.HasSuffix(prev.value, "=") {
+				nextPos, arrErr := scanArrayLiteral(l.src, l.i+1, &l.cur)
+				if arrErr != nil {
+					return false, arrErr
+				}
+				l.i = nextPos
+				l.lastWordEnd = -1
+				return true, nil
+			}
+		}
+		l.inSubshellDepth++
+		l.cur.hasSubshell = true
+		l.flushStmt("(")
+		l.i++
+		return true, nil
+	case ')':
+		l.flushStmt(")")
+		if l.inSubshellDepth > 0 {
+			l.inSubshellDepth--
+		}
+		l.cur.hasSubshell = l.inSubshellDepth > 0
+		l.i++
+		return true, nil
+	case '>', '<':
+		if l.src[l.i] == '<' {
+			l.cur.hasInputRedir = true
+			l.cur.hasFileInputRedir = true
+		}
+		if l.src[l.i] == '>' && l.i+1 < n && l.src[l.i+1] == '|' {
+			l.i += 2
+		} else {
+			l.i++
+		}
+		l.expectRedirTarget = true
+		return true, nil
+	}
+	return false, nil
+}
+
+func (l *shellStmtLexer) skipNumericFDRedirPrefix() bool {
+	n := len(l.src)
+	if l.src[l.i] < '0' || l.src[l.i] > '9' {
+		return false
+	}
+	j := l.i
+	for j < n && l.src[j] >= '0' && l.src[j] <= '9' {
+		j++
+	}
+	if j < n && (l.src[j] == '>' || l.src[j] == '<') {
+		l.i = j
+		return true
+	}
+	return false
+}
+
+func (l *shellStmtLexer) consumeWord() error {
+	w, nextPos, err := parseShellWord(l.src, l.i)
+	if err != nil {
+		return err
+	}
+	l.i = nextPos
+	if !w.anyQuoted && !w.isDynamic() && w.value == "{" {
+		l.inBraceGroup = true
+		l.cur.hasCompound = true
+	}
+	if !w.anyQuoted && !w.isDynamic() && w.value == "}" {
+		l.inBraceGroup = false
+	}
+
+	if l.expectRedirTarget {
+		l.expectRedirTarget = false
+		if l.expectHereString {
+			l.expectHereString = false
+			l.cur.hereStrings = append(l.cur.hereStrings, w)
+		}
+		l.lastWordEnd = -1
+		l.cur.cmdSubs = append(l.cur.cmdSubs, w.cmdSubs...)
+		l.cur.arithExprs = append(l.cur.arithExprs, w.arithExprs...)
+		l.cur.blockReasons = append(l.cur.blockReasons, w.blockReasons...)
+		return nil
+	}
+	if !w.anyQuoted && !w.isDynamic() && w.value == "[[" && isDoubleBracketCommandStart(l.cur.words) {
+		condWords, condEnd, condErr := scanDoubleBracketCond(l.src, l.i)
+		if condErr != nil {
+			return condErr
+		}
+		l.cur.hasCompound = true
+		l.cur.words = append(l.cur.words, w)
+		for _, cw := range condWords {
+			l.cur.cmdSubs = append(l.cur.cmdSubs, cw.cmdSubs...)
+			l.cur.arithExprs = append(l.cur.arithExprs, cw.arithExprs...)
+			l.cur.blockReasons = append(l.cur.blockReasons, cw.blockReasons...)
+		}
+		l.cur.condExprs = append(l.cur.condExprs, condWords)
+		l.i = condEnd
+		l.lastWordEnd = -1
+		return nil
+	}
+	l.cur.words = append(l.cur.words, w)
+	l.lastWordEnd = l.i
+	return nil
 }
 
 func isDoubleBracketCommandStart(words []shellWord) bool {
@@ -417,61 +490,11 @@ func parseDoubleBracketRegexWord(src string, start int) (shellWord, int, error) 
 			i = chunkEnd + 1
 		case '"':
 			w.anyQuoted = true
-			i++
-			closed := false
-			for i < n {
-				dc := src[i]
-				if dc == '"' {
-					i++
-					closed = true
-					break
-				}
-				if dc == '\\' && i+1 < n {
-					next := src[i+1]
-					if next == '\n' {
-						i += 2
-						continue
-					}
-					if next == '\r' && i+2 < n && src[i+2] == '\n' {
-						i += 3
-						continue
-					}
-					if next == '"' || next == '\\' || next == '$' || next == '`' {
-						val.WriteByte(next)
-						i += 2
-						continue
-					}
-					val.WriteByte('\\')
-					val.WriteByte(next)
-					i += 2
-					continue
-				}
-				if dc == '$' {
-					nextPos, consumed, err := consumeDollarInWord(src, i, &w, &val)
-					if err != nil {
-						return w, 0, err
-					}
-					if consumed {
-						i = nextPos
-						continue
-					}
-				}
-				if dc == '`' {
-					inner, nextPos, err := scanBacktick(src, i+1)
-					if err != nil {
-						return w, 0, err
-					}
-					w.hasCmdSub = true
-					w.cmdSubs = append(w.cmdSubs, inner)
-					i = nextPos
-					continue
-				}
-				val.WriteByte(dc)
-				i++
+			nextPos, err := scanRegexDoubleQuoted(src, i+1, &w, &val)
+			if err != nil {
+				return w, 0, err
 			}
-			if !closed {
-				return w, 0, errors.New("ungeschlossenes doppeltes Anführungszeichen in [[ ... ]]")
-			}
+			i = nextPos
 		case '\\':
 			w.anyQuoted = true
 			if i+1 >= n {
@@ -525,6 +548,59 @@ func parseDoubleBracketRegexWord(src string, start int) (shellWord, int, error) 
 	return w, i, nil
 }
 
+func scanRegexDoubleQuoted(src string, start int, w *shellWord, val *strings.Builder) (int, error) {
+	n := len(src)
+	i := start
+	for i < n {
+		dc := src[i]
+		if dc == '"' {
+			return i + 1, nil
+		}
+		if dc == '\\' && i+1 < n {
+			next := src[i+1]
+			if next == '\n' {
+				i += 2
+				continue
+			}
+			if next == '\r' && i+2 < n && src[i+2] == '\n' {
+				i += 3
+				continue
+			}
+			if next == '"' || next == '\\' || next == '$' || next == '`' {
+				val.WriteByte(next)
+				i += 2
+				continue
+			}
+			val.WriteByte('\\')
+			val.WriteByte(next)
+			i += 2
+			continue
+		}
+		if dc == '$' {
+			nextPos, consumed, err := consumeDollarInWord(src, i, w, val)
+			if err != nil {
+				return 0, err
+			}
+			if consumed {
+				i = nextPos
+				continue
+			}
+		}
+		if dc == '`' {
+			inner, nextPos, err := scanBacktick(src, i+1)
+			if err != nil {
+				return 0, err
+			}
+			w.hasCmdSub = true
+			w.cmdSubs = append(w.cmdSubs, inner)
+			i = nextPos
+			continue
+		}
+		val.WriteByte(dc)
+		i++
+	}
+	return 0, errors.New("ungeschlossenes doppeltes Anführungszeichen in [[ ... ]]")
+}
 func scanArrayLiteral(src string, start int, cur *shellStmt) (int, error) {
 	n := len(src)
 	i := start

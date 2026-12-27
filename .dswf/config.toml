@@ -80,6 +80,7 @@ protected_paths = [
   ".mcp.json",
   "CODEOWNERS",
   ".pre-commit-config.yaml",
+  ".golangci.yml",
 ]
 allow_unsafe_protected_paths = false
 review_trigger_paths = []

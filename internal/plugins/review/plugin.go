@@ -623,7 +623,7 @@ func (e *Extension) computeRepoID(repoRoot string) string {
 	}
 	base := filepath.Base(canon)
 	var b strings.Builder
-	for i := 0; i < len(base); i++ {
+	for i := range len(base) {
 		c := base[i]
 		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
 			b.WriteByte(c)

@@ -66,7 +66,7 @@ func TestCommandsHelpInitCleanupReloadAndExit(t *testing.T) {
 		t.Fatalf("/? Fehler (%d, %v)", code, err)
 	}
 	helpOut := stdout.String()
-	for _, want := range []string{"Startoptionen:", "Befehle:", "--isolated", "resume <id>", "cleanup", "unwiderruflich", "exit", "quit", "help", "init", "shared", "reload", "restart"} {
+	for _, want := range []string{"Startoptionen:", "Befehle:", "--isolated", "--max-steps=<n>", "resume <id>", "cleanup", "unwiderruflich", "exit", "quit", "help", "init", "shared", "reload", "restart"} {
 		if !strings.Contains(helpOut, want) {
 			t.Fatalf("/? Hilfe fehlt %q:\n%s", want, helpOut)
 		}

@@ -166,7 +166,7 @@ func isTableSeparator(line string) bool {
 		if len(c) == 0 {
 			return false
 		}
-		for i := 0; i < len(c); i++ {
+		for i := range len(c) {
 			if c[i] != '-' {
 				return false
 			}
@@ -201,7 +201,7 @@ func wrapCodeLine(line string, width int) []string {
 }
 
 func padCell(s string, width int) string {
-	w := Cells(s)
+	w := core.Cells(s)
 	if w >= width {
 		return s
 	}
@@ -230,7 +230,7 @@ func renderTable(u *core.UI, header []string, rows [][]string, width int) []stri
 	colW := make([]int, ncols)
 	for c := range ncols {
 		hdrStyled[c] = renderInlineStyled(u, hdrClean[c], "highlight", true, false)
-		colW[c] = max(1, Cells(hdrStyled[c]))
+		colW[c] = max(1, core.Cells(hdrStyled[c]))
 	}
 
 	bodyStyled := make([][]string, len(rows))
@@ -239,7 +239,7 @@ func renderTable(u *core.UI, header []string, rows [][]string, width int) []stri
 		styledRow := make([]string, ncols)
 		for c := range ncols {
 			styledRow[c] = renderInlineStyled(u, norm[c], "", false, false)
-			if cw := Cells(styledRow[c]); cw > colW[c] {
+			if cw := core.Cells(styledRow[c]); cw > colW[c] {
 				colW[c] = cw
 			}
 		}
@@ -308,7 +308,7 @@ func renderTable(u *core.UI, header []string, rows [][]string, width int) []stri
 			wrappedCols := make([][]string, ncols)
 			maxLines := 1
 			for c := range ncols {
-				wLines := Wrap(cells[c], widths[c])
+				wLines := core.WrapText(cells[c], widths[c])
 				if len(wLines) == 0 {
 					wLines = []string{""}
 				}
@@ -318,7 +318,7 @@ func renderTable(u *core.UI, header []string, rows [][]string, width int) []stri
 				}
 			}
 			rowLines := make([]string, 0, maxLines)
-			for li := 0; li < maxLines; li++ {
+			for li := range maxLines {
 				parts := make([]string, ncols)
 				for c := range ncols {
 					val := ""
@@ -363,23 +363,23 @@ func renderTable(u *core.UI, header []string, rows [][]string, width int) []stri
 			if val != "" {
 				line += " " + val
 			}
-			if Cells(line) <= width {
+			if core.Cells(line) <= width {
 				out = append(out, line)
 				continue
 			}
-			lblW := Cells(lbl)
+			lblW := core.Cells(lbl)
 			if lblW+3 <= width {
-				wrappedVal := Wrap(val, max(1, width-lblW-1))
+				wrappedVal := core.WrapText(val, max(1, width-lblW-1))
 				if len(wrappedVal) > 0 {
 					out = append(out, lbl+" "+wrappedVal[0])
 					pad := strings.Repeat(" ", min(2, max(0, width-1)))
 					for _, cont := range wrappedVal[1:] {
-						out = append(out, Wrap(pad+cont, width)...)
+						out = append(out, core.WrapText(pad+cont, width)...)
 					}
 					continue
 				}
 			}
-			out = append(out, Wrap(line, width)...)
+			out = append(out, core.WrapText(line, width)...)
 		}
 	}
 	return out
@@ -445,35 +445,17 @@ func renderMarkdownBlocks(u *core.UI, text string, width int) string {
 
 		// 1. Fenced Code-Block
 		if fChar, fLen, ok := parseFenceOpen(line); ok {
-			idx++
-			barPrefix := u.Paint(" ", "bar", false)
-			if width > 2 {
-				barPrefix += " "
-			}
-			codeW := max(1, width-Cells(barPrefix))
-			for idx < len(lines) {
-				if isFenceClose(lines[idx], fChar, fLen) {
-					idx++
-					break
-				}
-				for _, seg := range wrapCodeLine(lines[idx], codeW) {
-					outLines = append(outLines, barPrefix+seg)
-				}
-				idx++
-			}
+			var blockLines []string
+			blockLines, idx = renderFencedCodeBlock(u, lines, idx+1, fChar, fLen, width)
+			outLines = append(outLines, blockLines...)
 			continue
 		}
 
 		// 2. Tabelle (Header + Separator + Zeilen)
 		if idx+1 < len(lines) && isTableRow(line) && isTableSeparator(lines[idx+1]) {
-			header := splitTableCells(line)
-			idx += 2
-			var rows [][]string
-			for idx < len(lines) && strings.TrimSpace(lines[idx]) != "" && isTableRow(lines[idx]) {
-				rows = append(rows, splitTableCells(lines[idx]))
-				idx++
-			}
-			outLines = append(outLines, renderTable(u, header, rows, width)...)
+			var blockLines []string
+			blockLines, idx = renderMarkdownTableBlock(u, lines, idx, width)
+			outLines = append(outLines, blockLines...)
 			continue
 		}
 
@@ -487,48 +469,16 @@ func renderMarkdownBlocks(u *core.UI, text string, width int) string {
 		// 4. Überschrift
 		if hText, ok := parseHeading(line); ok {
 			styled := renderInlineStyled(u, hText, "highlight", true, false)
-			outLines = append(outLines, Wrap(styled, width)...)
+			outLines = append(outLines, core.WrapText(styled, width)...)
 			idx++
 			continue
 		}
 
 		// 5. Zitat (Blockquote)
 		if _, ok := parseBlockquoteLine(line); ok {
-			var qParas []string
-			var cur []string
-			for idx < len(lines) {
-				qLine, isQ := parseBlockquoteLine(lines[idx])
-				if !isQ {
-					break
-				}
-				if strings.TrimSpace(qLine) == "" {
-					if len(cur) > 0 {
-						qParas = append(qParas, strings.Join(cur, " "))
-						cur = nil
-					}
-					qParas = append(qParas, "")
-				} else {
-					cur = append(cur, strings.TrimSpace(qLine))
-				}
-				idx++
-			}
-			if len(cur) > 0 {
-				qParas = append(qParas, strings.Join(cur, " "))
-			}
-			bar := u.Paint("│", "muted", false)
-			if width > 2 {
-				bar += " "
-			}
-			qW := max(1, width-Cells(bar))
-			for _, qp := range qParas {
-				if qp == "" {
-					outLines = append(outLines, bar)
-					continue
-				}
-				for _, wl := range Wrap(renderInlineTop(u, qp), qW) {
-					outLines = append(outLines, bar+wl)
-				}
-			}
+			var blockLines []string
+			blockLines, idx = renderMarkdownBlockquote(u, lines, idx, width)
+			outLines = append(outLines, blockLines...)
 			continue
 		}
 
@@ -556,12 +506,12 @@ func renderMarkdownBlocks(u *core.UI, text string, width int) string {
 				indentCols = maxIndent
 			}
 			markerStyled := u.Paint(marker, "highlight", false) + " "
-			markerW := Cells(markerStyled)
+			markerW := core.Cells(markerStyled)
 			if indentCols+markerW >= width {
 				indentCols = 0
 			}
 			textW := max(1, width-indentCols-markerW)
-			wrapped := Wrap(renderInlineTop(u, strings.Join(parts, " ")), textW)
+			wrapped := core.WrapText(renderInlineTop(u, strings.Join(parts, " ")), textW)
 			indentStr := strings.Repeat(" ", indentCols)
 			contStr := strings.Repeat(" ", indentCols+markerW)
 			for wi, wl := range wrapped {
@@ -581,7 +531,7 @@ func renderMarkdownBlocks(u *core.UI, text string, width int) string {
 			idx++
 		}
 		if len(para) > 0 {
-			wrapped := Wrap(renderInlineTop(u, strings.Join(para, " ")), width)
+			wrapped := core.WrapText(renderInlineTop(u, strings.Join(para, " ")), width)
 			outLines = append(outLines, wrapped...)
 		} else {
 			idx++
@@ -593,4 +543,76 @@ func renderMarkdownBlocks(u *core.UI, text string, width int) string {
 		res += "\n"
 	}
 	return res
+}
+
+func renderFencedCodeBlock(u *core.UI, lines []string, idx int, fChar byte, fLen, width int) ([]string, int) {
+	barPrefix := u.Paint(" ", "bar", false)
+	if width > 2 {
+		barPrefix += " "
+	}
+	codeW := max(1, width-core.Cells(barPrefix))
+	var out []string
+	for idx < len(lines) {
+		if isFenceClose(lines[idx], fChar, fLen) {
+			idx++
+			break
+		}
+		for _, seg := range wrapCodeLine(lines[idx], codeW) {
+			out = append(out, barPrefix+seg)
+		}
+		idx++
+	}
+	return out, idx
+}
+
+func renderMarkdownTableBlock(u *core.UI, lines []string, idx, width int) ([]string, int) {
+	header := splitTableCells(lines[idx])
+	idx += 2
+	var rows [][]string
+	for idx < len(lines) && strings.TrimSpace(lines[idx]) != "" && isTableRow(lines[idx]) {
+		rows = append(rows, splitTableCells(lines[idx]))
+		idx++
+	}
+	return renderTable(u, header, rows, width), idx
+}
+
+func renderMarkdownBlockquote(u *core.UI, lines []string, idx, width int) ([]string, int) {
+	var qParas []string
+	var cur []string
+	for idx < len(lines) {
+		qLine, isQ := parseBlockquoteLine(lines[idx])
+		if !isQ {
+			break
+		}
+		if strings.TrimSpace(qLine) == "" {
+			if len(cur) > 0 {
+				qParas = append(qParas, strings.Join(cur, " "))
+				cur = nil
+			}
+			qParas = append(qParas, "")
+		} else {
+			cur = append(cur, strings.TrimSpace(qLine))
+		}
+		idx++
+	}
+	if len(cur) > 0 {
+		qParas = append(qParas, strings.Join(cur, " "))
+	}
+	bar := u.Paint("│", "muted", false)
+	if width > 2 {
+		bar += " "
+	}
+	innerW := max(1, width-core.Cells(bar))
+	var out []string
+	for _, qp := range qParas {
+		if qp == "" {
+			out = append(out, bar)
+			continue
+		}
+		styled := renderInlineStyled(u, qp, "muted", false, true)
+		for _, wrapped := range core.WrapText(styled, innerW) {
+			out = append(out, bar+wrapped)
+		}
+	}
+	return out, idx
 }

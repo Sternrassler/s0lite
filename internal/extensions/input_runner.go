@@ -704,15 +704,6 @@ func (i *InputExtension) Plugin() core.Plugin {
 // Dialog-Hilfsfunktionen für andere Extensions (delegieren an internal/core
 // für Abwärtskompatibilität bestehender Extensions-Aufrufer).
 
-// WithAskingSuppressed markiert ctx so, dass interaktive Rückfragen (input.asking) deaktiviert sind.
-func WithAskingSuppressed(ctx context.Context) context.Context {
-	return core.WithAskingSuppressed(ctx)
-}
-
-func asking(ctx context.Context, hooks *core.HookRegistry, ui *core.UI) bool {
-	return core.Asking(ctx, hooks, ui)
-}
-
 func runDialog(ctx context.Context, hooks *core.HookRegistry, ui *core.UI, box *Box) (string, bool, error) {
 	if box == nil {
 		return "", false, nil
@@ -745,9 +736,4 @@ func runDialog(ctx context.Context, hooks *core.HookRegistry, ui *core.UI, box *
 	}
 	s, _ := res.(string)
 	return s, false, nil
-}
-
-// RunDialog führt box über den Hook "input.run" aus und liefert (Ergebnis, Abgebrochen, Fehler).
-func RunDialog(ctx context.Context, hooks *core.HookRegistry, ui *core.UI, box *Box) (string, bool, error) {
-	return runDialog(ctx, hooks, ui, box)
 }

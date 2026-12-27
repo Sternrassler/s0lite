@@ -327,7 +327,7 @@ func (c *CacheExtension) onStatuslineItems(call *core.Call) error {
 	if st.Known > 0 {
 		text = fmt.Sprintf("↺ %d%%", st.Percent)
 	}
-	appendStatuslineItem(call, Item{
+	core.AppendStatusItem(call, Item{
 		Title: "cache",
 		Text:  text,
 		Off:   !c.statuslineEnabled(),

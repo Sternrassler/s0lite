@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -187,13 +189,34 @@ func (a *Agent) repairDanglingToolCalls(ctx context.Context, msgs []llm.Message)
 }
 
 func (a *Agent) maxSteps() int {
-	if a == nil || a.MaxSteps == 0 {
+	if a == nil {
 		return DefaultMaxSteps
 	}
 	if a.MaxSteps < 0 {
 		return 0
 	}
-	return a.MaxSteps
+	if a.MaxSteps > 0 {
+		return a.MaxSteps
+	}
+	if raw := strings.TrimSpace(os.Getenv("S0LITE_MAX_STEPS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil {
+			if n <= 0 {
+				return 0
+			}
+			return n
+		}
+	}
+	if cfg := a.config(); cfg != nil {
+		if raw, ok := cfg.Get("agent", "maxSteps"); ok && raw != nil {
+			if n, valid := parseAgentLimit(raw); valid {
+				if n <= 0 {
+					return 0
+				}
+				return n
+			}
+		}
+	}
+	return DefaultMaxSteps
 }
 
 func (a *Agent) maxParallelTools() int {
@@ -262,7 +285,7 @@ func (a *Agent) runLoop(ctx context.Context) error {
 						Role:    "assistant",
 						Content: partial,
 					}); appendErr != nil {
-						return fmt.Errorf("Teilantwort speichern fehlgeschlagen (nach Abbruch: %v): %w", cancelErr, appendErr)
+						return fmt.Errorf("Teilantwort speichern fehlgeschlagen (nach Abbruch: %s): %w", cancelErr.Error(), appendErr)
 					}
 					_, _ = a.hooks().InvokeContext(context.Background(), "agent.say", nil, partial)
 				}

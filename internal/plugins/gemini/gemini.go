@@ -507,6 +507,247 @@ func isBlockedFinishReason(reason string) bool {
 	}
 }
 
+type geminiSSEChunk struct {
+	Error *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+		Status  string `json:"status"`
+	} `json:"error"`
+	PromptFeedback *struct {
+		BlockReason        string `json:"blockReason"`
+		BlockReasonMessage string `json:"blockReasonMessage"`
+	} `json:"promptFeedback"`
+	Candidates    []geminiSSECandidate `json:"candidates"`
+	UsageMetadata *geminiSSEUsage      `json:"usageMetadata"`
+}
+
+type geminiSSECandidate struct {
+	FinishReason string `json:"finishReason"`
+	Content      *struct {
+		Role  string           `json:"role"`
+		Parts []map[string]any `json:"parts"`
+	} `json:"content"`
+}
+
+type geminiSSEUsage struct {
+	PromptTokenCount        int `json:"promptTokenCount"`
+	CandidatesTokenCount    int `json:"candidatesTokenCount"`
+	TotalTokenCount         int `json:"totalTokenCount"`
+	CachedContentTokenCount int `json:"cachedContentTokenCount"`
+}
+
+type geminiSSEState struct {
+	ctx           context.Context
+	client        *llm.Client
+	req           llm.Request
+	contentBuf    strings.Builder
+	reasoningBuf  strings.Builder
+	rawParts      []map[string]any
+	hasThoughtSig bool
+	toolCalls     []llm.ToolCall
+	callSeq       int
+	usage         llm.Usage
+	receivedToken bool
+	sawFinish     bool
+	blockedErr    error
+	bufferedBytes int
+}
+
+func (s *geminiSSEState) addBuffered(n int) error {
+	s.bufferedBytes += n
+	return llm.CheckBufferLimit(s.bufferedBytes)
+}
+
+func (s *geminiSSEState) processEvent(_, rawData string) error {
+	trimmed := strings.TrimSpace(rawData)
+	if trimmed == "" || trimmed == "[DONE]" {
+		return nil
+	}
+
+	var chunk geminiSSEChunk
+	if err := json.Unmarshal([]byte(trimmed), &chunk); err != nil {
+		return fmt.Errorf("ungültiger Gemini-SSE-Chunk: %w", err)
+	}
+
+	if err := s.checkChunkError(&chunk); err != nil {
+		return err
+	}
+	if chunk.UsageMetadata != nil {
+		s.applyUsage(chunk.UsageMetadata)
+	}
+	for _, cand := range chunk.Candidates {
+		if err := s.processCandidate(cand); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *geminiSSEState) checkChunkError(chunk *geminiSSEChunk) error {
+	if chunk.Error != nil && (chunk.Error.Code != 0 || chunk.Error.Message != "" || chunk.Error.Status != "") {
+		httpErr := classifyGeminiError(chunk.Error.Code, chunk.Error.Status, chunk.Error.Message)
+		if s.receivedToken {
+			return fmt.Errorf("%w: %w", llm.ErrStreamLost, httpErr)
+		}
+		return httpErr
+	}
+	if chunk.PromptFeedback != nil && strings.TrimSpace(chunk.PromptFeedback.BlockReason) != "" {
+		msg := strings.TrimSpace(chunk.PromptFeedback.BlockReasonMessage)
+		if msg != "" {
+			s.blockedErr = fmt.Errorf("Gemini-Prompt blockiert (%s): %s", chunk.PromptFeedback.BlockReason, msg)
+		} else {
+			s.blockedErr = fmt.Errorf("Gemini-Prompt blockiert (%s)", chunk.PromptFeedback.BlockReason)
+		}
+		return llm.ErrStopSSE
+	}
+	return nil
+}
+
+func (s *geminiSSEState) applyUsage(um *geminiSSEUsage) {
+	s.usage.PromptTokens = um.PromptTokenCount
+	s.usage.CachedTokens = um.CachedContentTokenCount
+	s.usage.TotalTokens = um.TotalTokenCount
+	if um.TotalTokenCount >= um.PromptTokenCount && um.TotalTokenCount > 0 {
+		s.usage.CompletionTokens = um.TotalTokenCount - um.PromptTokenCount
+		return
+	}
+	s.usage.CompletionTokens = um.CandidatesTokenCount
+	if s.usage.TotalTokens == 0 && (s.usage.PromptTokens > 0 || s.usage.CompletionTokens > 0) {
+		s.usage.TotalTokens = s.usage.PromptTokens + s.usage.CompletionTokens
+	}
+}
+
+func (s *geminiSSEState) processCandidate(cand geminiSSECandidate) error {
+	if cand.Content != nil {
+		for _, part := range cand.Content.Parts {
+			if err := s.processPart(part); err != nil {
+				return err
+			}
+		}
+	}
+	if cand.FinishReason != "" {
+		if isBlockedFinishReason(cand.FinishReason) {
+			s.blockedErr = fmt.Errorf("Gemini-Antwort blockiert (%s)", cand.FinishReason)
+			return llm.ErrStopSSE
+		}
+		s.sawFinish = true
+	}
+	return nil
+}
+
+func (s *geminiSSEState) processPart(part map[string]any) error {
+	if part == nil {
+		return nil
+	}
+	clonedPart := llm.CloneAnyValue(part).(map[string]any)
+	s.rawParts = append(s.rawParts, clonedPart)
+
+	if sig, _ := part["thoughtSignature"].(string); sig != "" {
+		s.hasThoughtSig = true
+	}
+	if err := s.processTextPart(part); err != nil {
+		return err
+	}
+	return s.processFunctionCallPart(part)
+}
+
+func (s *geminiSSEState) processTextPart(part map[string]any) error {
+	txt, _ := part["text"].(string)
+	if txt == "" {
+		return nil
+	}
+	if err := s.addBuffered(len(txt)); err != nil {
+		return err
+	}
+	s.receivedToken = true
+	if isThought, _ := part["thought"].(bool); isThought {
+		s.reasoningBuf.WriteString(txt)
+		if s.req.OnThink != nil {
+			s.req.OnThink(txt)
+		}
+		return nil
+	}
+	s.contentBuf.WriteString(txt)
+	if s.req.OnText != nil {
+		s.req.OnText(txt)
+	}
+	return nil
+}
+
+func (s *geminiSSEState) processFunctionCallPart(part map[string]any) error {
+	fc, ok := part["functionCall"].(map[string]any)
+	if !ok || fc == nil {
+		return nil
+	}
+	name, _ := fc["name"].(string)
+	callID, _ := fc["id"].(string)
+	if strings.TrimSpace(callID) == "" {
+		s.callSeq++
+		callID = fmt.Sprintf("call_%d", s.callSeq)
+	}
+	argsStr := "{}"
+	if argsVal, exists := fc["args"]; exists && argsVal != nil {
+		if encoded, encErr := json.Marshal(argsVal); encErr == nil {
+			argsStr = string(encoded)
+		}
+	}
+	if err := s.addBuffered(len(name) + len(argsStr) + len(callID)); err != nil {
+		return err
+	}
+	s.receivedToken = true
+	s.client.Calling(s.ctx, name)
+	s.toolCalls = append(s.toolCalls, llm.ToolCall{
+		ID:   callID,
+		Type: "function",
+		Function: llm.ToolCallFunction{
+			Name:      name,
+			Arguments: argsStr,
+		},
+	})
+	return nil
+}
+
+func (s *geminiSSEState) buildResponse(modelID string) (llm.Response, error) {
+	if s.blockedErr != nil {
+		return llm.Response{}, s.blockedErr
+	}
+	if !s.receivedToken && !s.sawFinish {
+		return llm.Response{}, fmt.Errorf("%w: leerer Gemini-SSE-Stream ohne Antwort", llm.ErrUnavailable)
+	}
+	if !s.sawFinish {
+		return llm.Response{}, fmt.Errorf("%w: Gemini-Stream vor finishReason unterbrochen", llm.ErrStreamLost)
+	}
+
+	msg := llm.Message{
+		Role:      "assistant",
+		Content:   s.contentBuf.String(),
+		ToolCalls: s.toolCalls,
+	}
+	extras := make(map[string]any)
+	if s.hasThoughtSig && len(s.rawParts) > 0 {
+		extras["gemini.parts"] = s.rawParts
+	}
+	if s.reasoningBuf.Len() > 0 {
+		extras["llm.reasoning"] = s.reasoningBuf.String()
+	}
+	if len(extras) > 0 {
+		msg.Extras = extras
+	}
+
+	if s.req.OnCall != nil {
+		for _, tc := range s.toolCalls {
+			s.req.OnCall(tc)
+		}
+	}
+
+	return llm.Response{
+		Message:  msg,
+		Usage:    s.usage,
+		Model:    modelID,
+		Provider: s.req.Provider.Name,
+	}, nil
+}
+
 // Complete führt eine Anfrage gegen die Gemini Streaming API
 // (POST /models/<model>:streamGenerateContent?alt=sse) aus.
 func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Request) (llm.Response, error) {
@@ -534,205 +775,9 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 		return llm.Response{}, llm.ReadHTTPError(resp)
 	}
 
-	var (
-		contentBuf    strings.Builder
-		reasoningBuf  strings.Builder
-		rawParts      []map[string]any
-		hasThoughtSig bool
-		toolCalls     []llm.ToolCall
-		callSeq       int
-		usage         llm.Usage
-		receivedToken bool
-		sawFinish     bool
-		blockedErr    error
-		bufferedBytes int
-	)
-
-	addBuffered := func(n int) error {
-		bufferedBytes += n
-		return llm.CheckBufferLimit(bufferedBytes)
-	}
-
-	processEvent := func(_, rawData string) error {
-		trimmed := strings.TrimSpace(rawData)
-		if trimmed == "" || trimmed == "[DONE]" {
-			return nil
-		}
-
-		var chunk struct {
-			Error *struct {
-				Code    int    `json:"code"`
-				Message string `json:"message"`
-				Status  string `json:"status"`
-			} `json:"error"`
-			PromptFeedback *struct {
-				BlockReason        string `json:"blockReason"`
-				BlockReasonMessage string `json:"blockReasonMessage"`
-			} `json:"promptFeedback"`
-			Candidates []struct {
-				FinishReason string `json:"finishReason"`
-				Content      *struct {
-					Role  string           `json:"role"`
-					Parts []map[string]any `json:"parts"`
-				} `json:"content"`
-			} `json:"candidates"`
-			UsageMetadata *struct {
-				PromptTokenCount        int `json:"promptTokenCount"`
-				CandidatesTokenCount    int `json:"candidatesTokenCount"`
-				TotalTokenCount         int `json:"totalTokenCount"`
-				CachedContentTokenCount int `json:"cachedContentTokenCount"`
-			} `json:"usageMetadata"`
-		}
-		if err := json.Unmarshal([]byte(trimmed), &chunk); err != nil {
-			return fmt.Errorf("ungültiger Gemini-SSE-Chunk: %w", err)
-		}
-
-		if chunk.Error != nil && (chunk.Error.Code != 0 || chunk.Error.Message != "" || chunk.Error.Status != "") {
-			httpErr := classifyGeminiError(chunk.Error.Code, chunk.Error.Status, chunk.Error.Message)
-			if receivedToken {
-				return fmt.Errorf("%w: %w", llm.ErrStreamLost, httpErr)
-			}
-			return httpErr
-		}
-
-		if chunk.PromptFeedback != nil && strings.TrimSpace(chunk.PromptFeedback.BlockReason) != "" {
-			msg := strings.TrimSpace(chunk.PromptFeedback.BlockReasonMessage)
-			if msg != "" {
-				blockedErr = fmt.Errorf("Gemini-Prompt blockiert (%s): %s", chunk.PromptFeedback.BlockReason, msg)
-			} else {
-				blockedErr = fmt.Errorf("Gemini-Prompt blockiert (%s)", chunk.PromptFeedback.BlockReason)
-			}
-			return llm.ErrStopSSE
-		}
-
-		if um := chunk.UsageMetadata; um != nil {
-			usage.PromptTokens = um.PromptTokenCount
-			usage.CachedTokens = um.CachedContentTokenCount
-			usage.TotalTokens = um.TotalTokenCount
-			if um.TotalTokenCount >= um.PromptTokenCount && um.TotalTokenCount > 0 {
-				usage.CompletionTokens = um.TotalTokenCount - um.PromptTokenCount
-			} else {
-				usage.CompletionTokens = um.CandidatesTokenCount
-				if usage.TotalTokens == 0 && (usage.PromptTokens > 0 || usage.CompletionTokens > 0) {
-					usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
-				}
-			}
-		}
-
-		for _, cand := range chunk.Candidates {
-			if cand.Content != nil {
-				for _, part := range cand.Content.Parts {
-					if part == nil {
-						continue
-					}
-					clonedPart := llm.CloneAnyValue(part).(map[string]any)
-					rawParts = append(rawParts, clonedPart)
-
-					if sig, _ := part["thoughtSignature"].(string); sig != "" {
-						hasThoughtSig = true
-					}
-
-					isThought, _ := part["thought"].(bool)
-					if txt, _ := part["text"].(string); txt != "" {
-						if err := addBuffered(len(txt)); err != nil {
-							return err
-						}
-						receivedToken = true
-						if isThought {
-							reasoningBuf.WriteString(txt)
-							if req.OnThink != nil {
-								req.OnThink(txt)
-							}
-						} else {
-							contentBuf.WriteString(txt)
-							if req.OnText != nil {
-								req.OnText(txt)
-							}
-						}
-					}
-
-					if fc, ok := part["functionCall"].(map[string]any); ok && fc != nil {
-						name, _ := fc["name"].(string)
-						callID, _ := fc["id"].(string)
-						if strings.TrimSpace(callID) == "" {
-							callSeq++
-							callID = fmt.Sprintf("call_%d", callSeq)
-						}
-						argsStr := "{}"
-						if argsVal, exists := fc["args"]; exists && argsVal != nil {
-							if encoded, encErr := json.Marshal(argsVal); encErr == nil {
-								argsStr = string(encoded)
-							}
-						}
-						if err := addBuffered(len(name) + len(argsStr) + len(callID)); err != nil {
-							return err
-						}
-						receivedToken = true
-						client.Calling(ctx, name)
-						toolCalls = append(toolCalls, llm.ToolCall{
-							ID:   callID,
-							Type: "function",
-							Function: llm.ToolCallFunction{
-								Name:      name,
-								Arguments: argsStr,
-							},
-						})
-					}
-				}
-			}
-
-			if cand.FinishReason != "" {
-				if isBlockedFinishReason(cand.FinishReason) {
-					blockedErr = fmt.Errorf("Gemini-Antwort blockiert (%s)", cand.FinishReason)
-					return llm.ErrStopSSE
-				}
-				sawFinish = true
-			}
-		}
-
-		return nil
-	}
-
-	if err := llm.RunSSEStream(ctx, client, resp.Body, &receivedToken, processEvent); err != nil {
+	state := &geminiSSEState{ctx: ctx, client: client, req: req}
+	if err := llm.RunSSEStream(ctx, client, resp.Body, &state.receivedToken, state.processEvent); err != nil {
 		return llm.Response{}, err
 	}
-
-	if blockedErr != nil {
-		return llm.Response{}, blockedErr
-	}
-	if !receivedToken && !sawFinish {
-		return llm.Response{}, fmt.Errorf("%w: leerer Gemini-SSE-Stream ohne Antwort", llm.ErrUnavailable)
-	}
-	if !sawFinish {
-		return llm.Response{}, fmt.Errorf("%w: Gemini-Stream vor finishReason unterbrochen", llm.ErrStreamLost)
-	}
-
-	msg := llm.Message{
-		Role:      "assistant",
-		Content:   contentBuf.String(),
-		ToolCalls: toolCalls,
-	}
-	extras := make(map[string]any)
-	if hasThoughtSig && len(rawParts) > 0 {
-		extras["gemini.parts"] = rawParts
-	}
-	if reasoningBuf.Len() > 0 {
-		extras["llm.reasoning"] = reasoningBuf.String()
-	}
-	if len(extras) > 0 {
-		msg.Extras = extras
-	}
-
-	if req.OnCall != nil {
-		for _, tc := range toolCalls {
-			req.OnCall(tc)
-		}
-	}
-
-	return llm.Response{
-		Message:  msg,
-		Usage:    usage,
-		Model:    modelID,
-		Provider: req.Provider.Name,
-	}, nil
+	return state.buildResponse(modelID)
 }

@@ -269,29 +269,6 @@ func (p *ProgressExtension) stepHex(running bool, elapsed time.Duration, ok *boo
 	return u.Paint("⬢", "error", false)
 }
 
-// Group liefert für eine parallele Gruppe der Größe count die "muted"-Klammern
-// ('┌', '│', '└') jeweils mit führendem Backspace.
-func (p *ProgressExtension) Group(count int) []string {
-	if count <= 1 {
-		return nil
-	}
-	u := p.ui()
-	brackets := make([]string, count)
-	for i := range count {
-		var sym string
-		switch {
-		case i == 0:
-			sym = "┌"
-		case i == count-1:
-			sym = "└"
-		default:
-			sym = "│"
-		}
-		brackets[i] = "\b" + u.Paint(sym, "muted", false)
-	}
-	return brackets
-}
-
 // GroupBracket liefert die Klammer für Position index innerhalb einer Gruppe der Größe count.
 func (p *ProgressExtension) GroupBracket(index, count int) string {
 	if count <= 1 || index < 0 || index >= count {
@@ -352,7 +329,7 @@ func (p *ProgressExtension) Row(step *tools.Step, running bool, elapsed time.Dur
 	if !running && elapsed >= SLOW {
 		durSuffix = " " + u.Paint(core.FormatElapsed(elapsed), "muted", false)
 	}
-	maxTitleW := max(1, width-Cells(prefix)-Cells(hex+" ")-Cells(durSuffix))
+	maxTitleW := max(1, width-core.Cells(prefix)-core.Cells(hex+" ")-core.Cells(durSuffix))
 	cutTitle := u.Cut(tinted, maxTitleW)
 	return u.Cut(prefix+hex+" "+cutTitle+durSuffix, width)
 }
@@ -387,7 +364,7 @@ func formatStepPreviewLines(u *core.UI, output string, groupIdx, groupSize, widt
 		} else {
 			prefix = groupPad + "  "
 		}
-		avail := max(1, width-Cells(prefix))
+		avail := max(1, width-core.Cells(prefix))
 		line := u.Cut(rawLines[i], avail)
 		out = append(out, u.Cut(prefix+u.Paint(line, "muted", false), width))
 	}
@@ -456,7 +433,7 @@ func (p *ProgressExtension) resolveModelNameLocked() string {
 		return p.modelName
 	}
 	if cfg := p.config(); cfg != nil {
-		_, mod := activeProviderAndModel(cfg)
+		_, mod := core.ActiveProviderAndModel(cfg)
 		if mod != "" {
 			return mod
 		}

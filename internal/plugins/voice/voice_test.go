@@ -1821,7 +1821,7 @@ func TestVoiceSanitizeNoteDisplayWidth(t *testing.T) {
 	if !strings.HasSuffix(gotCJK, "…") {
 		t.Fatalf("Langer CJK-Hinweis muss mit Auslassungspunkten enden: %q", gotCJK)
 	}
-	if cols := extensions.Cells(gotCJK); cols > maxNoteCols {
+	if cols := core.Cells(gotCJK); cols > maxNoteCols {
 		t.Fatalf("CJK-Hinweis überschreitet Display-Breite: got %d, max %d", cols, maxNoteCols)
 	}
 
@@ -1831,16 +1831,16 @@ func TestVoiceSanitizeNoteDisplayWidth(t *testing.T) {
 	if !strings.HasSuffix(gotEmoji, "…") {
 		t.Fatalf("Langer Emoji-Hinweis muss mit Auslassungspunkten enden: %q", gotEmoji)
 	}
-	if cols := extensions.Cells(gotEmoji); cols > maxNoteCols {
+	if cols := core.Cells(gotEmoji); cols > maxNoteCols {
 		t.Fatalf("Emoji-Hinweis überschreitet Display-Breite: got %d, max %d", cols, maxNoteCols)
 	}
 
 	// Randfälle für truncateDisplayWidth.
-	if got := truncateDisplayWidth("漢漢", 3); got != "漢…" || extensions.Cells(got) > 3 {
-		t.Fatalf("truncateDisplayWidth(漢漢, 3) = %q (cols=%d)", got, extensions.Cells(got))
+	if got := truncateDisplayWidth("漢漢", 3); got != "漢…" || core.Cells(got) > 3 {
+		t.Fatalf("truncateDisplayWidth(漢漢, 3) = %q (cols=%d)", got, core.Cells(got))
 	}
-	if got := truncateDisplayWidth("漢漢", 2); got != "…" || extensions.Cells(got) > 2 {
-		t.Fatalf("truncateDisplayWidth(漢漢, 2) = %q (cols=%d)", got, extensions.Cells(got))
+	if got := truncateDisplayWidth("漢漢", 2); got != "…" || core.Cells(got) > 2 {
+		t.Fatalf("truncateDisplayWidth(漢漢, 2) = %q (cols=%d)", got, core.Cells(got))
 	}
 	if got := truncateDisplayWidth("漢漢", 1); got != "…" {
 		t.Fatalf("truncateDisplayWidth(漢漢, 1) = %q", got)
@@ -1852,7 +1852,7 @@ func TestVoiceSanitizeNoteDisplayWidth(t *testing.T) {
 	if strings.ContainsAny(clean, "\x1b\x07\n\t") {
 		t.Fatalf("sanitizeNote enthält Steuerzeichen: %q", clean)
 	}
-	if cols := extensions.Cells(clean); cols > maxNoteCols {
+	if cols := core.Cells(clean); cols > maxNoteCols {
 		t.Fatalf("ASCII-Hinweis überschreitet Display-Breite: got %d, max %d", cols, maxNoteCols)
 	}
 }

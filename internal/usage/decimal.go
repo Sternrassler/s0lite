@@ -239,43 +239,6 @@ func DecimalFromRat(value *big.Rat) Decimal {
 	return Decimal{coeff: scaled, exp: -digits}
 }
 
-// DecimalToStr formatiert einen Bruch exponentenfrei ohne nachgestellte Nullen.
-func DecimalToStr(value *big.Rat) string {
-	if value == nil {
-		return "0"
-	}
-	value = roundDecimal(value)
-	digits := 0
-	den := new(big.Int).Set(value.Denom())
-	for _, p := range []int64{2, 5} {
-		count := 0
-		bp := big.NewInt(p)
-		for {
-			q, r := new(big.Int).QuoRem(den, bp, new(big.Int))
-			if r.Sign() != 0 {
-				break
-			}
-			den = q
-			count++
-		}
-		if count > digits {
-			digits = count
-		}
-	}
-	if den.Cmp(big.NewInt(1)) != 0 {
-		digits = decimalPrecision
-	}
-	text := value.FloatString(digits)
-	if strings.Contains(text, ".") {
-		text = strings.TrimRight(text, "0")
-		text = strings.TrimSuffix(text, ".")
-	}
-	if text == "-0" || text == "" {
-		return "0"
-	}
-	return text
-}
-
 func pyIsSpace(r rune) bool {
 	return unicode.IsSpace(r) || (r >= 0x1c && r <= 0x1f)
 }

@@ -13,6 +13,329 @@ import (
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
+type runSnapshotData struct {
+	snapshotMode string
+	cov          *CommitCoverage
+	wtSnap       *WorkingTreeSnapshot
+	wtPatch      string
+	baseRef      string
+	headRef      string
+	baseSHA      string
+	headSHA      string
+	reviewedHead string
+	snapSHA      string
+	manifest     []ManifestEntry
+	bundles      []Bundle
+	rawPatch     string
+}
+
+type runStageOutcome struct {
+	reviewers              []ReviewerResult
+	candidatesTried        []CandidateAttempt
+	verdict                string
+	signals                *ReviewSignals
+	gaps                   []string
+	coverageDeficit        bool
+	coverageDeficitReasons []string
+	budgetUsage            BudgetUsage
+	diffSHA256             string
+	publishPatch           string
+}
+
+func collectRunSnapshot(ctx context.Context, rc Config, repoRoot string, input RunInput) (runSnapshotData, error) {
+	if strings.TrimSpace(input.BaseRef) != "" {
+		baseRef := strings.TrimSpace(input.BaseRef)
+		headRef := strings.TrimSpace(input.HeadRef)
+		if headRef == "" {
+			headRef = "HEAD"
+		}
+		cov, err := CollectCommitCoverage(ctx, repoRoot, baseRef, headRef)
+		if err != nil {
+			return runSnapshotData{}, err
+		}
+		return runSnapshotData{
+			snapshotMode: SnapshotModeCommit,
+			cov:          cov,
+			baseRef:      cov.BaseRef,
+			headRef:      cov.HeadRef,
+			baseSHA:      cov.BaseSHA,
+			headSHA:      cov.HeadSHA,
+			reviewedHead: cov.HeadSHA,
+			manifest:     cov.Manifest,
+			bundles:      cov.Bundles,
+			rawPatch:     cov.Patch,
+		}, nil
+	}
+	wtSnap, err := CreateWorkingTreeSnapshotWithOptions(ctx, repoRoot, rc.SnapshotOptions())
+	if err != nil {
+		return runSnapshotData{}, err
+	}
+	wtPatch, err := buildWorkingTreePatch(ctx, repoRoot, wtSnap)
+	if err != nil {
+		return runSnapshotData{}, err
+	}
+	return runSnapshotData{
+		snapshotMode: SnapshotModeWorkingTree,
+		wtSnap:       wtSnap,
+		wtPatch:      wtPatch,
+		headSHA:      wtSnap.HeadSHA,
+		snapSHA:      wtSnap.SnapshotSHA256,
+		manifest:     wtSnap.Manifest,
+		bundles:      wtSnap.Bundles,
+		rawPatch:     wtPatch,
+	}, nil
+}
+
+func (e *Extension) buildReviewerInvoker(
+	transport *NativeTransport,
+	rc Config,
+	stageDec StageDecision,
+	round int,
+	taskID, repoID, repoRoot, prevRunID string,
+	input RunInput,
+	snap runSnapshotData,
+	excludeReviewerID string,
+) func(context.Context, CascadeCandidate) (CascadeInvokeResult, error) {
+	return func(candCtx context.Context, cand CascadeCandidate) (CascadeInvokeResult, error) {
+		if excludeReviewerID != "" && strings.EqualFold(cand.Name, excludeReviewerID) {
+			return CascadeInvokeResult{}, errors.New("Zweitreviewer darf nicht mit Erstreviewer identisch sein")
+		}
+		if until, ok := e.checkRateLimitCooldown(cand.Name, e.now()); ok {
+			return CascadeInvokeResult{}, &llm.HTTPError{
+				StatusCode: http.StatusTooManyRequests,
+				Body:       "lokaler Rate-Limit-Cooldown bis " + until.UTC().Format(time.RFC3339),
+			}
+		}
+		e.setActiveReviewer(cand.Name, cand.Model, stageDec.Stage)
+		defer e.setActiveReviewer("", "", 0)
+		revRes, runErr := transport.RunReview(candCtx, ReviewerRequest{
+			Config:              rc,
+			ReviewerID:          cand.Name,
+			Candidate:           cand,
+			Stage:               stageDec.Stage,
+			Trigger:             stageDec.EffectiveTrigger,
+			Round:               round,
+			TaskID:              taskID,
+			RepoID:              repoID,
+			RepoRoot:            repoRoot,
+			Objective:           input.Objective,
+			SuccessCriteria:     input.SuccessCriteria,
+			PreviousRunID:       prevRunID,
+			SelfCheck:           input.SelfCheck,
+			SnapshotMode:        snap.snapshotMode,
+			CommitCoverage:      snap.cov,
+			WorkingTreeSnapshot: snap.wtSnap,
+			WorkingTreePatch:    snap.wtPatch,
+		})
+		if runErr != nil {
+			e.recordRateLimitCooldown(cand.Name, runErr, e.now())
+			return CascadeInvokeResult{}, runErr
+		}
+		return CascadeInvokeResult{
+			RateLimits: revRes.RateLimits,
+			Verdict:    revRes.Verdict,
+			Payload:    revRes,
+		}, nil
+	}
+}
+
+func (e *Extension) executeLLMReviewStage(
+	ctx context.Context,
+	rc Config,
+	stageDec StageDecision,
+	writerSnap WriterSnapshot,
+	round int,
+	taskID, repoID, repoRoot, prevRunID string,
+	input RunInput,
+	snap runSnapshotData,
+) (runStageOutcome, error) {
+	coreCfg := e.config()
+	candidates := e.resolveCandidatesWithFallback(rc, coreCfg, stageDec.EffectiveTrigger)
+	ApplyTieredReasoning(candidates, round, int(stageDec.Stage), len(stageDec.MatchedCriticalPaths) > 0)
+	sel := &CascadeSelector{
+		Config:     rc,
+		CoreConfig: coreCfg,
+		Hooks:      e.hooks(),
+		Now:        e.now,
+	}
+	transport := NewNativeTransport(e.client())
+	cascadeRes, selErr := sel.SelectAndRun(ctx, CascadeRequest{
+		Stage:                         stageDec.Stage,
+		Trigger:                       stageDec.EffectiveTrigger,
+		WriterVendors:                 writerSnap.WriterVendors,
+		WriterModels:                  writerSnap.WriterModels,
+		AllowSameVendorDifferentModel: input.AllowSameVendorDifferentModel,
+		Candidates:                    candidates,
+		Invoke:                        e.buildReviewerInvoker(transport, rc, stageDec, round, taskID, repoID, repoRoot, prevRunID, input, snap, ""),
+	})
+	if selErr != nil {
+		return runStageOutcome{}, selErr
+	}
+	if cascadeRes.Selected == nil || cascadeRes.Response == nil {
+		return runStageOutcome{}, formatCascadeFailure(candidates, cascadeRes)
+	}
+	revRes, ok := cascadeRes.Response.Payload.(ReviewerResult)
+	if !ok {
+		return runStageOutcome{}, errors.New("unerwarteter CascadeInvokeResult-Payload-Typ")
+	}
+
+	out := runStageOutcome{
+		reviewers:              []ReviewerResult{revRes},
+		candidatesTried:        cascadeRes.CandidatesTried,
+		signals:                revRes.Signals,
+		gaps:                   slices.Clone(revRes.Gaps),
+		coverageDeficit:        revRes.CoverageDeficit,
+		coverageDeficitReasons: slices.Clone(revRes.CoverageDeficitReasons),
+		budgetUsage:            revRes.BudgetUsage,
+		diffSHA256:             revRes.DiffSHA256,
+		publishPatch:           revRes.PreparedPatch,
+	}
+	verdictList := []string{revRes.Verdict}
+
+	if needsSecondStage3Reviewer(stageDec, input, revRes.Signals) {
+		verdictList = e.runSecondStage3Reviewer(ctx, sel, transport, rc, stageDec, writerSnap, candidates, round, taskID, repoID, repoRoot, prevRunID, input, snap, revRes, &out, verdictList)
+	}
+
+	aggVerdict, aggErr := AggregateVerdicts(verdictList...)
+	if aggErr != nil {
+		out.verdict = VerdictGestoppt
+		out.gaps = appendUniqueString(out.gaps, aggErr.Error())
+	} else {
+		out.verdict = aggVerdict
+	}
+	if out.coverageDeficit && out.verdict == VerdictErfuellt {
+		out.verdict = VerdictOffen
+		out.gaps = appendUniqueString(out.gaps, "coverageDeficit: true verbietet Urteil erfuellt")
+	}
+	return out, nil
+}
+
+func formatCascadeFailure(candidates []CascadeCandidate, cascadeRes CascadeResult) error {
+	if len(candidates) == 0 {
+		return errors.New("kein Reviewer in review.cascade konfiguriert")
+	}
+	var reasons []string
+	for _, att := range cascadeRes.CandidatesTried {
+		reasons = append(reasons, fmt.Sprintf("%s=%s(%s)", att.Candidate, att.Outcome, att.Reason))
+	}
+	msg := "kein Reviewer in der Kaskade erfolgreich: " + core.SanitizeTerminalText(strings.Join(reasons, "; "))
+	if cascadeRes.LimitSelfReview.Allowed {
+		msg = fmt.Sprintf("%s [limitSelfReview=zulässig: %s]", msg, core.SanitizeTerminalText(cascadeRes.LimitSelfReview.Reason))
+	}
+	return errors.New(msg)
+}
+
+func needsSecondStage3Reviewer(stageDec StageDecision, input RunInput, signals *ReviewSignals) bool {
+	if stageDec.Stage != Stage3 {
+		return false
+	}
+	postNorm := NormalizeSignals(signals)
+	effIndep := postNorm.ProviderIndependent || (input.AllowSameVendorDifferentModel && stageDec.OverrideReasonPresent)
+	return !postNorm.ContradictionResolved || !effIndep || !postNorm.CoreAssumptionsVerified
+}
+
+func (e *Extension) runSecondStage3Reviewer(
+	ctx context.Context,
+	sel *CascadeSelector,
+	transport *NativeTransport,
+	rc Config,
+	stageDec StageDecision,
+	writerSnap WriterSnapshot,
+	candidates []CascadeCandidate,
+	round int,
+	taskID, repoID, repoRoot, prevRunID string,
+	input RunInput,
+	snap runSnapshotData,
+	revRes ReviewerResult,
+	out *runStageOutcome,
+	verdictList []string,
+) []string {
+	firstVendor := NormalizeVendor(revRes.Vendor)
+	if firstVendor == "" || firstVendor == "unknown" {
+		firstVendor = ResolveVendorName(rc, revRes.Provider, revRes.Model)
+	}
+	excludedVendors := slices.Clone(writerSnap.WriterVendors)
+	if firstVendor != "" && firstVendor != "unknown" {
+		excludedVendors = append(excludedVendors, firstVendor)
+	}
+	excludedModels := slices.Clone(writerSnap.WriterModels)
+	if strings.TrimSpace(revRes.Model) != "" {
+		excludedModels = append(excludedModels, revRes.Model)
+	}
+	secondRes, secondErr := sel.SelectAndRun(ctx, CascadeRequest{
+		Stage:                         stageDec.Stage,
+		Trigger:                       stageDec.EffectiveTrigger,
+		WriterVendors:                 excludedVendors,
+		WriterModels:                  excludedModels,
+		AllowSameVendorDifferentModel: false,
+		Candidates:                    candidates,
+		Invoke:                        e.buildReviewerInvoker(transport, rc, stageDec, round, taskID, repoID, repoRoot, prevRunID, input, snap, revRes.ReviewerID),
+	})
+	if len(secondRes.CandidatesTried) > 0 {
+		out.candidatesTried = append(out.candidatesTried, secondRes.CandidatesTried...)
+	}
+	if secondErr == nil && secondRes.Selected != nil && secondRes.Response != nil {
+		if rev2, ok2 := secondRes.Response.Payload.(ReviewerResult); ok2 {
+			out.reviewers = append(out.reviewers, rev2)
+			verdictList = append(verdictList, rev2.Verdict)
+			out.gaps = appendUniqueStrings(out.gaps, rev2.Gaps)
+			if rev2.CoverageDeficit {
+				out.coverageDeficit = true
+				out.coverageDeficitReasons = appendUniqueStrings(out.coverageDeficitReasons, rev2.CoverageDeficitReasons)
+			}
+			if out.signals == nil {
+				out.signals = rev2.Signals
+			}
+		}
+		return verdictList
+	}
+	out.coverageDeficit = true
+	reason := "Stufe 3: kein zweiter vendor-unabhängiger Reviewer verfügbar"
+	if secondErr != nil {
+		reason = fmt.Sprintf("%s: %v", reason, secondErr)
+	}
+	out.coverageDeficitReasons = appendUniqueString(out.coverageDeficitReasons, reason)
+	out.gaps = appendUniqueString(out.gaps, reason)
+	return verdictList
+}
+
+func executeLocalReviewStage(ctx context.Context, rc Config, repoRoot string, snap runSnapshotData, stageDec StageDecision) (runStageOutcome, error) {
+	policy, polErr := NewReadPolicy(rc, snap.manifest, nil)
+	if polErr != nil {
+		return runStageOutcome{}, polErr
+	}
+	budget := NewBudgetTracker(rc)
+	prep, prepErr := PrepareDiffForReview(ctx, DiffPrepareInput{
+		Config:       rc,
+		Policy:       policy,
+		SnapshotMode: snap.snapshotMode,
+		RepoDir:      repoRoot,
+		BaseSHA:      snap.baseSHA,
+		HeadSHA:      snap.headSHA,
+		Snapshot:     snap.wtSnap,
+		Manifest:     snap.manifest,
+		Patch:        snap.rawPatch,
+		Budget:       budget,
+	})
+	if prepErr != nil {
+		return runStageOutcome{}, prepErr
+	}
+	out := runStageOutcome{
+		publishPatch:           prep.Patch,
+		diffSHA256:             prep.DiffSHA256,
+		coverageDeficit:        prep.CoverageDeficit,
+		coverageDeficitReasons: slices.Clone(prep.CoverageDeficitReasons),
+		budgetUsage:            budget.Usage(),
+		verdict:                VerdictErfuellt,
+	}
+	if len(stageDec.Violations) > 0 || out.coverageDeficit {
+		out.verdict = VerdictOffen
+		out.gaps = appendUniqueStrings(out.gaps, stageDec.Violations)
+		out.gaps = appendUniqueStrings(out.gaps, out.coverageDeficitReasons)
+	}
+	return out, nil
+}
+
 func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, error) {
 	if !e.isPluginActive() {
 		return RunReport{}, errors.New("Plugin s0lite/review ist deaktiviert")
@@ -38,62 +361,14 @@ func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, 
 		}
 	}
 
-	var (
-		snapshotMode string
-		cov          *CommitCoverage
-		wtSnap       *WorkingTreeSnapshot
-		wtPatch      string
-		baseRef      string
-		headRef      string
-		baseSHA      string
-		headSHA      string
-		reviewedHead string
-		snapSHA      string
-		manifest     []ManifestEntry
-		bundles      []Bundle
-		rawPatch     string
-	)
-
-	if strings.TrimSpace(input.BaseRef) != "" {
-		baseRef = strings.TrimSpace(input.BaseRef)
-		headRef = strings.TrimSpace(input.HeadRef)
-		if headRef == "" {
-			headRef = "HEAD"
-		}
-		cov, err = CollectCommitCoverage(ctx, repoRoot, baseRef, headRef)
-		if err != nil {
-			return RunReport{}, err
-		}
-		snapshotMode = SnapshotModeCommit
-		baseRef = cov.BaseRef
-		headRef = cov.HeadRef
-		baseSHA = cov.BaseSHA
-		headSHA = cov.HeadSHA
-		reviewedHead = cov.HeadSHA
-		manifest = cov.Manifest
-		bundles = cov.Bundles
-		rawPatch = cov.Patch
-	} else {
-		wtSnap, err = CreateWorkingTreeSnapshotWithOptions(ctx, repoRoot, rc.SnapshotOptions())
-		if err != nil {
-			return RunReport{}, err
-		}
-		wtPatch, err = buildWorkingTreePatch(ctx, repoRoot, wtSnap)
-		if err != nil {
-			return RunReport{}, err
-		}
-		snapshotMode = SnapshotModeWorkingTree
-		headSHA = wtSnap.HeadSHA
-		snapSHA = wtSnap.SnapshotSHA256
-		manifest = wtSnap.Manifest
-		bundles = wtSnap.Bundles
-		rawPatch = wtPatch
+	snap, err := collectRunSnapshot(ctx, rc, repoRoot, input)
+	if err != nil {
+		return RunReport{}, err
 	}
-
 	stageDec, err := EvaluateStage(rc, StageInput{
-		Manifest:                      manifest,
-		Bundles:                       bundles,
 		Trigger:                       input.Trigger,
+		Manifest:                      snap.manifest,
+		Bundles:                       snap.bundles,
 		MultipleOptions:               input.MultipleOptions,
 		OptionsCount:                  input.OptionsCount,
 		SelfCheck:                     input.SelfCheck,
@@ -106,254 +381,40 @@ func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, 
 	writerSnap := e.tracker().Snapshot(taskID)
 	round := findNextRound(rc, repoRoot, repoID, taskID)
 
-	files := make([]string, 0, len(manifest))
-	for _, m := range manifest {
+	files := make([]string, 0, len(snap.manifest))
+	for _, m := range snap.manifest {
 		files = append(files, m.Path)
 	}
 
-	var (
-		reviewers              []ReviewerResult
-		candidatesTried        []CandidateAttempt
-		verdict                string
-		signals                *ReviewSignals
-		gaps                   []string
-		coverageDeficit        bool
-		coverageDeficitReasons []string
-		budgetUsage            BudgetUsage
-		diffSHA256             string
-		publishPatch           string
-	)
-
+	var outcome runStageOutcome
 	if stageDec.RequiresLLMReview {
-		coreCfg := e.config()
-		candidates := e.resolveCandidatesWithFallback(rc, coreCfg, stageDec.EffectiveTrigger)
-		ApplyTieredReasoning(candidates, round, int(stageDec.Stage), len(stageDec.MatchedCriticalPaths) > 0)
-		sel := &CascadeSelector{
-			Config:     rc,
-			CoreConfig: coreCfg,
-			Client:     e.client(),
-			Hooks:      e.hooks(),
-			Now:        e.now,
-		}
-		transport := NewNativeTransport(e.client())
-		cascadeRes, selErr := sel.SelectAndRun(ctx, CascadeRequest{
-			Stage:                         stageDec.Stage,
-			Trigger:                       stageDec.EffectiveTrigger,
-			WriterVendors:                 writerSnap.WriterVendors,
-			WriterModels:                  writerSnap.WriterModels,
-			AllowSameVendorDifferentModel: input.AllowSameVendorDifferentModel,
-			Candidates:                    candidates,
-			Invoke: func(candCtx context.Context, cand CascadeCandidate) (CascadeInvokeResult, error) {
-				if until, ok := e.checkRateLimitCooldown(cand.Name, e.now()); ok {
-					return CascadeInvokeResult{}, &llm.HTTPError{
-						StatusCode: http.StatusTooManyRequests,
-						Body:       fmt.Sprintf("lokaler Rate-Limit-Cooldown bis %s", until.UTC().Format(time.RFC3339)),
-					}
-				}
-				e.setActiveReviewer(cand.Name, cand.Model, stageDec.Stage)
-				defer e.setActiveReviewer("", "", 0)
-				revRes, runErr := transport.RunReview(candCtx, ReviewerRequest{
-					Config:              rc,
-					ReviewerID:          cand.Name,
-					Candidate:           cand,
-					Stage:               stageDec.Stage,
-					Trigger:             stageDec.EffectiveTrigger,
-					Round:               round,
-					TaskID:              taskID,
-					RepoID:              repoID,
-					RepoRoot:            repoRoot,
-					Objective:           input.Objective,
-					SuccessCriteria:     input.SuccessCriteria,
-					PreviousRunID:       prevRunID,
-					SelfCheck:           input.SelfCheck,
-					SnapshotMode:        snapshotMode,
-					CommitCoverage:      cov,
-					WorkingTreeSnapshot: wtSnap,
-					WorkingTreePatch:    wtPatch,
-				})
-				if runErr != nil {
-					e.recordRateLimitCooldown(cand.Name, runErr, e.now())
-					return CascadeInvokeResult{}, runErr
-				}
-				return CascadeInvokeResult{
-					RateLimits: revRes.RateLimits,
-					Verdict:    revRes.Verdict,
-					Payload:    revRes,
-				}, nil
-			},
-		})
-		if selErr != nil {
-			return RunReport{}, selErr
-		}
-		candidatesTried = cascadeRes.CandidatesTried
-		if cascadeRes.Selected == nil || cascadeRes.Response == nil {
-			if len(candidates) == 0 {
-				return RunReport{}, errors.New("kein Reviewer in review.cascade konfiguriert")
-			}
-			var reasons []string
-			for _, att := range cascadeRes.CandidatesTried {
-				reasons = append(reasons, fmt.Sprintf("%s=%s(%s)", att.Candidate, att.Outcome, att.Reason))
-			}
-			msg := fmt.Sprintf("kein Reviewer in der Kaskade erfolgreich: %s", core.SanitizeTerminalText(strings.Join(reasons, "; ")))
-			if cascadeRes.LimitSelfReview.Allowed {
-				msg = fmt.Sprintf("%s [limitSelfReview=zulässig: %s]", msg, core.SanitizeTerminalText(cascadeRes.LimitSelfReview.Reason))
-			}
-			return RunReport{}, errors.New(msg)
-		}
-		revRes, ok := cascadeRes.Response.Payload.(ReviewerResult)
-		if !ok {
-			return RunReport{}, errors.New("unerwarteter CascadeInvokeResult-Payload-Typ")
-		}
-		reviewers = []ReviewerResult{revRes}
-		signals = revRes.Signals
-		gaps = slices.Clone(revRes.Gaps)
-		coverageDeficit = revRes.CoverageDeficit
-		coverageDeficitReasons = slices.Clone(revRes.CoverageDeficitReasons)
-		budgetUsage = revRes.BudgetUsage
-		diffSHA256 = revRes.DiffSHA256
-		publishPatch = revRes.PreparedPatch
-		verdictList := []string{revRes.Verdict}
-
-		secondRequired := false
-		if stageDec.Stage == Stage3 {
-			postNorm := NormalizeSignals(revRes.Signals)
-			effIndep := postNorm.ProviderIndependent || (input.AllowSameVendorDifferentModel && stageDec.OverrideReasonPresent)
-			secondRequired = !postNorm.ContradictionResolved || !effIndep || !postNorm.CoreAssumptionsVerified
-		}
-		if secondRequired {
-			firstVendor := NormalizeVendor(revRes.Vendor)
-			if firstVendor == "" || firstVendor == "unknown" {
-				firstVendor = ResolveVendorName(rc, revRes.Provider, revRes.Model)
-			}
-			excludedVendors := slices.Clone(writerSnap.WriterVendors)
-			if firstVendor != "" && firstVendor != "unknown" {
-				excludedVendors = append(excludedVendors, firstVendor)
-			}
-			excludedModels := slices.Clone(writerSnap.WriterModels)
-			if strings.TrimSpace(revRes.Model) != "" {
-				excludedModels = append(excludedModels, revRes.Model)
-			}
-			secondRes, secondErr := sel.SelectAndRun(ctx, CascadeRequest{
-				Stage:                         stageDec.Stage,
-				Trigger:                       stageDec.EffectiveTrigger,
-				WriterVendors:                 excludedVendors,
-				WriterModels:                  excludedModels,
-				AllowSameVendorDifferentModel: false,
-				Candidates:                    candidates,
-				Invoke: func(candCtx context.Context, cand CascadeCandidate) (CascadeInvokeResult, error) {
-					if strings.EqualFold(cand.Name, revRes.ReviewerID) {
-						return CascadeInvokeResult{}, errors.New("Zweitreviewer darf nicht mit Erstreviewer identisch sein")
-					}
-					if until, ok := e.checkRateLimitCooldown(cand.Name, e.now()); ok {
-						return CascadeInvokeResult{}, &llm.HTTPError{
-							StatusCode: http.StatusTooManyRequests,
-							Body:       fmt.Sprintf("lokaler Rate-Limit-Cooldown bis %s", until.UTC().Format(time.RFC3339)),
-						}
-					}
-					e.setActiveReviewer(cand.Name, cand.Model, stageDec.Stage)
-					defer e.setActiveReviewer("", "", 0)
-					r2, r2Err := transport.RunReview(candCtx, ReviewerRequest{
-						Config:              rc,
-						ReviewerID:          cand.Name,
-						Candidate:           cand,
-						Stage:               stageDec.Stage,
-						Trigger:             stageDec.EffectiveTrigger,
-						Round:               round,
-						TaskID:              taskID,
-						RepoID:              repoID,
-						RepoRoot:            repoRoot,
-						Objective:           input.Objective,
-						SuccessCriteria:     input.SuccessCriteria,
-						PreviousRunID:       prevRunID,
-						SelfCheck:           input.SelfCheck,
-						SnapshotMode:        snapshotMode,
-						CommitCoverage:      cov,
-						WorkingTreeSnapshot: wtSnap,
-						WorkingTreePatch:    wtPatch,
-					})
-					if r2Err != nil {
-						e.recordRateLimitCooldown(cand.Name, r2Err, e.now())
-						return CascadeInvokeResult{}, r2Err
-					}
-					return CascadeInvokeResult{
-						RateLimits: r2.RateLimits,
-						Verdict:    r2.Verdict,
-						Payload:    r2,
-					}, nil
-				},
-			})
-			if len(secondRes.CandidatesTried) > 0 {
-				candidatesTried = append(candidatesTried, secondRes.CandidatesTried...)
-			}
-			if secondErr == nil && secondRes.Selected != nil && secondRes.Response != nil {
-				if rev2, ok2 := secondRes.Response.Payload.(ReviewerResult); ok2 {
-					reviewers = append(reviewers, rev2)
-					verdictList = append(verdictList, rev2.Verdict)
-					gaps = appendUniqueStrings(gaps, rev2.Gaps)
-					if rev2.CoverageDeficit {
-						coverageDeficit = true
-						coverageDeficitReasons = appendUniqueStrings(coverageDeficitReasons, rev2.CoverageDeficitReasons)
-					}
-					if signals == nil {
-						signals = rev2.Signals
-					}
-				}
-			} else {
-				coverageDeficit = true
-				reason := "Stufe 3: kein zweiter vendor-unabhängiger Reviewer verfügbar"
-				if secondErr != nil {
-					reason = fmt.Sprintf("%s: %v", reason, secondErr)
-				}
-				coverageDeficitReasons = appendUniqueString(coverageDeficitReasons, reason)
-				gaps = appendUniqueString(gaps, reason)
-			}
-		}
-
-		aggVerdict, aggErr := AggregateVerdicts(verdictList...)
-		if aggErr != nil {
-			verdict = VerdictGestoppt
-			gaps = appendUniqueString(gaps, aggErr.Error())
-		} else {
-			verdict = aggVerdict
-		}
-		if coverageDeficit && verdict == VerdictErfuellt {
-			verdict = VerdictOffen
-			gaps = appendUniqueString(gaps, "coverageDeficit: true verbietet Urteil erfuellt")
-		}
+		outcome, err = e.executeLLMReviewStage(ctx, rc, stageDec, writerSnap, round, taskID, repoID, repoRoot, prevRunID, input, snap)
 	} else {
-		policy, polErr := NewReadPolicy(rc, manifest, nil)
-		if polErr != nil {
-			return RunReport{}, polErr
-		}
-		budget := NewBudgetTracker(rc)
-		prep, prepErr := PrepareDiffForReview(ctx, DiffPrepareInput{
-			Config:       rc,
-			Policy:       policy,
-			SnapshotMode: snapshotMode,
-			RepoDir:      repoRoot,
-			BaseSHA:      baseSHA,
-			HeadSHA:      headSHA,
-			Snapshot:     wtSnap,
-			Manifest:     manifest,
-			Patch:        rawPatch,
-			Budget:       budget,
-		})
-		if prepErr != nil {
-			return RunReport{}, prepErr
-		}
-		publishPatch = prep.Patch
-		diffSHA256 = prep.DiffSHA256
-		coverageDeficit = prep.CoverageDeficit
-		coverageDeficitReasons = slices.Clone(prep.CoverageDeficitReasons)
-		budgetUsage = budget.Usage()
-
-		verdict = VerdictErfuellt
-		if len(stageDec.Violations) > 0 || coverageDeficit {
-			verdict = VerdictOffen
-			gaps = appendUniqueStrings(gaps, stageDec.Violations)
-			gaps = appendUniqueStrings(gaps, coverageDeficitReasons)
-		}
+		outcome, err = executeLocalReviewStage(ctx, rc, repoRoot, snap, stageDec)
 	}
+	if err != nil {
+		return RunReport{}, err
+	}
+
+	snapshotMode := snap.snapshotMode
+	baseRef := snap.baseRef
+	headRef := snap.headRef
+	baseSHA := snap.baseSHA
+	headSHA := snap.headSHA
+	reviewedHead := snap.reviewedHead
+	snapSHA := snap.snapSHA
+	manifest := snap.manifest
+	bundles := snap.bundles
+	reviewers := outcome.reviewers
+	candidatesTried := outcome.candidatesTried
+	verdict := outcome.verdict
+	signals := outcome.signals
+	gaps := outcome.gaps
+	coverageDeficit := outcome.coverageDeficit
+	coverageDeficitReasons := outcome.coverageDeficitReasons
+	budgetUsage := outcome.budgetUsage
+	diffSHA256 := outcome.diffSHA256
+	publishPatch := outcome.publishPatch
 
 	rec := ReviewRecord{
 		RepoID:                        repoID,

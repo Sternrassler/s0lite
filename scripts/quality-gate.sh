@@ -33,6 +33,9 @@ case "$MODE" in
     if command -v golangci-lint >/dev/null 2>&1; then
       echo "==> [Gate: --merge] golangci-lint run ./..."
       golangci-lint run ./...
+    elif [[ "${CI:-}" == "true" ]]; then
+      echo "FEHLER: golangci-lint ist für --merge in CI erforderlich." >&2
+      exit 1
     else
       echo "Hinweis: golangci-lint nicht installiert (übersprungen im --merge-Lauf)."
     fi
@@ -53,7 +56,8 @@ case "$MODE" in
       echo "==> [Gate: --release] golangci-lint run ./..."
       golangci-lint run ./...
     else
-      echo "Hinweis: golangci-lint nicht installiert (übersprungen im --release-Lauf)."
+      echo "FEHLER: golangci-lint ist für --release erforderlich." >&2
+      exit 1
     fi
     echo "==> [Gate: --release] Build-Check"
     go build -o /tmp/s0lite-release-check ./cmd/s0lite

@@ -186,7 +186,7 @@ func (w *WaitExtension) runWaitCommand(ctx context.Context, args string) (int, e
 	ui := w.ui()
 	fields := commandFieldArgs(ctx, args)
 	if len(fields) == 0 {
-		return 1, fmt.Errorf("Verwendung: /wait <minutes>")
+		return 1, errors.New("Verwendung: /wait <minutes>")
 	}
 
 	minutes, err := strconv.ParseFloat(strings.TrimSpace(fields[0]), 64)
@@ -347,7 +347,7 @@ func (w *WaitExtension) StatusItem() string {
 }
 
 func (w *WaitExtension) onStatuslineItems(call *core.Call) error {
-	appendStatuslineItem(call, Item{
+	core.AppendStatusItem(call, Item{
 		Title: "wait",
 		Text:  w.StatusItem(),
 	})

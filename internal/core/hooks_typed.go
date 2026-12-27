@@ -33,3 +33,17 @@ func CallArg[T any](call *Call, index int) (T, error) {
 	}
 	return val, nil
 }
+
+// FindCallArg sucht das erste non-zero Argument vom Typ T in call.Args.
+func FindCallArg[T comparable](call *Call) (T, bool) {
+	var zero T
+	if call == nil {
+		return zero, false
+	}
+	for _, arg := range call.Args {
+		if v, ok := arg.(T); ok && v != zero {
+			return v, true
+		}
+	}
+	return zero, false
+}

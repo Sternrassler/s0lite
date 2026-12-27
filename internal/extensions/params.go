@@ -56,12 +56,6 @@ func (p *ParamsExtension) config() *core.Config {
 	return cfg
 }
 
-// CleanParams entfernt rekursiv alle nil/null-Werte sowie leere Objekte ({})
-// aus einer Parameter-Map und gibt eine bereinigte Kopie zurück.
-func CleanParams(m map[string]any) map[string]any {
-	return core.CleanParams(m)
-}
-
 func mapAtPath(cfg *core.Config, path ...string) map[string]any {
 	if cfg == nil {
 		return nil
@@ -94,16 +88,12 @@ func MergeBody(cfg *core.Config, providerName, modelID string, providerBody, ext
 	if len(extraBody) > 0 {
 		merged = core.DeepMerge(merged, extraBody)
 	}
-	return CleanParams(merged)
-}
-
-func activeProviderAndModel(cfg *core.Config) (string, string) {
-	return core.ActiveProviderAndModel(cfg)
+	return core.CleanParams(merged)
 }
 
 func (p *ParamsExtension) resolveCurrent(ctx context.Context) (llm.Current, error) {
 	cfg := p.config()
-	provName, modelID := activeProviderAndModel(cfg)
+	provName, modelID := core.ActiveProviderAndModel(cfg)
 	var prov llm.Provider
 	if provName != "" {
 		if loaded, ok := llm.ProviderFromConfig(cfg, provName); ok {
@@ -158,7 +148,7 @@ func (p *ParamsExtension) onLLMCurrent(call *core.Call) error {
 		}
 	}
 
-	cfgProv, cfgModel := activeProviderAndModel(cfg)
+	cfgProv, cfgModel := core.ActiveProviderAndModel(cfg)
 	if cur.Provider.Name == "" {
 		cur.Provider.Name = cfgProv
 	}
@@ -191,12 +181,8 @@ func parseParamValue(raw string) any {
 	return raw
 }
 
-func splitSlashPath(path string) ([]string, error) {
-	return core.SplitSlashPath(path)
-}
-
 func resolveParamTargetPath(rawPath, activeProvider, activeModel string) ([]string, error) {
-	parts, err := splitSlashPath(rawPath)
+	parts, err := core.SplitSlashPath(rawPath)
 	if err != nil {
 		return nil, err
 	}
@@ -232,10 +218,6 @@ func resolveParamTargetPath(rawPath, activeProvider, activeModel string) ([]stri
 	return out, nil
 }
 
-func buildNestedPatch(path []string, val any) map[string]any {
-	return core.BuildNestedPatch(path, val)
-}
-
 func (p *ParamsExtension) runParamsCommand(ctx context.Context, args string) (int, error) {
 	cfg := p.config()
 	if cfg == nil {
@@ -250,7 +232,7 @@ func (p *ParamsExtension) runParamsCommand(ctx context.Context, args string) (in
 	}
 
 	if len(fields) == 0 {
-		encoded, err := json.MarshalIndent(CleanParams(cur.Body), "", "  ")
+		encoded, err := json.MarshalIndent(core.CleanParams(cur.Body), "", "  ")
 		if err != nil {
 			return 1, err
 		}
@@ -271,7 +253,7 @@ func (p *ParamsExtension) runParamsCommand(ctx context.Context, args string) (in
 			return 1, err
 		}
 		val := parseParamValue(rawVal)
-		patch := buildNestedPatch(targetPath, val)
+		patch := core.BuildNestedPatch(targetPath, val)
 		combinedPatch = core.DeepMerge(combinedPatch, patch)
 	}
 
@@ -283,7 +265,7 @@ func (p *ParamsExtension) runParamsCommand(ctx context.Context, args string) (in
 	if err != nil {
 		return 1, err
 	}
-	encoded, err := json.MarshalIndent(CleanParams(updated.Body), "", "  ")
+	encoded, err := json.MarshalIndent(core.CleanParams(updated.Body), "", "  ")
 	if err != nil {
 		return 1, err
 	}

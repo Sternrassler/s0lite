@@ -3,6 +3,7 @@ package review
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -70,7 +71,7 @@ func repairSpoofedTextStatsAndPatch(
 			addPath(e.Path)
 		}
 		if len(paths) == 0 {
-			return fmt.Errorf("leere Pfadliste für --text-Reparatur")
+			return errors.New("leere Pfadliste für --text-Reparatur")
 		}
 
 		extra := make([]string, 0, 4+len(paths))
@@ -638,28 +639,6 @@ func matchDiffSections(sections []parsedDiffSection, manifest []ManifestEntry, t
 		matched[i] = -1
 	}
 	return matched, nil
-}
-
-// parseUnifiedDiffStats zählt hinzugefügte und gelöschte Zeilen je Ziel-Manifesteintrag
-// anhand der Hunk-Kopfzeilen (@@ -a,b +c,d @@) eines kanonischen Unified-Diff-Patches.
-func parseUnifiedDiffStats(patch []byte, manifest []ManifestEntry, targetIndices []int) map[int]numstatEntry {
-	sections, _ := parseDiffSections(patch)
-	matched, err := matchDiffSections(sections, manifest, targetIndices)
-	if err != nil {
-		return nil
-	}
-	stats := make(map[int]numstatEntry, len(targetIndices))
-	for i, sec := range sections {
-		idx := matched[i]
-		if idx < 0 {
-			continue
-		}
-		st := stats[idx]
-		st.Added += sec.added
-		st.Deleted += sec.deleted
-		stats[idx] = st
-	}
-	return stats
 }
 
 func parseHunkHeader(line string) (oldCount, newCount int, ok bool) {

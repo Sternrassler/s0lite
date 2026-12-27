@@ -1041,43 +1041,43 @@ func TestChatAPISSELineStreamAndBufferLimits(t *testing.T) {
 func TestSSEErrorClassificationTransientDefaultAndCodePrecedence(t *testing.T) {
 	cases := []struct {
 		name            string
-		payload         sseErrorPayload
+		payload         SSEErrorPayload
 		wantStatus      int
 		wantUnavailable bool
 	}{
 		{
 			name:            "connection-reset-text",
-			payload:         sseErrorPayload{Message: "connection reset by peer"},
+			payload:         SSEErrorPayload{Message: "connection reset by peer"},
 			wantStatus:      http.StatusServiceUnavailable,
 			wantUnavailable: true,
 		},
 		{
 			name:            "upstream-disconnected-text",
-			payload:         sseErrorPayload{Message: "upstream disconnected"},
+			payload:         SSEErrorPayload{Message: "upstream disconnected"},
 			wantStatus:      http.StatusServiceUnavailable,
 			wantUnavailable: true,
 		},
 		{
 			name:            "unknown-unclassified-text",
-			payload:         sseErrorPayload{Message: "unexpected glitch without keywords"},
+			payload:         SSEErrorPayload{Message: "unexpected glitch without keywords"},
 			wantStatus:      http.StatusServiceUnavailable,
 			wantUnavailable: true,
 		},
 		{
 			name:            "code-precedes-server-error-type",
-			payload:         sseErrorPayload{Type: "server_error", Code: "invalid_request", Message: "bad parameter"},
+			payload:         SSEErrorPayload{Type: "server_error", Code: "invalid_request", Message: "bad parameter"},
 			wantStatus:      http.StatusBadRequest,
 			wantUnavailable: false,
 		},
 		{
 			name:            "server-error-type-without-code",
-			payload:         sseErrorPayload{Type: "server_error", Message: "backend failed"},
+			payload:         SSEErrorPayload{Type: "server_error", Message: "backend failed"},
 			wantStatus:      http.StatusServiceUnavailable,
 			wantUnavailable: true,
 		},
 		{
 			name:            "does-not-support-tools-text",
-			payload:         sseErrorPayload{Message: "This model does not support tools"},
+			payload:         SSEErrorPayload{Message: "This model does not support tools"},
 			wantStatus:      http.StatusBadRequest,
 			wantUnavailable: false,
 		},
@@ -1623,7 +1623,7 @@ func TestCheckAuthReadyFallbackAndHook(t *testing.T) {
 	}
 
 	// 6. DefaultClient Wrapper CheckAuthReady.
-	defRes := CheckAuthReady(context.Background(), Provider{
+	defRes := DefaultClient.CheckAuthReady(context.Background(), Provider{
 		Name:   "local-default-check",
 		URL:    "http://localhost:11434/v1",
 		Key:    "",

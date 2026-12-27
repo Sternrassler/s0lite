@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -59,7 +60,7 @@ func (s *SessionExtension) handleConn(conn net.Conn) {
 		return
 	}
 
-	reqCtx := WithAskingSuppressed(core.WithRemoteSession(context.Background()))
+	reqCtx := core.WithAskingSuppressed(core.WithRemoteSession(context.Background()))
 	res, hookErr := s.hooks().InvokeContext(reqCtx, "session.receive", func(callCtx context.Context, _ *core.Call) (any, error) {
 		return s.handleReceiveDefault(callCtx, raw), nil
 	}, raw, conn)
@@ -145,7 +146,7 @@ func (s *SessionExtension) handleReceiveDefault(ctx context.Context, raw map[str
 		defer restoreAsking()
 	}
 
-	cmdCtx := WithAskingSuppressed(core.WithRemoteSession(ctx))
+	cmdCtx := core.WithAskingSuppressed(core.WithRemoteSession(ctx))
 
 	var outBuf, errBuf bytes.Buffer
 	u := s.ui()
@@ -307,7 +308,7 @@ func (s *SessionExtension) ActiveSessions() ([]string, error) {
 			active = append(active, id)
 			continue
 		}
-		if conn, dialErr := net.DialTimeout("unix", sockPath, sessionProbeTimeout); dialErr == nil {
+		if conn, dialErr := (&net.Dialer{Timeout: sessionProbeTimeout}).DialContext(context.Background(), "unix", sockPath); dialErr == nil {
 			_ = conn.Close()
 			active = append(active, id)
 			continue
@@ -320,7 +321,7 @@ func (s *SessionExtension) ActiveSessions() ([]string, error) {
 			if err := verifySafeSocketFile(sockPath); err != nil {
 				return nil
 			}
-			if conn, dialErr := net.DialTimeout("unix", sockPath, sessionProbeTimeout); dialErr == nil {
+			if conn, dialErr := (&net.Dialer{Timeout: sessionProbeTimeout}).DialContext(context.Background(), "unix", sockPath); dialErr == nil {
 				_ = conn.Close()
 				active = append(active, id)
 				return nil
@@ -343,10 +344,11 @@ func (s *SessionExtension) onBeforeKernelRun(call *core.Call) error {
 	}
 
 	var (
-		isolated   bool
-		sessionSet bool
-		sessionID  string
-		i          int
+		isolated    bool
+		sessionSet  bool
+		sessionID   string
+		maxStepsSet bool
+		i           int
 	)
 	for i < len(argv) {
 		arg := argv[i]
@@ -365,6 +367,23 @@ func (s *SessionExtension) onBeforeKernelRun(call *core.Call) error {
 		case arg == "--session" || arg == "-session":
 			call.SetResult(1)
 			return fmt.Errorf("Startoption %q erwartet die Form --session=<id>", arg)
+		case strings.HasPrefix(arg, "--max-steps="):
+			if err := validateMaxStepsOption(arg, strings.TrimPrefix(arg, "--max-steps=")); err != nil {
+				call.SetResult(1)
+				return err
+			}
+			maxStepsSet = true
+			i++
+		case strings.HasPrefix(arg, "-max-steps="):
+			if err := validateMaxStepsOption(arg, strings.TrimPrefix(arg, "-max-steps=")); err != nil {
+				call.SetResult(1)
+				return err
+			}
+			maxStepsSet = true
+			i++
+		case arg == "--max-steps" || arg == "-max-steps":
+			call.SetResult(1)
+			return fmt.Errorf("Startoption %q erwartet die Form --max-steps=<n>", arg)
 		default:
 			goto done
 		}
@@ -377,7 +396,9 @@ done:
 		}
 		if arg == "--isolated" || arg == "-isolated" ||
 			arg == "--session" || arg == "-session" ||
-			strings.HasPrefix(arg, "--session=") || strings.HasPrefix(arg, "-session=") {
+			strings.HasPrefix(arg, "--session=") || strings.HasPrefix(arg, "-session=") ||
+			arg == "--max-steps" || arg == "-max-steps" ||
+			strings.HasPrefix(arg, "--max-steps=") || strings.HasPrefix(arg, "-max-steps=") {
 			call.SetResult(1)
 			return fmt.Errorf("Startoption %q muss vor Befehlen angegeben werden", arg)
 		}
@@ -385,6 +406,10 @@ done:
 	if isolated && sessionSet && sessionID != "" {
 		call.SetResult(1)
 		return errors.New("Startoptionen --isolated und --session=<id> können nicht kombiniert werden")
+	}
+	if maxStepsSet && sessionSet && sessionID != "" {
+		call.SetResult(1)
+		return errors.New("Startoptionen --max-steps=<n> und --session=<id> können nicht kombiniert werden")
 	}
 
 	target := ""
@@ -402,6 +427,17 @@ done:
 	}
 	if i > 0 {
 		call.Args[0] = rest
+	}
+	return nil
+}
+
+func validateMaxStepsOption(arg, raw string) error {
+	val := strings.TrimSpace(raw)
+	if val == "" {
+		return fmt.Errorf("Startoption %q erwartet eine ganze Zahl (--max-steps=<n>)", arg)
+	}
+	if _, err := strconv.Atoi(val); err != nil {
+		return fmt.Errorf("Startoption %q erwartet eine ganze Zahl (--max-steps=<n>)", arg)
 	}
 	return nil
 }
@@ -483,7 +519,7 @@ func (s *SessionExtension) onInputAsking(call *core.Call) error {
 	if call == nil {
 		return nil
 	}
-	if !s.Local() || IsRemoteSession(call.Context) {
+	if !s.Local() || core.IsRemoteSession(call.Context) {
 		call.Result = false
 	}
 	return nil

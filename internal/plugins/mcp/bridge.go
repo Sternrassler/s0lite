@@ -57,7 +57,7 @@ func (b *BridgeServer) Start() error {
 	}
 	token := base64.RawURLEncoding.EncodeToString(tokBuf)
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		return fmt.Errorf("mcp bridge: Loopback-Listener fehlgeschlagen: %w", err)
 	}
@@ -287,7 +287,7 @@ func sanitizeMetricToolName(name string, ok bool) string {
 	if name == "" || len(name) > 64 {
 		return "_unknown"
 	}
-	for i := 0; i < len(name); i++ {
+	for i := range len(name) {
 		c := name[i]
 		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.') {
 			return "_unknown"

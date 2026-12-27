@@ -15,10 +15,12 @@ import (
 )
 
 type launchOptions struct {
-	isolated   bool
-	sessionID  string
-	sessionSet bool
-	rest       []string
+	isolated    bool
+	sessionID   string
+	sessionSet  bool
+	maxSteps    int
+	maxStepsSet bool
+	rest        []string
 }
 
 func isLaunchFlag(arg string) bool {
@@ -31,7 +33,25 @@ func isLaunchFlag(arg string) bool {
 	if strings.HasPrefix(arg, "--session=") || strings.HasPrefix(arg, "-session=") {
 		return true
 	}
+	if arg == "--max-steps" || arg == "-max-steps" {
+		return true
+	}
+	if strings.HasPrefix(arg, "--max-steps=") || strings.HasPrefix(arg, "-max-steps=") {
+		return true
+	}
 	return false
+}
+
+func parseMaxStepsFlag(arg, raw string) (int, error) {
+	val := strings.TrimSpace(raw)
+	if val == "" {
+		return 0, fmt.Errorf("Startoption %q erwartet eine ganze Zahl (--max-steps=<n>)", arg)
+	}
+	n, err := strconv.Atoi(val)
+	if err != nil {
+		return 0, fmt.Errorf("Startoption %q erwartet eine ganze Zahl (--max-steps=<n>)", arg)
+	}
+	return n, nil
 }
 
 func parseLaunchArgs(argv []string) (launchOptions, error) {
@@ -53,6 +73,24 @@ func parseLaunchArgs(argv []string) (launchOptions, error) {
 			i++
 		case arg == "--session" || arg == "-session":
 			return launchOptions{}, fmt.Errorf("Startoption %q erwartet die Form --session=<id>", arg)
+		case strings.HasPrefix(arg, "--max-steps="):
+			n, err := parseMaxStepsFlag(arg, strings.TrimPrefix(arg, "--max-steps="))
+			if err != nil {
+				return launchOptions{}, err
+			}
+			opts.maxStepsSet = true
+			opts.maxSteps = n
+			i++
+		case strings.HasPrefix(arg, "-max-steps="):
+			n, err := parseMaxStepsFlag(arg, strings.TrimPrefix(arg, "-max-steps="))
+			if err != nil {
+				return launchOptions{}, err
+			}
+			opts.maxStepsSet = true
+			opts.maxSteps = n
+			i++
+		case arg == "--max-steps" || arg == "-max-steps":
+			return launchOptions{}, fmt.Errorf("Startoption %q erwartet die Form --max-steps=<n>", arg)
 		default:
 			goto doneFlags
 		}
@@ -69,6 +107,9 @@ doneFlags:
 	}
 	if opts.isolated && opts.sessionSet && opts.sessionID != "" {
 		return launchOptions{}, errors.New("Startoptionen --isolated und --session=<id> können nicht kombiniert werden")
+	}
+	if opts.maxStepsSet && opts.sessionSet && opts.sessionID != "" {
+		return launchOptions{}, errors.New("Startoptionen --max-steps=<n> und --session=<id> können nicht kombiniert werden")
 	}
 	return opts, nil
 }

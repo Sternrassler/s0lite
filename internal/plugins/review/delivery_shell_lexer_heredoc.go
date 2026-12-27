@@ -114,14 +114,15 @@ func analyzeBraceExpansionBody(body string, w *shellWord) {
 	}
 
 	varName := ""
-	if i < n && isShellVarStart(body[i]) {
+	switch {
+	case i < n && isShellVarStart(body[i]):
 		nameStart := i
 		i++
 		for i < n && isShellVarCont(body[i]) {
 			i++
 		}
 		varName = body[nameStart:i]
-	} else if i < n && isSpecialShellParam(body[i]) {
+	case i < n && isSpecialShellParam(body[i]):
 		nameStart := i
 		if body[i] >= '0' && body[i] <= '9' {
 			for i < n && body[i] >= '0' && body[i] <= '9' {
@@ -131,7 +132,7 @@ func analyzeBraceExpansionBody(body string, w *shellWord) {
 			i++
 		}
 		varName = body[nameStart:i]
-	} else {
+	default:
 		if isIndirect {
 			w.blockReasons = append(w.blockReasons, "indirekte Variablenexpansion ${!...} ist im Modus enforce blockiert")
 		}

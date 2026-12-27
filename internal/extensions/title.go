@@ -61,7 +61,7 @@ func (t *TitleExtension) runTitleCommand(ctx context.Context, args string) (int,
 
 	if text == "" {
 		title := strings.TrimSpace(t.Store.Title())
-		if asking(ctx, t.hooks(), ui) {
+		if core.Asking(ctx, t.hooks(), ui) {
 			box := NewBox()
 			box.Label = "Title"
 			box.Text = title
@@ -118,7 +118,7 @@ func (t *TitleExtension) onStatuslineItems(call *core.Call) error {
 			text = "T " + title
 		}
 	}
-	appendStatuslineItem(call, Item{
+	core.AppendStatusItem(call, Item{
 		Title: "title",
 		Text:  text,
 	})

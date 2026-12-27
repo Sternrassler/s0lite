@@ -139,10 +139,6 @@ func BuildWorkerEnv(cfg *core.Config) []string {
 	return env
 }
 
-func isValidSessionID(id string) bool {
-	return core.IsValidSessionChatID(id)
-}
-
 func (r *Router) resolveWorkerCwd(requested string) (string, error) {
 	cwd := strings.TrimSpace(requested)
 	if cwd == "" && r.Config != nil && strings.TrimSpace(r.Config.Cwd) != "" {
@@ -207,7 +203,7 @@ func (r *Router) spawnWorker(ctx context.Context, cwd, resumeID string) (*worker
 	}
 	args = append(args, "acp", "worker")
 
-	cmd := exec.Command(exe, args...)
+	cmd := exec.CommandContext(context.Background(), exe, args...)
 	cmd.Dir = workDir
 	cmd.Env = BuildWorkerEnv(r.Config)
 
@@ -275,7 +271,7 @@ func (r *Router) spawnWorker(ctx context.Context, cwd, resumeID string) (*worker
 		}
 		return nil, fmt.Errorf("Worker lieferte keine Chat-ID: %w", res.err)
 	}
-	if !isValidSessionID(chatID) {
+	if !core.IsValidSessionChatID(chatID) {
 		wp.closeStdin()
 		<-wp.done
 		return nil, fmt.Errorf("ungültige Worker-Chat-ID %q", chatID)
@@ -462,7 +458,7 @@ func (r *Router) handleSessionOpen(ctx context.Context, rawLine []byte, msg rpcM
 	resumeID := ""
 	if msg.Method == "session/resume" {
 		resumeID = strings.TrimSpace(params.SessionID)
-		if !isValidSessionID(resumeID) {
+		if !core.IsValidSessionChatID(resumeID) {
 			if msg.hasID() {
 				sendRPCError(lw, msg.ID, -32602, fmt.Sprintf("ungültige sessionId %q", params.SessionID))
 			}
@@ -496,7 +492,7 @@ func (r *Router) handleSessionOpen(ctx context.Context, rawLine []byte, msg rpcM
 
 func (r *Router) handleSessionMessage(ctx context.Context, rawLine []byte, msg rpcMessage, lw *lineWriter) {
 	sessionID := extractSessionIDFromParams(msg.Params)
-	if !isValidSessionID(sessionID) {
+	if !core.IsValidSessionChatID(sessionID) {
 		if msg.hasID() {
 			sendRPCError(lw, msg.ID, -32602, "sessionId erforderlich")
 		}

@@ -1070,3 +1070,11 @@ func TestRedrawMarksOutputAsMarkdownWhenMarkedEnabled(t *testing.T) {
 		}
 	})
 }
+
+func NewIsolatedStore(cfg *core.Config, hooks *core.HookRegistry, cmds *core.CommandRegistry, ui *core.UI) (*Store, error) {
+	s := NewStore(cfg, hooks, cmds, ui)
+	if err := s.SetIsolated(true); err != nil {
+		return nil, err
+	}
+	return s, nil
+}

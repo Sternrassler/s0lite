@@ -63,7 +63,7 @@ func ValidateRuleReachability(rules []RuleSpec) []string {
 		if rules[j].invalid {
 			continue
 		}
-		for i := 0; i < j; i++ {
+		for i := range j {
 			if rules[i].invalid {
 				continue
 			}

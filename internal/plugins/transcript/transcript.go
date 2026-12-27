@@ -89,17 +89,6 @@ func (e *Extension) now() time.Time {
 	return time.Now()
 }
 
-// BufferedOutput liefert eine Kopie des während einer aktiven Viewer-Sitzung
-// gepufferten Turn-Outputs (hauptsächlich zur Verifikation in Tests).
-func (e *Extension) BufferedOutput() []string {
-	if e == nil {
-		return nil
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return append([]string(nil), e.bufferedOutput...)
-}
-
 func (e *Extension) stampMessages(msgs []llm.Message) []llm.Message {
 	if len(msgs) == 0 {
 		return msgs

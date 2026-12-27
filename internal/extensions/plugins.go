@@ -146,7 +146,7 @@ func parseSemVer(raw string) ([]int, bool) {
 		if part == "" {
 			return nil, false
 		}
-		for j := 0; j < len(part); j++ {
+		for j := range len(part) {
 			if part[j] < '0' || part[j] > '9' {
 				return nil, false
 			}
@@ -414,7 +414,7 @@ func (p *PluginsExtension) Problems(plugin core.Plugin) []string {
 		depName := normalizeDependencyName(depKey)
 		depPlug, exists := foundByName[depName]
 		if !exists {
-			probs = append(probs, fmt.Sprintf("missing dependency %s", depName))
+			probs = append(probs, "missing dependency "+depName)
 			continue
 		}
 		if !reg.Enabled(depPlug, cfg) {
@@ -472,29 +472,6 @@ func (p *PluginsExtension) missingConfiguredPlugins(found []core.Plugin) []strin
 	}
 	slices.Sort(missing)
 	return missing
-}
-
-// Tips liest alle nicht-leeren Tipp-Zeilen aus tips.txt aktivierter Disk-Plugins.
-func (p *PluginsExtension) Tips() []string {
-	folders := p.plugins().Folders("")
-	if len(folders) == 0 {
-		return nil
-	}
-	var tips []string
-	for _, dir := range folders {
-		raw, err := os.ReadFile(filepath.Join(dir, "tips.txt"))
-		if err != nil {
-			continue
-		}
-		normalized := strings.ReplaceAll(string(raw), "\r\n", "\n")
-		for line := range strings.SplitSeq(normalized, "\n") {
-			trimmed := strings.TrimSpace(core.SanitizeTerminalText(line))
-			if trimmed != "" {
-				tips = append(tips, trimmed)
-			}
-		}
-	}
-	return tips
 }
 
 func (p *PluginsExtension) currentPluginConfigKey() string {
@@ -670,7 +647,7 @@ func (p *PluginsExtension) Scan(ctx context.Context, source string) ([]ScanNode,
 				Wanted:   wanted,
 				Cycle:    true,
 				Err:      fmt.Errorf("Zyklus erkannt: %s", src.Name),
-				Problems: []string{fmt.Sprintf("cycle detected: %s", src.Name)},
+				Problems: []string{"cycle detected: " + src.Name},
 			})
 			return
 		}

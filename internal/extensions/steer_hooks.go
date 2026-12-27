@@ -95,22 +95,26 @@ func (s *SteerExtension) sendNow(combined string) {
 	})
 }
 
-func (s *SteerExtension) handleF3(_ context.Context, box *Box, _ KeyEvent) bool {
+func (s *SteerExtension) drainQueueToBox(box *Box, queue *[]string) bool {
 	if !s.isPluginActive() || box == nil || !box.Session {
 		return false
 	}
 	s.mu.Lock()
-	if len(s.waiting) == 0 {
+	if len(*queue) == 0 {
 		s.mu.Unlock()
 		return false
 	}
-	drained := append([]string(nil), s.waiting...)
-	s.waiting = nil
+	drained := append([]string(nil), (*queue)...)
+	*queue = nil
 	s.mu.Unlock()
 
 	recallMessagesToBox(box, drained)
 	s.refresh()
 	return true
+}
+
+func (s *SteerExtension) handleF3(_ context.Context, box *Box, _ KeyEvent) bool {
+	return s.drainQueueToBox(box, &s.waiting)
 }
 
 func (s *SteerExtension) handleF4(_ context.Context, box *Box, _ KeyEvent) bool {
@@ -131,21 +135,7 @@ func (s *SteerExtension) handleF4(_ context.Context, box *Box, _ KeyEvent) bool 
 }
 
 func (s *SteerExtension) handleF5(_ context.Context, box *Box, _ KeyEvent) bool {
-	if !s.isPluginActive() || box == nil || !box.Session {
-		return false
-	}
-	s.mu.Lock()
-	if len(s.queued) == 0 {
-		s.mu.Unlock()
-		return false
-	}
-	drained := append([]string(nil), s.queued...)
-	s.queued = nil
-	s.mu.Unlock()
-
-	recallMessagesToBox(box, drained)
-	s.refresh()
-	return true
+	return s.drainQueueToBox(box, &s.queued)
 }
 
 func (s *SteerExtension) handleF6(_ context.Context, box *Box, _ KeyEvent) bool {

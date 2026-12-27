@@ -335,7 +335,8 @@ func (a *Adapter) triggerUsageRefresh(prov llm.Provider, model string) {
 			provForHash.URL = DefaultURL
 		}
 		provForHash.Normalize()
-		authHash := a.oauthContextHash(provForHash, auth.ReadEnvTokens(curCfg, tokenSpec))
+		toks := auth.ReadEnvTokens(curCfg, tokenSpec)
+		authHash := llm.BuildProviderEnvOAuthContextHash(provForHash, toks.AccessToken, toks.RefreshToken)
 		stored := limits.Clone()
 		stored.PopulateEvidence(
 			fetchedAt,

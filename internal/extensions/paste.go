@@ -475,7 +475,7 @@ func (p *PasteExtension) HandleKey(ctx context.Context, box *Box, key KeyEvent) 
 	case "ctrl+v":
 		marker, _, err := p.SaveClipboardImage(ctx)
 		if err != nil {
-			box.setValidationNote(fmt.Sprintf("Zwischenablage-Bild fehlgeschlagen: %s", err.Error()))
+			box.setValidationNote("Zwischenablage-Bild fehlgeschlagen: " + err.Error())
 			return true
 		}
 		if marker == "" {

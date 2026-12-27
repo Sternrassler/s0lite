@@ -18,7 +18,7 @@ func isLegacyNiceAdjustment(val string) bool {
 	if rest == "" {
 		return false
 	}
-	for i := 0; i < len(rest); i++ {
+	for i := range len(rest) {
 		if rest[i] < '0' || rest[i] > '9' {
 			return false
 		}
@@ -96,7 +96,7 @@ func checkSubShellInvocation(shellName string, assigns []envAssign, args []shell
 		return ""
 	}
 	if i >= len(args) {
-		return fmt.Sprintf("%s -c ohne literales Skript ist im Modus enforce blockiert", shellName)
+		return shellName + " -c ohne literales Skript ist im Modus enforce blockiert"
 	}
 	scriptWord := args[i]
 	if scriptWord.isDynamic() {
@@ -114,90 +114,104 @@ func checkXargsInvocation(assigns []envAssign, args []shellWord) string {
 	if reason := checkGitConfigOverrideAssigns(assigns, "xargs"); reason != "" {
 		return reason
 	}
+	cmdIdx, errMsg := skipXargsFlags(args)
+	if errMsg != "" {
+		return errMsg
+	}
+	if cmdIdx < len(args) {
+		if reason := checkXargsTargetCommand(assigns, args[cmdIdx:]); reason != "" {
+			return reason
+		}
+	}
+	return scanLiteralDeliveryWords("xargs", args)
+}
+
+func skipXargsFlags(args []shellWord) (int, string) {
 	i := 0
 	for i < len(args) {
 		w := args[i]
 		if w.isDynamic() {
-			return "dynamische Option bei xargs ist im Modus enforce blockiert"
+			return 0, "dynamische Option bei xargs ist im Modus enforce blockiert"
 		}
 		val := w.value
 		if val == "--" {
-			i++
-			break
+			return i + 1, ""
 		}
 		if !strings.HasPrefix(val, "-") || val == "-" {
-			break
+			return i, ""
 		}
-		switch {
-		case val == "-0" || val == "--null" || val == "-r" || val == "--no-run-if-empty" ||
-			val == "-t" || val == "--verbose" || val == "-p" || val == "--interactive" ||
-			val == "-x" || val == "--exit" || val == "-o" || val == "--open-tty":
-			i++
-		case val == "-I" || val == "-L" || val == "-n" || val == "-P" || val == "-d" || val == "-s" || val == "-a" || val == "-E" ||
-			val == "--replace" || val == "--max-lines" || val == "--max-args" || val == "--max-procs" ||
-			val == "--delimiter" || val == "--max-chars" || val == "--arg-file" || val == "--eof":
+		switch val {
+		case "-I", "-L", "-n", "-P", "-d", "-s", "-a", "-E",
+			"--replace", "--max-lines", "--max-args", "--max-procs",
+			"--delimiter", "--max-chars", "--arg-file", "--eof":
 			i += 2
 		default:
 			i++
 		}
 	}
-	if i < len(args) {
-		innerAssigns, unwrapped, envDirs, queryOnly, _, unwrapErr := unwrapCommandPrefix(args[i:])
-		if unwrapErr != "" {
-			return unwrapErr
-		}
-		allAssigns := make([]envAssign, 0, len(assigns)+len(innerAssigns))
-		allAssigns = append(allAssigns, assigns...)
-		allAssigns = append(allAssigns, innerAssigns...)
-		if !queryOnly && len(unwrapped) > 0 {
-			if unwrapped[0].isDynamic() {
-				return "dynamisches Kommando bei xargs ist im Modus enforce blockiert"
-			}
-			base := filepath.Base(unwrapped[0].value)
-			if isShellExecutorName(base) {
-				return fmt.Sprintf("xargs mit Shell-Ausführung (%s) ist im Modus enforce blockiert", base)
-			}
-			if dashedSub, isDashedGit := gitDashSubcommand(base); isDashedGit || base == "git" {
-				gitArgs := unwrapped[1:]
-				if isDashedGit {
-					gitArgs = prependShellWord(dashedSub, gitArgs)
-				}
-				gitRes := analyzeGitCommand(allAssigns, envDirs, gitArgs, isDashedGit)
-				if gitRes.reason != "" {
-					return "xargs " + gitRes.reason
-				}
-				if gitRes.isDelivery {
-					if isDashedGit {
-						return fmt.Sprintf("Delivery-Konstrukt über xargs %s ist im Modus enforce blockiert", base)
-					}
-					return "Delivery-Konstrukt über xargs git push ist im Modus enforce blockiert"
-				}
-				if isDashedGit && strings.ContainsAny(unwrapped[0].value, "/\\") && !isTrustedGitExecPathBinary(context.Background(), unwrapped[0].value) {
-					return fmt.Sprintf("Dashed-Git-Aufruf %q über xargs außerhalb von git --exec-path ist im Modus enforce blockiert", unwrapped[0].value)
-				}
-				if gitRes.pendingAlias {
-					return fmt.Sprintf("Delivery- oder Alias-Konstrukt über xargs git %s ist im Modus enforce blockiert", gitRes.gitSubcommand)
-				}
-				if !gitRes.hasSubcommand {
-					return "xargs git ohne eindeutiges Subkommando ist im Modus enforce blockiert"
-				}
-			} else if base == "gh" {
-				isDeliv, label, _, _, reason := analyzeGhCommand(allAssigns, envDirs, unwrapped[1:])
-				if reason != "" {
-					return reason
-				}
-				if isDeliv {
-					return fmt.Sprintf("Delivery-Konstrukt über xargs %s ist im Modus enforce blockiert", label)
-				}
-			} else if reason := checkExtendedExecutorInvocation(base, allAssigns, unwrapped[1:], shellStmt{}, 1); reason != "" {
-				return reason
-			}
-			if reason := checkBareEnvAssignments(allAssigns); reason != "" {
-				return reason
-			}
-		}
+	return i, ""
+}
+
+func checkXargsTargetCommand(assigns []envAssign, targetArgs []shellWord) string {
+	innerAssigns, unwrapped, envDirs, queryOnly, _, unwrapErr := unwrapCommandPrefix(targetArgs)
+	if unwrapErr != "" {
+		return unwrapErr
 	}
-	return scanLiteralDeliveryWords("xargs", args)
+	allAssigns := make([]envAssign, 0, len(assigns)+len(innerAssigns))
+	allAssigns = append(allAssigns, assigns...)
+	allAssigns = append(allAssigns, innerAssigns...)
+	if queryOnly || len(unwrapped) == 0 {
+		return ""
+	}
+	if unwrapped[0].isDynamic() {
+		return "dynamisches Kommando bei xargs ist im Modus enforce blockiert"
+	}
+	base := filepath.Base(unwrapped[0].value)
+	if isShellExecutorName(base) {
+		return fmt.Sprintf("xargs mit Shell-Ausführung (%s) ist im Modus enforce blockiert", base)
+	}
+	if dashedSub, isDashedGit := gitDashSubcommand(base); isDashedGit || base == "git" {
+		if reason := checkXargsGitCommand(base, unwrapped[0].value, dashedSub, isDashedGit, allAssigns, envDirs, unwrapped[1:]); reason != "" {
+			return reason
+		}
+	} else if base == "gh" {
+		isDeliv, label, _, _, reason := analyzeGhCommand(allAssigns, envDirs, unwrapped[1:])
+		if reason != "" {
+			return reason
+		}
+		if isDeliv {
+			return fmt.Sprintf("Delivery-Konstrukt über xargs %s ist im Modus enforce blockiert", label)
+		}
+	} else if reason := checkExtendedExecutorInvocation(base, allAssigns, unwrapped[1:], shellStmt{}, 1); reason != "" {
+		return reason
+	}
+	return checkBareEnvAssignments(allAssigns)
+}
+
+func checkXargsGitCommand(base, rawCmd, dashedSub string, isDashedGit bool, assigns []envAssign, envDirs []dirChange, gitArgs []shellWord) string {
+	if isDashedGit {
+		gitArgs = prependShellWord(dashedSub, gitArgs)
+	}
+	gitRes := analyzeGitCommand(assigns, envDirs, gitArgs, isDashedGit)
+	if gitRes.reason != "" {
+		return "xargs " + gitRes.reason
+	}
+	if gitRes.isDelivery {
+		if isDashedGit {
+			return fmt.Sprintf("Delivery-Konstrukt über xargs %s ist im Modus enforce blockiert", base)
+		}
+		return "Delivery-Konstrukt über xargs git push ist im Modus enforce blockiert"
+	}
+	if isDashedGit && strings.ContainsAny(rawCmd, "/\\") && !isTrustedGitExecPathBinary(context.Background(), rawCmd) {
+		return fmt.Sprintf("Dashed-Git-Aufruf %q über xargs außerhalb von git --exec-path ist im Modus enforce blockiert", rawCmd)
+	}
+	if gitRes.pendingAlias {
+		return fmt.Sprintf("Delivery- oder Alias-Konstrukt über xargs git %s ist im Modus enforce blockiert", gitRes.gitSubcommand)
+	}
+	if !gitRes.hasSubcommand {
+		return "xargs git ohne eindeutiges Subkommando ist im Modus enforce blockiert"
+	}
+	return ""
 }
 
 func checkNestedCommandWords(label string, outerAssigns []envAssign, cmdWords []shellWord, depth int) string {

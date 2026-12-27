@@ -6,308 +6,336 @@ import (
 )
 
 func parseShellWord(src string, start int) (shellWord, int, error) {
-	var w shellWord
-	var val strings.Builder
-	var subBuf strings.Builder
-	var rhsBuf strings.Builder
-	n := len(src)
-	i := start
-	// assignStage: 0=Name, 1=Subskript [...], 2=nach ], 3=RHS nach =, -1=keine Zuweisung.
-	assignStage := 0
-	bracketDepth := 0
-	subDynamic := false
+	p := shellWordParser{src: src, i: start}
+	return p.parse()
+}
 
-	for i < n {
-		ch := src[i]
+type shellWordParser struct {
+	src          string
+	i            int
+	w            shellWord
+	val          strings.Builder
+	subBuf       strings.Builder
+	rhsBuf       strings.Builder
+	assignStage  int // 0=Name, 1=Subskript [...], 2=nach ], 3=RHS nach =, -1=keine Zuweisung.
+	bracketDepth int
+	subDynamic   bool
+}
+
+func (p *shellWordParser) abortAssignName() {
+	if p.assignStage == 0 || p.assignStage == 2 {
+		p.assignStage = -1
+	}
+}
+
+func (p *shellWordParser) writeByte(b byte) {
+	p.val.WriteByte(b)
+	if p.assignStage == 1 {
+		p.subBuf.WriteByte(b)
+	} else if p.assignStage == 3 {
+		p.rhsBuf.WriteByte(b)
+	}
+}
+
+func (p *shellWordParser) writeString(s string) {
+	p.val.WriteString(s)
+	if p.assignStage == 1 {
+		p.subBuf.WriteString(s)
+	} else if p.assignStage == 3 {
+		p.rhsBuf.WriteString(s)
+	}
+}
+
+func (p *shellWordParser) recordBacktick(start int) error {
+	inner, nextPos, err := scanBacktick(p.src, start)
+	if err != nil {
+		return err
+	}
+	p.w.hasCmdSub = true
+	p.w.cmdSubs = append(p.w.cmdSubs, inner)
+	if p.assignStage == 1 {
+		p.subDynamic = true
+	}
+	if p.w.isEnvAssign {
+		p.w.envValDynamic = true
+	}
+	p.i = nextPos
+	return nil
+}
+
+func (p *shellWordParser) parse() (shellWord, int, error) {
+	n := len(p.src)
+	for p.i < n {
+		ch := p.src[p.i]
 		if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' ||
 			ch == ';' || ch == '&' || ch == '|' || ch == '(' || ch == ')' || ch == '<' || ch == '>' {
 			break
 		}
-
+		var err error
 		switch ch {
 		case '\'':
-			w.anyQuoted = true
-			if assignStage == 0 || assignStage == 2 {
-				assignStage = -1
-			}
-			i++
-			end := strings.IndexByte(src[i:], '\'')
-			if end < 0 {
-				return w, 0, errors.New("ungeschlossenes einfaches Anführungszeichen")
-			}
-			chunkEnd := i + end
-			chunk := src[i:chunkEnd]
-			val.WriteString(chunk)
-			if assignStage == 1 {
-				subBuf.WriteString(chunk)
-			} else if assignStage == 3 {
-				rhsBuf.WriteString(chunk)
-			}
-			i = chunkEnd + 1
-
+			err = p.parseSingleQuote()
 		case '"':
-			w.anyQuoted = true
-			if assignStage == 0 || assignStage == 2 {
-				assignStage = -1
-			}
-			i++
-			closed := false
-			for i < n {
-				dc := src[i]
-				if dc == '"' {
-					i++
-					closed = true
-					break
-				}
-				if dc == '\\' && i+1 < n {
-					next := src[i+1]
-					if next == '\n' {
-						i += 2
-						continue
-					}
-					if next == '\r' && i+2 < n && src[i+2] == '\n' {
-						i += 3
-						continue
-					}
-					if next == '"' || next == '\\' || next == '$' || next == '`' {
-						val.WriteByte(next)
-						if assignStage == 1 {
-							subBuf.WriteByte(next)
-						} else if assignStage == 3 {
-							rhsBuf.WriteByte(next)
-						}
-						i += 2
-						continue
-					}
-					val.WriteByte('\\')
-					val.WriteByte(next)
-					if assignStage == 1 {
-						subBuf.WriteByte('\\')
-						subBuf.WriteByte(next)
-					} else if assignStage == 3 {
-						rhsBuf.WriteByte('\\')
-						rhsBuf.WriteByte(next)
-					}
-					i += 2
-					continue
-				}
-				if dc == '$' {
-					valBefore := val.Len()
-					nextPos, consumed, err := consumeDollarInWord(src, i, &w, &val)
-					if err != nil {
-						return w, 0, err
-					}
-					if consumed {
-						if assignStage == 1 {
-							subDynamic = true
-							subBuf.WriteString(val.String()[valBefore:])
-						} else if assignStage == 3 {
-							rhsBuf.WriteString(val.String()[valBefore:])
-						}
-						i = nextPos
-						continue
-					}
-				}
-				if dc == '`' {
-					inner, nextPos, err := scanBacktick(src, i+1)
-					if err != nil {
-						return w, 0, err
-					}
-					w.hasCmdSub = true
-					w.cmdSubs = append(w.cmdSubs, inner)
-					if assignStage == 1 {
-						subDynamic = true
-					}
-					if w.isEnvAssign {
-						w.envValDynamic = true
-					}
-					i = nextPos
-					continue
-				}
-				val.WriteByte(dc)
-				if assignStage == 1 {
-					subBuf.WriteByte(dc)
-				} else if assignStage == 3 {
-					rhsBuf.WriteByte(dc)
-				}
-				i++
-			}
-			if !closed {
-				return w, 0, errors.New("ungeschlossenes doppeltes Anführungszeichen")
-			}
-
+			err = p.parseDoubleQuote()
 		case '\\':
-			w.anyQuoted = true
-			if assignStage == 0 || assignStage == 2 {
-				assignStage = -1
-			}
-			if i+1 >= n {
-				i++
-				break
-			}
-			next := src[i+1]
-			if next == '\n' {
-				i += 2
-				continue
-			}
-			if next == '\r' && i+2 < n && src[i+2] == '\n' {
-				i += 3
-				continue
-			}
-			val.WriteByte(next)
-			if assignStage == 1 {
-				subBuf.WriteByte(next)
-			} else if assignStage == 3 {
-				rhsBuf.WriteByte(next)
-			}
-			i += 2
-
+			p.parseBackslash()
 		case '$':
-			if i+1 < n && (src[i+1] == '\'' || src[i+1] == '"') {
-				quote := src[i+1]
-				w.anyQuoted = true
-				w.hasANSI = true
-				if assignStage == 0 || assignStage == 2 {
-					assignStage = -1
-				} else if assignStage == 1 {
-					subDynamic = true
-				}
-				if w.isEnvAssign {
-					w.envValDynamic = true
-				}
-				i += 2
-				closed := false
-				for i < n {
-					if src[i] == '\\' && i+1 < n {
-						i += 2
-						continue
-					}
-					if src[i] == quote {
-						i++
-						closed = true
-						break
-					}
-					i++
-				}
-				if !closed {
-					return w, 0, errors.New("ungeschlossene ANSI-C-Zeichenkette")
-				}
-				continue
-			}
-			valBefore := val.Len()
-			nextPos, consumed, err := consumeDollarInWord(src, i, &w, &val)
-			if err != nil {
-				return w, 0, err
-			}
-			if consumed {
-				if assignStage == 0 || assignStage == 2 {
-					assignStage = -1
-				} else if assignStage == 1 {
-					subDynamic = true
-					subBuf.WriteString(val.String()[valBefore:])
-				} else if assignStage == 3 {
-					rhsBuf.WriteString(val.String()[valBefore:])
-				}
-				i = nextPos
-				continue
-			}
-			if assignStage == 0 || assignStage == 2 {
-				assignStage = -1
-			} else if assignStage == 1 {
-				subBuf.WriteByte('$')
-			} else if assignStage == 3 {
-				rhsBuf.WriteByte('$')
-			}
-			val.WriteByte('$')
-			i++
-
+			err = p.parseDollar()
 		case '`':
-			inner, nextPos, err := scanBacktick(src, i+1)
-			if err != nil {
-				return w, 0, err
-			}
-			w.hasCmdSub = true
-			w.cmdSubs = append(w.cmdSubs, inner)
-			if assignStage == 0 || assignStage == 2 {
-				assignStage = -1
-			} else if assignStage == 1 {
-				subDynamic = true
-			}
-			if w.isEnvAssign {
-				w.envValDynamic = true
-			}
-			i = nextPos
-
+			p.abortAssignName()
+			err = p.recordBacktick(p.i + 1)
 		default:
-			switch assignStage {
-			case 0:
-				if ch == '=' {
-					prefix := strings.TrimSuffix(val.String(), "+")
-					if isValidShellVarName(prefix) {
-						w.isEnvAssign = true
-						w.envName = prefix
-						assignStage = 3
-					} else {
-						assignStage = -1
-					}
-				} else if ch == '[' {
-					if isValidShellVarName(val.String()) {
-						w.envName = val.String()
-						assignStage = 1
-						bracketDepth = 1
-					} else {
-						assignStage = -1
-					}
-				} else if ch == '+' {
-					if !(isValidShellVarName(val.String()) && i+1 < n && src[i+1] == '=') {
-						assignStage = -1
-					}
-				} else if (val.Len() == 0 && !isShellVarStart(ch)) || (val.Len() > 0 && !isShellVarCont(ch)) {
-					assignStage = -1
-				}
-			case 1:
-				if ch == '[' {
-					bracketDepth++
-					subBuf.WriteByte(ch)
-				} else if ch == ']' {
-					bracketDepth--
-					if bracketDepth == 0 {
-						assignStage = 2
-					} else {
-						subBuf.WriteByte(ch)
-					}
-				} else {
-					subBuf.WriteByte(ch)
-				}
-			case 2:
-				if ch == '=' {
-					w.isEnvAssign = true
-					w.envHasSubscript = true
-					w.envSubscript = subBuf.String()
-					w.envSubscriptDynamic = subDynamic
-					assignStage = 3
-				} else if !(ch == '+' && i+1 < n && src[i+1] == '=') {
-					w.envName = ""
-					assignStage = -1
-				}
-			case 3:
-				rhsBuf.WriteByte(ch)
-			}
-			if ch == '*' || ch == '?' || ch == '[' {
-				w.hasWildcard = true
-			}
-			val.WriteByte(ch)
-			i++
+			p.parseLiteral(ch)
+		}
+		if err != nil {
+			return p.w, 0, err
 		}
 	}
-
-	w.value = val.String()
-	if w.isEnvAssign {
-		w.envRHS = rhsBuf.String()
+	p.w.value = p.val.String()
+	if p.w.isEnvAssign {
+		p.w.envRHS = p.rhsBuf.String()
 	} else {
-		w.envName = ""
+		p.w.envName = ""
 	}
-	return w, i, nil
+	return p.w, p.i, nil
+}
+
+func (p *shellWordParser) parseSingleQuote() error {
+	p.w.anyQuoted = true
+	p.abortAssignName()
+	p.i++
+	end := strings.IndexByte(p.src[p.i:], '\'')
+	if end < 0 {
+		return errors.New("ungeschlossenes einfaches Anführungszeichen")
+	}
+	chunkEnd := p.i + end
+	p.writeString(p.src[p.i:chunkEnd])
+	p.i = chunkEnd + 1
+	return nil
+}
+
+func (p *shellWordParser) parseDoubleQuote() error {
+	p.w.anyQuoted = true
+	p.abortAssignName()
+	p.i++
+	n := len(p.src)
+	for p.i < n {
+		dc := p.src[p.i]
+		if dc == '"' {
+			p.i++
+			return nil
+		}
+		if dc == '\\' && p.i+1 < n {
+			p.parseDoubleQuoteEscape()
+			continue
+		}
+		if dc == '$' {
+			consumed, err := p.tryConsumeDollarInQuote()
+			if err != nil {
+				return err
+			}
+			if consumed {
+				continue
+			}
+		}
+		if dc == '`' {
+			if err := p.recordBacktick(p.i + 1); err != nil {
+				return err
+			}
+			continue
+		}
+		p.writeByte(dc)
+		p.i++
+	}
+	return errors.New("ungeschlossenes doppeltes Anführungszeichen")
+}
+
+func (p *shellWordParser) parseDoubleQuoteEscape() {
+	next := p.src[p.i+1]
+	if next == '\n' {
+		p.i += 2
+		return
+	}
+	if next == '\r' && p.i+2 < len(p.src) && p.src[p.i+2] == '\n' {
+		p.i += 3
+		return
+	}
+	if next == '"' || next == '\\' || next == '$' || next == '`' {
+		p.writeByte(next)
+		p.i += 2
+		return
+	}
+	p.writeByte('\\')
+	p.writeByte(next)
+	p.i += 2
+}
+
+func (p *shellWordParser) tryConsumeDollarInQuote() (bool, error) {
+	valBefore := p.val.Len()
+	nextPos, consumed, err := consumeDollarInWord(p.src, p.i, &p.w, &p.val)
+	if err != nil {
+		return false, err
+	}
+	if !consumed {
+		return false, nil
+	}
+	if p.assignStage == 1 {
+		p.subDynamic = true
+		p.subBuf.WriteString(p.val.String()[valBefore:])
+	} else if p.assignStage == 3 {
+		p.rhsBuf.WriteString(p.val.String()[valBefore:])
+	}
+	p.i = nextPos
+	return true, nil
+}
+
+func (p *shellWordParser) parseBackslash() {
+	p.w.anyQuoted = true
+	p.abortAssignName()
+	if p.i+1 >= len(p.src) {
+		p.i++
+		return
+	}
+	next := p.src[p.i+1]
+	if next == '\n' {
+		p.i += 2
+		return
+	}
+	if next == '\r' && p.i+2 < len(p.src) && p.src[p.i+2] == '\n' {
+		p.i += 3
+		return
+	}
+	p.writeByte(next)
+	p.i += 2
+}
+
+func (p *shellWordParser) parseDollar() error {
+	n := len(p.src)
+	if p.i+1 < n && (p.src[p.i+1] == '\'' || p.src[p.i+1] == '"') {
+		return p.parseANSIQuote(p.src[p.i+1])
+	}
+	valBefore := p.val.Len()
+	nextPos, consumed, err := consumeDollarInWord(p.src, p.i, &p.w, &p.val)
+	if err != nil {
+		return err
+	}
+	if consumed {
+		switch {
+		case p.assignStage == 0 || p.assignStage == 2:
+			p.assignStage = -1
+		case p.assignStage == 1:
+			p.subDynamic = true
+			p.subBuf.WriteString(p.val.String()[valBefore:])
+		case p.assignStage == 3:
+			p.rhsBuf.WriteString(p.val.String()[valBefore:])
+		}
+		p.i = nextPos
+		return nil
+	}
+	p.abortAssignName()
+	p.writeByte('$')
+	p.i++
+	return nil
+}
+
+func (p *shellWordParser) parseANSIQuote(quote byte) error {
+	p.w.anyQuoted = true
+	p.w.hasANSI = true
+	if p.assignStage == 0 || p.assignStage == 2 {
+		p.assignStage = -1
+	} else if p.assignStage == 1 {
+		p.subDynamic = true
+	}
+	if p.w.isEnvAssign {
+		p.w.envValDynamic = true
+	}
+	p.i += 2
+	n := len(p.src)
+	for p.i < n {
+		if p.src[p.i] == '\\' && p.i+1 < n {
+			p.i += 2
+			continue
+		}
+		if p.src[p.i] == quote {
+			p.i++
+			return nil
+		}
+		p.i++
+	}
+	return errors.New("ungeschlossene ANSI-C-Zeichenkette")
+}
+
+func (p *shellWordParser) parseLiteral(ch byte) {
+	switch p.assignStage {
+	case 0:
+		p.advanceAssignName(ch)
+	case 1:
+		switch {
+		case ch == '[':
+			p.bracketDepth++
+			p.subBuf.WriteByte(ch)
+		case ch == ']':
+			p.bracketDepth--
+			if p.bracketDepth == 0 {
+				p.assignStage = 2
+			} else {
+				p.subBuf.WriteByte(ch)
+			}
+		default:
+			p.subBuf.WriteByte(ch)
+		}
+	case 2:
+		if ch == '=' {
+			p.w.isEnvAssign = true
+			p.w.envHasSubscript = true
+			p.w.envSubscript = p.subBuf.String()
+			p.w.envSubscriptDynamic = p.subDynamic
+			p.assignStage = 3
+		} else if !(ch == '+' && p.i+1 < len(p.src) && p.src[p.i+1] == '=') {
+			p.w.envName = ""
+			p.assignStage = -1
+		}
+	case 3:
+		p.rhsBuf.WriteByte(ch)
+	}
+	if ch == '*' || ch == '?' || ch == '[' {
+		p.w.hasWildcard = true
+	}
+	p.val.WriteByte(ch)
+	p.i++
+}
+
+func (p *shellWordParser) advanceAssignName(ch byte) {
+	if ch == '=' {
+		prefix := strings.TrimSuffix(p.val.String(), "+")
+		if isValidShellVarName(prefix) {
+			p.w.isEnvAssign = true
+			p.w.envName = prefix
+			p.assignStage = 3
+		} else {
+			p.assignStage = -1
+		}
+		return
+	}
+	if ch == '[' {
+		if isValidShellVarName(p.val.String()) {
+			p.w.envName = p.val.String()
+			p.assignStage = 1
+			p.bracketDepth = 1
+		} else {
+			p.assignStage = -1
+		}
+		return
+	}
+	if ch == '+' {
+		if !(isValidShellVarName(p.val.String()) && p.i+1 < len(p.src) && p.src[p.i+1] == '=') {
+			p.assignStage = -1
+		}
+		return
+	}
+	if (p.val.Len() == 0 && !isShellVarStart(ch)) || (p.val.Len() > 0 && !isShellVarCont(ch)) {
+		p.assignStage = -1
+	}
 }
 
 func consumeDollarInWord(src string, idx int, w *shellWord, val *strings.Builder) (int, bool, error) {
@@ -503,8 +531,8 @@ func scanBacktick(src string, start int) (string, int, error) {
 	return "", 0, errors.New("ungeschlossene Backtick-Substitution")
 }
 
-func scanArithExpansion(src string, start int) (int, error) {
-	depth := 2
+func scanBalancedDelim(src string, start int, openCh, closeCh byte, initDepth int, errMsg string) (int, error) {
+	depth := initDepth
 	n := len(src)
 	i := start
 	for i < n {
@@ -512,9 +540,10 @@ func scanArithExpansion(src string, start int) (int, error) {
 			i += 2
 			continue
 		}
-		if src[i] == '(' {
+		switch src[i] {
+		case openCh:
 			depth++
-		} else if src[i] == ')' {
+		case closeCh:
 			depth--
 			if depth == 0 {
 				return i + 1, nil
@@ -522,27 +551,13 @@ func scanArithExpansion(src string, start int) (int, error) {
 		}
 		i++
 	}
-	return 0, errors.New("ungeschlossene arithmetische Expansion $((...))")
+	return 0, errors.New(errMsg)
+}
+
+func scanArithExpansion(src string, start int) (int, error) {
+	return scanBalancedDelim(src, start, '(', ')', 2, "ungeschlossene arithmetische Expansion $((...))")
 }
 
 func scanLegacyArithExpansion(src string, start int) (int, error) {
-	depth := 1
-	n := len(src)
-	i := start
-	for i < n {
-		if src[i] == '\\' && i+1 < n {
-			i += 2
-			continue
-		}
-		if src[i] == '[' {
-			depth++
-		} else if src[i] == ']' {
-			depth--
-			if depth == 0 {
-				return i + 1, nil
-			}
-		}
-		i++
-	}
-	return 0, errors.New("ungeschlossene arithmetische Expansion $[...]")
+	return scanBalancedDelim(src, start, '[', ']', 1, "ungeschlossene arithmetische Expansion $[...]")
 }

@@ -44,8 +44,8 @@ func TestMarkdownBlocksHeadingsListsCodeQuotesRulesAndWrap(t *testing.T) {
 		t.Fatalf("Folgezeile Bullet nicht eingerückt: %q", listLines[1])
 	}
 	for _, l := range listLines {
-		if Cells(l) > 24 {
-			t.Fatalf("Listen-Zeile überschreitet Breite 24 (%d): %q", Cells(l), l)
+		if core.Cells(l) > 24 {
+			t.Fatalf("Listen-Zeile überschreitet Breite 24 (%d): %q", core.Cells(l), l)
 		}
 	}
 
@@ -71,8 +71,8 @@ func TestMarkdownBlocksHeadingsListsCodeQuotesRulesAndWrap(t *testing.T) {
 		t.Fatalf("Horizontale Regel fehlt muted '─': %q", quoteOut)
 	}
 	for l := range strings.SplitSeq(strings.TrimSuffix(quoteOut, "\n"), "\n") {
-		if Cells(l) > 20 {
-			t.Fatalf("Zitat/Regel überschreitet Breite 20 (%d): %q", Cells(l), l)
+		if core.Cells(l) > 20 {
+			t.Fatalf("Zitat/Regel überschreitet Breite 20 (%d): %q", core.Cells(l), l)
 		}
 	}
 
@@ -82,8 +82,8 @@ func TestMarkdownBlocksHeadingsListsCodeQuotesRulesAndWrap(t *testing.T) {
 		t.Fatalf("Unsichere Escape-Sequenzen wurden nicht bereinigt: %q", paraOut)
 	}
 	for l := range strings.SplitSeq(strings.TrimSuffix(paraOut, "\n"), "\n") {
-		if Cells(l) > 14 {
-			t.Fatalf("Absatz überschreitet Breite 14 (%d): %q", Cells(l), l)
+		if core.Cells(l) > 14 {
+			t.Fatalf("Absatz überschreitet Breite 14 (%d): %q", core.Cells(l), l)
 		}
 	}
 }
@@ -102,8 +102,8 @@ func TestMarkdownInlineStylesAcrossLineWraps(t *testing.T) {
 		t.Fatalf("Erwartete Umbruch über mehrere Zeilen, bekam %#v", lines)
 	}
 	for _, l := range lines {
-		if Cells(l) > 16 {
-			t.Fatalf("Inline-Zeile überschreitet Breite 16 (%d): %q", Cells(l), l)
+		if core.Cells(l) > 16 {
+			t.Fatalf("Inline-Zeile überschreitet Breite 16 (%d): %q", core.Cells(l), l)
 		}
 		opens := strings.Count(l, "\x1b[1m") +
 			strings.Count(l, "\x1b[3m") +
@@ -126,7 +126,7 @@ func TestMarkdownInlineStylesAcrossLineWraps(t *testing.T) {
 		t.Fatalf("Link-URL nicht in muted gepaintet: %q", rendered)
 	}
 	// snake_case darf nicht als Kursiv zerstört werden.
-	if got := md.Inline("foo_bar_baz"); got != "foo_bar_baz" {
+	if got := renderInlineTop(md.ui(), "foo_bar_baz"); got != "foo_bar_baz" {
 		t.Fatalf("snake_case wurde fälschlich geparst: %q", got)
 	}
 }
@@ -163,8 +163,8 @@ func TestMarkdownTablesNarrowReflowAndRecordFallback(t *testing.T) {
 		t.Fatalf("Reflow-Tabelle erwartet ━ Header- und ─ Zeilentrenner:\n%s", reflowOut)
 	}
 	for l := range strings.SplitSeq(strings.TrimSuffix(reflowOut, "\n"), "\n") {
-		if Cells(l) > 28 {
-			t.Fatalf("Reflow-Tabellenzeile überschreitet 28 (%d): %q", Cells(l), l)
+		if core.Cells(l) > 28 {
+			t.Fatalf("Reflow-Tabellenzeile überschreitet 28 (%d): %q", core.Cells(l), l)
 		}
 	}
 
@@ -178,8 +178,8 @@ func TestMarkdownTablesNarrowReflowAndRecordFallback(t *testing.T) {
 		t.Fatalf("Record-Fallback erwartet ─ zwischen Records statt ━ Tabellenlinie:\n%s", recOut)
 	}
 	for l := range strings.SplitSeq(strings.TrimSuffix(recOut, "\n"), "\n") {
-		if Cells(l) > 24 {
-			t.Fatalf("Record-Zeile überschreitet 24 (%d): %q", Cells(l), l)
+		if core.Cells(l) > 24 {
+			t.Fatalf("Record-Zeile überschreitet 24 (%d): %q", core.Cells(l), l)
 		}
 	}
 }
@@ -215,7 +215,7 @@ func TestMarkdownInputLayoutMarkAndClearInvalidatesCache(t *testing.T) {
 	if !strings.Contains(got, "\x1b[1;"+core.Colors["highlight"]+"mHallo\x1b[0m") {
 		t.Fatalf("Mark 'md' wurde nicht über input.layout gerendert: %q", got)
 	}
-	if md.CacheLen() == 0 {
+	if len(md.cache) == 0 {
 		t.Fatal("Breiten-Cache muss nach Render befüllt sein")
 	}
 
@@ -228,8 +228,8 @@ func TestMarkdownInputLayoutMarkAndClearInvalidatesCache(t *testing.T) {
 
 	// UI.Clear() löst core.ui.clear aus und invalidiert den Breiten-Cache
 	ui.Clear()
-	if md.CacheLen() != 0 {
-		t.Fatalf("CacheLen nach UI.Clear() = %d, erwartet 0", md.CacheLen())
+	if len(md.cache) != 0 {
+		t.Fatalf("CacheLen nach UI.Clear() = %d, erwartet 0", len(md.cache))
 	}
 
 	// Auch direktes Hooks.Invoke("input.layout", ...) funktioniert

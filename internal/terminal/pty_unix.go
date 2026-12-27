@@ -192,7 +192,7 @@ func SpawnPTY(ctx context.Context, hooks *core.HookRegistry, dir string) (*PTY, 
 			return nil, err
 		}
 
-		cmd := exec.Command(active.Command, active.Args...)
+		cmd := exec.CommandContext(context.Background(), active.Command, active.Args...)
 		cmd.Dir = active.Dir
 		cmd.Env = append([]string(nil), active.Env...)
 		cmd.Stdin = slave

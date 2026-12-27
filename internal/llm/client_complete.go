@@ -504,11 +504,12 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 	}
 
 	var resp Response
-	if directResp != nil {
+	switch {
+	case directResp != nil:
 		resp = *directResp
-	} else if c.usesTextTools(prepared) {
+	case c.usesTextTools(prepared):
 		resp, err = c.invokeToolText(ctx, apiFn, prepared)
-	} else {
+	default:
 		resp, err = c.invokeAPI(ctx, apiFn, prepared)
 		if err != nil && !errors.Is(err, ErrStreamLost) && len(prepared.Tools) > 0 && isToolUnsupportedError(err) {
 			if !prepared.Isolated {
@@ -545,9 +546,4 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 func (c *Client) CompleteIsolated(ctx context.Context, req Request) (Response, error) {
 	req.Isolated = true
 	return c.Complete(ctx, req)
-}
-
-// CompleteIsolated verwendet DefaultClient.CompleteIsolated.
-func CompleteIsolated(ctx context.Context, req Request) (Response, error) {
-	return DefaultClient.CompleteIsolated(ctx, req)
 }

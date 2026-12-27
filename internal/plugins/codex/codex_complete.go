@@ -58,6 +58,317 @@ func extractMessageOutputText(item map[string]any) string {
 	return b.String()
 }
 
+type codexSSEEnvelope struct {
+	Type        string               `json:"type"`
+	Delta       string               `json:"delta"`
+	ItemID      string               `json:"item_id"`
+	OutputIndex int                  `json:"output_index"`
+	Item        map[string]any       `json:"item"`
+	Error       *llm.SSEErrorPayload `json:"error"`
+	Message     string               `json:"message"`
+	Code        any                  `json:"code"`
+	Response    *codexSSEResponse    `json:"response"`
+}
+
+type codexSSEResponse struct {
+	Model             string `json:"model"`
+	IncompleteDetails *struct {
+		Reason string `json:"reason"`
+	} `json:"incomplete_details"`
+	Error *llm.SSEErrorPayload `json:"error"`
+	Usage *struct {
+		InputTokens        int `json:"input_tokens"`
+		OutputTokens       int `json:"output_tokens"`
+		TotalTokens        int `json:"total_tokens"`
+		InputTokensDetails *struct {
+			CachedTokens int `json:"cached_tokens"`
+		} `json:"input_tokens_details"`
+	} `json:"usage"`
+}
+
+type codexSSEState struct {
+	ctx                 context.Context
+	client              *llm.Client
+	req                 llm.Request
+	model               string
+	contentBuf          strings.Builder
+	reasoningBuf        strings.Builder
+	codexReasoningItems []map[string]any
+	pendingByID         map[string]*codexPendingCall
+	pendingOrder        []*codexPendingCall
+	toolCalls           []llm.ToolCall
+	usage               llm.Usage
+	receivedToken       bool
+	sawCompleted        bool
+	blockedErr          error
+	bufferedBytes       int
+	headerLimits        *llm.RateLimits
+	eventLimits         *llm.RateLimits
+}
+
+func (st *codexSSEState) addBuffered(n int) error {
+	st.bufferedBytes += n
+	return llm.CheckBufferLimit(st.bufferedBytes)
+}
+
+func (st *codexSSEState) getOrCreateCall(itemID string) *codexPendingCall {
+	if itemID != "" {
+		if pc, ok := st.pendingByID[itemID]; ok {
+			return pc
+		}
+	} else if len(st.pendingOrder) > 0 {
+		return st.pendingOrder[len(st.pendingOrder)-1]
+	}
+	pc := &codexPendingCall{id: itemID}
+	if itemID != "" {
+		st.pendingByID[itemID] = pc
+	}
+	st.pendingOrder = append(st.pendingOrder, pc)
+	return pc
+}
+
+func (st *codexSSEState) appendText(txt string) error {
+	if txt == "" {
+		return nil
+	}
+	if err := st.addBuffered(len(txt)); err != nil {
+		return err
+	}
+	st.receivedToken = true
+	st.contentBuf.WriteString(txt)
+	if st.req.OnText != nil {
+		st.req.OnText(txt)
+	}
+	return nil
+}
+
+func (st *codexSSEState) appendReasoning(txt string) error {
+	if txt == "" {
+		return nil
+	}
+	if err := st.addBuffered(len(txt)); err != nil {
+		return err
+	}
+	st.receivedToken = true
+	st.reasoningBuf.WriteString(txt)
+	if st.req.OnThink != nil {
+		st.req.OnThink(txt)
+	}
+	return nil
+}
+
+func (st *codexSSEState) wrapSSEError(errPayload *llm.SSEErrorPayload) error {
+	httpErr := llm.SSEErrorToHTTPError(errPayload)
+	if st.receivedToken {
+		return fmt.Errorf("%w: %w", llm.ErrStreamLost, httpErr)
+	}
+	return httpErr
+}
+
+func (st *codexSSEState) handleOutputItemAdded(item map[string]any) error {
+	if item == nil {
+		return nil
+	}
+	itemType, _ := item["type"].(string)
+	if itemType != "function_call" {
+		return nil
+	}
+	itemID, _ := item["id"].(string)
+	callID, _ := item["call_id"].(string)
+	name, _ := item["name"].(string)
+	args, _ := item["arguments"].(string)
+	pc := st.getOrCreateCall(itemID)
+	if callID != "" {
+		pc.callID = callID
+	}
+	if name != "" {
+		pc.name = name
+	}
+	if args != "" && pc.args.Len() == 0 {
+		if err := st.addBuffered(len(args)); err != nil {
+			return err
+		}
+		pc.args.WriteString(args)
+	}
+	st.receivedToken = true
+	st.client.Calling(st.ctx, pc.name)
+	return nil
+}
+
+func (st *codexSSEState) handleOutputItemDone(item map[string]any) error {
+	if item == nil {
+		return nil
+	}
+	itemType, _ := item["type"].(string)
+	switch itemType {
+	case "reasoning":
+		clonedItem := llm.CloneAnyValue(item).(map[string]any)
+		st.codexReasoningItems = append(st.codexReasoningItems, clonedItem)
+		if st.reasoningBuf.Len() == 0 {
+			return st.appendReasoning(extractReasoningSummaryText(clonedItem))
+		}
+	case "function_call":
+		st.finishFunctionCallItem(item)
+	case "message":
+		if st.contentBuf.Len() == 0 {
+			return st.appendText(extractMessageOutputText(item))
+		}
+	}
+	return nil
+}
+
+func (st *codexSSEState) finishFunctionCallItem(item map[string]any) {
+	itemID, _ := item["id"].(string)
+	pc := st.getOrCreateCall(itemID)
+	pc.done = true
+	callID, _ := item["call_id"].(string)
+	if callID == "" {
+		callID = pc.callID
+	}
+	if callID == "" {
+		callID = itemID
+	}
+	if callID == "" {
+		callID = llm.GenerateToolCallID()
+	}
+	name, _ := item["name"].(string)
+	if name == "" {
+		name = pc.name
+	}
+	args, _ := item["arguments"].(string)
+	if strings.TrimSpace(args) == "" {
+		args = pc.args.String()
+	}
+	if strings.TrimSpace(args) == "" {
+		args = "{}"
+	}
+	st.receivedToken = true
+	st.toolCalls = append(st.toolCalls, llm.ToolCall{
+		ID:   callID,
+		Type: "function",
+		Function: llm.ToolCallFunction{
+			Name:      name,
+			Arguments: args,
+		},
+	})
+}
+
+func (st *codexSSEState) handleCompleted(resp *codexSSEResponse) {
+	st.sawCompleted = true
+	if resp == nil {
+		return
+	}
+	if resp.Model != "" {
+		st.model = resp.Model
+	}
+	if u := resp.Usage; u != nil {
+		st.usage.PromptTokens = u.InputTokens
+		st.usage.CompletionTokens = u.OutputTokens
+		st.usage.TotalTokens = u.TotalTokens
+		if st.usage.TotalTokens == 0 && (u.InputTokens > 0 || u.OutputTokens > 0) {
+			st.usage.TotalTokens = u.InputTokens + u.OutputTokens
+		}
+		if u.InputTokensDetails != nil {
+			st.usage.CachedTokens = u.InputTokensDetails.CachedTokens
+		}
+	}
+}
+
+func (st *codexSSEState) processEvent(eventName, rawData string) error {
+	trimmed := strings.TrimSpace(rawData)
+	if trimmed == "" || trimmed == "[DONE]" {
+		return nil
+	}
+	var envelope codexSSEEnvelope
+	if err := json.Unmarshal([]byte(trimmed), &envelope); err != nil {
+		return fmt.Errorf("ungültiges Codex-SSE-Event: %w", err)
+	}
+	evType := strings.TrimSpace(envelope.Type)
+	if evType == "" {
+		evType = strings.TrimSpace(eventName)
+	}
+	switch evType {
+	case "error":
+		errPayload := envelope.Error
+		if errPayload == nil {
+			errPayload = &llm.SSEErrorPayload{Message: envelope.Message, Code: envelope.Code}
+		}
+		return st.wrapSSEError(errPayload)
+	case "response.failed":
+		errPayload := &llm.SSEErrorPayload{Type: "server_error", Message: "Codex-Antwort fehlgeschlagen"}
+		if envelope.Response != nil && envelope.Response.Error != nil {
+			errPayload = envelope.Response.Error
+		} else if envelope.Error != nil {
+			errPayload = envelope.Error
+		}
+		return st.wrapSSEError(errPayload)
+	case "response.output_text.delta":
+		return st.appendText(envelope.Delta)
+	case "response.reasoning_summary_text.delta":
+		return st.appendReasoning(envelope.Delta)
+	case "response.output_item.added":
+		return st.handleOutputItemAdded(envelope.Item)
+	case "response.function_call_arguments.delta":
+		pc := st.getOrCreateCall(envelope.ItemID)
+		if envelope.Delta != "" {
+			if err := st.addBuffered(len(envelope.Delta)); err != nil {
+				return err
+			}
+			pc.args.WriteString(envelope.Delta)
+		}
+		st.receivedToken = true
+		st.client.Calling(st.ctx, pc.name)
+	case "response.output_item.done":
+		return st.handleOutputItemDone(envelope.Item)
+	case "response.completed", "response.done":
+		st.handleCompleted(envelope.Response)
+	case "codex.rate_limits":
+		if st.headerLimits == nil {
+			if parsed := parseCodexRateLimitsEvent(trimmed, st.req.Provider.Name, st.model); parsed != nil {
+				st.eventLimits = parsed
+			}
+		}
+	case "response.incomplete":
+		reason := ""
+		if envelope.Response != nil && envelope.Response.IncompleteDetails != nil {
+			reason = strings.TrimSpace(envelope.Response.IncompleteDetails.Reason)
+		}
+		if strings.EqualFold(reason, "content_filter") {
+			st.blockedErr = errors.New("Codex-Antwort durch content_filter blockiert")
+			return llm.ErrStopSSE
+		}
+		st.sawCompleted = true
+	}
+	return nil
+}
+
+func (st *codexSSEState) flushPendingCalls() {
+	for _, pc := range st.pendingOrder {
+		if pc.done {
+			continue
+		}
+		callID := pc.callID
+		if callID == "" {
+			callID = pc.id
+		}
+		if callID == "" {
+			callID = llm.GenerateToolCallID()
+		}
+		args := pc.args.String()
+		if strings.TrimSpace(args) == "" {
+			args = "{}"
+		}
+		st.toolCalls = append(st.toolCalls, llm.ToolCall{
+			ID:   callID,
+			Type: "function",
+			Function: llm.ToolCallFunction{
+				Name:      pc.name,
+				Arguments: args,
+			},
+		})
+	}
+}
+
 // Complete führt eine Anfrage gegen die OpenAI Codex Responses API (POST /responses, SSE) aus.
 func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Request) (llm.Response, error) {
 	if client == nil {
@@ -81,365 +392,63 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 		return llm.Response{}, llm.ReadHTTPError(resp)
 	}
 
-	var (
-		model               = req.Model
-		contentBuf          strings.Builder
-		reasoningBuf        strings.Builder
-		codexReasoningItems []map[string]any
-		pendingByID         = make(map[string]*codexPendingCall)
-		pendingOrder        []*codexPendingCall
-		toolCalls           []llm.ToolCall
-		usage               llm.Usage
-		receivedToken       bool
-		sawCompleted        bool
-		blockedErr          error
-		bufferedBytes       int
-		headerLimits        = parseCodexRateLimitHeaders(resp.Header, req.Provider.Name, req.Model)
-		eventLimits         *llm.RateLimits
-	)
-
-	addBuffered := func(n int) error {
-		bufferedBytes += n
-		return llm.CheckBufferLimit(bufferedBytes)
+	st := &codexSSEState{
+		ctx:          ctx,
+		client:       client,
+		req:          req,
+		model:        req.Model,
+		pendingByID:  make(map[string]*codexPendingCall),
+		headerLimits: parseCodexRateLimitHeaders(resp.Header, req.Provider.Name, req.Model),
 	}
-
-	getOrCreateCall := func(itemID string) *codexPendingCall {
-		if itemID != "" {
-			if pc, ok := pendingByID[itemID]; ok {
-				return pc
-			}
-		} else if len(pendingOrder) > 0 {
-			return pendingOrder[len(pendingOrder)-1]
-		}
-		pc := &codexPendingCall{id: itemID}
-		if itemID != "" {
-			pendingByID[itemID] = pc
-		}
-		pendingOrder = append(pendingOrder, pc)
-		return pc
-	}
-
-	processEvent := func(eventName, rawData string) error {
-		trimmed := strings.TrimSpace(rawData)
-		if trimmed == "" || trimmed == "[DONE]" {
-			return nil
-		}
-
-		var envelope struct {
-			Type        string               `json:"type"`
-			Delta       string               `json:"delta"`
-			ItemID      string               `json:"item_id"`
-			OutputIndex int                  `json:"output_index"`
-			Item        map[string]any       `json:"item"`
-			Error       *llm.SSEErrorPayload `json:"error"`
-			Message     string               `json:"message"`
-			Code        any                  `json:"code"`
-			Response    *struct {
-				Model             string `json:"model"`
-				IncompleteDetails *struct {
-					Reason string `json:"reason"`
-				} `json:"incomplete_details"`
-				Error *llm.SSEErrorPayload `json:"error"`
-				Usage *struct {
-					InputTokens        int `json:"input_tokens"`
-					OutputTokens       int `json:"output_tokens"`
-					TotalTokens        int `json:"total_tokens"`
-					InputTokensDetails *struct {
-						CachedTokens int `json:"cached_tokens"`
-					} `json:"input_tokens_details"`
-				} `json:"usage"`
-			} `json:"response"`
-		}
-		if err := json.Unmarshal([]byte(trimmed), &envelope); err != nil {
-			return fmt.Errorf("ungültiges Codex-SSE-Event: %w", err)
-		}
-
-		evType := strings.TrimSpace(envelope.Type)
-		if evType == "" {
-			evType = strings.TrimSpace(eventName)
-		}
-
-		switch evType {
-		case "error":
-			errPayload := envelope.Error
-			if errPayload == nil {
-				errPayload = &llm.SSEErrorPayload{
-					Message: envelope.Message,
-					Code:    envelope.Code,
-				}
-			}
-			httpErr := llm.SSEErrorToHTTPError(errPayload)
-			if receivedToken {
-				return fmt.Errorf("%w: %w", llm.ErrStreamLost, httpErr)
-			}
-			return httpErr
-
-		case "response.failed":
-			errPayload := &llm.SSEErrorPayload{
-				Type:    "server_error",
-				Message: "Codex-Antwort fehlgeschlagen",
-			}
-			if envelope.Response != nil && envelope.Response.Error != nil {
-				errPayload = envelope.Response.Error
-			} else if envelope.Error != nil {
-				errPayload = envelope.Error
-			}
-			httpErr := llm.SSEErrorToHTTPError(errPayload)
-			if receivedToken {
-				return fmt.Errorf("%w: %w", llm.ErrStreamLost, httpErr)
-			}
-			return httpErr
-
-		case "response.output_text.delta":
-			if envelope.Delta != "" {
-				if err := addBuffered(len(envelope.Delta)); err != nil {
-					return err
-				}
-				receivedToken = true
-				contentBuf.WriteString(envelope.Delta)
-				if req.OnText != nil {
-					req.OnText(envelope.Delta)
-				}
-			}
-
-		case "response.reasoning_summary_text.delta":
-			if envelope.Delta != "" {
-				if err := addBuffered(len(envelope.Delta)); err != nil {
-					return err
-				}
-				receivedToken = true
-				reasoningBuf.WriteString(envelope.Delta)
-				if req.OnThink != nil {
-					req.OnThink(envelope.Delta)
-				}
-			}
-
-		case "response.output_item.added":
-			if envelope.Item == nil {
-				return nil
-			}
-			itemType, _ := envelope.Item["type"].(string)
-			if itemType == "function_call" {
-				itemID, _ := envelope.Item["id"].(string)
-				callID, _ := envelope.Item["call_id"].(string)
-				name, _ := envelope.Item["name"].(string)
-				args, _ := envelope.Item["arguments"].(string)
-				pc := getOrCreateCall(itemID)
-				if callID != "" {
-					pc.callID = callID
-				}
-				if name != "" {
-					pc.name = name
-				}
-				if args != "" && pc.args.Len() == 0 {
-					if err := addBuffered(len(args)); err != nil {
-						return err
-					}
-					pc.args.WriteString(args)
-				}
-				receivedToken = true
-				client.Calling(ctx, pc.name)
-			}
-
-		case "response.function_call_arguments.delta":
-			pc := getOrCreateCall(envelope.ItemID)
-			if envelope.Delta != "" {
-				if err := addBuffered(len(envelope.Delta)); err != nil {
-					return err
-				}
-				pc.args.WriteString(envelope.Delta)
-			}
-			receivedToken = true
-			client.Calling(ctx, pc.name)
-
-		case "response.output_item.done":
-			if envelope.Item == nil {
-				return nil
-			}
-			itemType, _ := envelope.Item["type"].(string)
-			switch itemType {
-			case "reasoning":
-				clonedItem := llm.CloneAnyValue(envelope.Item).(map[string]any)
-				codexReasoningItems = append(codexReasoningItems, clonedItem)
-				if reasoningBuf.Len() == 0 {
-					if summary := extractReasoningSummaryText(clonedItem); summary != "" {
-						if err := addBuffered(len(summary)); err != nil {
-							return err
-						}
-						receivedToken = true
-						reasoningBuf.WriteString(summary)
-						if req.OnThink != nil {
-							req.OnThink(summary)
-						}
-					}
-				}
-
-			case "function_call":
-				itemID, _ := envelope.Item["id"].(string)
-				pc := getOrCreateCall(itemID)
-				pc.done = true
-				callID, _ := envelope.Item["call_id"].(string)
-				if callID == "" {
-					callID = pc.callID
-				}
-				if callID == "" {
-					callID = itemID
-				}
-				if callID == "" {
-					callID = llm.GenerateToolCallID()
-				}
-				name, _ := envelope.Item["name"].(string)
-				if name == "" {
-					name = pc.name
-				}
-				args, _ := envelope.Item["arguments"].(string)
-				if strings.TrimSpace(args) == "" {
-					args = pc.args.String()
-				}
-				if strings.TrimSpace(args) == "" {
-					args = "{}"
-				}
-				receivedToken = true
-				toolCalls = append(toolCalls, llm.ToolCall{
-					ID:   callID,
-					Type: "function",
-					Function: llm.ToolCallFunction{
-						Name:      name,
-						Arguments: args,
-					},
-				})
-
-			case "message":
-				if contentBuf.Len() == 0 {
-					if txt := extractMessageOutputText(envelope.Item); txt != "" {
-						if err := addBuffered(len(txt)); err != nil {
-							return err
-						}
-						receivedToken = true
-						contentBuf.WriteString(txt)
-						if req.OnText != nil {
-							req.OnText(txt)
-						}
-					}
-				}
-			}
-
-		case "response.completed", "response.done":
-			sawCompleted = true
-			if envelope.Response != nil {
-				if envelope.Response.Model != "" {
-					model = envelope.Response.Model
-				}
-				if u := envelope.Response.Usage; u != nil {
-					usage.PromptTokens = u.InputTokens
-					usage.CompletionTokens = u.OutputTokens
-					usage.TotalTokens = u.TotalTokens
-					if usage.TotalTokens == 0 && (u.InputTokens > 0 || u.OutputTokens > 0) {
-						usage.TotalTokens = u.InputTokens + u.OutputTokens
-					}
-					if u.InputTokensDetails != nil {
-						usage.CachedTokens = u.InputTokensDetails.CachedTokens
-					}
-				}
-			}
-
-		case "codex.rate_limits":
-			if headerLimits == nil {
-				if parsed := parseCodexRateLimitsEvent(trimmed, req.Provider.Name, model); parsed != nil {
-					eventLimits = parsed
-				}
-			}
-
-		case "response.incomplete":
-			reason := ""
-			if envelope.Response != nil && envelope.Response.IncompleteDetails != nil {
-				reason = strings.TrimSpace(envelope.Response.IncompleteDetails.Reason)
-			}
-			if strings.EqualFold(reason, "content_filter") {
-				blockedErr = errors.New("Codex-Antwort durch content_filter blockiert")
-				return llm.ErrStopSSE
-			}
-			sawCompleted = true
-		}
-
-		return nil
-	}
-
-	if err := llm.RunSSEStream(ctx, client, resp.Body, &receivedToken, processEvent); err != nil {
+	if err := llm.RunSSEStream(ctx, client, resp.Body, &st.receivedToken, st.processEvent); err != nil {
 		return llm.Response{}, err
 	}
-
-	if blockedErr != nil {
-		return llm.Response{}, blockedErr
+	if st.blockedErr != nil {
+		return llm.Response{}, st.blockedErr
 	}
-	if !receivedToken && !sawCompleted {
+	if !st.receivedToken && !st.sawCompleted {
 		return llm.Response{}, fmt.Errorf("%w: leerer Codex-SSE-Stream ohne Antwort", llm.ErrUnavailable)
 	}
-	if !sawCompleted {
+	if !st.sawCompleted {
 		return llm.Response{}, fmt.Errorf("%w: Codex-Stream vor response.completed unterbrochen", llm.ErrStreamLost)
 	}
 
-	for _, pc := range pendingOrder {
-		if pc.done {
-			continue
-		}
-		callID := pc.callID
-		if callID == "" {
-			callID = pc.id
-		}
-		if callID == "" {
-			callID = llm.GenerateToolCallID()
-		}
-		args := pc.args.String()
-		if strings.TrimSpace(args) == "" {
-			args = "{}"
-		}
-		toolCalls = append(toolCalls, llm.ToolCall{
-			ID:   callID,
-			Type: "function",
-			Function: llm.ToolCallFunction{
-				Name:      pc.name,
-				Arguments: args,
-			},
-		})
-	}
-
+	st.flushPendingCalls()
 	msg := llm.Message{
 		Role:      "assistant",
-		Content:   contentBuf.String(),
-		ToolCalls: toolCalls,
+		Content:   st.contentBuf.String(),
+		ToolCalls: st.toolCalls,
 	}
 	extras := make(map[string]any)
-	if len(codexReasoningItems) > 0 {
-		extras["codex.reasoning"] = codexReasoningItems
+	if len(st.codexReasoningItems) > 0 {
+		extras["codex.reasoning"] = st.codexReasoningItems
 	}
-	if reasoningBuf.Len() > 0 {
-		extras["llm.reasoning"] = reasoningBuf.String()
+	if st.reasoningBuf.Len() > 0 {
+		extras["llm.reasoning"] = st.reasoningBuf.String()
 	}
 	if len(extras) > 0 {
 		msg.Extras = extras
 	}
-
 	if req.OnCall != nil {
-		for _, tc := range toolCalls {
+		for _, tc := range st.toolCalls {
 			req.OnCall(tc)
 		}
 	}
 
-	rateLimits := headerLimits
+	rateLimits := st.headerLimits
 	evidenceSource := "codex-headers"
 	if rateLimits == nil {
-		rateLimits = eventLimits
+		rateLimits = st.eventLimits
 		evidenceSource = "codex-event"
 	}
 	if rateLimits != nil {
-		a.populateAndCacheRateLimits(rateLimits, evidenceSource, req, resp, client, model)
+		a.populateAndCacheRateLimits(rateLimits, evidenceSource, req, resp, client, st.model)
 	}
 
 	return llm.Response{
 		Message:    msg,
-		Usage:      usage,
-		Model:      model,
+		Usage:      st.usage,
+		Model:      st.model,
 		Provider:   req.Provider.Name,
 		RateLimits: rateLimits,
 	}, nil

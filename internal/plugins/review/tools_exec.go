@@ -99,11 +99,6 @@ func NewReviewToolExecutor(cfg ReviewToolExecutorConfig) (*ReviewToolExecutor, e
 	}, nil
 }
 
-// Budget liefert den zugehörigen BudgetTracker.
-func (e *ReviewToolExecutor) Budget() *BudgetTracker {
-	return e.budget
-}
-
 func (e *ReviewToolExecutor) gitNeutralizationArgs(ctx context.Context) ([]string, error) {
 	e.mu.Lock()
 	if e.extraCfgLoaded {
@@ -477,9 +472,7 @@ func (e *ReviewToolExecutor) listAllowedCandidatePaths(ctx context.Context, ref,
 		}
 		out = append(out, p)
 	}
-	slices.SortFunc(out, func(a, b string) int {
-		return cmp.Compare(a, b)
-	})
+	slices.SortFunc(out, cmp.Compare)
 	return out, nil
 }
 

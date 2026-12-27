@@ -112,7 +112,6 @@ type ReviewerRequest struct {
 // ReviewerTransport ist das erweiterbare Ausführungs-Interface für Reviewer-Transports
 // (v1: NativeTransport; perspektivisch erweiterbar um transport: "cli").
 type ReviewerTransport interface {
-	Name() string
 	RunReview(ctx context.Context, req ReviewerRequest) (ReviewerResult, error)
 }
 
@@ -125,11 +124,6 @@ type NativeTransport struct {
 // NewNativeTransport erzeugt einen NativeTransport für den übergebenen LLM-Client.
 func NewNativeTransport(client *llm.Client) *NativeTransport {
 	return &NativeTransport{Client: client}
-}
-
-// Name liefert den kanonischen Transportnamen "native".
-func (t *NativeTransport) Name() string {
-	return TransportNative
 }
 
 // RunReview führt einen vollständig isolierten Review-Lauf inklusive Vorab-Diff-Filterung,
@@ -145,133 +139,36 @@ func (t *NativeTransport) RunReview(ctx context.Context, req ReviewerRequest) (R
 		return ReviewerResult{}, err
 	}
 
-	reviewerID := strings.TrimSpace(req.ReviewerID)
-	if reviewerID == "" {
-		reviewerID = strings.TrimSpace(req.Candidate.Name)
-	}
-	if reviewerID == "" {
-		reviewerID = strings.TrimSpace(req.Candidate.Provider.Name) + "/" + strings.TrimSpace(req.Candidate.Model)
-	}
-	vr := ResolveVendor(req.Config, req.Candidate.Provider.Name, req.Candidate.Model)
-
-	result := ReviewerResult{
-		ReviewerID: reviewerID,
-		Transport:  TransportNative,
-		Provider:   vr.Provider,
-		Model:      strings.TrimSpace(req.Candidate.Model),
-		Vendor:     vr.Vendor,
-		Verdict:    VerdictGestoppt,
-	}
-
-	mode := strings.TrimSpace(req.SnapshotMode)
-	if mode == "" {
-		if req.CommitCoverage != nil {
-			mode = SnapshotModeCommit
-		} else if req.WorkingTreeSnapshot != nil {
-			mode = SnapshotModeWorkingTree
-		}
-	}
-	if mode != SnapshotModeCommit && mode != SnapshotModeWorkingTree {
-		return result, fmt.Errorf("ungültiger snapshotMode %q (erlaubt: commit, working-tree)", mode)
-	}
-
-	var (
-		repoDir  string
-		baseSHA  string
-		headSHA  string
-		manifest []ManifestEntry
-		rawPatch string
-	)
-	switch mode {
-	case SnapshotModeCommit:
-		if req.CommitCoverage == nil {
-			return result, errors.New("Commit-Modus erfordert CommitCoverage")
-		}
-		repoDir = strings.TrimSpace(req.CommitCoverage.RepoDir)
-		if repoDir == "" {
-			repoDir = strings.TrimSpace(req.RepoRoot)
-		}
-		baseSHA = req.CommitCoverage.BaseSHA
-		headSHA = req.CommitCoverage.HeadSHA
-		manifest = req.CommitCoverage.Manifest
-		rawPatch = req.CommitCoverage.Patch
-	case SnapshotModeWorkingTree:
-		if req.WorkingTreeSnapshot == nil {
-			return result, errors.New("Arbeitsbaum-Modus erfordert WorkingTreeSnapshot")
-		}
-		repoDir = strings.TrimSpace(req.WorkingTreeSnapshot.RepoDir)
-		if repoDir == "" {
-			repoDir = strings.TrimSpace(req.RepoRoot)
-		}
-		manifest = req.WorkingTreeSnapshot.Manifest
-		rawPatch = req.WorkingTreePatch
-	}
-
-	// previousRecord vor Promptaufbau strikt verifiziert und bereinigt laden.
-	var prevRecordText string
-	var prevRec *ReviewRecord
-	if strings.TrimSpace(req.PreviousRunID) != "" {
-		if req.PreviousRecord != nil {
-			if req.PreviousRecord.RunID != req.PreviousRunID {
-				return result, fmt.Errorf("previousRecord.runId %q passt nicht zu previousRunId %q", req.PreviousRecord.RunID, req.PreviousRunID)
-			}
-			if req.RepoID != "" && req.PreviousRecord.RepoID != req.RepoID {
-				return result, fmt.Errorf("previousRecord.repoId %q passt nicht zu repoId %q", req.PreviousRecord.RepoID, req.RepoID)
-			}
-			if req.TaskID != "" && req.PreviousRecord.TaskID != req.TaskID {
-				return result, fmt.Errorf("previousRecord.taskId %q passt nicht zu taskId %q", req.PreviousRecord.TaskID, req.TaskID)
-			}
-			if err := VerifyRecordDigest(req.PreviousRecord); err != nil {
-				return result, fmt.Errorf("previousRecord Integritätsprüfung fehlgeschlagen: %w", err)
-			}
-			prevRec = req.PreviousRecord
-		} else {
-			loaded, err := LoadPreviousRecord(req.Config, req.RepoRoot, req.RepoID, req.TaskID, req.PreviousRunID)
-			if err != nil {
-				return result, err
-			}
-			prevRec = loaded
-		}
-		formatted, sanPrev, err := FormatPreviousRecordForPrompt(prevRec)
-		if err != nil {
-			return result, err
-		}
-		prevRecordText = formatted
-		if sanPrev.Redacted {
-			result.RedactedInputs = true
-		}
-	} else if req.PreviousRecord != nil {
-		return result, errors.New("previousRecord darf nur mit expliziter previousRunId übergeben werden")
-	}
-
-	policy, err := NewReadPolicy(req.Config, manifest, req.AllowedReads)
+	result := initReviewerResult(req)
+	snap, err := resolveReviewSnapshotInput(req)
 	if err != nil {
 		return result, err
 	}
-	budgetCfg := req.Config
-	if req.Round >= 2 {
-		if budgetCfg.MaxStepsPerReview == 0 || budgetCfg.MaxStepsPerReview > 6 {
-			budgetCfg.MaxStepsPerReview = 6
-		}
-		if budgetCfg.MaxToolCallsTotal == 0 || budgetCfg.MaxToolCallsTotal > 8 {
-			budgetCfg.MaxToolCallsTotal = 8
-		}
-		if budgetCfg.MaxReadBytesTotal == 0 || budgetCfg.MaxReadBytesTotal > 512*1024 {
-			budgetCfg.MaxReadBytesTotal = 512 * 1024
-		}
+
+	prevRec, prevRecordText, prevRedacted, err := loadPreviousRecordForReview(req)
+	if err != nil {
+		return result, err
 	}
-	budget := NewBudgetTracker(budgetCfg)
+	if prevRedacted {
+		result.RedactedInputs = true
+	}
+
+	policy, err := NewReadPolicy(req.Config, snap.manifest, req.AllowedReads)
+	if err != nil {
+		return result, err
+	}
+	budget := NewBudgetTracker(reviewBudgetConfigForRound(req.Config, req.Round))
 
 	preparedDiff, err := PrepareDiffForReview(ctx, DiffPrepareInput{
 		Config:           req.Config,
 		Policy:           policy,
-		SnapshotMode:     mode,
-		RepoDir:          repoDir,
-		BaseSHA:          baseSHA,
-		HeadSHA:          headSHA,
+		SnapshotMode:     snap.mode,
+		RepoDir:          snap.repoDir,
+		BaseSHA:          snap.baseSHA,
+		HeadSHA:          snap.headSHA,
 		Snapshot:         req.WorkingTreeSnapshot,
-		Manifest:         manifest,
-		Patch:            rawPatch,
+		Manifest:         snap.manifest,
+		Patch:            snap.rawPatch,
 		FailOnDisallowed: req.FailOnDisallowedDiff,
 		Budget:           budget,
 	})
@@ -288,24 +185,209 @@ func (t *NativeTransport) RunReview(ctx context.Context, req ReviewerRequest) (R
 		Config:       req.Config,
 		Policy:       policy,
 		Budget:       budget,
-		SnapshotMode: mode,
-		RepoDir:      repoDir,
-		BaseSHA:      baseSHA,
-		HeadSHA:      headSHA,
+		SnapshotMode: snap.mode,
+		RepoDir:      snap.repoDir,
+		BaseSHA:      snap.baseSHA,
+		HeadSHA:      snap.headSHA,
 		Snapshot:     req.WorkingTreeSnapshot,
 	})
 	if err != nil {
 		return result, err
 	}
 
+	deltaBaseSHA, deltaDiff, deltaRedacted := computeReviewDeltaDiff(ctx, req, policy, snap, prevRec)
+	if deltaRedacted {
+		result.RedactedInputs = true
+	}
+
+	messages, promptRedacted := buildInitialReviewMessages(req, snap.mode, preparedDiff, deltaBaseSHA, deltaDiff, prevRecordText, budget.Limits())
+	if promptRedacted {
+		result.RedactedInputs = true
+	}
+
+	loop := &nativeReviewLoop{
+		client:   t.Client,
+		req:      req,
+		result:   result,
+		budget:   budget,
+		executor: executor,
+		messages: messages,
+	}
+	return loop.run(ctx)
+}
+
+type reviewSnapshotInput struct {
+	mode     string
+	repoDir  string
+	baseSHA  string
+	headSHA  string
+	manifest []ManifestEntry
+	rawPatch string
+}
+
+func initReviewerResult(req ReviewerRequest) ReviewerResult {
+	reviewerID := strings.TrimSpace(req.ReviewerID)
+	if reviewerID == "" {
+		reviewerID = strings.TrimSpace(req.Candidate.Name)
+	}
+	if reviewerID == "" {
+		reviewerID = strings.TrimSpace(req.Candidate.Provider.Name) + "/" + strings.TrimSpace(req.Candidate.Model)
+	}
+	vr := ResolveVendor(req.Config, req.Candidate.Provider.Name, req.Candidate.Model)
+	return ReviewerResult{
+		ReviewerID: reviewerID,
+		Transport:  TransportNative,
+		Provider:   vr.Provider,
+		Model:      strings.TrimSpace(req.Candidate.Model),
+		Vendor:     vr.Vendor,
+		Verdict:    VerdictGestoppt,
+	}
+}
+
+func resolveReviewSnapshotInput(req ReviewerRequest) (reviewSnapshotInput, error) {
+	mode := strings.TrimSpace(req.SnapshotMode)
+	if mode == "" {
+		if req.CommitCoverage != nil {
+			mode = SnapshotModeCommit
+		} else if req.WorkingTreeSnapshot != nil {
+			mode = SnapshotModeWorkingTree
+		}
+	}
+	switch mode {
+	case SnapshotModeCommit:
+		if req.CommitCoverage == nil {
+			return reviewSnapshotInput{}, errors.New("Commit-Modus erfordert CommitCoverage")
+		}
+		repoDir := strings.TrimSpace(req.CommitCoverage.RepoDir)
+		if repoDir == "" {
+			repoDir = strings.TrimSpace(req.RepoRoot)
+		}
+		return reviewSnapshotInput{
+			mode:     mode,
+			repoDir:  repoDir,
+			baseSHA:  req.CommitCoverage.BaseSHA,
+			headSHA:  req.CommitCoverage.HeadSHA,
+			manifest: req.CommitCoverage.Manifest,
+			rawPatch: req.CommitCoverage.Patch,
+		}, nil
+	case SnapshotModeWorkingTree:
+		if req.WorkingTreeSnapshot == nil {
+			return reviewSnapshotInput{}, errors.New("Arbeitsbaum-Modus erfordert WorkingTreeSnapshot")
+		}
+		repoDir := strings.TrimSpace(req.WorkingTreeSnapshot.RepoDir)
+		if repoDir == "" {
+			repoDir = strings.TrimSpace(req.RepoRoot)
+		}
+		return reviewSnapshotInput{
+			mode:     mode,
+			repoDir:  repoDir,
+			manifest: req.WorkingTreeSnapshot.Manifest,
+			rawPatch: req.WorkingTreePatch,
+		}, nil
+	default:
+		return reviewSnapshotInput{}, fmt.Errorf("ungültiger snapshotMode %q (erlaubt: commit, working-tree)", mode)
+	}
+}
+
+func loadPreviousRecordForReview(req ReviewerRequest) (*ReviewRecord, string, bool, error) {
+	if strings.TrimSpace(req.PreviousRunID) == "" {
+		if req.PreviousRecord != nil {
+			return nil, "", false, errors.New("previousRecord darf nur mit expliziter previousRunId übergeben werden")
+		}
+		return nil, "", false, nil
+	}
+	var prevRec *ReviewRecord
+	if req.PreviousRecord != nil {
+		if req.PreviousRecord.RunID != req.PreviousRunID {
+			return nil, "", false, fmt.Errorf("previousRecord.runId %q passt nicht zu previousRunId %q", req.PreviousRecord.RunID, req.PreviousRunID)
+		}
+		if req.RepoID != "" && req.PreviousRecord.RepoID != req.RepoID {
+			return nil, "", false, fmt.Errorf("previousRecord.repoId %q passt nicht zu repoId %q", req.PreviousRecord.RepoID, req.RepoID)
+		}
+		if req.TaskID != "" && req.PreviousRecord.TaskID != req.TaskID {
+			return nil, "", false, fmt.Errorf("previousRecord.taskId %q passt nicht zu taskId %q", req.PreviousRecord.TaskID, req.TaskID)
+		}
+		if err := VerifyRecordDigest(req.PreviousRecord); err != nil {
+			return nil, "", false, fmt.Errorf("previousRecord Integritätsprüfung fehlgeschlagen: %w", err)
+		}
+		prevRec = req.PreviousRecord
+	} else {
+		loaded, err := LoadPreviousRecord(req.Config, req.RepoRoot, req.RepoID, req.TaskID, req.PreviousRunID)
+		if err != nil {
+			return nil, "", false, err
+		}
+		prevRec = loaded
+	}
+	formatted, sanPrev, err := FormatPreviousRecordForPrompt(prevRec)
+	if err != nil {
+		return nil, "", false, err
+	}
+	return prevRec, formatted, sanPrev.Redacted, nil
+}
+
+func reviewBudgetConfigForRound(cfg Config, round int) Config {
+	if round < 2 {
+		return cfg
+	}
+	if cfg.MaxStepsPerReview == 0 || cfg.MaxStepsPerReview > 6 {
+		cfg.MaxStepsPerReview = 6
+	}
+	if cfg.MaxToolCallsTotal == 0 || cfg.MaxToolCallsTotal > 8 {
+		cfg.MaxToolCallsTotal = 8
+	}
+	if cfg.MaxReadBytesTotal == 0 || cfg.MaxReadBytesTotal > 512*1024 {
+		cfg.MaxReadBytesTotal = 512 * 1024
+	}
+	return cfg
+}
+
+func computeReviewDeltaDiff(
+	ctx context.Context,
+	req ReviewerRequest,
+	policy ReadPolicy,
+	snap reviewSnapshotInput,
+	prevRec *ReviewRecord,
+) (string, *PreparedDiff, bool) {
+	if req.Round < 2 || snap.mode != SnapshotModeCommit || prevRec == nil ||
+		prevRec.Verdict == VerdictGestoppt || prevRec.CoverageDeficit ||
+		prevRec.BaseSHA != snap.baseSHA || prevRec.HeadSHA == "" || prevRec.HeadSHA == snap.headSHA {
+		return "", nil, false
+	}
+	if EnsureAncestor(ctx, snap.repoDir, prevRec.HeadSHA, snap.headSHA) != nil {
+		return "", nil, false
+	}
+	deltaCov, deltaErr := CollectCommitCoverage(ctx, snap.repoDir, prevRec.HeadSHA, snap.headSHA)
+	if deltaErr != nil {
+		return "", nil, false
+	}
+	dp, dpErr := PrepareDiffForReview(ctx, DiffPrepareInput{
+		Config:           req.Config,
+		Policy:           policy,
+		SnapshotMode:     SnapshotModeCommit,
+		RepoDir:          snap.repoDir,
+		BaseSHA:          prevRec.HeadSHA,
+		HeadSHA:          snap.headSHA,
+		Manifest:         deltaCov.Manifest,
+		Patch:            deltaCov.Patch,
+		FailOnDisallowed: req.FailOnDisallowedDiff,
+	})
+	if dpErr != nil || dp.CoverageDeficit {
+		return "", nil, false
+	}
+	return prevRec.HeadSHA, &dp, dp.Redacted
+}
+
+func buildInitialReviewMessages(
+	req ReviewerRequest,
+	mode string,
+	preparedDiff PreparedDiff,
+	deltaBaseSHA string,
+	deltaDiff *PreparedDiff,
+	prevRecordText string,
+	limits BudgetLimits,
+) ([]llm.Message, bool) {
 	sanObj := redact.Scan(req.Objective)
-	if sanObj.Redacted {
-		result.RedactedInputs = true
-	}
 	sanCriteria, criteriaRedacted := redact.Strings(req.SuccessCriteria)
-	if criteriaRedacted {
-		result.RedactedInputs = true
-	}
 
 	sysPrompt := strings.TrimSpace(req.SystemPrompt)
 	if sysPrompt == "" {
@@ -313,225 +395,217 @@ func (t *NativeTransport) RunReview(ctx context.Context, req ReviewerRequest) (R
 	}
 	sysPrompt = redact.Scan(sysPrompt).Text
 
-	var deltaBaseSHA string
-	var deltaDiff *PreparedDiff
-	if req.Round >= 2 && mode == SnapshotModeCommit && prevRec != nil &&
-		prevRec.Verdict != VerdictGestoppt && !prevRec.CoverageDeficit &&
-		prevRec.BaseSHA == baseSHA && prevRec.HeadSHA != "" && prevRec.HeadSHA != headSHA {
-		if EnsureAncestor(ctx, repoDir, prevRec.HeadSHA, headSHA) == nil {
-			if deltaCov, deltaErr := CollectCommitCoverage(ctx, repoDir, prevRec.HeadSHA, headSHA); deltaErr == nil {
-				if dp, dpErr := PrepareDiffForReview(ctx, DiffPrepareInput{
-					Config:           req.Config,
-					Policy:           policy,
-					SnapshotMode:     SnapshotModeCommit,
-					RepoDir:          repoDir,
-					BaseSHA:          prevRec.HeadSHA,
-					HeadSHA:          headSHA,
-					Manifest:         deltaCov.Manifest,
-					Patch:            deltaCov.Patch,
-					FailOnDisallowed: req.FailOnDisallowedDiff,
-				}); dpErr == nil && !dp.CoverageDeficit {
-					deltaDiff = &dp
-					deltaBaseSHA = prevRec.HeadSHA
-					if dp.Redacted {
-						result.RedactedInputs = true
-					}
-				}
-			}
-		}
-	}
-
-	userPrompt := buildReviewUserPrompt(req, mode, sanObj.Text, sanCriteria, preparedDiff, deltaBaseSHA, deltaDiff, prevRecordText, budget.Limits())
+	userPrompt := buildReviewUserPrompt(req, mode, sanObj.Text, sanCriteria, preparedDiff, deltaBaseSHA, deltaDiff, prevRecordText, limits)
 	sanUserPrompt := redact.Scan(userPrompt)
-	if sanUserPrompt.Redacted {
-		result.RedactedInputs = true
-	}
 
-	messages := []llm.Message{
+	redacted := sanObj.Redacted || criteriaRedacted || sanUserPrompt.Redacted
+	return []llm.Message{
 		{Role: "system", Content: sysPrompt},
 		{Role: "user", Content: sanUserPrompt.Text},
-	}
+	}, redacted
+}
 
-	var formatRetried bool
+type nativeReviewLoop struct {
+	client        *llm.Client
+	req           ReviewerRequest
+	result        ReviewerResult
+	budget        *BudgetTracker
+	executor      *ReviewToolExecutor
+	messages      []llm.Message
+	formatRetried bool
+}
+
+func (l *nativeReviewLoop) run(ctx context.Context) (ReviewerResult, error) {
 	for {
 		if err := ctx.Err(); err != nil {
-			result.Verdict = VerdictGestoppt
-			result.ErrorCode = SanitizeHTTPError(err)
-			applyBudgetToResult(&result, budget)
-			return result, err
+			return l.failTransport(err)
+		}
+		if err := l.budget.ConsumeStep(); err != nil {
+			l.result.Verdict = VerdictOffen
+			l.result.Gaps = appendUniqueString(l.result.Gaps, err.Error())
+			return l.finishReport(nil)
 		}
 
-		if err := budget.ConsumeStep(); err != nil {
-			result.Verdict = VerdictOffen
-			result.Gaps = appendUniqueString(result.Gaps, err.Error())
-			applyBudgetToResult(&result, budget)
-			result.ReportMarkdown = renderSingleReviewerMarkdown(&result)
-			return result, nil
-		}
-
-		finalStep := budget.RemainingSteps() == 0 || budget.RemainingToolCalls() == 0
-		reqMessages := messages
-		if finalStep && len(messages) > 2 {
-			reqMessages = append(slices.Clone(messages), llm.Message{
-				Role: "user",
-				Content: "Hinweis: Das Schritt- oder Tool-Call-Budget ist erreicht. " +
-					"Es stehen keine weiteren Tool-Aufrufe mehr zur Verfügung. " +
-					"Gib jetzt abschließend ausschließlich das geforderte JSON-Urteil auf Basis des Diffs und deiner bisherigen Erkenntnisse aus.",
-			})
-		}
-
-		builder := llm.NewReviewRequestBuilder(req.Candidate.Provider, req.Candidate.Model).
-			WithMessages(reqMessages).
-			WithTriggerBody(req.Candidate.Body).
-			WithReasoning(effectiveReviewReasoning(req)).
-			WithHeaders(req.Headers).
-			WithMaxRetries(req.MaxRetries)
-
-		builtReq, err := builder.Build()
+		builtReq, err := l.buildStepRequest()
 		if err != nil {
-			result.Verdict = VerdictGestoppt
-			result.ErrorCode = SanitizeHTTPError(err)
-			applyBudgetToResult(&result, budget)
-			return result, err
-		}
-		// Body["tools"] bleibt entfernt; ausschließlich die drei Read-only-Tools werden über Request.Tools gesetzt.
-		// Im letzten erlaubten Schritt oder ohne verbleibendes Tool-Budget werden keine Tools mehr angeboten,
-		// damit der Reviewer sauber sein finales JSON-Urteil ausgibt.
-		delete(builtReq.Body, "tools")
-		if finalStep || formatRetried {
-			builtReq.Tools = nil
-			switch strings.ToLower(strings.TrimSpace(req.Candidate.Provider.EffectiveAPI())) {
-			case "anthropic", "codex", "responses", "openai-responses", "gemini":
-			default:
-				if builtReq.Body["response_format"] == nil {
-					builtReq.Body["response_format"] = map[string]any{"type": "json_object"}
-				}
-			}
-		} else {
-			builtReq.Tools = ReviewToolDefs()
+			return l.failTransport(err)
 		}
 
-		resp, err := t.Client.CompleteIsolated(ctx, builtReq)
+		resp, err := l.client.CompleteIsolated(ctx, builtReq)
 		if err != nil {
-			result.Verdict = VerdictGestoppt
-			result.ErrorCode = SanitizeHTTPError(err)
-			applyBudgetToResult(&result, budget)
-			return result, err
+			return l.failTransport(err)
 		}
 
-		accumulateLLMUsage(&result.Usage, resp.Usage)
+		accumulateLLMUsage(&l.result.Usage, resp.Usage)
 		if resp.RateLimits != nil {
-			result.RateLimits = resp.RateLimits.Clone()
+			l.result.RateLimits = resp.RateLimits.Clone()
 		}
 
 		if len(resp.Message.ToolCalls) > 0 {
-			if formatRetried {
-				disallowedErr := fmt.Errorf("%w: Tool-Aufruf im Format-Retry nicht erlaubt", ErrDisallowedTool)
-				result.Verdict = VerdictGestoppt
-				result.ErrorCode = "disallowed_tool"
-				result.Gaps = appendUniqueString(result.Gaps, "unerwarteter Tool-Aufruf im Format-Retry fail-closed abgelehnt")
-				applyBudgetToResult(&result, budget)
-				result.ReportMarkdown = renderSingleReviewerMarkdown(&result)
-				return result, disallowedErr
-			}
-			assistantMsg := resp.Message
-			if txt := assistantMsg.Text(); txt != "" {
-				sanTxt := redact.Scan(txt)
-				assistantMsg.Content = sanTxt.Text
-				if sanTxt.Redacted {
-					result.RedactedOutput = true
-				}
-			}
-			messages = append(messages, assistantMsg)
-
-			budgetExhausted := false
-			for _, tc := range resp.Message.ToolCalls {
-				toolName := strings.TrimSpace(tc.Function.Name)
-				if !IsAllowedReviewTool(toolName) {
-					disallowedErr := fmt.Errorf("%w: %q", ErrDisallowedTool, toolName)
-					result.Verdict = VerdictGestoppt
-					result.ErrorCode = "disallowed_tool"
-					result.Gaps = appendUniqueString(result.Gaps, fmt.Sprintf("unbekanntes oder unerlaubtes Tool %q fail-closed abgelehnt", toolName))
-					applyBudgetToResult(&result, budget)
-					result.ReportMarkdown = renderSingleReviewerMarkdown(&result)
-					return result, disallowedErr
-				}
-
-				toolOut, toolErr := executor.Execute(ctx, toolName, tc.Function.Arguments)
-				if toolErr != nil {
-					if errors.Is(toolErr, ErrDisallowedTool) {
-						result.Verdict = VerdictGestoppt
-						result.ErrorCode = "disallowed_tool"
-						result.Gaps = appendUniqueString(result.Gaps, fmt.Sprintf("unerlaubtes Tool %q fail-closed abgelehnt", toolName))
-						applyBudgetToResult(&result, budget)
-						result.ReportMarkdown = renderSingleReviewerMarkdown(&result)
-						return result, toolErr
-					}
-					if errors.Is(toolErr, ErrBudgetExceeded) {
-						result.Verdict = VerdictOffen
-						result.Gaps = appendUniqueString(result.Gaps, toolErr.Error())
-						budgetExhausted = true
-						break
-					}
-					errMsg := "FEHLER: " + redact.Scan(toolErr.Error()).Text
-					toolOut, _ = budget.ClampToolOutput(errMsg)
-				}
-
-				messages = append(messages, llm.Message{
-					Role:       "tool",
-					ToolCallID: tc.ID,
-					Name:       toolName,
-					Content:    toolOut,
-				})
-			}
-			if budgetExhausted {
-				applyBudgetToResult(&result, budget)
-				result.ReportMarkdown = renderSingleReviewerMarkdown(&result)
-				return result, nil
+			done, toolErr := l.handleToolCalls(ctx, resp.Message)
+			if done {
+				return l.result, toolErr
 			}
 			continue
 		}
 
-		// Finale Antwort ohne Tool-Aufrufe auswerten (fail-closed).
-		sanResp := redact.Scan(resp.Message.Text())
-		if sanResp.Redacted {
-			result.RedactedOutput = true
+		if l.finalizeResponse(resp.Message.Text()) {
+			continue
 		}
-		result.RawResponse = sanResp.Text
-
-		parsed, parseErr := ParseReviewerOutput(sanResp.Text)
-		if parseErr != nil {
-			if !formatRetried && budget.RemainingSteps() > 0 {
-				formatRetried = true
-				messages = append(messages,
-					llm.Message{Role: "assistant", Content: sanResp.Text},
-					llm.Message{
-						Role: "user",
-						Content: "Hinweis: Deine letzte Antwort enthielt kein gültiges JSON-Urteil (" + parseErr.Error() + "). " +
-							"Gib jetzt ausschließlich das strukturierte JSON-Urteil im geforderten Schema (`{\"verdict\":\"erfuellt|offen|gestoppt\",\"summary\":\"...\",\"findings\":[],\"gaps\":[],\"signals\":{...}}`) ohne weiteren Fließtext aus.",
-					},
-				)
-				continue
-			}
-			result.Verdict = VerdictGestoppt
-			result.Summary = sanResp.Text
-			result.Gaps = appendUniqueString(result.Gaps, fmt.Sprintf("fehlendes oder ungültiges Review-Urteil: %s", parseErr.Error()))
-		} else {
-			result.Verdict = parsed.Verdict
-			result.Summary = parsed.Summary
-			result.Findings = parsed.Findings
-			result.Gaps = appendUniqueStrings(result.Gaps, parsed.Gaps)
-			result.Signals = parsed.Signals
-		}
-
-		applyBudgetToResult(&result, budget)
-		if result.CoverageDeficit && result.Verdict == VerdictErfuellt {
-			result.Verdict = VerdictOffen
-			result.Gaps = appendUniqueString(result.Gaps, "coverageDeficit: true verbietet Urteil erfuellt")
-		}
-		result.ReportMarkdown = renderSingleReviewerMarkdown(&result)
-		return result, nil
+		return l.finishReport(nil)
 	}
+}
+
+func (l *nativeReviewLoop) buildStepRequest() (llm.Request, error) {
+	finalStep := l.budget.RemainingSteps() == 0 || l.budget.RemainingToolCalls() == 0
+	reqMessages := l.messages
+	if finalStep && len(l.messages) > 2 {
+		reqMessages = append(slices.Clone(l.messages), llm.Message{
+			Role: "user",
+			Content: "Hinweis: Das Schritt- oder Tool-Call-Budget ist erreicht. " +
+				"Es stehen keine weiteren Tool-Aufrufe mehr zur Verfügung. " +
+				"Gib jetzt abschließend ausschließlich das geforderte JSON-Urteil auf Basis des Diffs und deiner bisherigen Erkenntnisse aus.",
+		})
+	}
+
+	builder := llm.NewReviewRequestBuilder(l.req.Candidate.Provider, l.req.Candidate.Model).
+		WithMessages(reqMessages).
+		WithTriggerBody(l.req.Candidate.Body).
+		WithReasoning(effectiveReviewReasoning(l.req)).
+		WithHeaders(l.req.Headers).
+		WithMaxRetries(l.req.MaxRetries)
+
+	builtReq, err := builder.Build()
+	if err != nil {
+		return llm.Request{}, err
+	}
+	// Body["tools"] bleibt entfernt; ausschließlich die drei Read-only-Tools werden über Request.Tools gesetzt.
+	// Im letzten erlaubten Schritt oder ohne verbleibendes Tool-Budget werden keine Tools mehr angeboten,
+	// damit der Reviewer sauber sein finales JSON-Urteil ausgibt.
+	delete(builtReq.Body, "tools")
+	if finalStep || l.formatRetried {
+		builtReq.Tools = nil
+		switch strings.ToLower(strings.TrimSpace(l.req.Candidate.Provider.EffectiveAPI())) {
+		case "anthropic", "codex", "responses", "openai-responses", "gemini":
+		default:
+			if builtReq.Body["response_format"] == nil {
+				builtReq.Body["response_format"] = map[string]any{"type": "json_object"}
+			}
+		}
+	} else {
+		builtReq.Tools = ReviewToolDefs()
+	}
+	return builtReq, nil
+}
+
+func (l *nativeReviewLoop) handleToolCalls(ctx context.Context, msg llm.Message) (bool, error) {
+	if l.formatRetried {
+		disallowedErr := fmt.Errorf("%w: Tool-Aufruf im Format-Retry nicht erlaubt", ErrDisallowedTool)
+		_, err := l.failDisallowedTool("unerwarteter Tool-Aufruf im Format-Retry fail-closed abgelehnt", disallowedErr)
+		return true, err
+	}
+	assistantMsg := msg
+	if txt := assistantMsg.Text(); txt != "" {
+		sanTxt := redact.Scan(txt)
+		assistantMsg.Content = sanTxt.Text
+		if sanTxt.Redacted {
+			l.result.RedactedOutput = true
+		}
+	}
+	l.messages = append(l.messages, assistantMsg)
+
+	for _, tc := range msg.ToolCalls {
+		toolName := strings.TrimSpace(tc.Function.Name)
+		if !IsAllowedReviewTool(toolName) {
+			disallowedErr := fmt.Errorf("%w: %q", ErrDisallowedTool, toolName)
+			_, err := l.failDisallowedTool(fmt.Sprintf("unbekanntes oder unerlaubtes Tool %q fail-closed abgelehnt", toolName), disallowedErr)
+			return true, err
+		}
+
+		toolOut, toolErr := l.executor.Execute(ctx, toolName, tc.Function.Arguments)
+		if toolErr != nil {
+			if errors.Is(toolErr, ErrDisallowedTool) {
+				_, err := l.failDisallowedTool(fmt.Sprintf("unerlaubtes Tool %q fail-closed abgelehnt", toolName), toolErr)
+				return true, err
+			}
+			if errors.Is(toolErr, ErrBudgetExceeded) {
+				l.result.Verdict = VerdictOffen
+				l.result.Gaps = appendUniqueString(l.result.Gaps, toolErr.Error())
+				_, _ = l.finishReport(nil)
+				return true, nil
+			}
+			errMsg := "FEHLER: " + redact.Scan(toolErr.Error()).Text
+			toolOut, _ = l.budget.ClampToolOutput(errMsg)
+		}
+
+		l.messages = append(l.messages, llm.Message{
+			Role:       "tool",
+			ToolCallID: tc.ID,
+			Name:       toolName,
+			Content:    toolOut,
+		})
+	}
+	return false, nil
+}
+
+func (l *nativeReviewLoop) finalizeResponse(rawText string) bool {
+	// Finale Antwort ohne Tool-Aufrufe auswerten (fail-closed).
+	sanResp := redact.Scan(rawText)
+	if sanResp.Redacted {
+		l.result.RedactedOutput = true
+	}
+	l.result.RawResponse = sanResp.Text
+
+	parsed, parseErr := ParseReviewerOutput(sanResp.Text)
+	if parseErr != nil {
+		if !l.formatRetried && l.budget.RemainingSteps() > 0 {
+			l.formatRetried = true
+			l.messages = append(l.messages,
+				llm.Message{Role: "assistant", Content: sanResp.Text},
+				llm.Message{
+					Role: "user",
+					Content: "Hinweis: Deine letzte Antwort enthielt kein gültiges JSON-Urteil (" + parseErr.Error() + "). " +
+						"Gib jetzt ausschließlich das strukturierte JSON-Urteil im geforderten Schema (`{\"verdict\":\"erfuellt|offen|gestoppt\",\"summary\":\"...\",\"findings\":[],\"gaps\":[],\"signals\":{...}}`) ohne weiteren Fließtext aus.",
+				},
+			)
+			return true
+		}
+		l.result.Verdict = VerdictGestoppt
+		l.result.Summary = sanResp.Text
+		l.result.Gaps = appendUniqueString(l.result.Gaps, "fehlendes oder ungültiges Review-Urteil: "+parseErr.Error())
+		return false
+	}
+
+	l.result.Verdict = parsed.Verdict
+	l.result.Summary = parsed.Summary
+	l.result.Findings = parsed.Findings
+	l.result.Gaps = appendUniqueStrings(l.result.Gaps, parsed.Gaps)
+	l.result.Signals = parsed.Signals
+	return false
+}
+
+func (l *nativeReviewLoop) failTransport(err error) (ReviewerResult, error) {
+	l.result.Verdict = VerdictGestoppt
+	l.result.ErrorCode = SanitizeHTTPError(err)
+	applyBudgetToResult(&l.result, l.budget)
+	return l.result, err
+}
+
+func (l *nativeReviewLoop) failDisallowedTool(gap string, err error) (ReviewerResult, error) {
+	l.result.Verdict = VerdictGestoppt
+	l.result.ErrorCode = "disallowed_tool"
+	l.result.Gaps = appendUniqueString(l.result.Gaps, gap)
+	return l.finishReport(err)
+}
+
+func (l *nativeReviewLoop) finishReport(err error) (ReviewerResult, error) {
+	applyBudgetToResult(&l.result, l.budget)
+	if err == nil && l.result.CoverageDeficit && l.result.Verdict == VerdictErfuellt {
+		l.result.Verdict = VerdictOffen
+		l.result.Gaps = appendUniqueString(l.result.Gaps, "coverageDeficit: true verbietet Urteil erfuellt")
+	}
+	l.result.ReportMarkdown = renderSingleReviewerMarkdown(&l.result)
+	return l.result, err
 }
 
 // ParsedReviewerOutput kapselt das strukturierte Urteil einer Reviewer-Antwort.

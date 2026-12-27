@@ -12,7 +12,7 @@ func isEnvAssignWord(word string) bool {
 		return false
 	}
 	name := word[:eq]
-	for i := 0; i < len(name); i++ {
+	for i := range len(name) {
 		c := name[i]
 		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
 		isDigit := c >= '0' && c <= '9'
@@ -132,17 +132,18 @@ func Highlight(ui *core.UI, cmd string) string {
 		}
 		word := cmd[i:j]
 		afterEnvEq = false
-		if expectCmd && isEnvAssignWord(word) {
+		switch {
+		case expectCmd && isEnvAssignWord(word):
 			b.WriteString(ui.Paint(word, "muted", false))
 			if strings.HasSuffix(word, "=") {
 				afterEnvEq = true
 			}
-		} else if expectCmd {
+		case expectCmd:
 			b.WriteString(ui.Paint(word, "blue", false))
 			expectCmd = false
-		} else if strings.HasPrefix(word, "-") {
+		case strings.HasPrefix(word, "-"):
 			b.WriteString(ui.Paint(word, "purple", false))
-		} else {
+		default:
 			b.WriteString(ui.Paint(word, "muted", false))
 		}
 		i = j

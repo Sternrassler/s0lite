@@ -339,7 +339,7 @@ func TestKimiDeviceCodeLoginKeepNewEscSanitizeAndAPIKey(t *testing.T) {
 		dialogRan.Store(true)
 		return extensions.ErrDialogCancelled
 	}
-	suppressedCtx := extensions.WithAskingSuppressed(context.Background())
+	suppressedCtx := core.WithAskingSuppressed(context.Background())
 	res, err := hooks.InvokeContext(suppressedCtx, "model.choose_provider", func(_ context.Context, _ *core.Call) (any, error) {
 		return PresetName, nil
 	}, llm.ListProviders(cfg), cfg, hooks, ui)

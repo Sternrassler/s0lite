@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/Sternrassler/s0lite/assets"
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
@@ -74,18 +73,7 @@ func (c *CwdExtension) currentCwd() string {
 }
 
 func (c *CwdExtension) loadPromptTemplate() string {
-	if cfg := c.config(); cfg != nil {
-		if content, err := cfg.Prompt("cwd"); err == nil && strings.TrimSpace(content) != "" {
-			return content
-		}
-	}
-	if content, err := core.Prompt("cwd"); err == nil && strings.TrimSpace(content) != "" {
-		return content
-	}
-	if raw, err := assets.FS.ReadFile("prompts/cwd.md"); err == nil {
-		return string(raw)
-	}
-	return "Working directory, your shell starts here: {cwd}"
+	return loadPromptTemplate(c.config(), "cwd", "prompts/cwd.md", "Working directory, your shell starts here: {cwd}")
 }
 
 func (c *CwdExtension) onAgentSections(call *core.Call) error {
@@ -196,17 +184,18 @@ func (c *CwdExtension) runCwdCommand(ctx context.Context, args string) (int, err
 		}
 	}
 
-	if c.ReloadFunc != nil {
+	switch {
+	case c.ReloadFunc != nil:
 		if err := c.ReloadFunc(ctx); err != nil {
 			rollback(true, false)
 			return 1, err
 		}
-	} else if c.Kernel != nil {
+	case c.Kernel != nil:
 		if err := c.Kernel.Configure(nil); err != nil {
 			rollback(true, false)
 			return 1, err
 		}
-	} else if cfg != nil {
+	case cfg != nil:
 		if err := cfg.Reload(); err != nil {
 			rollback(true, false)
 			return 1, err
@@ -237,7 +226,7 @@ func (c *CwdExtension) cwdCommand() core.Command {
 }
 
 func (c *CwdExtension) onStatuslineItems(call *core.Call) error {
-	appendStatuslineItem(call, Item{
+	core.AppendStatusItem(call, Item{
 		Title: "cwd",
 		Text:  shortenHome(c.currentCwd()),
 	})

@@ -207,8 +207,9 @@ func runGitRawWithStdin(ctx context.Context, repoDir string, extraConfigArgs []s
 	if cleanDir == "" {
 		return nil, errors.New("Repository-Verzeichnis darf nicht leer sein")
 	}
-	fullArgs := make([]string, 0, len(canonicalGitConfigArgs)+len(extraConfigArgs)+len(args))
-	fullArgs = append(fullArgs, canonicalGitConfigArgs...)
+	cfgArgs := CanonicalGitConfigArgs()
+	fullArgs := make([]string, 0, len(cfgArgs)+len(extraConfigArgs)+len(args))
+	fullArgs = append(fullArgs, cfgArgs...)
 	fullArgs = append(fullArgs, extraConfigArgs...)
 	fullArgs = append(fullArgs, args...)
 
@@ -321,7 +322,7 @@ func IsValidSHA40(s string) bool {
 	if len(s) != 40 {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		c := s[i]
 		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
 			return false
@@ -453,9 +454,10 @@ func CollectCommitCoverage(ctx context.Context, repoDir, baseRef, headRef string
 }
 
 func buildDiffArgs(extra ...string) []string {
-	args := make([]string, 0, 1+len(canonicalDiffArgs)+len(extra))
+	diffArgs := CanonicalDiffArgs()
+	args := make([]string, 0, 1+len(diffArgs)+len(extra))
 	args = append(args, "diff")
-	args = append(args, canonicalDiffArgs...)
+	args = append(args, diffArgs...)
 	args = append(args, extra...)
 	return args
 }
@@ -552,7 +554,7 @@ func parseNumstatZ(raw []byte) (map[string]numstatEntry, error) {
 		// Bei Umbenennungen/Kopien im -z-Format ist parts[2] leer, gefolgt von oldPath\0newPath\0.
 		if parts[2] == "" {
 			if i+1 >= len(tokens) {
-				return nil, fmt.Errorf("unvollständiger Rename-Eintrag in --numstat -z")
+				return nil, errors.New("unvollständiger Rename-Eintrag in --numstat -z")
 			}
 			oldPath := normalizeRepoPath(tokens[i])
 			newPath := normalizeRepoPath(tokens[i+1])

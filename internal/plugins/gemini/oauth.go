@@ -176,70 +176,20 @@ func validateGeminiOAuthURL(rawURL string) error {
 }
 
 func (a *Adapter) isOAuthMode(prov llm.Provider, cfg *core.Config, targetURL *url.URL, toks auth.EnvTokens) bool {
-	switch explicitGeminiAuthMode(prov, cfg) {
-	case "oauth":
-		return true
-	case "api-key":
-		return false
-	}
-	if _, resolvedKey := llm.ResolveProviderKey(cfg, prov); resolvedKey != "" {
-		return false
-	}
-	if _, _, hasHdr := llm.ResolveProviderAuthHeader(cfg, prov.Headers, "x-goog-api-key", "authorization"); hasHdr {
-		return false
-	}
-	if toks.AccessToken == "" && toks.RefreshToken == "" {
-		return false
-	}
-	return targetURL != nil && isGoogleAPIURL(targetURL)
+	_, resolvedKey := llm.ResolveProviderKey(cfg, prov)
+	_, _, hasHdr := llm.ResolveProviderAuthHeader(cfg, prov.Headers, "x-goog-api-key", "authorization")
+	return auth.IsOAuthMode(explicitGeminiAuthMode(prov, cfg), resolvedKey != "", hasHdr, targetURL, toks, isGoogleAPIURL)
 }
 
 func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthReadiness {
 	prov.Normalize()
 	toks := auth.ReadEnvTokens(cfg, tokenSpec)
-	parsedURL, parseErr := url.Parse(strings.TrimSpace(prov.URL))
-	if parseErr != nil {
-		parsedURL = nil
-	}
+	parsedURL, _ := url.Parse(strings.TrimSpace(prov.URL))
 	if a.isOAuthMode(prov, cfg, parsedURL, toks) {
-		urlErr := validateGeminiOAuthURL(prov.URL)
-		urlReason := ""
-		if urlErr != nil {
-			urlReason = urlErr.Error()
-		}
-		expTime, hasExp := auth.ParseExpiresAt(toks.ExpiresAt)
-		hash := llm.BuildAuthContextHash(
-			prov.Name,
-			prov.EffectiveAPI(),
-			prov.URL,
-			llm.AuthModeOAuth,
-			"oauth:env",
-			toks.AccessToken+"\x00"+toks.RefreshToken,
-		)
-		return llm.EvaluateOAuthReadiness(llm.OAuthTokenState{
-			AccessToken:  toks.AccessToken,
-			RefreshToken: toks.RefreshToken,
-			ExpiresAt:    expTime,
-			HasExpiresAt: hasExp,
-			Now:          a.now(),
-			RefreshSkew:  RefreshSkew,
-			URLValid:     urlErr == nil,
-			URLReason:    urlReason,
-		}, hash)
+		expTime, hasExp := auth.ResolveTokenExpiry(toks, false)
+		return llm.EvaluateProviderEnvOAuthReadiness(prov, toks.AccessToken, toks.RefreshToken, expTime, hasExp, a.now(), RefreshSkew, validateGeminiOAuthURL(prov.URL))
 	}
 	return llm.EvaluateAPIKeyReadiness(cfg, prov, "x-goog-api-key", "authorization")
-}
-
-func (a *Adapter) validateStaticToken(toks auth.EnvTokens) error {
-	if toks.AccessToken == "" && toks.RefreshToken == "" {
-		return errors.New("nicht bei Google angemeldet (keine Google-OAuth-Tokens gefunden) – wähle gemini-oauth im interaktiven /provider-Dialog zur Anmeldung")
-	}
-	if toks.RefreshToken == "" {
-		if exp, ok := auth.ParseExpiresAt(toks.ExpiresAt); ok && !exp.After(a.now()) {
-			return errors.New("Google-OAuth-Access-Token ist abgelaufen und es ist kein Refresh-Token vorhanden – bitte über den interaktiven /provider-Dialog (gemini-oauth) erneut anmelden")
-		}
-	}
-	return nil
 }
 
 func (a *Adapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refreshToken string) (auth.TokenResponse, error) {
@@ -281,35 +231,13 @@ func (a *Adapter) exchangeAuthCode(ctx context.Context, cfg *core.Config, code, 
 }
 
 func (a *Adapter) ensureFreshToken(ctx context.Context, cfg *core.Config) (string, error) {
-	toks := auth.ReadEnvTokens(cfg, tokenSpec)
-	if err := a.validateStaticToken(toks); err != nil {
-		return "", err
-	}
-	if !auth.NeedsRefresh(toks, a.now(), RefreshSkew) {
-		return toks.AccessToken, nil
-	}
-
-	a.authMu.Lock()
-	defer a.authMu.Unlock()
-
-	toks = auth.ReadEnvTokens(cfg, tokenSpec)
-	if err := a.validateStaticToken(toks); err != nil {
-		return "", err
-	}
-	if !auth.NeedsRefresh(toks, a.now(), RefreshSkew) {
-		return toks.AccessToken, nil
-	}
-
-	res, err := a.refreshAccessToken(ctx, cfg, toks.RefreshToken)
-	if err != nil {
-		return "", fmt.Errorf("Google-OAuth-Token-Erneuerung fehlgeschlagen (%w) – bitte über den interaktiven /provider-Dialog (gemini-oauth) erneut anmelden", err)
-	}
-	newRefresh := strings.TrimSpace(res.RefreshToken)
-	if newRefresh == "" {
-		newRefresh = toks.RefreshToken
-	}
-	if err := auth.SaveEnvTokens(cfg, tokenSpec, res.AccessToken, newRefresh, auth.ComputeExpiresAt(a.now(), res.ExpiresIn)); err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(res.AccessToken), nil
+	return auth.EnsureFreshEnvToken(ctx, cfg, &a.authMu, auth.RefreshTokenSpec{
+		TokenSpec:     tokenSpec,
+		Now:           a.now,
+		RefreshSkew:   RefreshSkew,
+		MissingMsg:    "nicht bei Google angemeldet (keine Google-OAuth-Tokens gefunden) – wähle gemini-oauth im interaktiven /provider-Dialog zur Anmeldung",
+		ExpiredMsg:    "Google-OAuth-Access-Token ist abgelaufen und es ist kein Refresh-Token vorhanden – bitte über den interaktiven /provider-Dialog (gemini-oauth) erneut anmelden",
+		RefreshErrFmt: "Google-OAuth-Token-Erneuerung fehlgeschlagen (%w) – bitte über den interaktiven /provider-Dialog (gemini-oauth) erneut anmelden",
+		Refresh:       a.refreshAccessToken,
+	})
 }

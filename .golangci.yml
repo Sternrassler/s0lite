@@ -3,12 +3,16 @@ version: "2"
 linters:
   default: none
   enable:
+    - bodyclose
     - dupl
+    - errorlint
     - govet
     - ineffassign
     - modernize
+    - noctx
     - staticcheck
     - unconvert
+    - unparam
     - unused
   settings:
     staticcheck:
@@ -25,6 +29,13 @@ linters:
         - -ST1023
   exclusions:
     rules:
+      - path: _test\.go$
+        linters:
+          - bodyclose
+          - dupl
+          - errorlint
+          - noctx
+          - unparam
       - path: _test\.go$
         linters:
           - staticcheck
