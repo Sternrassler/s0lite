@@ -575,21 +575,6 @@ func (s *SkillsExtension) onAgentSections(call *core.Call) error {
 	return nil
 }
 
-// RegisterHooks registriert kernel.configure, plugins.changed und agent.sections.
-func (s *SkillsExtension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.After("kernel.configure", 0, s.onKernelConfigure)
-	hooks.After("plugins.changed", 0, s.onPluginsChanged)
-	hooks.After("agent.sections", 0, s.onAgentSections)
-}
-
-// Register registriert die Hooks der SkillsExtension.
-func (s *SkillsExtension) Register(hooks *core.HookRegistry, _ *core.CommandRegistry) {
-	s.RegisterHooks(hooks)
-}
-
 // Plugin liefert das gebündelte skills-Plugin für die PluginRegistry.
 func (s *SkillsExtension) Plugin() core.Plugin {
 	return core.Plugin{

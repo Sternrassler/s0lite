@@ -78,7 +78,7 @@ func setupSteerTestHarness(t *testing.T, apiFn llm.APIFunc) *steerTestHarness {
 	inp.RegisterHooks(hooks)
 
 	prog := NewProgressExtension(cfg, hooks, store, client, inp, ui)
-	prog.Register(hooks, cmds)
+	core.InitPlugin(prog.Plugin(), hooks, cmds)
 
 	steer := NewSteerExtension(cfg, hooks, cmds, kernel, store, ag, inp, nil, ui)
 	steer.Plugins = nil

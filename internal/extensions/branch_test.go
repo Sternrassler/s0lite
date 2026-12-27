@@ -142,7 +142,7 @@ func TestBranchExtensionReadsBranchDetachedWorktreeAndGuardsSymlinks(t *testing.
 		t.Fatal(err)
 	}
 	ext := NewBranchExtension(cfg, hooks)
-	ext.RegisterHooks(hooks)
+	core.InitPlugin(ext.Plugin(), hooks, nil)
 
 	var items []Item
 	if _, err := hooks.Invoke("statusline.items", nil, &items); err != nil {

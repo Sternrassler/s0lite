@@ -335,29 +335,6 @@ func (c *CacheExtension) onStatuslineItems(call *core.Call) error {
 	return nil
 }
 
-// RegisterHooks registriert die Hooks llm.complete, Reset-Hooks (Chat/Compaction),
-// statusline, statusline.items und context.info.
-func (c *CacheExtension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.After("llm.complete", 10, c.onLLMComplete)
-	for _, name := range []string{
-		"chat.start",
-		"chat.new",
-		"chat.reset",
-		"compaction.finish",
-		"compaction.after",
-		"agent.compact",
-	} {
-		hooks.After(name, 0, c.onReset)
-	}
-	hooks.After("statusline", 0, c.onStatusline)
-	hooks.After("statusline.items", -1, c.onStatuslineItems)
-	hooks.After("context.info", 0, c.onContextInfo)
-	hooks.After("compact.report", 0, c.onCompactReport)
-}
-
 // Plugin liefert das gebündelte cache-Plugin für die PluginRegistry.
 func (c *CacheExtension) Plugin() core.Plugin {
 	return core.Plugin{

@@ -53,10 +53,10 @@ func newTestUsageHarness(t *testing.T) (*core.Config, *core.HookRegistry, *chat.
 
 	usageExt := NewUsageExtension(cfg, hooks, store)
 	usageExt.Now = func() time.Time { return time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC) }
-	usageExt.RegisterHooks(hooks)
+	core.InitPlugin(usageExt.Plugin(), hooks, nil)
 
 	statuslineExt := NewStatuslineExtension(cfg, hooks, ui)
-	statuslineExt.RegisterHooks(hooks)
+	core.InitPlugin(statuslineExt.Plugin(), hooks, nil)
 
 	return cfg, hooks, store, usageExt, statuslineExt
 }
@@ -231,7 +231,7 @@ func TestUsageHealDeduplicationWithRealHealExtension(t *testing.T) {
 
 	client := llm.NewClient(cfg, hooks, nil)
 	healExt := heal.NewExtension(cfg, hooks, client)
-	healExt.RegisterHooks(hooks)
+	core.InitPlugin(healExt.Plugin(), hooks, nil)
 
 	attempts := 0
 	hooks.Before("llm.api", 0, func(call *core.Call) error {
@@ -324,9 +324,9 @@ func TestUsagePersistenceAcrossResumeAndChatNew(t *testing.T) {
 	ui2 := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
 	store2 := chat.NewStore(cfg, hooks2, cmds2, ui2)
 	usageExt2 := NewUsageExtension(cfg, hooks2, store2)
-	usageExt2.RegisterHooks(hooks2)
+	core.InitPlugin(usageExt2.Plugin(), hooks2, nil)
 	statusline2 := NewStatuslineExtension(cfg, hooks2, ui2)
-	statusline2.RegisterHooks(hooks2)
+	core.InitPlugin(statusline2.Plugin(), hooks2, nil)
 
 	if err := store2.Resume(context.Background(), chatID); err != nil {
 		t.Fatalf("Resume(%q) Fehler: %v", chatID, err)
@@ -537,7 +537,7 @@ func TestUsageHealAllThreeEmptyRepliesCountsInitialAndRetries(t *testing.T) {
 
 	client := llm.NewClient(cfg, hooks, nil)
 	healExt := heal.NewExtension(cfg, hooks, client)
-	healExt.RegisterHooks(hooks)
+	core.InitPlugin(healExt.Plugin(), hooks, nil)
 
 	attempts := 0
 	hooks.Before("llm.api", 0, func(call *core.Call) error {
@@ -633,9 +633,9 @@ func TestUsageRateLimitsRejectsVariantSuffixMismatch(t *testing.T) {
 func TestUsagePlugin_ReviewUsageStatusline(t *testing.T) {
 	reg := core.NewHookRegistry()
 	statuslineExt := NewStatuslineExtension(nil, reg, nil)
-	statuslineExt.RegisterHooks(reg)
+	core.InitPlugin(statuslineExt.Plugin(), reg, nil)
 	ext := NewUsageExtension(nil, reg, nil)
-	ext.RegisterHooks(reg)
+	core.InitPlugin(ext.Plugin(), reg, nil)
 
 	sessionCost := 0.12
 	if _, err := reg.InvokeContext(context.Background(), "llm.complete", nil, &llm.Response{

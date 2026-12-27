@@ -546,34 +546,9 @@ func formatFloatNumber(v float64) string {
 	return sign + strconv.FormatInt(int64(whole), 10) + numberUnits[idx]
 }
 
-// Paint formatiert text über DefaultUI.
-func Paint(text, color string, bold bool) string {
-	return DefaultUI.Paint(text, color, bold)
-}
-
 // Cut kürzt text über DefaultUI auf width sichtbare Zeichen.
 func Cut(text string, width int) string {
 	return DefaultUI.Cut(text, width)
-}
-
-// Write schreibt text über DefaultUI.
-func Write(text string, opts WriteOptions) {
-	DefaultUI.Write(text, opts)
-}
-
-// Fail gibt err über DefaultUI auf Stderr aus.
-func Fail(err error) {
-	DefaultUI.Fail(err)
-}
-
-// Clear leert das Terminal über DefaultUI.
-func Clear() {
-	DefaultUI.Clear()
-}
-
-// Read liest eine Zeile über DefaultUI.
-func Read(ctx context.Context) (string, error) {
-	return DefaultUI.Read(ctx)
 }
 
 func stdoutFileLocked(w io.Writer) (*os.File, bool) {

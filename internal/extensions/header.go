@@ -202,19 +202,6 @@ func (h *HeaderExtension) onKernelStart(_ *core.Call) error {
 	return nil
 }
 
-// RegisterHooks registriert den After-Hook auf "kernel.start".
-func (h *HeaderExtension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.After("kernel.start", 0, h.onKernelStart)
-}
-
-// Register registriert die Hooks der HeaderExtension.
-func (h *HeaderExtension) Register(hooks *core.HookRegistry, _ *core.CommandRegistry) {
-	h.RegisterHooks(hooks)
-}
-
 // Plugin liefert das gebündelte header-Plugin für die PluginRegistry.
 func (h *HeaderExtension) Plugin() core.Plugin {
 	return core.Plugin{

@@ -715,29 +715,6 @@ func (p *PluginsExtension) pluginsCommand() core.Command {
 	}
 }
 
-// RegisterHooks registriert die Hooks der PluginsExtension.
-func (p *PluginsExtension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.After("kernel.configure", -100, p.onKernelConfigure)
-	hooks.After("kernel.start", 10, p.onKernelStart)
-}
-
-// RegisterCommands registriert /plugins (Alias /plugin) in cmds.
-func (p *PluginsExtension) RegisterCommands(cmds *core.CommandRegistry) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(p.pluginsCommand())
-}
-
-// Register registriert Hooks und Commands der PluginsExtension.
-func (p *PluginsExtension) Register(hooks *core.HookRegistry, cmds *core.CommandRegistry) {
-	p.RegisterHooks(hooks)
-	p.RegisterCommands(cmds)
-}
-
 // Plugin liefert das gebündelte plugins-Plugin für die PluginRegistry.
 func (p *PluginsExtension) Plugin() core.Plugin {
 	return core.Plugin{

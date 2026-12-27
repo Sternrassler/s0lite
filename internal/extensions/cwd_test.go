@@ -60,7 +60,7 @@ func TestCwdSectionAndCommand(t *testing.T) {
 		reloadCalls.Add(1)
 		return nil
 	}
-	cwdExt.Register(hooks, cmds)
+	core.InitPlugin(cwdExt.Plugin(), hooks, cmds)
 
 	// Section "cwd" mit Order -1 und prompts/cwd.md prüfen.
 	secs := ag.Sections(context.Background())

@@ -475,7 +475,7 @@ func TestCodexDeviceLoginDialogKeepEscAndCLINoLogin(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
 	modelExt := extensions.NewModelExtension(cfg, hooks, llm.NewClient(cfg, hooks, authSrv.Client()), ui)
-	modelExt.Register(hooks, cmds)
+	core.InitPlugin(modelExt.Plugin(), hooks, cmds)
 
 	// 1. CLI `/provider codex` startet KEINEN Device-Code-Login.
 	if code, err := cmds.Run(context.Background(), "/provider codex"); err != nil || code != 0 {

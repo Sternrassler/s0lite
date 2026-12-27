@@ -678,10 +678,6 @@ func WithAskingSuppressed(ctx context.Context) context.Context {
 	return core.WithAskingSuppressed(ctx)
 }
 
-func isAskingSuppressed(ctx context.Context) bool {
-	return core.IsAskingSuppressed(ctx)
-}
-
 func asking(ctx context.Context, hooks *core.HookRegistry, ui *core.UI) bool {
 	return core.Asking(ctx, hooks, ui)
 }
@@ -718,11 +714,6 @@ func runDialog(ctx context.Context, hooks *core.HookRegistry, ui *core.UI, box *
 	}
 	s, _ := res.(string)
 	return s, false, nil
-}
-
-// Asking prüft über den Hook "input.asking", ob interaktive Dialoge möglich sind.
-func Asking(ctx context.Context, hooks *core.HookRegistry, ui *core.UI) bool {
-	return core.Asking(ctx, hooks, ui)
 }
 
 // RunDialog führt box über den Hook "input.run" aus und liefert (Ergebnis, Abgebrochen, Fehler).

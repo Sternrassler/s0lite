@@ -315,9 +315,10 @@ func setupVoiceHarness(t *testing.T, withPlugin bool) *voiceTestHarness {
 		store.Register(hooks, cmds)
 		ag.Register(hooks, cmds)
 		inp.RegisterHooks(hooks)
+		kernel.Plugins = nil
 		steer.Plugins = nil
 		steer.Register(hooks, cmds)
-		ext.RegisterHooks(hooks)
+		core.InitPlugin(ext.Plugin(), hooks, nil)
 	}
 
 	t.Cleanup(func() {

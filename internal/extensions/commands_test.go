@@ -58,7 +58,7 @@ func TestCommandsHelpInitCleanupReloadAndExit(t *testing.T) {
 	ag.Register(hooks, cmds)
 
 	cmdsExt := NewCommandsExtension(cfg, hooks, cmds, nil, store, ag, ui)
-	cmdsExt.Register(hooks, cmds)
+	core.InitPlugin(cmdsExt.Plugin(), hooks, cmds)
 
 	// 1. /help und Alias /? zeigen Launch-Optionen + alphabetisch sortierte Commands inkl. Aliase und Optionen.
 	stdout.Reset()

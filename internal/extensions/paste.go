@@ -666,23 +666,6 @@ func (p *PasteExtension) onChatReset(_ *core.Call) error {
 	return nil
 }
 
-// RegisterHooks registriert die Hooks der PasteExtension.
-func (p *PasteExtension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.Before("input.paste", 0, p.onInputPaste)
-	hooks.Before("input.key", 0, p.onInputKey)
-	hooks.After("agent.content", 0, p.onAgentContent)
-	hooks.After("chat.new", 0, p.onChatReset)
-	hooks.After("chat.start", 0, p.onChatReset)
-}
-
-// Register registriert die Hooks der PasteExtension.
-func (p *PasteExtension) Register(hooks *core.HookRegistry, _ *core.CommandRegistry) {
-	p.RegisterHooks(hooks)
-}
-
 // Plugin liefert das gebündelte paste-Plugin für die PluginRegistry.
 func (p *PasteExtension) Plugin() core.Plugin {
 	return core.Plugin{

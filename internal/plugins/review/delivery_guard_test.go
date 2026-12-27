@@ -2879,7 +2879,7 @@ func TestDeliveryGuardRound5ReviewFindings(t *testing.T) {
 		mgr := terminal.NewManager(h.hooks, h.ui)
 		mgr.SetDir(h.repoDir)
 		defer mgr.CloseAll()
-		terminal.RegisterHooks(h.hooks, mgr)
+		core.InitPlugin(terminal.Plugin(mgr, nil), h.hooks, nil)
 
 		otherRepo := setupTempGitRepo(t)
 		cdRes := mgr.Execute(context.Background(), terminal.Request{Session: 0, Command: "cd " + otherRepo})

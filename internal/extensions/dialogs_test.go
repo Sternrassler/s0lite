@@ -49,7 +49,7 @@ func TestDialogsProviderAskSecretUseChangeAndNonTTY(t *testing.T) {
 	})
 
 	modelExt := NewModelExtension(cfg, hooks, nil, ui)
-	modelExt.Register(hooks, cmds)
+	core.InitPlugin(modelExt.Plugin(), hooks, cmds)
 
 	// 1. Non-TTY-Fallback listet Provider auf
 	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
@@ -203,7 +203,7 @@ func TestDialogsModelAsyncLoadingFreeIDAndNonTTY(t *testing.T) {
 
 	client := llm.NewClient(cfg, hooks, srv.Client())
 	modelExt := NewModelExtension(cfg, hooks, client, ui)
-	modelExt.Register(hooks, cmds)
+	core.InitPlugin(modelExt.Plugin(), hooks, cmds)
 
 	// 1. TTY-Dialog mit async "Loading models..." -> nach Server-Antwort werden Choices befüllt & Note geleert
 	hooks.After("input.asking", 0, func(c *core.Call) error {
@@ -272,11 +272,11 @@ func TestDialogsReasoningTitleCleanupResumeAndTrust(t *testing.T) {
 	cmdsExt := NewCommandsExtension(cfg, hooks, cmds, nil, store, ag, ui)
 	trustExt := NewTrustExtension(cfg, hooks, cmds, nil, store, ag, ui)
 	store.Register(hooks, cmds)
-	modelExt.Register(hooks, cmds)
-	reasonExt.Register(hooks, cmds)
-	titleExt.Register(hooks, cmds)
-	cmdsExt.Register(hooks, cmds)
-	trustExt.Register(hooks, cmds)
+	core.InitPlugin(modelExt.Plugin(), hooks, cmds)
+	core.InitPlugin(reasonExt.Plugin(), hooks, cmds)
+	core.InitPlugin(titleExt.Plugin(), hooks, cmds)
+	core.InitPlugin(cmdsExt.Plugin(), hooks, cmds)
+	core.InitPlugin(trustExt.Plugin(), hooks, cmds)
 
 	// --- 1. /reasoning ---
 	hooks.After("input.asking", 0, func(c *core.Call) error {
@@ -476,7 +476,7 @@ func TestDialogsReviewRound2SecurityAndUXFixes(t *testing.T) {
 	}
 
 	modelExt := NewModelExtension(cfg, hooks, nil, ui)
-	modelExt.Register(hooks, cmds)
+	core.InitPlugin(modelExt.Plugin(), hooks, cmds)
 
 	hooks.After("input.asking", 0, func(c *core.Call) error {
 		c.Result = true
@@ -535,7 +535,7 @@ func TestDialogsReviewRound2SecurityAndUXFixes(t *testing.T) {
 	failClient := llm.NewClient(cfg, hooks, failSrv.Client())
 	failModelExt := NewModelExtension(cfg, hooks, failClient, ui)
 	failCmds := core.NewCommandRegistry()
-	failModelExt.Register(hooks, failCmds)
+	core.InitPlugin(failModelExt.Plugin(), hooks, failCmds)
 
 	hooks.Clear("input.run")
 	var gotFetchErrNote string
@@ -579,7 +579,7 @@ func TestDialogsReviewRound2SecurityAndUXFixes(t *testing.T) {
 
 	agT := agent.NewAgent(storeT, nil, nil, hooksT, cmdsT, cfgT)
 	trustExt := NewTrustExtension(cfgT, hooksT, cmdsT, nil, storeT, agT, uiT)
-	trustExt.Register(hooksT, cmdsT)
+	core.InitPlugin(trustExt.Plugin(), hooksT, cmdsT)
 
 	// Ein einzelnes Enter im Startup-Trust-Dialog darf NICHT vertrauen, sondern muss 'skip' wählen
 	go func() {
@@ -607,7 +607,7 @@ func TestDialogsReviewRound2SecurityAndUXFixes(t *testing.T) {
 		return nil
 	})
 	cmdsExt := NewCommandsExtension(cfgT, hooksT, cmdsT, nil, storeT, agT, uiT)
-	cmdsExt.Register(hooksT, cmdsT)
+	core.InitPlugin(cmdsExt.Plugin(), hooksT, cmdsT)
 
 	ttyOutT.Reset()
 	go func() {

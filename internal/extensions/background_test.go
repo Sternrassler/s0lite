@@ -34,7 +34,7 @@ func TestBackgroundEndedOnceAndAgentMoreSilent(t *testing.T) {
 	if bg.PollInterval != 500*time.Millisecond {
 		t.Fatalf("Default PollInterval = %v, erwartet 500ms", bg.PollInterval)
 	}
-	bg.RegisterHooks(hooks)
+	core.InitPlugin(bg.Plugin(), hooks, nil)
 	defer bg.Stop()
 
 	res := mgr.Execute(context.Background(), terminal.Request{
@@ -106,7 +106,7 @@ func TestBackgroundAgentTurnWatcherReadyMutedAndStatusline(t *testing.T) {
 
 	bg := NewBackgroundExtension(mgr, hooks, kernel, ui)
 	bg.PollInterval = 25 * time.Millisecond
-	bg.RegisterHooks(hooks)
+	core.InitPlugin(bg.Plugin(), hooks, nil)
 	defer bg.Stop()
 
 	// Statusline bei 0 laufenden Sessions leer.
@@ -232,7 +232,7 @@ func TestBackgroundStopConcurrentWithAgentTurnAndPreservesEndedOnCancel(t *testi
 	kernel := core.NewKernel(nil, hooks, cmds, plugins, ui)
 	bg := NewBackgroundExtension(mgr, hooks, kernel, ui)
 	bg.PollInterval = 15 * time.Millisecond
-	bg.RegisterHooks(hooks)
+	core.InitPlugin(bg.Plugin(), hooks, nil)
 	defer bg.Stop()
 
 	// agent.ready blockiert dauerhaft mit false, damit watchLoop in waitAgentReady verbleibt.

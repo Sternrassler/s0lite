@@ -576,29 +576,6 @@ func (t *TrustExtension) trustCommand() core.Command {
 	}
 }
 
-// RegisterHooks registriert die Hooks "kernel.run" (Before, Order 1) und "kernel.start".
-func (t *TrustExtension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.Before("kernel.run", 1, t.onKernelRun)
-	hooks.After("kernel.start", -100, t.onKernelStart)
-}
-
-// RegisterCommands registriert /trust in cmds.
-func (t *TrustExtension) RegisterCommands(cmds *core.CommandRegistry) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(t.trustCommand())
-}
-
-// Register registriert Hooks und Commands der TrustExtension.
-func (t *TrustExtension) Register(hooks *core.HookRegistry, cmds *core.CommandRegistry) {
-	t.RegisterHooks(hooks)
-	t.RegisterCommands(cmds)
-}
-
 // Plugin liefert das gebündelte trust-Plugin für die PluginRegistry.
 func (t *TrustExtension) Plugin() core.Plugin {
 	return core.Plugin{

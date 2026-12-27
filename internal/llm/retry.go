@@ -142,11 +142,6 @@ func (c *Client) Patient(ctx context.Context, fn func(context.Context) (Response
 	}
 }
 
-// Patient verwendet DefaultClient.Patient.
-func Patient(ctx context.Context, fn func(context.Context) (Response, error)) (Response, error) {
-	return DefaultClient.Patient(ctx, fn)
-}
-
 func effectiveMaxRetries(maxRetries int) int {
 	if maxRetries < 0 {
 		return 0

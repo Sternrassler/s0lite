@@ -67,7 +67,7 @@ func TestContextFilesOrderTrustAndSection(t *testing.T) {
 	ag := agent.NewAgent(store, nil, nil, hooks, cmds, cfg)
 
 	ctxExt := NewContextExtension(cfg, hooks)
-	ctxExt.Register(hooks, cmds)
+	core.InitPlugin(ctxExt.Plugin(), hooks, cmds)
 
 	// Vor /trust dürfen projektlokale AGENTS.md und .s0lite/AGENTS.md nicht geladen werden.
 	untrustedFiles := ctxExt.Files(cwd)
@@ -169,7 +169,7 @@ func TestContextOmittedWhenNoFilesAndRejectsSymlinkEscape(t *testing.T) {
 	ag := agent.NewAgent(store, nil, nil, hooks, cmds, cfg)
 
 	ctxExt := NewContextExtension(cfg, hooks)
-	ctxExt.Register(hooks, cmds)
+	core.InitPlugin(ctxExt.Plugin(), hooks, cmds)
 
 	if files := ctxExt.Files(proj); len(files) != 0 {
 		t.Fatalf("Umgeleitetes .s0lite/AGENTS.md darf nicht geladen werden: %v", files)

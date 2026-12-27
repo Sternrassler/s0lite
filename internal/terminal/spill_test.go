@@ -164,7 +164,7 @@ func TestSpillOutput_WorksAfterChatEndSessionReset(t *testing.T) {
 	hooks := core.NewHookRegistry()
 	mgr := NewManager(nil, nil)
 	defer mgr.CloseAll()
-	RegisterHooks(hooks, mgr)
+	core.InitPlugin(Plugin(mgr, nil), hooks, nil)
 
 	large := "HEAD\n" + strings.Repeat("line-0123456789\n", 400) + "TAIL"
 	got1 := mgr.maybeSpillOutput(large)

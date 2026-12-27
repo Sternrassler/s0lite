@@ -45,7 +45,7 @@ func TestTrustBeforeRunNonInteractiveWarnsWithoutImplicitTrust(t *testing.T) {
 
 	trustExt := NewTrustExtension(cfg, hooks, cmds, kernel, nil, nil, ui)
 	trustExt.CommandPathFunc = func() string { return "s0" }
-	trustExt.Register(hooks, cmds)
+	core.InitPlugin(trustExt.Plugin(), hooks, cmds)
 
 	code, err := kernel.Run(context.Background(), []string{"--version"})
 	if err != nil || code != 0 {
@@ -94,7 +94,7 @@ func TestTrustBeforeRunAllowsTrustCommandAndInteractiveChoice(t *testing.T) {
 		chooseCalled = true
 		return "skip", nil
 	}
-	trustExt.Register(hooks, cmds)
+	core.InitPlugin(trustExt.Plugin(), hooks, cmds)
 
 	code, err := kernel.Run(context.Background(), []string{"trust"})
 	if err != nil || code != 0 {
@@ -128,7 +128,7 @@ func TestTrustBeforeRunAllowsTrustCommandAndInteractiveChoice(t *testing.T) {
 	}
 	kernelSkip := core.NewKernel(cfgSkip, hooksSkip, cmdsSkip, pluginsSkip, uiSkip)
 	trustSkip := NewTrustExtension(cfgSkip, hooksSkip, cmdsSkip, kernelSkip, nil, nil, uiSkip)
-	trustSkip.Register(hooksSkip, cmdsSkip)
+	core.InitPlugin(trustSkip.Plugin(), hooksSkip, cmdsSkip)
 	hooksSkip.Before("trust.choose", 0, func(c *core.Call) error {
 		c.SetResult("skip")
 		return nil
@@ -167,7 +167,7 @@ func TestTrustBeforeRunAllowsTrustCommandAndInteractiveChoice(t *testing.T) {
 		execEnvv = append([]string(nil), envv...)
 		return nil
 	}
-	trustExec.Register(hooksExec, cmdsExec)
+	core.InitPlugin(trustExec.Plugin(), hooksExec, cmdsExec)
 
 	if code, err := kernelExec.Run(context.Background(), []string{"--isolated", "hello"}); err != nil || code != 0 {
 		t.Fatalf("kernel.Run mit Stdin-trust = (%d, %v)", code, err)
@@ -226,7 +226,7 @@ func TestTrustCommandAndOffWithSessionReload(t *testing.T) {
 		execArgs = append([]string(nil), argv...)
 		return nil
 	}
-	trustExt.Register(hooks, cmds)
+	core.InitPlugin(trustExt.Plugin(), hooks, cmds)
 
 	// Option "off" prüfen.
 	cmd, ok := cmds.Find("trust")

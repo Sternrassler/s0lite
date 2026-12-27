@@ -11,92 +11,55 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
-func (a *Adapter) exchangeFormToken(ctx context.Context, httpClient *http.Client, form url.Values) (tokenResponse, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.tokenURL(), strings.NewReader(form.Encode()))
-	if err != nil {
-		return tokenResponse{}, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return tokenResponse{}, err
-	}
-	defer resp.Body.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
-	if err != nil {
-		return tokenResponse{}, err
-	}
-	var parsed tokenResponse
-	_ = json.Unmarshal(raw, &parsed)
-
-	if resp.StatusCode >= 400 {
-		msg := parseOAuthErrorMessage(parsed.Error, parsed.ErrorDesc, raw)
-		return tokenResponse{}, fmt.Errorf("Kimi-OAuth-Token-Fehler (HTTP %d): %s", resp.StatusCode, msg)
-	}
-	if strings.TrimSpace(parsed.AccessToken) == "" {
-		return tokenResponse{}, errors.New("Kimi-OAuth-Antwort enthält kein access_token")
-	}
-	return parsed, nil
-}
-
-func (a *Adapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refreshToken string) (tokenResponse, error) {
+func (a *Adapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refreshToken string) (auth.TokenResponse, error) {
 	clientID := a.clientID(cfg)
 	if clientID == "" {
-		return tokenResponse{}, fmt.Errorf("keine Kimi-OAuth-Client-ID konfiguriert – bitte %s in .env oder der Umgebung setzen", EnvClientID)
+		return auth.TokenResponse{}, fmt.Errorf("keine Kimi-OAuth-Client-ID konfiguriert – bitte %s in .env oder der Umgebung setzen", EnvClientID)
 	}
 	form := url.Values{}
 	form.Set("grant_type", "refresh_token")
 	form.Set("refresh_token", refreshToken)
 	form.Set("client_id", clientID)
-	return a.exchangeFormToken(ctx, a.authHTTPClient(), form)
+	return auth.ExchangeFormToken(ctx, a.authHTTPClient(), a.tokenURL(), form, "Kimi-OAuth")
 }
 
 func (a *Adapter) ensureFreshToken(ctx context.Context, cfg *core.Config) (string, error) {
-	toks := readTokensFromEnv(cfg)
+	toks := auth.ReadEnvTokens(cfg, tokenSpec)
 	if err := a.validateStaticToken(toks); err != nil {
 		return "", err
 	}
 	if !a.needsRefresh(toks) {
-		return toks.accessToken, nil
+		return toks.AccessToken, nil
 	}
 
 	a.authMu.Lock()
 	defer a.authMu.Unlock()
 
-	toks = readTokensFromEnv(cfg)
+	toks = auth.ReadEnvTokens(cfg, tokenSpec)
 	if err := a.validateStaticToken(toks); err != nil {
 		return "", err
 	}
 	if !a.needsRefresh(toks) {
-		return toks.accessToken, nil
+		return toks.AccessToken, nil
 	}
 
-	res, err := a.refreshAccessToken(ctx, cfg, toks.refreshToken)
+	res, err := a.refreshAccessToken(ctx, cfg, toks.RefreshToken)
 	if err != nil {
 		return "", fmt.Errorf("Kimi-OAuth-Token-Erneuerung fehlgeschlagen (%w) – bitte über den interaktiven /provider-Dialog (kimi) erneut anmelden", err)
 	}
 	newRefresh := strings.TrimSpace(res.RefreshToken)
 	if newRefresh == "" {
-		newRefresh = toks.refreshToken
+		newRefresh = toks.RefreshToken
 	}
-	if err := saveTokens(cfg, res.AccessToken, newRefresh, a.computeExpiresAt(res.ExpiresIn)); err != nil {
+	if err := auth.SaveEnvTokens(cfg, tokenSpec, res.AccessToken, newRefresh, auth.ComputeExpiresAt(a.now(), res.ExpiresIn)); err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(res.AccessToken), nil
-}
-
-func (a *Adapter) requestDeviceCode(ctx context.Context, cfg *core.Config, httpClient *http.Client) (deviceCodeGrant, error) {
-	return a.requestDeviceCodeWithBase(ctx, cfg, httpClient, a.authBaseURL())
 }
 
 func (a *Adapter) requestDeviceCodeWithBase(ctx context.Context, cfg *core.Config, httpClient *http.Client, baseURL string) (deviceCodeGrant, error) {
@@ -147,7 +110,7 @@ func (a *Adapter) requestDeviceCodeWithBase(ctx context.Context, cfg *core.Confi
 	var parsed deviceCodeResponse
 	unmarshalErr := json.Unmarshal(raw, &parsed)
 	if resp.StatusCode >= 400 {
-		msg := parseOAuthErrorMessage(parsed.Error, parsed.ErrorDesc, raw)
+		msg := auth.ParseOAuthErrorMessage(parsed.Error, parsed.ErrorDesc, raw)
 		return deviceCodeGrant{}, fmt.Errorf("Device-Code-Anfrage fehlgeschlagen (HTTP %d): %s", resp.StatusCode, msg)
 	}
 	if unmarshalErr != nil {
@@ -179,11 +142,7 @@ func (a *Adapter) requestDeviceCodeWithBase(ctx context.Context, cfg *core.Confi
 	}, nil
 }
 
-func (a *Adapter) pollDeviceToken(ctx context.Context, cfg *core.Config, httpClient *http.Client, deviceCode string, interval time.Duration) (tokenResponse, error) {
-	return a.pollDeviceTokenWithBase(ctx, cfg, httpClient, a.authBaseURL(), deviceCode, interval)
-}
-
-func (a *Adapter) pollDeviceTokenWithBase(ctx context.Context, cfg *core.Config, httpClient *http.Client, baseURL string, deviceCode string, interval time.Duration) (tokenResponse, error) {
+func (a *Adapter) pollDeviceTokenWithBase(ctx context.Context, cfg *core.Config, httpClient *http.Client, baseURL string, deviceCode string, interval time.Duration) (auth.TokenResponse, error) {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if baseURL == "" {
 		baseURL = a.authBaseURL()
@@ -199,7 +158,7 @@ func (a *Adapter) pollDeviceTokenWithBase(ctx context.Context, cfg *core.Config,
 	}
 	clientID := a.clientID(cfg)
 	if clientID == "" {
-		return tokenResponse{}, fmt.Errorf("keine Kimi-OAuth-Client-ID konfiguriert – bitte %s in .env oder der Umgebung setzen", EnvClientID)
+		return auth.TokenResponse{}, fmt.Errorf("keine Kimi-OAuth-Client-ID konfiguriert – bitte %s in .env oder der Umgebung setzen", EnvClientID)
 	}
 
 	form := url.Values{}
@@ -216,12 +175,12 @@ func (a *Adapter) pollDeviceTokenWithBase(ctx context.Context, cfg *core.Config,
 
 	for {
 		if err := a.sleep(ctx, interval); err != nil {
-			return tokenResponse{}, err
+			return auth.TokenResponse{}, err
 		}
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenEndpoint, strings.NewReader(encodedForm))
 		if err != nil {
-			return tokenResponse{}, err
+			return auth.TokenResponse{}, err
 		}
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Accept", "application/json")
@@ -229,20 +188,20 @@ func (a *Adapter) pollDeviceTokenWithBase(ctx context.Context, cfg *core.Config,
 		resp, err := httpClient.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
-				return tokenResponse{}, ctx.Err()
+				return auth.TokenResponse{}, ctx.Err()
 			}
-			return tokenResponse{}, err
+			return auth.TokenResponse{}, err
 		}
 		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 		_ = resp.Body.Close()
 		if readErr != nil {
-			return tokenResponse{}, readErr
+			return auth.TokenResponse{}, readErr
 		}
 
-		var parsed tokenResponse
+		var parsed auth.TokenResponse
 		_ = json.Unmarshal(raw, &parsed)
 
-		errCode := strings.ToLower(extractOAuthErrorCode(parsed.Error))
+		errCode := strings.ToLower(auth.ExtractOAuthErrorCode(parsed.Error))
 		switch errCode {
 		case "authorization_pending":
 			continue
@@ -256,15 +215,15 @@ func (a *Adapter) pollDeviceTokenWithBase(ctx context.Context, cfg *core.Config,
 			continue
 		}
 		if resp.StatusCode >= 400 {
-			msg := parseOAuthErrorMessage(parsed.Error, parsed.ErrorDesc, raw)
-			return tokenResponse{}, fmt.Errorf("Device-Login fehlgeschlagen (HTTP %d): %s", resp.StatusCode, msg)
+			msg := auth.ParseOAuthErrorMessage(parsed.Error, parsed.ErrorDesc, raw)
+			return auth.TokenResponse{}, fmt.Errorf("Device-Login fehlgeschlagen (HTTP %d): %s", resp.StatusCode, msg)
 		}
 		if errCode != "" {
-			msg := parseOAuthErrorMessage(parsed.Error, parsed.ErrorDesc, raw)
-			return tokenResponse{}, fmt.Errorf("Device-Login fehlgeschlagen: %s", msg)
+			msg := auth.ParseOAuthErrorMessage(parsed.Error, parsed.ErrorDesc, raw)
+			return auth.TokenResponse{}, fmt.Errorf("Device-Login fehlgeschlagen: %s", msg)
 		}
 		if strings.TrimSpace(parsed.AccessToken) == "" {
-			return tokenResponse{}, errors.New("Device-Login-Antwort enthält kein access_token")
+			return auth.TokenResponse{}, errors.New("Device-Login-Antwort enthält kein access_token")
 		}
 		return parsed, nil
 	}
@@ -363,10 +322,10 @@ func (a *Adapter) wrapChooseProvider(call *core.Call, next func() error) error {
 
 func (a *Adapter) handleChooseProvider(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
 	prov, _ := llm.ProviderFromConfig(cfg, PresetName)
-	curMode := effectiveAuthMode(prov, cfg)
+	curMode := auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg)
 	if curMode == "" {
-		toks := readTokensFromEnv(cfg)
-		if strings.TrimSpace(core.Resolve(prov.EffectiveKey())) == "" && (toks.accessToken != "" || toks.refreshToken != "") {
+		toks := auth.ReadEnvTokens(cfg, tokenSpec)
+		if strings.TrimSpace(core.Resolve(prov.EffectiveKey())) == "" && (toks.AccessToken != "" || toks.RefreshToken != "") {
 			curMode = authModeOAuth
 		} else {
 			curMode = authModeAPIKey
@@ -504,8 +463,8 @@ func formatTTL(d time.Duration) string {
 }
 
 func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI, targetAuthBaseURL string) error {
-	toks := readTokensFromEnv(cfg)
-	if toks.accessToken != "" || toks.refreshToken != "" {
+	toks := auth.ReadEnvTokens(cfg, tokenSpec)
+	if toks.AccessToken != "" || toks.RefreshToken != "" {
 		choiceBox := core.NewBox()
 		choiceBox.Label = "Kimi Subscription OAuth Login"
 		choiceBox.Note = core.SanitizeTerminalText("Bestehender Kimi-OAuth-Login gefunden")
@@ -562,7 +521,7 @@ func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *c
 
 	pollDone := make(chan struct{})
 	var (
-		loginTok tokenResponse
+		loginTok auth.TokenResponse
 		loginOK  bool
 		loginErr error
 	)
@@ -588,7 +547,7 @@ func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *c
 		return nil
 	}
 	if loginOK {
-		if err := saveTokens(cfg, loginTok.AccessToken, loginTok.RefreshToken, a.computeExpiresAt(loginTok.ExpiresIn)); err != nil {
+		if err := auth.SaveEnvTokens(cfg, tokenSpec, loginTok.AccessToken, loginTok.RefreshToken, auth.ComputeExpiresAt(a.now(), loginTok.ExpiresIn)); err != nil {
 			return err
 		}
 		if strings.TrimSpace(targetAuthBaseURL) != "" {

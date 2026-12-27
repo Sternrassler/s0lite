@@ -319,16 +319,6 @@ func (p *PluginsExtension) hooks() *core.HookRegistry {
 	return core.Hooks
 }
 
-func (p *PluginsExtension) commands() *core.CommandRegistry {
-	if p != nil && p.Commands != nil {
-		return p.Commands
-	}
-	if p != nil && p.Kernel != nil && p.Kernel.Commands != nil {
-		return p.Kernel.Commands
-	}
-	return core.Commands
-}
-
 func (p *PluginsExtension) plugins() *core.PluginRegistry {
 	if p != nil && p.Plugins != nil {
 		return p.Plugins

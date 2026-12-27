@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
@@ -35,6 +35,12 @@ const (
 	// RefreshSkew ist das Restlaufzeit-Fenster (<= 60s), ab dem automatisch erneuert wird.
 	RefreshSkew = 60 * time.Second
 )
+
+var tokenSpec = auth.EnvTokenSpec{
+	AccessKey:     EnvAccessToken,
+	RefreshKey:    EnvRefreshToken,
+	ProviderLabel: "Codex",
+}
 
 func (a *Adapter) authBaseURL() string {
 	if a != nil && strings.TrimSpace(a.AuthBaseURL) != "" {
@@ -92,24 +98,8 @@ func (a *Adapter) resolveEffectiveConfig(client *llm.Client) *core.Config {
 	return a.config()
 }
 
-func effectiveAuthMode(prov llm.Provider, cfg *core.Config) string {
-	if prov.Extras != nil {
-		if auth, ok := prov.Extras["auth"].(string); ok && strings.TrimSpace(auth) != "" {
-			return strings.ToLower(strings.TrimSpace(auth))
-		}
-	}
-	if cfg != nil && strings.TrimSpace(prov.Name) != "" {
-		if v, ok := cfg.Get("providers", prov.Name, "extras", "auth"); ok {
-			if auth, ok := v.(string); ok && strings.TrimSpace(auth) != "" {
-				return strings.ToLower(strings.TrimSpace(auth))
-			}
-		}
-	}
-	return ""
-}
-
 func (a *Adapter) isCodexAPIKeyMode(prov llm.Provider, cfg *core.Config, req *http.Request) bool {
-	switch effectiveAuthMode(prov, cfg) {
+	switch auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg) {
 	case "api-key", "apikey", "api_key":
 		return true
 	case "oauth":
@@ -147,7 +137,8 @@ func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthRe
 	if a.isCodexAPIKeyMode(prov, cfg, nil) {
 		return llm.EvaluateAPIKeyReadiness(cfg, prov, "authorization", "api-key")
 	}
-	accessToken, refreshToken := readTokensFromEnv(cfg)
+	toks := auth.ReadEnvTokens(cfg, tokenSpec)
+	accessToken, refreshToken := toks.AccessToken, toks.RefreshToken
 	urlErr := validateCodexOAuthURL(prov.URL)
 	urlReason := ""
 	if urlErr != nil {
@@ -231,29 +222,11 @@ func (a *Adapter) getSessionID() string {
 
 // ParseJWTClaims extrahiert Ablaufzeitpunkt (exp) und chatgpt_account_id aus einem JWT-Payload.
 func ParseJWTClaims(token string) (expUnix int64, accountID string) {
-	parts := strings.Split(strings.TrimSpace(token), ".")
-	if len(parts) < 2 {
+	claims, ok := auth.ParseJWTPayload(token)
+	if !ok {
 		return 0, ""
 	}
-	payloadRaw, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return 0, ""
-	}
-	var claims map[string]any
-	if err := json.Unmarshal(payloadRaw, &claims); err != nil || claims == nil {
-		return 0, ""
-	}
-
-	switch v := claims["exp"].(type) {
-	case float64:
-		expUnix = int64(v)
-	case int64:
-		expUnix = v
-	case json.Number:
-		if n, err := v.Int64(); err == nil {
-			expUnix = n
-		}
-	}
+	expUnix, _ = auth.ExtractJWTExp(claims)
 
 	if authMap, ok := claims["https://api.openai.com/auth"].(map[string]any); ok && authMap != nil {
 		if id, ok := authMap["chatgpt_account_id"].(string); ok {
@@ -279,96 +252,17 @@ func TokenExpiringSoon(token string, now time.Time, skew time.Duration) bool {
 	return !now.Before(time.Unix(expUnix, 0).Add(-skew))
 }
 
-func readTokensFromEnv(cfg *core.Config) (accessToken, refreshToken string) {
-	if cfg != nil {
-		envMap := cfg.Env()
-		accessToken = strings.TrimSpace(envMap[EnvAccessToken])
-		refreshToken = strings.TrimSpace(envMap[EnvRefreshToken])
-	}
-	if accessToken == "" {
-		accessToken = strings.TrimSpace(os.Getenv(EnvAccessToken))
-	}
-	if refreshToken == "" {
-		refreshToken = strings.TrimSpace(os.Getenv(EnvRefreshToken))
-	}
-	return accessToken, refreshToken
-}
-
-func saveTokens(cfg *core.Config, accessToken, refreshToken string) error {
-	if cfg == nil {
-		var err error
-		cfg, err = core.DefaultConfig()
-		if err != nil || cfg == nil {
-			return errors.New("keine Konfiguration zum Speichern der Codex-Tokens verfügbar")
-		}
-	}
-	if strings.TrimSpace(accessToken) != "" {
-		if err := cfg.SetEnv(EnvAccessToken, strings.TrimSpace(accessToken)); err != nil {
-			return err
-		}
-	}
-	if strings.TrimSpace(refreshToken) != "" {
-		if err := cfg.SetEnv(EnvRefreshToken, strings.TrimSpace(refreshToken)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-type tokenResponse struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	Error        string `json:"error"`
-	ErrorDesc    string `json:"error_description"`
-}
-
-func (a *Adapter) exchangeFormToken(ctx context.Context, httpClient *http.Client, form url.Values) (tokenResponse, error) {
-	endpoint := a.authBaseURL() + "/oauth/token"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
-	if err != nil {
-		return tokenResponse{}, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return tokenResponse{}, err
-	}
-	defer resp.Body.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
-	if err != nil {
-		return tokenResponse{}, err
-	}
-	var parsed tokenResponse
-	_ = json.Unmarshal(raw, &parsed)
-
-	if resp.StatusCode >= 400 {
-		msg := strings.TrimSpace(parsed.ErrorDesc)
-		if msg == "" {
-			msg = strings.TrimSpace(parsed.Error)
-		}
-		if msg == "" {
-			msg = strings.TrimSpace(string(raw))
-		}
-		return tokenResponse{}, fmt.Errorf("OAuth-Token-Fehler (HTTP %d): %s", resp.StatusCode, core.SanitizeTerminalText(msg))
-	}
-	if strings.TrimSpace(parsed.AccessToken) == "" {
-		return tokenResponse{}, errors.New("OAuth-Antwort enthält kein access_token")
-	}
-	return parsed, nil
-}
-
-func (a *Adapter) refreshAccessToken(ctx context.Context, httpClient *http.Client, refreshToken string) (tokenResponse, error) {
+func (a *Adapter) refreshAccessToken(ctx context.Context, httpClient *http.Client, refreshToken string) (auth.TokenResponse, error) {
 	form := url.Values{}
 	form.Set("grant_type", "refresh_token")
 	form.Set("refresh_token", refreshToken)
 	form.Set("client_id", a.clientID())
-	return a.exchangeFormToken(ctx, httpClient, form)
+	return auth.ExchangeFormToken(ctx, httpClient, a.authBaseURL()+"/oauth/token", form, "OAuth")
 }
 
 func (a *Adapter) ensureFreshToken(ctx context.Context, cfg *core.Config, httpClient *http.Client) (string, error) {
-	accessToken, refreshToken := readTokensFromEnv(cfg)
+	toks := auth.ReadEnvTokens(cfg, tokenSpec)
+	accessToken, refreshToken := toks.AccessToken, toks.RefreshToken
 	needsRefresh := (accessToken == "" && refreshToken != "") ||
 		(accessToken != "" && TokenExpiringSoon(accessToken, a.now(), RefreshSkew))
 	if !needsRefresh || refreshToken == "" {
@@ -378,7 +272,8 @@ func (a *Adapter) ensureFreshToken(ctx context.Context, cfg *core.Config, httpCl
 	a.authMu.Lock()
 	defer a.authMu.Unlock()
 
-	accessToken, refreshToken = readTokensFromEnv(cfg)
+	toks = auth.ReadEnvTokens(cfg, tokenSpec)
+	accessToken, refreshToken = toks.AccessToken, toks.RefreshToken
 	needsRefresh = (accessToken == "" && refreshToken != "") ||
 		(accessToken != "" && TokenExpiringSoon(accessToken, a.now(), RefreshSkew))
 	if !needsRefresh || refreshToken == "" {
@@ -393,7 +288,7 @@ func (a *Adapter) ensureFreshToken(ctx context.Context, cfg *core.Config, httpCl
 	if newRefresh == "" {
 		newRefresh = refreshToken
 	}
-	if err := saveTokens(cfg, tok.AccessToken, newRefresh); err != nil {
+	if err := auth.SaveEnvTokens(cfg, tokenSpec, tok.AccessToken, newRefresh, time.Time{}); err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(tok.AccessToken), nil
@@ -473,38 +368,38 @@ func (a *Adapter) requestDeviceCode(ctx context.Context, httpClient *http.Client
 	return deviceAuthID, userCode, verifyURL, parsePollInterval(parsed.Interval), nil
 }
 
-func (a *Adapter) pollDeviceToken(ctx context.Context, httpClient *http.Client, deviceAuthID, userCode string, interval time.Duration) (tokenResponse, error) {
+func (a *Adapter) pollDeviceToken(ctx context.Context, httpClient *http.Client, deviceAuthID, userCode string, interval time.Duration) (auth.TokenResponse, error) {
 	pollURL := a.authBaseURL() + "/api/accounts/deviceauth/token"
 	payloadBytes, err := json.Marshal(map[string]any{
 		"device_auth_id": deviceAuthID,
 		"user_code":      userCode,
 	})
 	if err != nil {
-		return tokenResponse{}, err
+		return auth.TokenResponse{}, err
 	}
 
 	for {
 		if err := a.sleep(ctx, interval); err != nil {
-			return tokenResponse{}, err
+			return auth.TokenResponse{}, err
 		}
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, pollURL, bytes.NewReader(payloadBytes))
 		if err != nil {
-			return tokenResponse{}, err
+			return auth.TokenResponse{}, err
 		}
 		req.Header.Set("Content-Type", "application/json")
 
 		resp, err := httpClient.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
-				return tokenResponse{}, ctx.Err()
+				return auth.TokenResponse{}, ctx.Err()
 			}
-			return tokenResponse{}, err
+			return auth.TokenResponse{}, err
 		}
 		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 		_ = resp.Body.Close()
 		if readErr != nil {
-			return tokenResponse{}, readErr
+			return auth.TokenResponse{}, readErr
 		}
 
 		if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusPreconditionRequired {
@@ -537,11 +432,11 @@ func (a *Adapter) pollDeviceToken(ctx context.Context, httpClient *http.Client, 
 			if msg == "" {
 				msg = strings.TrimSpace(string(raw))
 			}
-			return tokenResponse{}, fmt.Errorf("Device-Login fehlgeschlagen (HTTP %d): %s", resp.StatusCode, core.SanitizeTerminalText(msg))
+			return auth.TokenResponse{}, fmt.Errorf("Device-Login fehlgeschlagen (HTTP %d): %s", resp.StatusCode, core.SanitizeTerminalText(msg))
 		}
 
 		if strings.TrimSpace(pollRes.AccessToken) != "" {
-			return tokenResponse{
+			return auth.TokenResponse{
 				AccessToken:  pollRes.AccessToken,
 				RefreshToken: pollRes.RefreshToken,
 			}, nil
@@ -555,9 +450,9 @@ func (a *Adapter) pollDeviceToken(ctx context.Context, httpClient *http.Client, 
 			if strings.TrimSpace(pollRes.CodeVerifier) != "" {
 				form.Set("code_verifier", pollRes.CodeVerifier)
 			}
-			return a.exchangeFormToken(ctx, httpClient, form)
+			return auth.ExchangeFormToken(ctx, httpClient, a.authBaseURL()+"/oauth/token", form, "OAuth")
 		}
-		return tokenResponse{}, errors.New("Device-Login-Antwort enthält weder access_token noch authorization_code")
+		return auth.TokenResponse{}, errors.New("Device-Login-Antwort enthält weder access_token noch authorization_code")
 	}
 }
 
@@ -601,7 +496,8 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 		return nil
 	}
 
-	accessToken, refreshToken := readTokensFromEnv(cfg)
+	toks := auth.ReadEnvTokens(cfg, tokenSpec)
+	accessToken, refreshToken := toks.AccessToken, toks.RefreshToken
 	if accessToken != "" || refreshToken != "" {
 		choiceBox := core.NewBox()
 		choiceBox.Label = "OpenAI Codex Login"
@@ -662,7 +558,7 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 			dialogCancel()
 			return
 		}
-		if saveErr := saveTokens(cfg, tok.AccessToken, tok.RefreshToken); saveErr != nil {
+		if saveErr := auth.SaveEnvTokens(cfg, tokenSpec, tok.AccessToken, tok.RefreshToken, time.Time{}); saveErr != nil {
 			loginErr = saveErr
 			dialogCancel()
 			return

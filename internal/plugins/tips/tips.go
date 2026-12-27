@@ -316,28 +316,6 @@ func (e *Extension) tipsCommand() core.Command {
 	}
 }
 
-// RegisterHooks registriert den Hook progress.rows der Tips-Extension.
-func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.After("progress.rows", 0, e.onProgressRows)
-}
-
-// RegisterCommands registriert /tips in cmds.
-func (e *Extension) RegisterCommands(cmds *core.CommandRegistry) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(e.tipsCommand())
-}
-
-// Register registriert Hooks und Commands der Tips-Extension.
-func (e *Extension) Register(hooks *core.HookRegistry, cmds *core.CommandRegistry) {
-	e.RegisterHooks(hooks)
-	e.RegisterCommands(cmds)
-}
-
 // Plugin liefert das gebündelte Plugin s0lite/tips für die PluginRegistry.
 func (e *Extension) Plugin() core.Plugin {
 	return core.Plugin{

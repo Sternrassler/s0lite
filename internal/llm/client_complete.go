@@ -534,11 +534,6 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 	return resp, nil
 }
 
-// Complete verwendet DefaultClient.Complete.
-func Complete(ctx context.Context, req Request) (Response, error) {
-	return DefaultClient.Complete(ctx, req)
-}
-
 // CompleteIsolated führt eine isolierte, deterministische LLM-Anfrage ohne
 // llm.current-, llm.calling- und llm.complete-Hooks sowie ohne Mutation des
 // Session-Zustands (withoutTools) und mit begrenzter Retry-Logik aus.

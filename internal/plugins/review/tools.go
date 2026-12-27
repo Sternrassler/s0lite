@@ -474,17 +474,6 @@ func (b *BudgetTracker) RemainingToolCalls() int {
 	return rem
 }
 
-// RemainingReadBytes liefert das noch verfügbare Lese-Byte-Budget.
-func (b *BudgetTracker) RemainingReadBytes() int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	rem := b.maxReadBytes - b.usage.ReadBytes
-	if rem < 0 {
-		return 0
-	}
-	return rem
-}
-
 // CheckReadBytes prüft vor dem Lesen, ob size Bytes in das verbleibende Lese-Budget passen.
 func (b *BudgetTracker) CheckReadBytes(size int64) error {
 	b.mu.Lock()

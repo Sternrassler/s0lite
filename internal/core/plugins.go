@@ -112,6 +112,22 @@ func (p *PluginRegistrar) RegisterCommand(cmd Command) {
 	}
 }
 
+// InitPlugin führt p.InitWith gegen explizit übergebene Hook- und/oder Command-Registries aus,
+// ohne globale Singletons zu berühren.
+func InitPlugin(p Plugin, hooks *HookRegistry, cmds *CommandRegistry) {
+	if p.InitWith == nil || (hooks == nil && cmds == nil) {
+		return
+	}
+	reg := NewPluginRegistry()
+	if hooks != nil {
+		reg.hookRegs[hooks] = struct{}{}
+	}
+	if cmds != nil {
+		reg.cmdRegs[cmds] = struct{}{}
+	}
+	p.InitWith(&PluginRegistrar{registry: reg, plugin: p.Name})
+}
+
 // Plugin repräsentiert ein gebündeltes oder auf der Festplatte gefundenes Plugin.
 //
 // Bei gesetztem InitWith wird der explizite PluginRegistrar ohne runtime.Stack
@@ -689,29 +705,4 @@ func (r *PluginRegistry) Folders(name string) []string {
 		}
 	}
 	return dirs
-}
-
-// RegisterBundled registriert ein gebündeltes Plugin in der globalen Registry.
-func RegisterBundled(p Plugin) {
-	Plugins.RegisterBundled(p)
-}
-
-// Found ermittelt Plugins über die globale Registry.
-func Found(cwd string) []Plugin {
-	return Plugins.Found(cwd)
-}
-
-// Enabled prüft die Aktivierung über die globale Registry.
-func Enabled(p Plugin, cfg *Config) bool {
-	return Plugins.Enabled(p, cfg)
-}
-
-// Loaded liefert geladene Plugins aus der globalen Registry.
-func Loaded() []Plugin {
-	return Plugins.Loaded()
-}
-
-// Folders liefert Unterordner geladener Plugins aus der globalen Registry.
-func Folders(name string) []string {
-	return Plugins.Folders(name)
 }

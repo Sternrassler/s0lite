@@ -97,11 +97,6 @@ func MergeBody(cfg *core.Config, providerName, modelID string, providerBody, ext
 	return CleanParams(merged)
 }
 
-// ActiveProviderAndModel liest den aktuell konfigurierten Provider-Namen und das Modell aus cfg.
-func ActiveProviderAndModel(cfg *core.Config) (string, string) {
-	return activeProviderAndModel(cfg)
-}
-
 func activeProviderAndModel(cfg *core.Config) (string, string) {
 	return core.ActiveProviderAndModel(cfg)
 }
@@ -196,11 +191,6 @@ func parseParamValue(raw string) any {
 	return raw
 }
 
-// SplitSlashPath zerlegt einen slash-getrennten Parameter-Pfad in validierte Segmente.
-func SplitSlashPath(path string) ([]string, error) {
-	return splitSlashPath(path)
-}
-
 func splitSlashPath(path string) ([]string, error) {
 	return core.SplitSlashPath(path)
 }
@@ -240,11 +230,6 @@ func resolveParamTargetPath(rawPath, activeProvider, activeModel string) ([]stri
 	out = append(out, "providers", activeProvider, "models", activeModel, "body")
 	out = append(out, parts...)
 	return out, nil
-}
-
-// BuildNestedPatch erzeugt eine verschachtelte Map für path mit dem Blattwert val.
-func BuildNestedPatch(path []string, val any) map[string]any {
-	return buildNestedPatch(path, val)
 }
 
 func buildNestedPatch(path []string, val any) map[string]any {
@@ -312,28 +297,6 @@ func (p *ParamsExtension) paramsCommand() core.Command {
 		Description: "Zeigt oder setzt Request-Body-Parameter (<path>=<value>)",
 		Run:         p.runParamsCommand,
 	}
-}
-
-// RegisterHooks registriert den llm.current-After-Hook zur Parameter-Zusammenführung.
-func (p *ParamsExtension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.After("llm.current", 0, p.onLLMCurrent)
-}
-
-// RegisterCommands registriert /params in cmds.
-func (p *ParamsExtension) RegisterCommands(cmds *core.CommandRegistry) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(p.paramsCommand())
-}
-
-// Register registriert Hooks und Commands von ParamsExtension.
-func (p *ParamsExtension) Register(hooks *core.HookRegistry, cmds *core.CommandRegistry) {
-	p.RegisterHooks(hooks)
-	p.RegisterCommands(cmds)
 }
 
 // Plugin liefert das gebündelte params-Plugin für die PluginRegistry.

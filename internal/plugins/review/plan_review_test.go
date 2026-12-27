@@ -699,9 +699,9 @@ func TestPlanReviewUsageViaRunReviewPlanToolE2E(t *testing.T) {
 	}
 
 	statuslineExt := extensions.NewStatuslineExtension(cfg, hooks, nil)
-	statuslineExt.RegisterHooks(hooks)
+	core.InitPlugin(statuslineExt.Plugin(), hooks, nil)
 	usageExt := extensions.NewUsageExtension(cfg, hooks, nil)
-	usageExt.RegisterHooks(hooks)
+	core.InitPlugin(usageExt.Plugin(), hooks, nil)
 
 	readinessDone := make(chan struct{})
 	factsDone := make(chan struct{})

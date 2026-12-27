@@ -414,7 +414,7 @@ func TestUpdateCommandsModesDialogChecksumAndAtomicReload(t *testing.T) {
 	ext.ReleaseBaseURL = srv.URL
 	ext.Version = "0.1.0"
 	ext.ExecutableFunc = func() (string, error) { return binPath, nil }
-	ext.Register(hooks, cmds)
+	core.InitPlugin(ext.Plugin(), hooks, cmds)
 
 	var reloadCalls atomic.Int32
 	ext.ReloadFunc = func(_ context.Context) error {
@@ -719,6 +719,7 @@ func TestBackgroundCheckNotesSanitizationAndF8Passthrough(t *testing.T) {
 	badUI.Hooks = badHooks
 	badStore := chat.NewStore(cfg, badHooks, badCmds, badUI)
 	badKernel := core.NewKernel(cfg, badHooks, badCmds, core.NewPluginRegistry(), badUI)
+	badKernel.Plugins = nil
 	badInp := extensions.NewInputExtension(cfg, badHooks, badCmds, badKernel, badStore, badUI)
 	badInp.AskingFunc = func() bool { return true }
 	badInp.RegisterHooks(badHooks)
@@ -728,7 +729,7 @@ func TestBackgroundCheckNotesSanitizationAndF8Passthrough(t *testing.T) {
 	badExt.ReleaseBaseURL = srv.URL + "/ansi-version"
 	badExt.Version = "0.1.0"
 	badExt.ExecutableFunc = func() (string, error) { return binPath, nil }
-	badExt.Register(badHooks, badCmds)
+	core.InitPlugin(badExt.Plugin(), badHooks, badCmds)
 	defer badExt.Stop()
 
 	if err := badKernel.Start(context.Background()); err != nil {
@@ -745,6 +746,7 @@ func TestBackgroundCheckNotesSanitizationAndF8Passthrough(t *testing.T) {
 	// 2. Gültige Manifest-Version erzeugt exakten Hinweis in input.notes und F8-Dismiss + Passthrough.
 	store := chat.NewStore(cfg, hooks, cmds, ui)
 	kernel := core.NewKernel(cfg, hooks, cmds, core.NewPluginRegistry(), ui)
+	kernel.Plugins = nil
 	inpExt := extensions.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
 	inpExt.AskingFunc = func() bool { return true }
 	inpExt.RegisterHooks(hooks)
@@ -754,7 +756,7 @@ func TestBackgroundCheckNotesSanitizationAndF8Passthrough(t *testing.T) {
 	ext.ReleaseBaseURL = srv.URL
 	ext.Version = "0.1.0"
 	ext.ExecutableFunc = func() (string, error) { return binPath, nil }
-	ext.Register(hooks, cmds)
+	core.InitPlugin(ext.Plugin(), hooks, cmds)
 	defer ext.Stop()
 
 	// Erster kernel.start löst Hintergrundprüfung nicht-blockierend aus.

@@ -492,33 +492,6 @@ func (e *Extension) transcriptCommand() core.Command {
 	}
 }
 
-// RegisterHooks registriert Zeitstempel- und Live-Viewer-Hooks.
-func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.Before("agent.keep", 0, e.onBeforeMessages)
-	hooks.Before("agent.restart", 0, e.onBeforeMessages)
-	hooks.After("agent.keep", 0, e.onAfterKeep)
-	hooks.Before("progress.begin", -10, e.onProgressBegin)
-	hooks.Before("agent.stream", -10, e.onBeforeStream)
-	hooks.Before("agent.say", -10, e.onBeforeSay)
-}
-
-// RegisterCommands registriert /transcript in cmds.
-func (e *Extension) RegisterCommands(cmds *core.CommandRegistry) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(e.transcriptCommand())
-}
-
-// Register registriert Hooks und Commands der Transcript-Extension.
-func (e *Extension) Register(hooks *core.HookRegistry, cmds *core.CommandRegistry) {
-	e.RegisterHooks(hooks)
-	e.RegisterCommands(cmds)
-}
-
 // Plugin liefert das gebündelte Plugin s0lite/transcript für die PluginRegistry.
 func (e *Extension) Plugin() core.Plugin {
 	return core.Plugin{

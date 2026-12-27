@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
@@ -162,9 +163,9 @@ func TestGeminiOAuthPKCELoopbackStateAndEnvPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("startPKCELogin Fehler: %v", err)
 	}
-	defer sess.close()
+	defer sess.Close()
 
-	parsedAuth, err := url.Parse(sess.authURL)
+	parsedAuth, err := url.Parse(sess.AuthURL)
 	if err != nil {
 		t.Fatalf("Auth-URL ungültig: %v", err)
 	}
@@ -222,7 +223,7 @@ func TestGeminiOAuthPKCELoopbackStateAndEnvPersistence(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := sess.waitAndExchange(ctx); err != nil {
+	if _, err := sess.WaitAndExchange(ctx); err != nil {
 		t.Fatalf("waitAndExchange Fehler: %v", err)
 	}
 
@@ -571,7 +572,7 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 	var stdout, stderr bytes.Buffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
 	modelExt := extensions.NewModelExtension(cfg, hooks, llm.NewClient(cfg, hooks, tokenSrv.Client()), ui)
-	modelExt.Register(hooks, cmds)
+	core.InitPlugin(modelExt.Plugin(), hooks, cmds)
 
 	// 1. CLI `/provider gemini-oauth` startet KEINEN OAuth-Login.
 	if code, err := cmds.Run(context.Background(), "/provider gemini-oauth"); err != nil || code != 0 {
@@ -779,7 +780,7 @@ func TestGeminiOAuthErrorPathsExpiryClientIDSuppressionAndCallback(t *testing.T)
 	}
 
 	// 3. TokenExpiringSoon bei fehlendem/ungültigem EXPIRES_AT -> true.
-	if !TokenExpiringSoon("", fakeNow, RefreshSkew) || !TokenExpiringSoon("not-a-timestamp", fakeNow, RefreshSkew) {
+	if !auth.TokenExpiringSoon("", fakeNow, RefreshSkew) || !auth.TokenExpiringSoon("not-a-timestamp", fakeNow, RefreshSkew) {
 		t.Fatal("TokenExpiringSoon muss bei fehlendem oder unparsebarem Ablaufzeitpunkt true liefern")
 	}
 
@@ -901,8 +902,8 @@ func TestGeminiOAuthErrorPathsExpiryClientIDSuppressionAndCallback(t *testing.T)
 	if err != nil {
 		t.Fatalf("startPKCELogin Fehler: %v", err)
 	}
-	defer sess.close()
-	parsedAuth, err := url.Parse(sess.authURL)
+	defer sess.Close()
+	parsedAuth, err := url.Parse(sess.AuthURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -920,7 +921,7 @@ func TestGeminiOAuthErrorPathsExpiryClientIDSuppressionAndCallback(t *testing.T)
 	}
 	cbCtx, cbCancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cbCancel()
-	if _, err := sess.waitAndExchange(cbCtx); err == nil || !strings.Contains(err.Error(), "Autorisierungscode") {
+	if _, err := sess.WaitAndExchange(cbCtx); err == nil || !strings.Contains(err.Error(), "Autorisierungscode") {
 		t.Fatalf("waitAndExchange hätte fehlenden code sofort melden müssen, bekam: %v", err)
 	}
 

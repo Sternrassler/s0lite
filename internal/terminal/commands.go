@@ -223,34 +223,6 @@ func onTerminalRunning(mgr *Manager) core.AfterFunc {
 	}
 }
 
-// RegisterHooks registriert den chat.end-Cleanup-Hook, compact.summary, terminal.cwd sowie terminal.running.
-func RegisterHooks(hooks *core.HookRegistry, mgr *Manager) {
-	if hooks == nil || mgr == nil {
-		return
-	}
-	hooks.After("chat.end", 0, func(_ *core.Call) error {
-		mgr.ResetSession()
-		return nil
-	})
-	hooks.After("compact.summary", 0, onCompactSummary(mgr))
-	hooks.After("terminal.cwd", 0, onTerminalCwd(mgr))
-	hooks.After("terminal.running", 0, onTerminalRunning(mgr))
-}
-
-// RegisterCommands registriert den Befehl /terminals (Alias /terminal, Option kill).
-func RegisterCommands(cmds *core.CommandRegistry, mgr *Manager, ui *core.UI) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(buildTerminalsCommand(mgr, ui))
-}
-
-// Register registriert sowohl den chat.end-Hook als auch den Befehl /terminals.
-func Register(hooks *core.HookRegistry, cmds *core.CommandRegistry, mgr *Manager, ui *core.UI) {
-	RegisterHooks(hooks, mgr)
-	RegisterCommands(cmds, mgr, ui)
-}
-
 // Plugin erzeugt das gebündelte terminal-Plugin für die PluginRegistry.
 func Plugin(mgr *Manager, ui *core.UI) core.Plugin {
 	return core.Plugin{

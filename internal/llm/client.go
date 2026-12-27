@@ -615,18 +615,6 @@ func (c *Client) Fetch(
 	return resp, nil
 }
 
-// Fetch verwendet DefaultClient.Fetch.
-func Fetch(
-	ctx context.Context,
-	provider Provider,
-	method string,
-	endpoint string,
-	body any,
-	extraHeaders map[string]string,
-) (*http.Response, error) {
-	return DefaultClient.Fetch(ctx, provider, method, endpoint, body, extraHeaders)
-}
-
 func resolveConfigExpr(cfg *core.Config, expr string) string {
 	if !strings.HasPrefix(expr, "$") {
 		return expr

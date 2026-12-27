@@ -148,7 +148,7 @@ func TestToolWarnThresholdAndOncePerTurn(t *testing.T) {
 	}
 	hooks := core.NewHookRegistry()
 	ext := NewCompactExtension(cfg, hooks, nil, nil, nil, nil, nil, nil)
-	ext.RegisterHooks(hooks)
+	core.InitPlugin(ext.Plugin(), hooks, nil)
 
 	if got := ext.ToolWarnThreshold(); got != DefaultToolWarnThreshold {
 		t.Fatalf("expected default threshold %d, got %d", DefaultToolWarnThreshold, got)

@@ -379,11 +379,6 @@ func ReloadProcess(
 	return core.ReloadProcess(ctx, cfg, hooks, session, hasMessages, notes, executableFunc, execFunc, turnActive)
 }
 
-// CommandFieldArgs zerlegt Befehlsargumente unter Erhalt der CLI-Argv-Grenzen aus ctx.
-func CommandFieldArgs(ctx context.Context, args string) []string {
-	return core.CommandFieldArgs(ctx, args)
-}
-
 func (c *CommandsExtension) runReloadCommand(ctx context.Context, _ string) (int, error) {
 	if err := reloadProcess(
 		ctx,
@@ -454,23 +449,6 @@ func (c *CommandsExtension) exitCommand() core.Command {
 		Aliases:     []string{"quit"},
 		Run:         c.runExitCommand,
 	}
-}
-
-// RegisterCommands registriert /help (/?), /init, /cleanup, /reload (/restart) und /exit (/quit).
-func (c *CommandsExtension) RegisterCommands(cmds *core.CommandRegistry) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(c.helpCommand())
-	cmds.Register(c.initCommand())
-	cmds.Register(c.cleanupCommand())
-	cmds.Register(c.reloadCommand())
-	cmds.Register(c.exitCommand())
-}
-
-// Register registriert die Commands der CommandsExtension.
-func (c *CommandsExtension) Register(_ *core.HookRegistry, cmds *core.CommandRegistry) {
-	c.RegisterCommands(cmds)
 }
 
 // Plugin liefert das gebündelte commands-Plugin für die PluginRegistry.

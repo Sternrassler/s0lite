@@ -522,33 +522,3 @@ func (r *Registry) Run(ctx context.Context, call llm.ToolCall) (out Result) {
 	}
 	return out
 }
-
-// Register registriert ein Tool in DefaultRegistry.
-func Register(t Tool) {
-	DefaultRegistry.Register(t)
-}
-
-// Unregister entfernt ein Tool aus DefaultRegistry.
-func Unregister(name string) {
-	DefaultRegistry.Unregister(name)
-}
-
-// Get sucht ein Tool in DefaultRegistry.
-func Get(name string) (Tool, bool) {
-	return DefaultRegistry.Get(name)
-}
-
-// List liefert alle Tools aus DefaultRegistry über tools.list.
-func List(ctx context.Context) []Tool {
-	return DefaultRegistry.List(ctx)
-}
-
-// ToolDefs liefert alle Tool-Schemata aus DefaultRegistry.
-func ToolDefs(ctx context.Context) []llm.ToolDef {
-	return DefaultRegistry.ToolDefs(ctx)
-}
-
-// Run führt call über DefaultRegistry aus.
-func Run(ctx context.Context, call llm.ToolCall) Result {
-	return DefaultRegistry.Run(ctx, call)
-}

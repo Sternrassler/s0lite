@@ -125,28 +125,6 @@ func (t *TitleExtension) onStatuslineItems(call *core.Call) error {
 	return nil
 }
 
-// RegisterHooks registriert das Statusline-Item "title" am Hook statusline.items (Order 0).
-func (t *TitleExtension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.After("statusline.items", 0, t.onStatuslineItems)
-}
-
-// RegisterCommands registriert /title in cmds.
-func (t *TitleExtension) RegisterCommands(cmds *core.CommandRegistry) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(t.titleCommand())
-}
-
-// Register registriert Hooks und Commands der TitleExtension.
-func (t *TitleExtension) Register(hooks *core.HookRegistry, cmds *core.CommandRegistry) {
-	t.RegisterHooks(hooks)
-	t.RegisterCommands(cmds)
-}
-
 // Plugin liefert das gebündelte title-Plugin für die PluginRegistry.
 func (t *TitleExtension) Plugin() core.Plugin {
 	return core.Plugin{

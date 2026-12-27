@@ -279,29 +279,3 @@ func (r *HookRegistry) InvokeContext(ctx context.Context, name string, fn func(c
 	call.Err = err
 	return call.Result, call.Err
 }
-
-// Before registriert einen Before-Hook in der globalen Standard-Registry.
-func Before(name string, order int, fn BeforeFunc) {
-	Hooks.Before(name, order, fn)
-}
-
-// After registriert einen After-Hook in der globalen Standard-Registry.
-func After(name string, order int, fn AfterFunc) {
-	Hooks.After(name, order, fn)
-}
-
-// Wrap registriert einen Wrap-Hook in der globalen Standard-Registry
-// (Vertrag zu next()-Reset und Abkürzung siehe WrapFunc und HookRegistry.Wrap).
-func Wrap(name string, order int, fn WrapFunc) {
-	Hooks.Wrap(name, order, fn)
-}
-
-// Invoke führt eine synchrone Funktion über die globale Standard-Registry aus.
-func Invoke(name string, fn func(*Call) (any, error), args ...any) (any, error) {
-	return Hooks.Invoke(name, fn, args...)
-}
-
-// InvokeContext führt eine context-fähige Funktion über die globale Standard-Registry aus.
-func InvokeContext(ctx context.Context, name string, fn func(context.Context, *Call) (any, error), args ...any) (any, error) {
-	return Hooks.InvokeContext(ctx, name, fn, args...)
-}

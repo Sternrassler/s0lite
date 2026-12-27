@@ -79,14 +79,6 @@ func (b *BranchExtension) onStatuslineItems(call *core.Call) error {
 	return nil
 }
 
-// RegisterHooks registriert das Statusline-Item "branch" am Hook statusline.items (Order -5).
-func (b *BranchExtension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.After("statusline.items", -5, b.onStatuslineItems)
-}
-
 // Plugin liefert das gebündelte branch-Plugin für die PluginRegistry.
 func (b *BranchExtension) Plugin() core.Plugin {
 	return core.Plugin{

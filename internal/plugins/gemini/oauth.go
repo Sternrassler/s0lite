@@ -2,17 +2,14 @@ package gemini
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
@@ -52,19 +49,11 @@ var DefaultScopes = []string{
 	"https://www.googleapis.com/auth/generative-language.retriever",
 }
 
-type oauthTokens struct {
-	accessToken  string
-	refreshToken string
-	expiresAt    string
-}
-
-type tokenResponse struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	ExpiresIn    int64  `json:"expires_in"`
-	TokenType    string `json:"token_type"`
-	Error        string `json:"error"`
-	ErrorDesc    string `json:"error_description"`
+var tokenSpec = auth.EnvTokenSpec{
+	ProviderLabel: "Google-OAuth",
+	AccessKey:     EnvAccessToken,
+	RefreshKey:    EnvRefreshToken,
+	ExpiresAtKey:  EnvExpiresAt,
 }
 
 func (a *Adapter) rememberConfig(cfg *core.Config) {
@@ -134,7 +123,7 @@ func (a *Adapter) clientID(cfg *core.Config) string {
 	if a != nil && strings.TrimSpace(a.ClientID) != "" {
 		return strings.TrimSpace(a.ClientID)
 	}
-	if v := readEnvKey(cfg, EnvClientID); v != "" {
+	if v := auth.ReadEnvKey(cfg, EnvClientID); v != "" {
 		return v
 	}
 	return DefaultClientID
@@ -144,105 +133,19 @@ func (a *Adapter) clientSecret(cfg *core.Config) string {
 	if a != nil && strings.TrimSpace(a.ClientSecret) != "" {
 		return strings.TrimSpace(a.ClientSecret)
 	}
-	return readEnvKey(cfg, EnvClientSecret)
+	return auth.ReadEnvKey(cfg, EnvClientSecret)
 }
 
 func (a *Adapter) scopes(cfg *core.Config) []string {
-	if a != nil && len(a.Scopes) > 0 {
-		out := make([]string, 0, len(a.Scopes))
-		for _, s := range a.Scopes {
-			if trimmed := strings.TrimSpace(s); trimmed != "" {
-				out = append(out, trimmed)
-			}
-		}
-		if len(out) > 0 {
-			return out
-		}
+	var override []string
+	if a != nil {
+		override = a.Scopes
 	}
-	if raw := readEnvKey(cfg, EnvScopes); raw != "" {
-		fields := strings.FieldsFunc(raw, func(r rune) bool {
-			return r == ',' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
-		})
-		if len(fields) > 0 {
-			return fields
-		}
-	}
-	return append([]string(nil), DefaultScopes...)
-}
-
-func readEnvKey(cfg *core.Config, key string) string {
-	if cfg != nil {
-		if v := strings.TrimSpace(cfg.Env()[key]); v != "" {
-			return v
-		}
-	}
-	return strings.TrimSpace(os.Getenv(key))
-}
-
-func readTokensFromEnv(cfg *core.Config) oauthTokens {
-	var t oauthTokens
-	if cfg != nil {
-		envMap := cfg.Env()
-		t.accessToken = strings.TrimSpace(envMap[EnvAccessToken])
-		t.refreshToken = strings.TrimSpace(envMap[EnvRefreshToken])
-		t.expiresAt = strings.TrimSpace(envMap[EnvExpiresAt])
-	}
-	if t.accessToken == "" {
-		t.accessToken = strings.TrimSpace(os.Getenv(EnvAccessToken))
-	}
-	if t.refreshToken == "" {
-		t.refreshToken = strings.TrimSpace(os.Getenv(EnvRefreshToken))
-	}
-	if t.expiresAt == "" {
-		t.expiresAt = strings.TrimSpace(os.Getenv(EnvExpiresAt))
-	}
-	return t
-}
-
-func saveTokens(cfg *core.Config, accessToken, refreshToken string, expiresAt time.Time) error {
-	if cfg == nil {
-		var err error
-		cfg, err = core.DefaultConfig()
-		if err != nil || cfg == nil {
-			return errors.New("keine Konfiguration zum Speichern der Google-OAuth-Tokens verfügbar")
-		}
-	}
-	if trimmed := strings.TrimSpace(accessToken); trimmed != "" {
-		if err := cfg.SetEnv(EnvAccessToken, trimmed); err != nil {
-			return err
-		}
-	}
-	if trimmed := strings.TrimSpace(refreshToken); trimmed != "" {
-		if err := cfg.SetEnv(EnvRefreshToken, trimmed); err != nil {
-			return err
-		}
-	}
-	if !expiresAt.IsZero() {
-		if err := cfg.SetEnv(EnvExpiresAt, strconv.FormatInt(expiresAt.Unix(), 10)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func effectiveAuthMode(prov llm.Provider, cfg *core.Config) string {
-	if prov.Extras != nil {
-		if auth, ok := prov.Extras["auth"].(string); ok && strings.TrimSpace(auth) != "" {
-			return strings.ToLower(strings.TrimSpace(auth))
-		}
-	}
-	if cfg != nil && strings.TrimSpace(prov.Name) != "" {
-		if v, ok := cfg.Get("providers", prov.Name, "extras", "auth"); ok {
-			if auth, ok := v.(string); ok && strings.TrimSpace(auth) != "" {
-				return strings.ToLower(strings.TrimSpace(auth))
-			}
-		}
-	}
-	return ""
+	return auth.ParseScopes(override, cfg, EnvScopes, DefaultScopes)
 }
 
 func explicitGeminiAuthMode(prov llm.Provider, cfg *core.Config) string {
-	switch effectiveAuthMode(prov, cfg) {
+	switch auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg) {
 	case "oauth":
 		return "oauth"
 	case "api-key", "apikey", "api_key":
@@ -265,7 +168,7 @@ func isGoogleAPIURL(u *url.URL) bool {
 	return host == "googleapis.com" || strings.HasSuffix(host, ".googleapis.com")
 }
 
-func isOAuthActive(prov llm.Provider, cfg *core.Config, req *http.Request, resolvedKey string, toks oauthTokens) bool {
+func isOAuthActive(prov llm.Provider, cfg *core.Config, req *http.Request, resolvedKey string, toks auth.EnvTokens) bool {
 	switch explicitGeminiAuthMode(prov, cfg) {
 	case "oauth":
 		return true
@@ -278,7 +181,7 @@ func isOAuthActive(prov llm.Provider, cfg *core.Config, req *http.Request, resol
 	if req != nil && (strings.TrimSpace(req.Header.Get("x-goog-api-key")) != "" || strings.TrimSpace(req.Header.Get("Authorization")) != "") {
 		return false
 	}
-	if toks.accessToken == "" && toks.refreshToken == "" {
+	if toks.AccessToken == "" && toks.RefreshToken == "" {
 		return false
 	}
 	return req != nil && isGoogleAPIURL(req.URL)
@@ -299,7 +202,7 @@ func validateGeminiOAuthURL(rawURL string) error {
 	return nil
 }
 
-func (a *Adapter) isOAuthMode(prov llm.Provider, cfg *core.Config, targetURL *url.URL, toks oauthTokens) bool {
+func (a *Adapter) isOAuthMode(prov llm.Provider, cfg *core.Config, targetURL *url.URL, toks auth.EnvTokens) bool {
 	switch explicitGeminiAuthMode(prov, cfg) {
 	case "oauth":
 		return true
@@ -312,7 +215,7 @@ func (a *Adapter) isOAuthMode(prov llm.Provider, cfg *core.Config, targetURL *ur
 	if _, _, hasHdr := llm.ResolveProviderAuthHeader(cfg, prov.Headers, "x-goog-api-key", "authorization"); hasHdr {
 		return false
 	}
-	if toks.accessToken == "" && toks.refreshToken == "" {
+	if toks.AccessToken == "" && toks.RefreshToken == "" {
 		return false
 	}
 	return targetURL != nil && isGoogleAPIURL(targetURL)
@@ -320,7 +223,7 @@ func (a *Adapter) isOAuthMode(prov llm.Provider, cfg *core.Config, targetURL *ur
 
 func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthReadiness {
 	prov.Normalize()
-	toks := readTokensFromEnv(cfg)
+	toks := auth.ReadEnvTokens(cfg, tokenSpec)
 	parsedURL, parseErr := url.Parse(strings.TrimSpace(prov.URL))
 	if parseErr != nil {
 		parsedURL = nil
@@ -331,18 +234,18 @@ func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthRe
 		if urlErr != nil {
 			urlReason = urlErr.Error()
 		}
-		expTime, hasExp := parseExpiresAt(toks.expiresAt)
+		expTime, hasExp := auth.ParseExpiresAt(toks.ExpiresAt)
 		hash := llm.BuildAuthContextHash(
 			prov.Name,
 			prov.EffectiveAPI(),
 			prov.URL,
 			llm.AuthModeOAuth,
 			"oauth:env",
-			toks.accessToken+"\x00"+toks.refreshToken,
+			toks.AccessToken+"\x00"+toks.RefreshToken,
 		)
 		return llm.EvaluateOAuthReadiness(llm.OAuthTokenState{
-			AccessToken:  toks.accessToken,
-			RefreshToken: toks.refreshToken,
+			AccessToken:  toks.AccessToken,
+			RefreshToken: toks.RefreshToken,
 			ExpiresAt:    expTime,
 			HasExpiresAt: hasExp,
 			Now:          a.now(),
@@ -354,109 +257,22 @@ func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthRe
 	return llm.EvaluateAPIKeyReadiness(cfg, prov, "x-goog-api-key", "authorization")
 }
 
-func parseExpiresAt(raw string) (time.Time, bool) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return time.Time{}, false
-	}
-	if n, err := strconv.ParseInt(trimmed, 10, 64); err == nil && n > 0 {
-		if n > 1_000_000_000_000 {
-			return time.UnixMilli(n), true
-		}
-		return time.Unix(n, 0), true
-	}
-	if t, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
-		return t, true
-	}
-	if t, err := time.Parse(time.RFC3339, trimmed); err == nil {
-		return t, true
-	}
-	return time.Time{}, false
-}
-
-// TokenExpiringSoon meldet true, wenn der hinterlegte Ablaufzeitpunkt fehlt,
-// nicht parsebar ist, weniger als skew in der Zukunft liegt oder bereits abgelaufen ist.
-func TokenExpiringSoon(expiresAtRaw string, now time.Time, skew time.Duration) bool {
-	exp, ok := parseExpiresAt(expiresAtRaw)
-	if !ok {
-		return true
-	}
-	return exp.Sub(now) < skew
-}
-
-func (a *Adapter) validateStaticToken(toks oauthTokens) error {
-	if toks.accessToken == "" && toks.refreshToken == "" {
+func (a *Adapter) validateStaticToken(toks auth.EnvTokens) error {
+	if toks.AccessToken == "" && toks.RefreshToken == "" {
 		return errors.New("nicht bei Google angemeldet (keine Google-OAuth-Tokens gefunden) – wähle gemini-oauth im interaktiven /provider-Dialog zur Anmeldung")
 	}
-	if toks.refreshToken == "" {
-		if exp, ok := parseExpiresAt(toks.expiresAt); ok && !exp.After(a.now()) {
+	if toks.RefreshToken == "" {
+		if exp, ok := auth.ParseExpiresAt(toks.ExpiresAt); ok && !exp.After(a.now()) {
 			return errors.New("Google-OAuth-Access-Token ist abgelaufen und es ist kein Refresh-Token vorhanden – bitte über den interaktiven /provider-Dialog (gemini-oauth) erneut anmelden")
 		}
 	}
 	return nil
 }
 
-func (a *Adapter) needsRefresh(toks oauthTokens) bool {
-	if toks.refreshToken == "" {
-		return false
-	}
-	if toks.accessToken == "" {
-		return true
-	}
-	return TokenExpiringSoon(toks.expiresAt, a.now(), RefreshSkew)
-}
-
-func (a *Adapter) computeExpiresAt(expiresIn int64) time.Time {
-	if expiresIn <= 0 {
-		expiresIn = 3600
-	}
-	return a.now().Add(time.Duration(expiresIn) * time.Second)
-}
-
-func (a *Adapter) exchangeFormToken(ctx context.Context, form url.Values) (tokenResponse, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.tokenURL(), strings.NewReader(form.Encode()))
-	if err != nil {
-		return tokenResponse{}, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := a.authHTTPClient().Do(req)
-	if err != nil {
-		return tokenResponse{}, err
-	}
-	defer resp.Body.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
-	if err != nil {
-		return tokenResponse{}, err
-	}
-	var parsed tokenResponse
-	_ = json.Unmarshal(raw, &parsed)
-
-	if resp.StatusCode >= 400 {
-		msg := strings.TrimSpace(parsed.ErrorDesc)
-		if msg == "" {
-			msg = strings.TrimSpace(parsed.Error)
-		}
-		if msg == "" {
-			msg = strings.TrimSpace(string(raw))
-		}
-		return tokenResponse{}, fmt.Errorf("Google-OAuth-Token-Fehler (HTTP %d): %s", resp.StatusCode, core.SanitizeTerminalText(msg))
-	}
-	if strings.TrimSpace(parsed.AccessToken) == "" {
-		return tokenResponse{}, errors.New("Google-OAuth-Antwort enthält kein access_token")
-	}
-	return parsed, nil
-}
-
-func (a *Adapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refreshToken string) (tokenResponse, error) {
+func (a *Adapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refreshToken string) (auth.TokenResponse, error) {
 	clientID := a.clientID(cfg)
 	if clientID == "" {
-		return tokenResponse{}, fmt.Errorf(
+		return auth.TokenResponse{}, fmt.Errorf(
 			"keine Google-OAuth-Client-ID konfiguriert – bitte %s (und für Desktop-Clients ggf. %s) in .env oder der Umgebung setzen",
 			EnvClientID, EnvClientSecret,
 		)
@@ -468,13 +284,13 @@ func (a *Adapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refr
 	if secret := a.clientSecret(cfg); secret != "" {
 		form.Set("client_secret", secret)
 	}
-	return a.exchangeFormToken(ctx, form)
+	return auth.ExchangeFormToken(ctx, a.authHTTPClient(), a.tokenURL(), form, "Google-OAuth")
 }
 
-func (a *Adapter) exchangeAuthCode(ctx context.Context, cfg *core.Config, code, redirectURI, codeVerifier string) (tokenResponse, error) {
+func (a *Adapter) exchangeAuthCode(ctx context.Context, cfg *core.Config, code, redirectURI, codeVerifier string) (auth.TokenResponse, error) {
 	clientID := a.clientID(cfg)
 	if clientID == "" {
-		return tokenResponse{}, fmt.Errorf(
+		return auth.TokenResponse{}, fmt.Errorf(
 			"keine Google-OAuth-Client-ID konfiguriert – bitte %s (und für Desktop-Clients ggf. %s) in .env oder der Umgebung setzen",
 			EnvClientID, EnvClientSecret,
 		)
@@ -488,38 +304,38 @@ func (a *Adapter) exchangeAuthCode(ctx context.Context, cfg *core.Config, code, 
 	if secret := a.clientSecret(cfg); secret != "" {
 		form.Set("client_secret", secret)
 	}
-	return a.exchangeFormToken(ctx, form)
+	return auth.ExchangeFormToken(ctx, a.authHTTPClient(), a.tokenURL(), form, "Google-OAuth")
 }
 
 func (a *Adapter) ensureFreshToken(ctx context.Context, cfg *core.Config) (string, error) {
-	toks := readTokensFromEnv(cfg)
+	toks := auth.ReadEnvTokens(cfg, tokenSpec)
 	if err := a.validateStaticToken(toks); err != nil {
 		return "", err
 	}
-	if !a.needsRefresh(toks) {
-		return toks.accessToken, nil
+	if !auth.NeedsRefresh(toks, a.now(), RefreshSkew) {
+		return toks.AccessToken, nil
 	}
 
 	a.authMu.Lock()
 	defer a.authMu.Unlock()
 
-	toks = readTokensFromEnv(cfg)
+	toks = auth.ReadEnvTokens(cfg, tokenSpec)
 	if err := a.validateStaticToken(toks); err != nil {
 		return "", err
 	}
-	if !a.needsRefresh(toks) {
-		return toks.accessToken, nil
+	if !auth.NeedsRefresh(toks, a.now(), RefreshSkew) {
+		return toks.AccessToken, nil
 	}
 
-	res, err := a.refreshAccessToken(ctx, cfg, toks.refreshToken)
+	res, err := a.refreshAccessToken(ctx, cfg, toks.RefreshToken)
 	if err != nil {
 		return "", fmt.Errorf("Google-OAuth-Token-Erneuerung fehlgeschlagen (%w) – bitte über den interaktiven /provider-Dialog (gemini-oauth) erneut anmelden", err)
 	}
 	newRefresh := strings.TrimSpace(res.RefreshToken)
 	if newRefresh == "" {
-		newRefresh = toks.refreshToken
+		newRefresh = toks.RefreshToken
 	}
-	if err := saveTokens(cfg, res.AccessToken, newRefresh, a.computeExpiresAt(res.ExpiresIn)); err != nil {
+	if err := auth.SaveEnvTokens(cfg, tokenSpec, res.AccessToken, newRefresh, auth.ComputeExpiresAt(a.now(), res.ExpiresIn)); err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(res.AccessToken), nil

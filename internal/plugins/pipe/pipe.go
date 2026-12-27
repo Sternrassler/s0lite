@@ -74,13 +74,6 @@ func NewExtension(
 	}
 }
 
-func (e *Extension) hooks() *core.HookRegistry {
-	if e != nil && e.Hooks != nil {
-		return e.Hooks
-	}
-	return core.Hooks
-}
-
 func (e *Extension) commands() *core.CommandRegistry {
 	if e != nil && e.Commands != nil {
 		return e.Commands
@@ -569,32 +562,6 @@ func (e *Extension) pipeCommand() core.Command {
 		},
 		Run: e.runPipeCommand,
 	}
-}
-
-// RegisterHooks registriert die benötigten Lebenszyklus- und Stream-Hooks für pipe.
-func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.Before("progress.begin", 0, e.onProgressBegin)
-	hooks.Before("kernel.message", -100, e.onBeforeKernelMessage)
-	hooks.After("agent.stream", 0, e.onAgentStream)
-	hooks.After("agent.say", 0, e.onAgentSay)
-	hooks.After("tools.start", 10, e.onToolsStart)
-}
-
-// RegisterCommands registriert den Befehl pipe.
-func (e *Extension) RegisterCommands(cmds *core.CommandRegistry) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(e.pipeCommand())
-}
-
-// Register registriert Hooks und Commands der Pipe-Extension.
-func (e *Extension) Register(hooks *core.HookRegistry, cmds *core.CommandRegistry) {
-	e.RegisterHooks(hooks)
-	e.RegisterCommands(cmds)
 }
 
 // Plugin liefert das gebündelte Plugin s0lite/pipe für die PluginRegistry.

@@ -119,7 +119,7 @@ func TestGitHubManifestDownloadAndRevisionExtraction(t *testing.T) {
 	gh.RawBaseURL = srv.URL
 	gh.APIBaseURL = srv.URL
 	gh.HTTPClient = srv.Client()
-	gh.RegisterHooks(hooks)
+	core.InitPlugin(gh.Plugin(), hooks, nil)
 
 	// Default ref -> HEAD
 	resHead, err := hooks.InvokeContext(context.Background(), "plugins.manifest", nil, PluginSource{

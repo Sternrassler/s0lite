@@ -263,7 +263,7 @@ func TestShellRejectRunningCommandInputPriorityResetAndTimeouts(t *testing.T) {
 func TestShellContextCancelOutputLimitBackgroundAndChatEnd(t *testing.T) {
 	hooks := core.NewHookRegistry()
 	mgr := NewManager(hooks, nil)
-	RegisterHooks(hooks, mgr)
+	core.InitPlugin(Plugin(mgr, nil), hooks, nil)
 	defer mgr.CloseAll()
 
 	times := DefaultTimes()
@@ -510,7 +510,7 @@ func TestShellQueuedExecuteReResolvesAfterKill(t *testing.T) {
 func TestCompactSummaryHookIncludesRunningSessions(t *testing.T) {
 	hooks := core.NewHookRegistry()
 	mgr := NewManager(hooks, nil)
-	RegisterHooks(hooks, mgr)
+	core.InitPlugin(Plugin(mgr, nil), hooks, nil)
 	defer mgr.CloseAll()
 
 	times := DefaultTimes()
@@ -575,7 +575,7 @@ func TestCompactSummaryHookIncludesRunningSessions(t *testing.T) {
 func TestManagerSessionCwdAndTerminalCwdHook(t *testing.T) {
 	hooks := core.NewHookRegistry()
 	mgr := NewManager(hooks, nil)
-	RegisterHooks(hooks, mgr)
+	core.InitPlugin(Plugin(mgr, nil), hooks, nil)
 	defer mgr.CloseAll()
 
 	// 1. Ohne gesetztes Dir vor Erststart liefert SessionCwd den os.Getwd()-Fallback.

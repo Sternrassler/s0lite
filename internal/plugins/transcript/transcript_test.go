@@ -68,7 +68,7 @@ func TestTranscriptStampsKeepAndRestartPreservingExistingTime(t *testing.T) {
 	tr := NewExtension(nil, hooks, store, inp, ui)
 	fixed := time.Date(2026, 5, 10, 14, 30, 45, 0, time.Local)
 	tr.Now = func() time.Time { return fixed }
-	tr.Register(hooks, cmds)
+	core.InitPlugin(tr.Plugin(), hooks, cmds)
 
 	if err := ag.Keep(context.Background(),
 		llm.Message{Role: "user", Content: "hallo"},
@@ -104,7 +104,7 @@ func TestTranscriptTextFormatsAllRolesAndEscapesControlChars(t *testing.T) {
 	hooks, cmds, store, ag, inp, ui, out := setupTranscriptTest(t, false)
 	tr := NewExtension(nil, hooks, store, inp, ui)
 	tr.Now = func() time.Time { return time.Date(2026, 5, 10, 9, 5, 0, 0, time.Local) }
-	tr.Register(hooks, cmds)
+	core.InitPlugin(tr.Plugin(), hooks, cmds)
 
 	if err := ag.Keep(context.Background(),
 		llm.Message{Role: "system", Content: "GEHEIMER_SYSTEM_PROMPT"},
@@ -194,7 +194,7 @@ func TestTranscriptInteractiveViewerLiveKeepBufferedOutputResizeAndRedraw(t *tes
 
 	tr := NewExtension(cfg, hooks, store, inp, ui)
 	tr.Now = func() time.Time { return time.Date(2026, 5, 10, 12, 0, 0, 0, time.Local) }
-	tr.Register(hooks, cmds)
+	core.InitPlugin(tr.Plugin(), hooks, cmds)
 
 	if err := ag.Keep(context.Background(), llm.Message{Role: "user", Content: "Erste Nachricht"}); err != nil {
 		t.Fatal(err)

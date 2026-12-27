@@ -214,23 +214,6 @@ func (e *Extension) statsCommand() core.Command {
 	}
 }
 
-// RegisterHooks registers tools.finish and stats.record hooks.
-func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.After("tools.finish", 0, e.onToolsFinish)
-	hooks.After("stats.record", 0, e.onStatsRecord)
-}
-
-// RegisterCommands registers /stats (and CLI `s0lite stats`).
-func (e *Extension) RegisterCommands(cmds *core.CommandRegistry) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(e.statsCommand())
-}
-
 // Plugin returns the bundled core.Plugin definition for s0lite/stats.
 func (e *Extension) Plugin() core.Plugin {
 	return core.Plugin{

@@ -265,29 +265,6 @@ func (e *Extension) imageCommand() core.Command {
 	}
 }
 
-// RegisterHooks registriert die System-Prompt-Section "image" und die Refused-Image-Recovery.
-func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	hooks.After("agent.sections", 0, e.onAgentSections)
-	hooks.After("llm.complete", -1, e.onLLMComplete)
-}
-
-// RegisterCommands registriert /image in cmds.
-func (e *Extension) RegisterCommands(cmds *core.CommandRegistry) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(e.imageCommand())
-}
-
-// Register registriert Hooks und Commands der Image-Extension.
-func (e *Extension) Register(hooks *core.HookRegistry, cmds *core.CommandRegistry) {
-	e.RegisterHooks(hooks)
-	e.RegisterCommands(cmds)
-}
-
 // Plugin liefert das gebündelte Plugin s0lite/image für die PluginRegistry.
 func (e *Extension) Plugin() core.Plugin {
 	return core.Plugin{

@@ -735,31 +735,6 @@ func (e *Extension) registerInputKeys() {
 	}
 }
 
-// RegisterHooks registriert die Lifecycle-, Notes- und Key-Hooks von s0lite/update.
-func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
-	if hooks == nil {
-		return
-	}
-	e.registerInputKeys()
-	hooks.After("kernel.start", 0, e.onKernelStart)
-	hooks.After("input.notes", 0, e.onInputNotes)
-	hooks.Before("input.key", 0, e.onInputKey)
-}
-
-// RegisterCommands registriert /update in cmds.
-func (e *Extension) RegisterCommands(cmds *core.CommandRegistry) {
-	if cmds == nil {
-		return
-	}
-	cmds.Register(e.updateCommand())
-}
-
-// Register registriert Hooks und Commands der Update-Extension.
-func (e *Extension) Register(hooks *core.HookRegistry, cmds *core.CommandRegistry) {
-	e.RegisterHooks(hooks)
-	e.RegisterCommands(cmds)
-}
-
 // Plugin liefert das gebündelte Plugin s0lite/update für die PluginRegistry.
 func (e *Extension) Plugin() core.Plugin {
 	return core.Plugin{
