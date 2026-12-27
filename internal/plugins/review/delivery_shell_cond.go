@@ -33,7 +33,7 @@ func checkMapfileInvocation(cmdName string, args []shellWord, st shellStmt) stri
 					cbWord = shellWord{value: flags[j+1:]}
 				} else {
 					if i+1 >= len(args) {
-						return fmt.Sprintf("%s-Option -C ohne Callback ist im Modus enforce blockiert", cmdName)
+						return cmdName + "-Option -C ohne Callback ist im Modus enforce blockiert"
 					}
 					i++
 					cbWord = args[i]
@@ -48,7 +48,7 @@ func checkMapfileInvocation(cmdName string, args []shellWord, st shellStmt) stri
 				}
 				j = len(flags)
 			case 'u':
-				return fmt.Sprintf("%s -u (Eingabe aus Dateideskriptor) ist im Modus enforce blockiert", cmdName)
+				return cmdName + " -u (Eingabe aus Dateideskriptor) ist im Modus enforce blockiert"
 			case 'd', 'n', 'O', 's', 'c':
 				if j+1 < len(flags) {
 					j = len(flags)
@@ -172,23 +172,7 @@ func checkWaitInvocation(args []shellWord) string {
 			case 'f', 'n':
 				j++
 			case 'p':
-				var targetWord shellWord
-				if j+1 < len(flags) {
-					targetWord = shellWord{value: flags[j+1:]}
-				} else {
-					if i+1 >= len(args) {
-						return "wait -p ohne Zielvariable ist im Modus enforce blockiert"
-					}
-					i++
-					targetWord = args[i]
-				}
-				if targetWord.isDynamic() {
-					return "dynamische Zielvariable bei wait -p ist im Modus enforce blockiert"
-				}
-				if name := extractShellVarName(targetWord.value); isProtectedShellEnvVar(name) {
-					return fmt.Sprintf("Änderung der geschützten Variable %s über wait -p ist im Modus enforce blockiert", name)
-				}
-				if reason := checkShellVarSubscript(targetWord.value, "wait -p"); reason != "" {
+				if reason := checkShellFlagTargetVar(flags, j, args, &i, "wait -p"); reason != "" {
 					return reason
 				}
 				j = len(flags)
@@ -227,6 +211,14 @@ func checkArithMutationStatic(expr, label string) string {
 }
 
 func checkArithExprWithMode(expr, label string, allowDynamic bool) string {
+	toks, errReason := tokenizeArithExpr(expr, label, allowDynamic)
+	if errReason != "" {
+		return errReason
+	}
+	return checkArithProtectedMutations(toks, expr, label, allowDynamic)
+}
+
+func tokenizeArithExpr(expr, label string, allowDynamic bool) ([]arithToken, string) {
 	s := strings.ReplaceAll(strings.ReplaceAll(expr, "\\\r\n", ""), "\\\n", "")
 	n := len(s)
 	toks := make([]arithToken, 0, 8)
@@ -239,7 +231,7 @@ func checkArithExprWithMode(expr, label string, allowDynamic bool) string {
 		}
 		if ch == '$' || ch == '`' {
 			if !allowDynamic {
-				return fmt.Sprintf("dynamischer arithmetischer Ausdruck bei %s ist im Modus enforce blockiert", label)
+				return nil, fmt.Sprintf("dynamischer arithmetischer Ausdruck bei %s ist im Modus enforce blockiert", label)
 			}
 			toks = append(toks, arithToken{kind: arithOtherOp, text: s[i : i+1]})
 			i++
@@ -301,6 +293,10 @@ func checkArithExprWithMode(expr, label string, allowDynamic bool) string {
 		i++
 	}
 
+	return toks, ""
+}
+
+func checkArithProtectedMutations(toks []arithToken, expr, label string, allowDynamic bool) string {
 	for k, tok := range toks {
 		if tok.kind != arithIdent || !isProtectedShellEnvVar(tok.text) {
 			continue
@@ -407,30 +403,45 @@ type condParser struct {
 	pos   int
 }
 
-func (p *condParser) parseOr() string {
-	if err := p.parseAnd(); err != "" {
+func (p *condParser) parseBinaryOp(op string, next func() string) string {
+	if err := next(); err != "" {
 		return err
 	}
-	for p.pos < len(p.words) && !p.words[p.pos].anyQuoted && !p.words[p.pos].isDynamic() && p.words[p.pos].value == "||" {
+	for p.pos < len(p.words) && !p.words[p.pos].anyQuoted && !p.words[p.pos].isDynamic() && p.words[p.pos].value == op {
 		p.pos++
-		if err := p.parseAnd(); err != "" {
+		if err := next(); err != "" {
 			return err
 		}
 	}
 	return ""
 }
 
+func (p *condParser) parseOr() string {
+	return p.parseBinaryOp("||", p.parseAnd)
+}
+
 func (p *condParser) parseAnd() string {
-	if err := p.parseNot(); err != "" {
-		return err
-	}
-	for p.pos < len(p.words) && !p.words[p.pos].anyQuoted && !p.words[p.pos].isDynamic() && p.words[p.pos].value == "&&" {
-		p.pos++
-		if err := p.parseNot(); err != "" {
-			return err
+	return p.parseBinaryOp("&&", p.parseNot)
+}
+
+func checkShellFlagTargetVar(flags string, j int, args []shellWord, i *int, label string) string {
+	var targetWord shellWord
+	if j+1 < len(flags) {
+		targetWord = shellWord{value: flags[j+1:]}
+	} else {
+		if *i+1 >= len(args) {
+			return label + " ohne Zielvariable ist im Modus enforce blockiert"
 		}
+		*i++
+		targetWord = args[*i]
 	}
-	return ""
+	if targetWord.isDynamic() {
+		return fmt.Sprintf("dynamische Zielvariable bei %s ist im Modus enforce blockiert", label)
+	}
+	if name := extractShellVarName(targetWord.value); isProtectedShellEnvVar(name) {
+		return fmt.Sprintf("Änderung der geschützten Variable %s über %s ist im Modus enforce blockiert", name, label)
+	}
+	return checkShellVarSubscript(targetWord.value, label)
 }
 
 func (p *condParser) parseNot() string {

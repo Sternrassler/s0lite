@@ -246,17 +246,18 @@ func (e *Extension) onAgentSections(call *core.Call) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Mode: %s\n", redact.Scan(rc.Mode).Text)
 
-	if hasRun {
+	switch {
+	case hasRun:
 		fmt.Fprintf(&b, "Stage: %s (%d)\n", runRep.Stage.String(), int(runRep.Stage))
 		fmt.Fprintf(&b, "Last run: %s (verdict=%s, coverageDeficit=%t)\n",
 			redact.Scan(runRep.RunID).Text,
 			redact.Scan(runRep.Verdict).Text,
 			runRep.CoverageDeficit,
 		)
-	} else if hasScope {
+	case hasScope:
 		fmt.Fprintf(&b, "Stage: %s (%d)\n", scopeRep.Stage.String(), int(scopeRep.Stage))
 		b.WriteString("Last run: none\n")
-	} else {
+	default:
 		b.WriteString("Stage: unscoped\n")
 	}
 

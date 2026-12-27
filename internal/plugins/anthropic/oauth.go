@@ -160,70 +160,20 @@ func isSubscriptionAuthActive(prov llm.Provider, cfg *core.Config, req *http.Req
 }
 
 func (a *Adapter) isOAuthMode(prov llm.Provider, cfg *core.Config, targetURL *url.URL, toks auth.EnvTokens) bool {
-	switch auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg) {
-	case authModeOAuth:
-		return true
-	case authModeAPIKey, "apikey", "api_key":
-		return false
-	}
-	if _, resolvedKey := llm.ResolveProviderKey(cfg, prov); resolvedKey != "" {
-		return false
-	}
-	if _, _, hasHdr := llm.ResolveProviderAuthHeader(cfg, prov.Headers, "x-api-key", "authorization"); hasHdr {
-		return false
-	}
-	if toks.AccessToken == "" && toks.RefreshToken == "" {
-		return false
-	}
-	return targetURL != nil && isAnthropicAPIURL(targetURL)
+	_, resolvedKey := llm.ResolveProviderKey(cfg, prov)
+	_, _, hasHdr := llm.ResolveProviderAuthHeader(cfg, prov.Headers, "x-api-key", "authorization")
+	return auth.IsOAuthMode(auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg), resolvedKey != "", hasHdr, targetURL, toks, isAnthropicAPIURL)
 }
 
 func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthReadiness {
 	prov.Normalize()
 	toks := auth.ReadEnvTokens(cfg, tokenSpec)
-	parsedURL, parseErr := url.Parse(strings.TrimSpace(prov.URL))
-	if parseErr != nil {
-		parsedURL = nil
-	}
+	parsedURL, _ := url.Parse(strings.TrimSpace(prov.URL))
 	if a.isOAuthMode(prov, cfg, parsedURL, toks) {
-		urlErr := validateOAuthTargetURL(parsedURL)
-		urlReason := ""
-		if urlErr != nil {
-			urlReason = urlErr.Error()
-		}
-		expTime, hasExp := auth.ParseExpiresAt(toks.ExpiresAt)
-		hash := llm.BuildAuthContextHash(
-			prov.Name,
-			prov.EffectiveAPI(),
-			prov.URL,
-			llm.AuthModeOAuth,
-			"oauth:env",
-			toks.AccessToken+"\x00"+toks.RefreshToken,
-		)
-		return llm.EvaluateOAuthReadiness(llm.OAuthTokenState{
-			AccessToken:  toks.AccessToken,
-			RefreshToken: toks.RefreshToken,
-			ExpiresAt:    expTime,
-			HasExpiresAt: hasExp,
-			Now:          a.now(),
-			RefreshSkew:  RefreshSkew,
-			URLValid:     urlErr == nil,
-			URLReason:    urlReason,
-		}, hash)
+		expTime, hasExp := auth.ResolveTokenExpiry(toks, false)
+		return llm.EvaluateProviderEnvOAuthReadiness(prov, toks.AccessToken, toks.RefreshToken, expTime, hasExp, a.now(), RefreshSkew, validateOAuthTargetURL(parsedURL))
 	}
 	return llm.EvaluateAPIKeyReadiness(cfg, prov, "x-api-key", "authorization")
-}
-
-func (a *Adapter) validateStaticToken(toks auth.EnvTokens) error {
-	if toks.AccessToken == "" && toks.RefreshToken == "" {
-		return errors.New("nicht bei Claude angemeldet (keine Anthropic-OAuth-Tokens gefunden) – wähle anthropic im interaktiven /provider-Dialog zur Anmeldung")
-	}
-	if toks.RefreshToken == "" {
-		if exp, ok := auth.ParseExpiresAt(toks.ExpiresAt); ok && !exp.After(a.now()) {
-			return errors.New("Anthropic-OAuth-Access-Token ist abgelaufen und es ist kein Refresh-Token vorhanden – bitte über den interaktiven /provider-Dialog (anthropic) erneut anmelden")
-		}
-	}
-	return nil
 }
 
 func (a *Adapter) exchangeJSONToken(ctx context.Context, payload map[string]any) (auth.TokenResponse, error) {
@@ -292,35 +242,13 @@ func (a *Adapter) exchangeAuthCode(ctx context.Context, cfg *core.Config, code, 
 }
 
 func (a *Adapter) ensureFreshToken(ctx context.Context, cfg *core.Config) (string, error) {
-	toks := auth.ReadEnvTokens(cfg, tokenSpec)
-	if err := a.validateStaticToken(toks); err != nil {
-		return "", err
-	}
-	if !auth.NeedsRefresh(toks, a.now(), RefreshSkew) {
-		return toks.AccessToken, nil
-	}
-
-	a.authMu.Lock()
-	defer a.authMu.Unlock()
-
-	toks = auth.ReadEnvTokens(cfg, tokenSpec)
-	if err := a.validateStaticToken(toks); err != nil {
-		return "", err
-	}
-	if !auth.NeedsRefresh(toks, a.now(), RefreshSkew) {
-		return toks.AccessToken, nil
-	}
-
-	res, err := a.refreshAccessToken(ctx, cfg, toks.RefreshToken)
-	if err != nil {
-		return "", fmt.Errorf("Anthropic-OAuth-Token-Erneuerung fehlgeschlagen (%w) – bitte über den interaktiven /provider-Dialog (anthropic) erneut anmelden", err)
-	}
-	newRefresh := strings.TrimSpace(res.RefreshToken)
-	if newRefresh == "" {
-		newRefresh = toks.RefreshToken
-	}
-	if err := auth.SaveEnvTokens(cfg, tokenSpec, res.AccessToken, newRefresh, auth.ComputeExpiresAt(a.now(), res.ExpiresIn)); err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(res.AccessToken), nil
+	return auth.EnsureFreshEnvToken(ctx, cfg, &a.authMu, auth.RefreshTokenSpec{
+		TokenSpec:     tokenSpec,
+		Now:           a.now,
+		RefreshSkew:   RefreshSkew,
+		MissingMsg:    "nicht bei Claude angemeldet (keine Anthropic-OAuth-Tokens gefunden) – wähle anthropic im interaktiven /provider-Dialog zur Anmeldung",
+		ExpiredMsg:    "Anthropic-OAuth-Access-Token ist abgelaufen und es ist kein Refresh-Token vorhanden – bitte über den interaktiven /provider-Dialog (anthropic) erneut anmelden",
+		RefreshErrFmt: "Anthropic-OAuth-Token-Erneuerung fehlgeschlagen (%w) – bitte über den interaktiven /provider-Dialog (anthropic) erneut anmelden",
+		Refresh:       a.refreshAccessToken,
+	})
 }

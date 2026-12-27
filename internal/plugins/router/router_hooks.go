@@ -76,7 +76,7 @@ func parseGuardsSlice(raw []any, errs *[]string) []GuardSpec {
 			case string:
 				g.MinTier = strings.TrimSpace(mt)
 			default:
-				if n, ok := parseIntValue(v); ok {
+				if n, ok := core.ParseIntValue(v); ok {
 					g.MinTier = strconv.Itoa(n)
 				} else {
 					*errs = append(*errs, fmt.Sprintf("router.guards[%d].minTier: Zeichenkette oder Zahl erwartet", idx))
@@ -95,7 +95,7 @@ func parseGuardsSlice(raw []any, errs *[]string) []GuardSpec {
 					g.Order = list
 				}
 			default:
-				if p, ok := parseIntValue(ov); ok {
+				if p, ok := core.ParseIntValue(ov); ok {
 					g.Priority = p
 				} else {
 					*errs = append(*errs, fmt.Sprintf("router.guards[%d].order: Array oder Ganzzahl erwartet", idx))

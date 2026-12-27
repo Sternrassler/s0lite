@@ -38,7 +38,7 @@ func TestRouterTestsSchemaValidationErrors(t *testing.T) {
 		if len(rc.Warnings) != 0 {
 			t.Fatalf("erwartete keine Warnings bei Nicht-Array, bekam %#v", rc.Warnings)
 		}
-		if !slices.Equal(h.routerExt.Validate(), rc.Errors) {
+		if !slices.Equal(h.routerExt.LoadConfig().Errors, rc.Errors) {
 			t.Fatalf("Validate() weicht von Errors ab")
 		}
 	})
@@ -95,8 +95,8 @@ func TestRouterTestsSchemaValidationErrors(t *testing.T) {
 		if len(rc.Warnings) != 1 || !strings.Contains(rc.Warnings[0], "router.tests[8]") {
 			t.Fatalf("erwartete genau eine Golden-Warning für router.tests[8], bekam %#v", rc.Warnings)
 		}
-		if !slices.Equal(h.routerExt.Validate(), rc.Errors) {
-			t.Fatalf("Validate() darf keine Golden-Warnings enthalten: got %#v, want %#v", h.routerExt.Validate(), rc.Errors)
+		if !slices.Equal(h.routerExt.LoadConfig().Errors, rc.Errors) {
+			t.Fatalf("Validate() darf keine Golden-Warnings enthalten: got %#v, want %#v", h.routerExt.LoadConfig().Errors, rc.Errors)
 		}
 	})
 
@@ -166,8 +166,8 @@ func TestRouterTestsGoldenEvaluationWarningsAndReachabilityCoexistence(t *testin
 	if len(rc.Errors) != 0 {
 		t.Fatalf("erwartete keine Errors, bekam %#v", rc.Errors)
 	}
-	if len(h.routerExt.Validate()) != 0 {
-		t.Fatalf("Validate() muss leer sein bei reinen Warnings, bekam %#v", h.routerExt.Validate())
+	if len(h.routerExt.LoadConfig().Errors) != 0 {
+		t.Fatalf("Validate() muss leer sein bei reinen Warnings, bekam %#v", h.routerExt.LoadConfig().Errors)
 	}
 
 	// 1 Reachability-Warning + 3 Golden-Warnings.

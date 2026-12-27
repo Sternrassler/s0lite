@@ -128,12 +128,13 @@ func (i *InputExtension) menuItemsForBox(box *Box) (items []menuItem, isChoiceMe
 		nameLower := strings.ToLower(cmd.Name)
 		matched := false
 		rank := 2
-		if query == "" {
+		switch {
+		case query == "":
 			matched = true
-		} else if nameLower == query {
+		case nameLower == query:
 			matched = true
 			rank = 0
-		} else if strings.Contains(nameLower, query) {
+		case strings.Contains(nameLower, query):
 			matched = true
 		}
 		for _, a := range cmd.Aliases {
@@ -194,7 +195,7 @@ func (i *InputExtension) renderBoxLines(box *Box, cols int, final bool) []string
 	topRule := ruleText
 	if box.Label != "" {
 		prefix := "─ " + sanitizeSingleLine(box.Label) + " "
-		rem := cols - Cells(prefix)
+		rem := cols - core.Cells(prefix)
 		if rem > 0 {
 			topRule = prefix + strings.Repeat("─", rem)
 		} else {
@@ -315,7 +316,7 @@ func RenderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int,
 	for idx, it := range items {
 		cleanLabels[idx] = sanitizeSingleLine(it.label)
 		cleanDescs[idx] = sanitizeSingleLine(it.description)
-		if w := Cells(cleanLabels[idx]); w > labelWidth {
+		if w := core.Cells(cleanLabels[idx]); w > labelWidth {
 			labelWidth = w
 		}
 	}
@@ -345,7 +346,7 @@ func RenderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int,
 	buildItemLines := func(idx int, _ menuItem) []string {
 		lbl := Cut(cleanLabels[idx], labelWidth)
 		desc := cleanDescs[idx]
-		pad := strings.Repeat(" ", max(0, labelWidth-Cells(lbl)))
+		pad := strings.Repeat(" ", max(0, labelWidth-core.Cells(lbl)))
 		prefix := "  "
 		lblOut := lbl
 		if idx == selectedIdx {
@@ -353,7 +354,7 @@ func RenderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int,
 			lblOut = u.Paint(lbl, "highlight", true)
 		}
 		if idx == selectedIdx && desc != "" {
-			wrappedDesc := Wrap(desc, descWidth)
+			wrappedDesc := core.WrapText(desc, descWidth)
 			out := make([]string, len(wrappedDesc))
 			out[0] = Cut(prefix+lblOut+pad+"  "+wrappedDesc[0], availCols)
 			contPrefix := strings.Repeat(" ", 2+labelWidth+2)
@@ -420,7 +421,7 @@ func RenderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int,
 	}
 
 	for r := range barH {
-		w := Cells(flat[r])
+		w := core.Cells(flat[r])
 		pad := strings.Repeat(" ", max(0, availCols-w))
 		barChar := u.Paint("│", "rule", false)
 		if r >= thumbStart && r < thumbStart+thumbLen {

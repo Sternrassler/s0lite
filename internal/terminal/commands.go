@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -55,7 +56,7 @@ func buildTerminalsCommand(mgr *Manager, ui *core.UI) core.Command {
 				return 1, fmt.Errorf("unbekannte Option %q (erwartet: kill <session|all>)", fields[0])
 			}
 			if len(fields) < 2 {
-				return 1, fmt.Errorf("Verwendung: /terminals kill <session|all>")
+				return 1, errors.New("Verwendung: /terminals kill <session|all>")
 			}
 			return killTerminals(mgr, ui, fields[1])
 		},

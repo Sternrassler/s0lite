@@ -21,40 +21,40 @@ import (
 
 func TestCellsWrapCutAndLayout(t *testing.T) {
 	// Cells: ANSI=0, CJK/Emoji=2, Combining=0, Backspace=-1
-	if got := Cells("abc"); got != 3 {
-		t.Fatalf("Cells(abc) = %d, erwartet 3", got)
+	if got := core.Cells("abc"); got != 3 {
+		t.Fatalf("core.Cells(abc) = %d, erwartet 3", got)
 	}
-	if got := Cells("\x1b[31mrot\x1b[0m\x1b]8;;https://example.org\x1b\\x\x1b]8;;\x1b\\"); got != 4 {
+	if got := core.Cells("\x1b[31mrot\x1b[0m\x1b]8;;https://example.org\x1b\\x\x1b]8;;\x1b\\"); got != 4 {
 		t.Fatalf("Cells mit ANSI/OSC = %d, erwartet 4", got)
 	}
-	if got := Cells("\x1b_mark\x1b\\hi\x1b_\x1b\\"); got != 2 {
+	if got := core.Cells("\x1b_mark\x1b\\hi\x1b_\x1b\\"); got != 2 {
 		t.Fatalf("Cells mit APC = %d, erwartet 2", got)
 	}
-	if got := Cells("日本🚀"); got != 6 {
-		t.Fatalf("Cells(日本🚀) = %d, erwartet 6", got)
+	if got := core.Cells("日本🚀"); got != 6 {
+		t.Fatalf("core.Cells(日本🚀) = %d, erwartet 6", got)
 	}
-	if got := Cells("e\u0301"); got != 1 {
-		t.Fatalf("Cells(e\\u0301) = %d, erwartet 1", got)
+	if got := core.Cells("e\u0301"); got != 1 {
+		t.Fatalf("core.Cells(e\\u0301) = %d, erwartet 1", got)
 	}
-	if got := Cells("abc\b"); got != 2 {
-		t.Fatalf("Cells(abc\\b) = %d, erwartet 2", got)
+	if got := core.Cells("abc\b"); got != 2 {
+		t.Fatalf("core.Cells(abc\\b) = %d, erwartet 2", got)
 	}
-	if got := Cells("\b"); got != -1 {
-		t.Fatalf("Cells(\\b) = %d, erwartet -1", got)
+	if got := core.Cells("\b"); got != -1 {
+		t.Fatalf("core.Cells(\\b) = %d, erwartet -1", got)
 	}
 
 	// Wrap: Wortumbruch, Überlange Wörter, Leerzeilen und breite Zeichen
-	if got := Wrap("hello world foo", 7); !slices.Equal(got, []string{"hello", "world", "foo"}) {
-		t.Fatalf("Wrap(hello world foo, 7) = %#v", got)
+	if got := core.WrapText("hello world foo", 7); !slices.Equal(got, []string{"hello", "world", "foo"}) {
+		t.Fatalf("core.WrapText(hello world foo, 7) = %#v", got)
 	}
-	if got := Wrap("abcdefgh", 5); !slices.Equal(got, []string{"abcde", "fgh"}) {
-		t.Fatalf("Wrap(abcdefgh, 5) = %#v", got)
+	if got := core.WrapText("abcdefgh", 5); !slices.Equal(got, []string{"abcde", "fgh"}) {
+		t.Fatalf("core.WrapText(abcdefgh, 5) = %#v", got)
 	}
-	if got := Wrap("a\n\nb", 10); !slices.Equal(got, []string{"a", "", "b"}) {
-		t.Fatalf("Wrap(a\\n\\nb, 10) = %#v", got)
+	if got := core.WrapText("a\n\nb", 10); !slices.Equal(got, []string{"a", "", "b"}) {
+		t.Fatalf("core.WrapText(a\\n\\nb, 10) = %#v", got)
 	}
-	if got := Wrap("日本語test", 5); !slices.Equal(got, []string{"日本", "語tes", "t"}) {
-		t.Fatalf("Wrap(日本語test, 5) = %#v", got)
+	if got := core.WrapText("日本語test", 5); !slices.Equal(got, []string{"日本", "語tes", "t"}) {
+		t.Fatalf("core.WrapText(日本語test, 5) = %#v", got)
 	}
 
 	// Cut: ANSI erhalten, mit … kürzen, Text nach CutSequence (ui.Cut) erhalten
@@ -66,20 +66,10 @@ func TestCellsWrapCutAndLayout(t *testing.T) {
 	}
 	withTail := "very long left part" + CutSequence + " [tag]"
 	gotTail := Cut(withTail, 12)
-	if !strings.HasSuffix(gotTail, CutSequence+" [tag]") || Cells(gotTail) != 12 {
-		t.Fatalf("Cut mit Text nach ui.Cut = %q (Cells=%d)", gotTail, Cells(gotTail))
+	if !strings.HasSuffix(gotTail, CutSequence+" [tag]") || core.Cells(gotTail) != 12 {
+		t.Fatalf("Cut mit Text nach ui.Cut = %q (Cells=%d)", gotTail, core.Cells(gotTail))
 	}
 
-	// Layout: Wortumbruch + Mark-Framing
-	laid := Layout("hello world", 7, "sec")
-	if len(laid) != 2 {
-		t.Fatalf("Layout len = %d, erwartet 2 (%#v)", len(laid), laid)
-	}
-	for _, l := range laid {
-		if !strings.HasPrefix(l, "\x1b_sec\x1b\\") || !strings.HasSuffix(l, CutSequence) {
-			t.Fatalf("Layout-Zeile fehlt Mark/Cut-Framing: %q", l)
-		}
-	}
 }
 
 func TestParseKeysANSIXtermKittyAndBracketedPaste(t *testing.T) {
@@ -374,10 +364,12 @@ func TestInputExtensionHistoryMenuScrollbarAndHandlers(t *testing.T) {
 	}
 
 	var globalHandled atomic.Bool
-	On("f10", func(_ context.Context, _ *Box, _ KeyEvent) bool {
+	keysMu.Lock()
+	KEYS["f10"] = func(_ context.Context, _ *Box, _ KeyEvent) bool {
 		globalHandled.Store(true)
 		return true
-	})
+	}
+	keysMu.Unlock()
 	t.Cleanup(func() {
 		keysMu.Lock()
 		delete(KEYS, "f10")
@@ -926,13 +918,13 @@ func TestInputReviewRound2Fixes(t *testing.T) {
 	if strings.Contains(fullLines[1], "…") {
 		t.Fatalf("Volle Zeile mit Cursor am Ende darf nicht gekürzt werden: %q", fullLines[1])
 	}
-	if !strings.Contains(fullLines[1], "\x1b[7m \x1b[0m") || Cells(fullLines[1]) > 10 {
-		t.Fatalf("Cursor-Zelle fehlt oder Zeile überschreitet 10 Spalten: %q (Cells=%d)", fullLines[1], Cells(fullLines[1]))
+	if !strings.Contains(fullLines[1], "\x1b[7m \x1b[0m") || core.Cells(fullLines[1]) > 10 {
+		t.Fatalf("Cursor-Zelle fehlt oder Zeile überschreitet 10 Spalten: %q (Cells=%d)", fullLines[1], core.Cells(fullLines[1]))
 	}
 	t.Setenv("TERM", "dumb")
 	dumbFullLines := inp.renderBoxLines(fullBox, 10, false)
-	if strings.Contains(dumbFullLines[1], "…") || !strings.HasSuffix(dumbFullLines[1], "|") || Cells(dumbFullLines[1]) > 10 {
-		t.Fatalf("TERM=dumb volle Zeile mit Cursor am Ende fehlerhaft: %q (Cells=%d)", dumbFullLines[1], Cells(dumbFullLines[1]))
+	if strings.Contains(dumbFullLines[1], "…") || !strings.HasSuffix(dumbFullLines[1], "|") || core.Cells(dumbFullLines[1]) > 10 {
+		t.Fatalf("TERM=dumb volle Zeile mit Cursor am Ende fehlerhaft: %q (Cells=%d)", dumbFullLines[1], core.Cells(dumbFullLines[1]))
 	}
 	t.Setenv("TERM", "xterm-256color")
 
@@ -1250,14 +1242,14 @@ func TestInputAskingSuppression(t *testing.T) {
 	inp := NewInputExtension(nil, hooks, core.NewCommandRegistry(), nil, nil, ui)
 	inp.RegisterHooks(hooks)
 
-	if !inp.Asking() || !asking(context.Background(), hooks, ui) {
+	if !inp.Asking() || !core.Asking(context.Background(), hooks, ui) {
 		t.Fatal("Asking() hätte im TTY-Modus true sein müssen")
 	}
 
 	// Kontextbasierte Unterdrückung wirkt selektiv ohne globalen Zustand zu verändern.
-	suppressedCtx := WithAskingSuppressed(context.Background())
-	if asking(suppressedCtx, hooks, ui) {
-		t.Fatal("asking(WithAskingSuppressed) hätte false sein müssen")
+	suppressedCtx := core.WithAskingSuppressed(context.Background())
+	if core.Asking(suppressedCtx, hooks, ui) {
+		t.Fatal("core.Asking(WithAskingSuppressed) hätte false sein müssen")
 	}
 	if !inp.Asking() {
 		t.Fatal("globales Asking() muss bei reiner Kontext-Unterdrückung true bleiben")
@@ -1266,7 +1258,7 @@ func TestInputAskingSuppression(t *testing.T) {
 	// Referenzgezählte Unterdrückung via SuppressAsking().
 	r1 := inp.SuppressAsking()
 	r2 := inp.SuppressAsking()
-	if inp.Asking() || asking(context.Background(), hooks, ui) {
+	if inp.Asking() || core.Asking(context.Background(), hooks, ui) {
 		t.Fatal("Asking() hätte während SuppressAsking() false sein müssen")
 	}
 	r1()
@@ -1276,7 +1268,7 @@ func TestInputAskingSuppression(t *testing.T) {
 	r2()
 	// Idempotenter Mehrfachaufruf der Restore-Funktion darf Zähler nicht negativ machen.
 	r2()
-	if !inp.Asking() || !asking(context.Background(), hooks, ui) {
+	if !inp.Asking() || !core.Asking(context.Background(), hooks, ui) {
 		t.Fatal("Asking() hätte nach vollständiger Freigabe wieder true sein müssen")
 	}
 }
@@ -1284,8 +1276,8 @@ func TestInputAskingSuppression(t *testing.T) {
 func TestInputCutWideTailPrefillAnyKeyAndResize(t *testing.T) {
 	// 1. Cut terminiert sicher auch bei avail <= 0 mit breitem Tail nach CutSequence.
 	gotCut := Cut("a"+CutSequence+"abcdef", 3)
-	if gotCut != CutSequence+"ab…" || Cells(gotCut) > 3 {
-		t.Fatalf("Cut mit breitem Tail unerwartet: %q (Cells=%d)", gotCut, Cells(gotCut))
+	if gotCut != CutSequence+"ab…" || core.Cells(gotCut) > 3 {
+		t.Fatalf("Cut mit breitem Tail unerwartet: %q (Cells=%d)", gotCut, core.Cells(gotCut))
 	}
 
 	r, w, err := os.Pipe()
@@ -1558,9 +1550,9 @@ func TestInputExtensionCoreDialogBoxCompatibility(t *testing.T) {
 	}
 	extNoHook := NewBox()
 	extNoHook.Label = "ExtNoHook"
-	res, escCancelled, escErr = RunDialog(ctx, hooks, ui, extNoHook)
+	res, escCancelled, escErr = runDialog(ctx, hooks, ui, extNoHook)
 	if escErr != nil || !escCancelled || res != "" {
-		t.Fatalf("extensions.RunDialog(hooks!=nil ohne Handler) = (%q, %v, %v), erwartet (\"\", true, nil)", res, escCancelled, escErr)
+		t.Fatalf("extensions.runDialog(hooks!=nil ohne Handler) = (%q, %v, %v), erwartet (\"\", true, nil)", res, escCancelled, escErr)
 	}
 
 	// 4. toCoreDialog koppelt spätere SetUpdate/SetText-Aufrufe live an den laufenden Dialog (hooks == nil).
@@ -1576,9 +1568,9 @@ func TestInputExtensionCoreDialogBoxCompatibility(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 		_, _ = w.Write([]byte("\r"))
 	}()
-	chosenBridge, bridgeCancelled, bridgeErr := RunDialog(ctx, nil, ui, liveExtBox)
+	chosenBridge, bridgeCancelled, bridgeErr := runDialog(ctx, nil, ui, liveExtBox)
 	if bridgeErr != nil || bridgeCancelled || chosenBridge != "second" {
-		t.Fatalf("extensions.RunDialog(hooks=nil, live SetUpdate) = (%q, %v, %v), erwartet (\"second\", false, nil)", chosenBridge, bridgeCancelled, bridgeErr)
+		t.Fatalf("extensions.runDialog(hooks=nil, live SetUpdate) = (%q, %v, %v), erwartet (\"second\", false, nil)", chosenBridge, bridgeCancelled, bridgeErr)
 	}
 
 	// 5. Abwärtskompatibilität & Sanitizing in boxFromCoreDialog / DialogLabel / InputBoxPort / OnResize.

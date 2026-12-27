@@ -221,7 +221,7 @@ func startFFmpegRecorder(cfg Config, sigIntWait time.Duration) (Recorder, error)
 		"-acodec", "pcm_s16le",
 		"pipe:1",
 	}
-	cmd := exec.Command(cfg.FFmpeg, args...)
+	cmd := exec.CommandContext(context.Background(), cfg.FFmpeg, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err

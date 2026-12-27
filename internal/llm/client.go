@@ -589,7 +589,7 @@ func (c *Client) Fetch(
 	}
 
 	res, fetchErr := c.hooks().InvokeContext(ctx, "llm.fetch", func(callCtx context.Context, _ *core.Call) (any, error) {
-		resp, err := c.httpClient().Do(req)
+		resp, err := c.httpClient().Do(req) //nolint:bodyclose // caller of Fetch owns and closes the returned response body
 		if err != nil {
 			if callCtx.Err() != nil {
 				return nil, callCtx.Err()
@@ -748,6 +748,46 @@ func EvaluateOAuthReadiness(state OAuthTokenState, authContextHash string) AuthR
 		Reason:          "OAuth-Access-Token läuft bald ab ohne Refresh-Token",
 		AuthContextHash: authContextHash,
 	}
+}
+
+// BuildProviderEnvOAuthContextHash erzeugt den deterministischen OAuth-Kontext-Hash aus Provider und Env-Tokens.
+func BuildProviderEnvOAuthContextHash(prov Provider, accessToken, refreshToken string) string {
+	return BuildAuthContextHash(
+		prov.Name,
+		prov.EffectiveAPI(),
+		prov.URL,
+		AuthModeOAuth,
+		"oauth:env",
+		accessToken+"\x00"+refreshToken,
+	)
+}
+
+// EvaluateProviderEnvOAuthReadiness erstellt den OAuth-Context-Hash aus Provider + Env-Tokens
+// und wertet die OAuth-Readiness einheitlich aus.
+func EvaluateProviderEnvOAuthReadiness(
+	prov Provider,
+	accessToken, refreshToken string,
+	expiresAt time.Time,
+	hasExpiresAt bool,
+	now time.Time,
+	refreshSkew time.Duration,
+	urlErr error,
+) AuthReadiness {
+	urlReason := ""
+	if urlErr != nil {
+		urlReason = urlErr.Error()
+	}
+	hash := BuildProviderEnvOAuthContextHash(prov, accessToken, refreshToken)
+	return EvaluateOAuthReadiness(OAuthTokenState{
+		AccessToken:  accessToken,
+		RefreshToken: refreshToken,
+		ExpiresAt:    expiresAt,
+		HasExpiresAt: hasExpiresAt,
+		Now:          now,
+		RefreshSkew:  refreshSkew,
+		URLValid:     urlErr == nil,
+		URLReason:    urlReason,
+	}, hash)
 }
 
 // EvaluateAPIKeyReadiness prüft explizite Auth-Header sowie EffectiveKey() für den Modus "api-key".

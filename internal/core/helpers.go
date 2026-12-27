@@ -1,8 +1,10 @@
 package core
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -114,7 +116,7 @@ func IsASCIIDigits(s string) bool {
 	if s == "" {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		if s[i] < '0' || s[i] > '9' {
 			return false
 		}
@@ -187,4 +189,33 @@ func CountWrappedLines(text string, cols int) int {
 		col += rw
 	}
 	return lines
+}
+
+// ParseIntValue konvertiert int, int64, ganzzahlige float64 oder json.Number sicher in int.
+func ParseIntValue(val any) (int, bool) {
+	switch v := val.(type) {
+	case int:
+		return v, true
+	case int64:
+		if v < math.MinInt || v > math.MaxInt {
+			return 0, false
+		}
+		return int(v), true
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v {
+			return 0, false
+		}
+		if v < math.MinInt || v > math.MaxInt {
+			return 0, false
+		}
+		return int(v), true
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil || n < math.MinInt || n > math.MaxInt {
+			return 0, false
+		}
+		return int(n), true
+	default:
+		return 0, false
+	}
 }

@@ -182,7 +182,7 @@ func (m *ModelExtension) ChooseProvider(ctx context.Context) (string, error) {
 		if m.ChooseProviderFunc != nil {
 			return m.ChooseProviderFunc(callCtx, providers)
 		}
-		if len(providers) == 0 || !asking(callCtx, hooks, ui) {
+		if len(providers) == 0 || !core.Asking(callCtx, hooks, ui) {
 			return "", nil
 		}
 		return m.runProviderDialog(callCtx, cfg, ui, activeProv, providers)
@@ -289,7 +289,7 @@ func (m *ModelExtension) runProviderCommand(ctx context.Context, args string) (i
 		return 0, nil
 	}
 
-	isInteractive := asking(ctx, m.hooks(), ui)
+	isInteractive := core.Asking(ctx, m.hooks(), ui)
 	chosen, err := m.ChooseProvider(ctx)
 	if err != nil {
 		return 1, err
@@ -505,7 +505,7 @@ func (m *ModelExtension) runModelCommand(ctx context.Context, args string) (int,
 		return 0, nil
 	}
 
-	if asking(ctx, m.hooks(), ui) {
+	if core.Asking(ctx, m.hooks(), ui) {
 		return m.runModelDialog(ctx, ui, prov, activeModel)
 	}
 
@@ -600,27 +600,15 @@ func (m *ModelExtension) modelCommand() core.Command {
 	}
 }
 
-// FormatModelWithReasoning hängt die konfigurierte Reasoning-/Effort-Stufe
-// mit Bindestrich an den Modellnamen an, sofern sie gesetzt und nicht "default" ist.
-func FormatModelWithReasoning(model, reasoning string) string {
-	return core.FormatModelWithReasoning(model, reasoning)
-}
-
-// ModelReasoningLevel liest die konfigurierte Reasoning-/Effort-Stufe für
-// provName/modelID aus cfg und gibt "" zurück, wenn nichts oder "default" gesetzt ist.
-func ModelReasoningLevel(cfg *core.Config, provName, modelID string) string {
-	return core.ModelReasoningLevel(cfg, provName, modelID)
-}
-
 func (m *ModelExtension) onStatuslineItems(call *core.Call) error {
 	provName, modelID := m.ActiveSelection()
 	short := shortProgressModel(modelID)
 	text := ""
 	if short != "" {
-		effort := ModelReasoningLevel(m.config(), provName, modelID)
-		text = "✻ " + FormatModelWithReasoning(short, effort)
+		effort := core.ModelReasoningLevel(m.config(), provName, modelID)
+		text = "✻ " + core.FormatModelWithReasoning(short, effort)
 	}
-	appendStatuslineItem(call, Item{
+	core.AppendStatusItem(call, Item{
 		Title: "model",
 		Text:  text,
 	})

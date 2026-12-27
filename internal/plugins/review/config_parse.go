@@ -1,11 +1,9 @@
 package review
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/Sternrassler/s0lite/internal/core"
-	"math"
 	"path"
 	"path/filepath"
 	"slices"
@@ -110,34 +108,6 @@ func parseRecordDir(raw string) (string, bool) {
 		return RecordDirRepo, true
 	default:
 		return "", false
-	}
-}
-
-func parseIntValue(val any) (int, bool) {
-	switch v := val.(type) {
-	case int:
-		return v, true
-	case int64:
-		if v < math.MinInt || v > math.MaxInt {
-			return 0, false
-		}
-		return int(v), true
-	case float64:
-		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v {
-			return 0, false
-		}
-		if v < math.MinInt || v > math.MaxInt {
-			return 0, false
-		}
-		return int(v), true
-	case json.Number:
-		n, err := v.Int64()
-		if err != nil {
-			return 0, false
-		}
-		return int(n), true
-	default:
-		return 0, false
 	}
 }
 

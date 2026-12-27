@@ -102,7 +102,7 @@ func StartPKCELogin(opts PKCELoginOptions) (*PKCELoginSession, error) {
 		return nil, fmt.Errorf("OAuth-State konnte nicht erzeugt werden: %w", err)
 	}
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("lokaler OAuth-Callback-Server konnte nicht gestartet werden: %w", err)
 	}

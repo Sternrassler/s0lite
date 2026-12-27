@@ -40,7 +40,7 @@ type Agent struct {
 	Hooks                 *core.HookRegistry
 	Commands              *core.CommandRegistry
 	Config                *core.Config
-	MaxSteps              int // 0 = DefaultMaxSteps, <0 = unbegrenzt
+	MaxSteps              int // 0 = Env/Config/DefaultMaxSteps, <0 = unbegrenzt
 	MaxParallelTools      int // 0 = DefaultMaxParallelTools, <0 = unbegrenzt
 	MaxRepeatedToolErrors int // 0 = Config/DefaultMaxRepeatedToolErrors, <0 = deaktiviert
 

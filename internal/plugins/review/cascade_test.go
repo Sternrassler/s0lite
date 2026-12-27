@@ -1005,3 +1005,15 @@ func TestApplyTieredReasoning(t *testing.T) {
 		}
 	}
 }
+
+// ClassifyCandidateError klassifiziert einen Ausführungsfehler deterministisch für candidatesTried.
+func ClassifyCandidateError(err error, candCtx, totalCtx context.Context) (CandidateOutcome, string) {
+	var candErr, totalErr error
+	if candCtx != nil {
+		candErr = candCtx.Err()
+	}
+	if totalCtx != nil {
+		totalErr = totalCtx.Err()
+	}
+	return classifyCandidateFailure(err, candErr, totalErr)
+}

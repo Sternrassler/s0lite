@@ -323,7 +323,7 @@ func checkExportInvocation(args []shellWord) string {
 		}
 		name, sub, hasSub, rhs, hasEq, subErr := splitShellAssignText(a.value)
 		if subErr != "" {
-			return fmt.Sprintf("%s bei export ist im Modus enforce blockiert", subErr)
+			return subErr + " bei export ist im Modus enforce blockiert"
 		}
 		if isProtectedShellEnvVar(name) {
 			return fmt.Sprintf("Exportieren der geschützten Variable %s ist im Modus enforce blockiert", name)
@@ -342,123 +342,137 @@ func checkExportInvocation(args []shellWord) string {
 	return ""
 }
 
+type declareFlags struct {
+	hasExport    bool
+	hasGlobal    bool
+	hasNameref   bool
+	hasInteger   bool
+	hasPrintOnly bool
+}
+
+func (f *declareFlags) applyFlagWord(val string) {
+	if !strings.HasPrefix(val, "-") {
+		return
+	}
+	flags := val[1:]
+	if strings.ContainsRune(flags, 'x') {
+		f.hasExport = true
+	}
+	if strings.ContainsRune(flags, 'g') {
+		f.hasGlobal = true
+	}
+	if strings.ContainsRune(flags, 'n') {
+		f.hasNameref = true
+	}
+	if strings.ContainsRune(flags, 'i') {
+		f.hasInteger = true
+	}
+	if strings.ContainsRune(flags, 'p') || strings.ContainsRune(flags, 'f') || strings.ContainsRune(flags, 'F') {
+		f.hasPrintOnly = true
+	}
+}
+
+func checkDeclareEnvAssign(cmdName string, a shellWord, f declareFlags) string {
+	if isProtectedShellEnvVar(a.envName) {
+		return fmt.Sprintf("Änderung der geschützten Variable %s über %s ist im Modus enforce blockiert", a.envName, cmdName)
+	}
+	if a.envHasSubscript {
+		if a.envSubscriptDynamic {
+			return fmt.Sprintf("dynamischer arithmetischer Ausdruck bei %s Array-Subskript ist im Modus enforce blockiert", cmdName)
+		}
+		if reason := checkArithExpr(a.envSubscript, cmdName+" Array-Subskript"); reason != "" {
+			return reason
+		}
+	}
+	if f.hasNameref {
+		if a.envValDynamic || isProtectedShellEnvVar(extractShellVarName(a.envRHS)) {
+			return fmt.Sprintf("Nameref-Bindung über %s -n ist im Modus enforce blockiert", cmdName)
+		}
+		if reason := checkShellVarSubscript(a.envRHS, cmdName+" -n"); reason != "" {
+			return reason
+		}
+	}
+	if f.hasInteger {
+		if a.envValDynamic {
+			return fmt.Sprintf("dynamischer arithmetischer Ausdruck bei %s -i ist im Modus enforce blockiert", cmdName)
+		}
+		return checkArithExpr(a.envRHS, cmdName+" -i")
+	}
+	if a.hasANSI {
+		return fmt.Sprintf("ANSI-C-Zeichenkette bei %s ist im Modus enforce blockiert", cmdName)
+	}
+	if a.envRHS != "" {
+		return checkArithMutationStatic(a.envRHS, cmdName)
+	}
+	return ""
+}
+
+func checkDeclareTextArg(cmdName string, val string, f declareFlags) string {
+	name, sub, hasSub, rhs, hasEq, subErr := splitShellAssignText(val)
+	if subErr != "" {
+		return fmt.Sprintf("%s bei %s ist im Modus enforce blockiert", subErr, cmdName)
+	}
+	if isProtectedShellEnvVar(name) {
+		return fmt.Sprintf("Änderung der geschützten Variable %s über %s ist im Modus enforce blockiert", name, cmdName)
+	}
+	if hasSub {
+		if reason := checkArithExpr(sub, cmdName+" Array-Subskript"); reason != "" {
+			return reason
+		}
+	}
+	if f.hasNameref && hasEq {
+		if isProtectedShellEnvVar(extractShellVarName(rhs)) {
+			return fmt.Sprintf("Nameref-Bindung an geschützte Variable %s über %s -n ist im Modus enforce blockiert", extractShellVarName(rhs), cmdName)
+		}
+		if reason := checkShellVarSubscript(rhs, cmdName+" -n"); reason != "" {
+			return reason
+		}
+	}
+	if f.hasInteger && hasEq {
+		return checkArithExpr(rhs, cmdName+" -i")
+	}
+	if hasEq && rhs != "" {
+		return checkArithMutationStatic(rhs, cmdName)
+	}
+	return ""
+}
+
 func checkDeclareInvocation(cmdName string, args []shellWord) string {
 	afterEnd := false
-	hasExport := false
-	hasGlobal := false
-	hasNameref := false
-	hasInteger := false
-	hasPrintOnly := false
+	var f declareFlags
 	for _, a := range args {
 		if !afterEnd && !a.isDynamic() && a.value == "--" {
 			afterEnd = true
 			continue
 		}
 		if !afterEnd && !a.isDynamic() && (strings.HasPrefix(a.value, "-") || strings.HasPrefix(a.value, "+")) && len(a.value) > 1 {
-			flags := a.value[1:]
-			if strings.HasPrefix(a.value, "-") {
-				if strings.ContainsRune(flags, 'x') {
-					hasExport = true
-				}
-				if strings.ContainsRune(flags, 'g') {
-					hasGlobal = true
-				}
-				if strings.ContainsRune(flags, 'n') {
-					hasNameref = true
-				}
-				if strings.ContainsRune(flags, 'i') {
-					hasInteger = true
-				}
-				if strings.ContainsRune(flags, 'p') || strings.ContainsRune(flags, 'f') || strings.ContainsRune(flags, 'F') {
-					hasPrintOnly = true
-				}
-			}
+			f.applyFlagWord(a.value)
 			continue
 		}
 		if a.isEnvAssign {
-			if isProtectedShellEnvVar(a.envName) {
-				return fmt.Sprintf("Änderung der geschützten Variable %s über %s ist im Modus enforce blockiert", a.envName, cmdName)
-			}
-			if a.envHasSubscript {
-				if a.envSubscriptDynamic {
-					return fmt.Sprintf("dynamischer arithmetischer Ausdruck bei %s Array-Subskript ist im Modus enforce blockiert", cmdName)
-				}
-				if reason := checkArithExpr(a.envSubscript, cmdName+" Array-Subskript"); reason != "" {
-					return reason
-				}
-			}
-			if hasNameref {
-				if a.envValDynamic || isProtectedShellEnvVar(extractShellVarName(a.envRHS)) {
-					return fmt.Sprintf("Nameref-Bindung über %s -n ist im Modus enforce blockiert", cmdName)
-				}
-				if reason := checkShellVarSubscript(a.envRHS, cmdName+" -n"); reason != "" {
-					return reason
-				}
-			}
-			if hasInteger {
-				if a.envValDynamic {
-					return fmt.Sprintf("dynamischer arithmetischer Ausdruck bei %s -i ist im Modus enforce blockiert", cmdName)
-				}
-				if reason := checkArithExpr(a.envRHS, cmdName+" -i"); reason != "" {
-					return reason
-				}
-			} else {
-				if a.hasANSI {
-					return fmt.Sprintf("ANSI-C-Zeichenkette bei %s ist im Modus enforce blockiert", cmdName)
-				}
-				if a.envRHS != "" {
-					if reason := checkArithMutationStatic(a.envRHS, cmdName); reason != "" {
-						return reason
-					}
-				}
+			if reason := checkDeclareEnvAssign(cmdName, a, f); reason != "" {
+				return reason
 			}
 			continue
 		}
 		if a.isDynamic() {
-			if hasExport || hasGlobal || hasNameref || hasInteger || !hasPrintOnly {
+			if f.hasExport || f.hasGlobal || f.hasNameref || f.hasInteger || !f.hasPrintOnly {
 				return fmt.Sprintf("dynamischer %s-Aufruf ist im Modus enforce blockiert", cmdName)
 			}
 			continue
 		}
-		name, sub, hasSub, rhs, hasEq, subErr := splitShellAssignText(a.value)
-		if subErr != "" {
-			return fmt.Sprintf("%s bei %s ist im Modus enforce blockiert", subErr, cmdName)
-		}
-		if isProtectedShellEnvVar(name) {
-			return fmt.Sprintf("Änderung der geschützten Variable %s über %s ist im Modus enforce blockiert", name, cmdName)
-		}
-		if hasSub {
-			if reason := checkArithExpr(sub, cmdName+" Array-Subskript"); reason != "" {
-				return reason
-			}
-		}
-		if hasNameref && hasEq {
-			if isProtectedShellEnvVar(extractShellVarName(rhs)) {
-				return fmt.Sprintf("Nameref-Bindung an geschützte Variable %s über %s -n ist im Modus enforce blockiert", extractShellVarName(rhs), cmdName)
-			}
-			if reason := checkShellVarSubscript(rhs, cmdName+" -n"); reason != "" {
-				return reason
-			}
-		}
-		if hasInteger && hasEq {
-			if reason := checkArithExpr(rhs, cmdName+" -i"); reason != "" {
-				return reason
-			}
-		} else if hasEq && rhs != "" {
-			if reason := checkArithMutationStatic(rhs, cmdName); reason != "" {
-				return reason
-			}
+		if reason := checkDeclareTextArg(cmdName, a.value, f); reason != "" {
+			return reason
 		}
 	}
-	if hasNameref && !hasPrintOnly {
+	if f.hasNameref && !f.hasPrintOnly {
 		return fmt.Sprintf("Setzen des Nameref-Attributs (-n) über %s ist im Modus enforce blockiert", cmdName)
 	}
-	if hasInteger && !hasPrintOnly {
+	if f.hasInteger && !f.hasPrintOnly {
 		return fmt.Sprintf("Setzen des Integer-Attributs (-i) über %s ist im Modus enforce blockiert", cmdName)
 	}
 	return ""
 }
-
 func checkUnsetInvocation(args []shellWord) string {
 	afterEnd := false
 	funcOnly := false
@@ -514,23 +528,7 @@ func checkReadInvocation(args []shellWord, st shellStmt) string {
 			case 'e', 'r', 's':
 				j++
 			case 'a':
-				var targetWord shellWord
-				if j+1 < len(flags) {
-					targetWord = shellWord{value: flags[j+1:]}
-				} else {
-					if i+1 >= len(args) {
-						return "read -a ohne Zielvariable ist im Modus enforce blockiert"
-					}
-					i++
-					targetWord = args[i]
-				}
-				if targetWord.isDynamic() {
-					return "dynamische Zielvariable bei read -a ist im Modus enforce blockiert"
-				}
-				if name := extractShellVarName(targetWord.value); isProtectedShellEnvVar(name) {
-					return fmt.Sprintf("Änderung der geschützten Variable %s über read -a ist im Modus enforce blockiert", name)
-				}
-				if reason := checkShellVarSubscript(targetWord.value, "read -a"); reason != "" {
+				if reason := checkShellFlagTargetVar(flags, j, args, &i, "read -a"); reason != "" {
 					return reason
 				}
 				j = len(flags)

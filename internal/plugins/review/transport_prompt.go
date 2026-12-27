@@ -96,7 +96,7 @@ func extractJSONObject(text string) (string, bool) {
 	}
 
 	// Balanciertes JSON-Objekt im Text finden.
-	for i := 0; i < len(trimmed); i++ {
+	for i := range len(trimmed) {
 		if trimmed[i] != '{' {
 			continue
 		}
@@ -324,20 +324,7 @@ func renderSingleReviewerMarkdown(res *ReviewerResult) string {
 	if res.Summary != "" {
 		fmt.Fprintf(&b, "\n## Zusammenfassung\n\n%s\n", res.Summary)
 	}
-	if len(res.Findings) > 0 {
-		b.WriteString("\n## Befunde\n\n")
-		for _, f := range res.Findings {
-			loc := f.File
-			if f.Line > 0 && loc != "" {
-				loc = fmt.Sprintf("%s:%d", loc, f.Line)
-			}
-			if loc != "" {
-				fmt.Fprintf(&b, "- **[%s]** `%s`: %s\n", f.Severity, loc, f.Detail)
-			} else {
-				fmt.Fprintf(&b, "- **[%s]** %s\n", f.Severity, f.Detail)
-			}
-		}
-	}
+	writeMarkdownFindings(&b, "## Befunde", res.Findings)
 	if len(res.Gaps) > 0 {
 		b.WriteString("\n## Lücken\n\n")
 		for _, g := range res.Gaps {

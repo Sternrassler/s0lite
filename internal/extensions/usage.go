@@ -345,12 +345,8 @@ func (u *UsageExtension) snapshotLocked() persistedUsage {
 }
 
 func storeFromCall(call *core.Call, fallback *chat.Store) *chat.Store {
-	if call != nil {
-		for _, arg := range call.Args {
-			if st, ok := arg.(*chat.Store); ok && st != nil {
-				return st
-			}
-		}
+	if st, ok := core.FindCallArg[*chat.Store](call); ok {
+		return st
 	}
 	return fallback
 }
@@ -585,11 +581,11 @@ func (u *UsageExtension) onStatuslineItems(call *core.Call) error {
 
 	limitsText := formatRateLimitsItem(u.currentRateLimits())
 
-	appendStatuslineItem(call, Item{Title: "input", Text: "↓ " + core.Number(inTok)})
-	appendStatuslineItem(call, Item{Title: "output", Text: "↑ " + core.Number(outTok)})
-	appendStatuslineItem(call, Item{Title: "token_cache", Text: cacheText})
-	appendStatuslineItem(call, Item{Title: "cost", Text: "¤ " + costText})
-	appendStatuslineItem(call, Item{Title: "limits", Text: limitsText})
+	core.AppendStatusItem(call, Item{Title: "input", Text: "↓ " + core.Number(inTok)})
+	core.AppendStatusItem(call, Item{Title: "output", Text: "↑ " + core.Number(outTok)})
+	core.AppendStatusItem(call, Item{Title: "token_cache", Text: cacheText})
+	core.AppendStatusItem(call, Item{Title: "cost", Text: "¤ " + costText})
+	core.AppendStatusItem(call, Item{Title: "limits", Text: limitsText})
 	return nil
 }
 

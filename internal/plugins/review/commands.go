@@ -160,11 +160,12 @@ func (e *Extension) runReviewStatus(ctx context.Context) (int, error) {
 		formatStatusList(rc.AllowedReadGlobs),
 	), core.WriteOptions{})
 
-	if len(rc.Cascade) == 0 {
+	switch {
+	case len(rc.Cascade) == 0:
 		u.Write("Cascade: (nicht konfiguriert)\n", core.WriteOptions{})
-	} else if preErr != nil {
+	case preErr != nil:
 		u.Write(fmt.Sprintf("Cascade error: %s\n", core.SanitizeTerminalText(preErr.Error())), core.WriteOptions{Color: "warning"})
-	} else {
+	default:
 		u.Write(fmt.Sprintf("Cascade (%s):\n", formatStatusList(rc.Cascade)), core.WriteOptions{})
 		for _, att := range preflight {
 			modelDisp := att.Model

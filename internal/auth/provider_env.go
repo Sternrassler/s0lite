@@ -583,11 +583,12 @@ func WrapChooseProvider(
 		return nil
 	}
 
-	if explicitCfg != nil {
+	switch {
+	case explicitCfg != nil:
 		cfg = explicitCfg
-	} else if cfg != nil {
+	case cfg != nil:
 		cache.Remember(cfg)
-	} else {
+	default:
 		cfg = cache.Resolve(nil)
 	}
 	if !core.Asking(origCtx, hooks, ui) {

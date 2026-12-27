@@ -201,7 +201,7 @@ func parseCommandInput(input string) (name string, args string) {
 	}
 	head := s
 	rest := ""
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		if s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r' {
 			head = s[:i]
 			rest = strings.TrimSpace(s[i+1:])

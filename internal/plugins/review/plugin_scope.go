@@ -316,33 +316,7 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 		bundles = snap.Bundles
 	}
 
-	var (
-		existingApproval *UserApproval
-		existingSignals  *ReviewSignals
-		existingSelfChk  = input.SelfCheck
-		hasValidRun      bool
-		secondVerified   bool
-	)
-	if latestID, runErr := findLatestRunID(rc, repoRoot, repoID, taskID); runErr == nil && latestID != "" {
-		if prevRec, recErr := LoadPreviousRecord(rc, repoRoot, repoID, taskID, latestID); recErr == nil && prevRec != nil {
-			sameScope := (snapshotMode == SnapshotModeCommit && prevRec.SnapshotMode == SnapshotModeCommit && prevRec.EffectiveReviewedHead() == headSHA) ||
-				(snapshotMode == SnapshotModeWorkingTree && prevRec.SnapshotMode == SnapshotModeWorkingTree && prevRec.SnapshotSHA256 == snapSHA)
-			if sameScope {
-				if existingSelfChk == nil {
-					existingSelfChk = prevRec.SelfCheck
-				}
-				existingSignals = prevRec.Signals
-				secondVerified = prevRec.SecondReviewerVerified
-				if prevRec.UserApproval != nil && prevRec.UserApproval.Approved &&
-					ValidateUserApprovalBinding(prevRec.UserApproval, prevRec.RunID, prevRec.RecordSHA256) == nil {
-					existingApproval = prevRec.UserApproval
-				}
-				if prevRec.Verdict == VerdictErfuellt && !prevRec.CoverageDeficit && len(prevRec.Reviewers) > 0 {
-					hasValidRun = true
-				}
-			}
-		}
-	}
+	existingSelfChk, existingApproval, existingSignals, secondVerified, hasValidRun := loadExistingScopeRunState(rc, repoRoot, repoID, taskID, snapshotMode, headSHA, snapSHA, input.SelfCheck)
 
 	stageDec, err := EvaluateStage(rc, StageInput{
 		Manifest:               manifest,
@@ -364,47 +338,7 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 		files = append(files, m.Path)
 	}
 
-	var missing []string
-	addMissing := func(item string) {
-		if item != "" && !slices.Contains(missing, item) {
-			missing = append(missing, item)
-		}
-	}
-	switch stageDec.Stage {
-	case Stage1:
-		if !stageDec.SelfCheckValid {
-			addMissing("selfCheck")
-		}
-	case Stage2:
-		if !hasValidRun {
-			addMissing("llmReview")
-		}
-		if snapshotMode == SnapshotModeWorkingTree {
-			addMissing("commitSnapshot")
-		}
-	case Stage3:
-		if !hasValidRun {
-			addMissing("llmReview")
-		}
-		if !stageDec.UserApprovalValid {
-			addMissing("userApproval")
-		}
-		if !stageDec.Signals.ContradictionResolved {
-			addMissing("contradictionResolved")
-		}
-		if !stageDec.EffectiveProviderIndependent {
-			addMissing("providerIndependent")
-		}
-		if !stageDec.Signals.CoreAssumptionsVerified {
-			addMissing("coreAssumptionsVerified")
-		}
-		if stageDec.SecondReviewerRequired && !stageDec.SecondReviewerVerified {
-			addMissing("secondReviewer")
-		}
-		if snapshotMode == SnapshotModeWorkingTree {
-			addMissing("commitSnapshot")
-		}
-	}
+	missing := collectScopeMissing(stageDec, hasValidRun, snapshotMode)
 
 	var suggestedRange string
 	e.mu.Lock()
@@ -464,4 +398,82 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 	e.recordScope(rep)
 	e.refresh()
 	return rep, nil
+}
+
+func loadExistingScopeRunState(rc Config, repoRoot, repoID, taskID, snapshotMode, headSHA, snapSHA string, inputSelfCheck *SelfCheck) (*SelfCheck, *UserApproval, *ReviewSignals, bool, bool) {
+	var (
+		existingApproval *UserApproval
+		existingSignals  *ReviewSignals
+		existingSelfChk  = inputSelfCheck
+		hasValidRun      bool
+		secondVerified   bool
+	)
+	if latestID, runErr := findLatestRunID(rc, repoRoot, repoID, taskID); runErr == nil && latestID != "" {
+		if prevRec, recErr := LoadPreviousRecord(rc, repoRoot, repoID, taskID, latestID); recErr == nil && prevRec != nil {
+			sameScope := (snapshotMode == SnapshotModeCommit && prevRec.SnapshotMode == SnapshotModeCommit && prevRec.EffectiveReviewedHead() == headSHA) ||
+				(snapshotMode == SnapshotModeWorkingTree && prevRec.SnapshotMode == SnapshotModeWorkingTree && prevRec.SnapshotSHA256 == snapSHA)
+			if sameScope {
+				if existingSelfChk == nil {
+					existingSelfChk = prevRec.SelfCheck
+				}
+				existingSignals = prevRec.Signals
+				secondVerified = prevRec.SecondReviewerVerified
+				if prevRec.UserApproval != nil && prevRec.UserApproval.Approved &&
+					ValidateUserApprovalBinding(prevRec.UserApproval, prevRec.RunID, prevRec.RecordSHA256) == nil {
+					existingApproval = prevRec.UserApproval
+				}
+				if prevRec.Verdict == VerdictErfuellt && !prevRec.CoverageDeficit && len(prevRec.Reviewers) > 0 {
+					hasValidRun = true
+				}
+			}
+		}
+	}
+
+	return existingSelfChk, existingApproval, existingSignals, secondVerified, hasValidRun
+}
+
+func collectScopeMissing(stageDec StageDecision, hasValidRun bool, snapshotMode string) []string {
+	var missing []string
+	addMissing := func(item string) {
+		if item != "" && !slices.Contains(missing, item) {
+			missing = append(missing, item)
+		}
+	}
+	switch stageDec.Stage {
+	case Stage1:
+		if !stageDec.SelfCheckValid {
+			addMissing("selfCheck")
+		}
+	case Stage2:
+		if !hasValidRun {
+			addMissing("llmReview")
+		}
+		if snapshotMode == SnapshotModeWorkingTree {
+			addMissing("commitSnapshot")
+		}
+	case Stage3:
+		if !hasValidRun {
+			addMissing("llmReview")
+		}
+		if !stageDec.UserApprovalValid {
+			addMissing("userApproval")
+		}
+		if !stageDec.Signals.ContradictionResolved {
+			addMissing("contradictionResolved")
+		}
+		if !stageDec.EffectiveProviderIndependent {
+			addMissing("providerIndependent")
+		}
+		if !stageDec.Signals.CoreAssumptionsVerified {
+			addMissing("coreAssumptionsVerified")
+		}
+		if stageDec.SecondReviewerRequired && !stageDec.SecondReviewerVerified {
+			addMissing("secondReviewer")
+		}
+		if snapshotMode == SnapshotModeWorkingTree {
+			addMissing("commitSnapshot")
+		}
+	}
+
+	return missing
 }

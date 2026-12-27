@@ -269,14 +269,10 @@ func priceFail(format string, args ...any) error {
 	return fmt.Errorf("Preistabelle ungültig: "+format, args...)
 }
 
-func inList(list []string, s string) bool {
-	return slices.Contains(list, s)
-}
-
 func rejectUnknown(raw map[string]any, allowed []string, where string) error {
 	var unknown []string
 	for key := range raw {
-		if !inList(allowed, key) {
+		if !slices.Contains(allowed, key) {
 			unknown = append(unknown, key)
 		}
 	}
@@ -309,7 +305,7 @@ func asciiDigits(s string) (int, bool) {
 		return 0, false
 	}
 	n := 0
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		if s[i] < '0' || s[i] > '9' {
 			return 0, false
 		}
@@ -478,11 +474,11 @@ func parsePriceEntry(rawAny any, where string) (PriceEntry, error) {
 		return PriceEntry{}, err
 	}
 	mode, ok := raw["service_mode"].(string)
-	if !ok || !inList(ServiceModes, mode) {
+	if !ok || !slices.Contains(ServiceModes, mode) {
 		return PriceEntry{}, priceFail("ungültiger service_mode in %s", where)
 	}
 	ctxName, ok := raw["context"].(string)
-	if !ok || !inList(Contexts, ctxName) {
+	if !ok || !slices.Contains(Contexts, ctxName) {
 		return PriceEntry{}, priceFail("ungültiger context in %s", where)
 	}
 	entry := PriceEntry{ServiceMode: mode, Context: ctxName}
@@ -654,7 +650,7 @@ func (t *PriceTable) rebuildIndex() error {
 		for _, name := range append([]string{m.ID}, m.Aliases...) {
 			if _, dup := idx[name]; dup {
 				kind := "Alias"
-				if name == m.ID && !inList(m.Aliases, name) {
+				if name == m.ID && !slices.Contains(m.Aliases, name) {
 					kind = "Modell-ID"
 				}
 				return priceFail("doppelte(r) %s '%s'", kind, name)

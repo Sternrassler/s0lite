@@ -256,7 +256,7 @@ func EvaluateStage(cfg Config, input StageInput) (StageDecision, error) {
 			reasons = append(reasons, fmt.Sprintf("criticalGlobs-Treffer (%d)", len(matchedCritical)))
 		}
 		if isStage2Trigger(rawTrigger) {
-			reasons = append(reasons, fmt.Sprintf("Trigger %s", rawTrigger))
+			reasons = append(reasons, "Trigger "+rawTrigger)
 		}
 		dec.EffectiveTrigger = resolveStage2EffectiveTrigger(rawTrigger, len(matchedPlan) > 0, multipleOptions, bundleCount)
 

@@ -158,7 +158,7 @@ func TestValidateRuleConfigAndRouterStatusIntegration(t *testing.T) {
 	}
 
 	// Validierung (Errors) darf Warnings nicht enthalten.
-	if errs := h.routerExt.Validate(); !slices.Equal(errs, rc.Errors) {
+	if errs := h.routerExt.LoadConfig().Errors; !slices.Equal(errs, rc.Errors) {
 		t.Fatalf("Validate() sollte unverändert Errors zurückgeben: got %#v, want %#v", errs, rc.Errors)
 	}
 

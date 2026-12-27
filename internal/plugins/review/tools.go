@@ -372,52 +372,34 @@ func (b *BudgetTracker) Usage() BudgetUsage {
 	return b.usage
 }
 
-// ConsumeStep verbraucht einen Review-Loop-Schritt und meldet bei Überschreitung ErrBudgetExceeded.
-func (b *BudgetTracker) ConsumeStep() error {
+func (b *BudgetTracker) consumeCounter(counter *int, limit int, budgetName string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.usage.Steps+1 > b.maxSteps {
+	if *counter+1 > limit {
 		b.deficit = true
-		reason := fmt.Sprintf("maxStepsPerReview-Budget (%d) überschritten", b.maxSteps)
+		reason := fmt.Sprintf("%s-Budget (%d) überschritten", budgetName, limit)
 		if !slices.Contains(b.deficitReasons, reason) {
 			b.deficitReasons = append(b.deficitReasons, reason)
 		}
 		return fmt.Errorf("%w: %s", ErrBudgetExceeded, reason)
 	}
-	b.usage.Steps++
+	*counter++
 	return nil
+}
+
+// ConsumeStep verbraucht einen Review-Loop-Schritt und meldet bei Überschreitung ErrBudgetExceeded.
+func (b *BudgetTracker) ConsumeStep() error {
+	return b.consumeCounter(&b.usage.Steps, b.maxSteps, "maxStepsPerReview")
 }
 
 // ConsumeToolCall verbraucht einen Tool-Aufruf und meldet bei Überschreitung ErrBudgetExceeded.
 func (b *BudgetTracker) ConsumeToolCall() error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.usage.ToolCalls+1 > b.maxToolCalls {
-		b.deficit = true
-		reason := fmt.Sprintf("maxToolCallsTotal-Budget (%d) überschritten", b.maxToolCalls)
-		if !slices.Contains(b.deficitReasons, reason) {
-			b.deficitReasons = append(b.deficitReasons, reason)
-		}
-		return fmt.Errorf("%w: %s", ErrBudgetExceeded, reason)
-	}
-	b.usage.ToolCalls++
-	return nil
+	return b.consumeCounter(&b.usage.ToolCalls, b.maxToolCalls, "maxToolCallsTotal")
 }
 
 // ConsumeFileScan verbraucht eine gescannte Datei und meldet bei Überschreitung ErrBudgetExceeded.
 func (b *BudgetTracker) ConsumeFileScan() error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.usage.FilesScanned+1 > b.maxFilesScanned {
-		b.deficit = true
-		reason := fmt.Sprintf("maxFilesScanned-Budget (%d) überschritten", b.maxFilesScanned)
-		if !slices.Contains(b.deficitReasons, reason) {
-			b.deficitReasons = append(b.deficitReasons, reason)
-		}
-		return fmt.Errorf("%w: %s", ErrBudgetExceeded, reason)
-	}
-	b.usage.FilesScanned++
-	return nil
+	return b.consumeCounter(&b.usage.FilesScanned, b.maxFilesScanned, "maxFilesScanned")
 }
 
 // BudgetLimits beschreibt die konfigurierten Obergrenzen eines BudgetTrackers.

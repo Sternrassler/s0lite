@@ -23,9 +23,13 @@ type managedEnvEntry struct {
 var (
 	startedEnvMu sync.Mutex
 	// StartedEnv hält den Snapshot der Prozess-Umgebungsvariablen vor dem Boot-Laden von .env.
-	StartedEnv = captureEnvMap()
+	StartedEnv map[string]string
 	managedEnv = make(map[string]managedEnvEntry)
 )
+
+func init() {
+	CaptureStartedEnv()
+}
 
 var (
 	defaultConfigMu sync.RWMutex

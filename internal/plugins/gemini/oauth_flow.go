@@ -67,11 +67,12 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 	if len(call.Args) > 3 {
 		ui, _ = call.Args[3].(*core.UI)
 	}
-	if a.Config != nil {
+	switch {
+	case a.Config != nil:
 		cfg = a.Config
-	} else if cfg != nil {
+	case cfg != nil:
 		a.cfgCache.Remember(cfg)
-	} else {
+	default:
 		cfg = a.config()
 	}
 	if hooks == nil {
@@ -122,10 +123,7 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 	box := core.NewBox()
 	box.Label = "Google Gemini OAuth Login"
 	box.KeysOnly = true
-	box.Note = core.SanitizeTerminalText(fmt.Sprintf(
-		"Browser-Login (Esc zum Abbrechen): %s",
-		safeURL,
-	))
+	box.Note = core.SanitizeTerminalText("Browser-Login (Esc zum Abbrechen): " + safeURL)
 
 	loginCtx, loginCancel := context.WithTimeout(ctx, LoginTimeout)
 	defer loginCancel()

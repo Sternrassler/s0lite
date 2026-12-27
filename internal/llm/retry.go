@@ -64,45 +64,7 @@ func (c *Client) Patient(ctx context.Context, fn func(context.Context) (Response
 			}
 		}
 
-		wait := WaitForAttempt(attempt, elapsed)
-		if localTimeout {
-			if localTimeouts <= 1 {
-				wait = 0
-			} else {
-				wait = DefaultLocalTimeoutRetryWait
-			}
-		}
-		minWait := time.Duration(0)
-		// Bestehender Patient-Vertrag (TestPatientCapsRetryAfterAtMaxWait): bei generischem 429
-		// bleibt attempt==0 Sofort-Retry (0s) und Retry-After wird auf maxWaitDuration() (900s) gekappt.
-		// Bei Zeitfenster-Quotas mit angekündigtem Reset (Retry-After > 0) gilt der ungekürzte
-		// Headerwert (auch bei unbegrenztem Zeitbudget) bereits ab attempt==0 als Untergrenze,
-		// damit der letzte Versuch nicht vor dem Reset verbraucht wird.
-		quotaWindow := isQuotaWindowError(httpErr)
-		if httpErr != nil && (attempt >= 1 || quotaWindow) {
-			retryAfter := httpErr.RetryAfter
-			if quotaWindow {
-				retryAfter = requestedRetryAfter(httpErr)
-			}
-			if retryAfter > 0 {
-				if !quotaWindow {
-					if maxWait := maxWaitDuration(); maxWait > 0 && retryAfter > maxWait {
-						retryAfter = maxWait
-					}
-				}
-				minWait = retryAfter
-				if retryAfter > wait {
-					wait = retryAfter
-				}
-			}
-		}
-		baseWait := wait
-		wait = c.applyRetryJitter(wait, minWait)
-		if maxDuration > 0 {
-			if remaining := maxDuration - elapsed; remaining >= minWait && baseWait <= remaining && wait > remaining {
-				wait = baseWait
-			}
-		}
+		wait, minWait := c.computePatientWait(attempt, localTimeout, localTimeouts, httpErr, maxDuration, elapsed)
 
 		paceRes, paceErr := c.hooks().InvokeContext(ctx, "llm.pace", func(_ context.Context, _ *core.Call) (any, error) {
 			return true, nil
@@ -140,6 +102,50 @@ func (c *Client) Patient(ctx context.Context, fn func(context.Context) (Response
 			}
 		}
 	}
+}
+
+func (c *Client) computePatientWait(attempt int, localTimeout bool, localTimeouts int, httpErr *HTTPError, maxDuration, elapsed time.Duration) (time.Duration, time.Duration) {
+	wait := WaitForAttempt(attempt, elapsed)
+	if localTimeout {
+		if localTimeouts <= 1 {
+			wait = 0
+		} else {
+			wait = DefaultLocalTimeoutRetryWait
+		}
+	}
+	minWait := time.Duration(0)
+	// Bestehender Patient-Vertrag (TestPatientCapsRetryAfterAtMaxWait): bei generischem 429
+	// bleibt attempt==0 Sofort-Retry (0s) und Retry-After wird auf maxWaitDuration() (900s) gekappt.
+	// Bei Zeitfenster-Quotas mit angekündigtem Reset (Retry-After > 0) gilt der ungekürzte
+	// Headerwert (auch bei unbegrenztem Zeitbudget) bereits ab attempt==0 als Untergrenze,
+	// damit der letzte Versuch nicht vor dem Reset verbraucht wird.
+	quotaWindow := isQuotaWindowError(httpErr)
+	if httpErr != nil && (attempt >= 1 || quotaWindow) {
+		retryAfter := httpErr.RetryAfter
+		if quotaWindow {
+			retryAfter = requestedRetryAfter(httpErr)
+		}
+		if retryAfter > 0 {
+			if !quotaWindow {
+				if maxWait := maxWaitDuration(); maxWait > 0 && retryAfter > maxWait {
+					retryAfter = maxWait
+				}
+			}
+			minWait = retryAfter
+			if retryAfter > wait {
+				wait = retryAfter
+			}
+		}
+	}
+	baseWait := wait
+	wait = c.applyRetryJitter(wait, minWait)
+	if maxDuration > 0 {
+		if remaining := maxDuration - elapsed; remaining >= minWait && baseWait <= remaining && wait > remaining {
+			wait = baseWait
+		}
+	}
+
+	return wait, minWait
 }
 
 func effectiveMaxRetries(maxRetries int) int {
@@ -215,7 +221,7 @@ func (c *Client) isolatedRetry(ctx context.Context, req Request, fn func(context
 		if errors.As(err, &httpErr) && httpErr != nil {
 			sanitized := cloneHTTPErrorWithCode(httpErr)
 			lastHTTPError = sanitized
-			if directHTTP, ok := err.(*HTTPError); ok && directHTTP != nil {
+			if directHTTP, ok := err.(*HTTPError); ok && directHTTP != nil { //nolint:errorlint // intentionally replace only unwrapped *HTTPError
 				err = sanitized
 			}
 		}
@@ -288,7 +294,7 @@ func mapRetryBudgetErr(parentCtx, retryCtx context.Context, hasBudget bool, err 
 		return nil
 	}
 	if hasBudget && parentCtx.Err() == nil && errors.Is(retryCtx.Err(), context.DeadlineExceeded) && errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("%w: %v", ErrRetryBudgetExceeded, err)
+		return fmt.Errorf("%w: %s", ErrRetryBudgetExceeded, err.Error())
 	}
 	return err
 }
@@ -412,16 +418,16 @@ func (c *Client) maxRetryAttempts() int {
 	return DefaultMaxRetryAttempts
 }
 
-func (c *Client) maxRetryDuration() time.Duration {
+func (c *Client) resolveDurationSetting(override time.Duration, key string, fallback time.Duration) time.Duration {
 	if c != nil {
-		if c.MaxRetryDuration < 0 {
+		if override < 0 {
 			return 0
 		}
-		if c.MaxRetryDuration > 0 {
-			return c.MaxRetryDuration
+		if override > 0 {
+			return override
 		}
 		if cfg := c.config(); cfg != nil {
-			for _, path := range [][]string{{"llm", "max_retry_duration_seconds"}, {"max_retry_duration_seconds"}} {
+			for _, path := range [][]string{{"llm", key}, {key}} {
 				if raw, ok := cfg.Get(path...); ok && raw != nil {
 					if secs, valid := configFloat64(raw); valid {
 						if secs <= 0 {
@@ -433,55 +439,31 @@ func (c *Client) maxRetryDuration() time.Duration {
 			}
 		}
 	}
-	return DefaultMaxRetryDuration
+	return fallback
+}
+
+func (c *Client) maxRetryDuration() time.Duration {
+	var override time.Duration
+	if c != nil {
+		override = c.MaxRetryDuration
+	}
+	return c.resolveDurationSetting(override, "max_retry_duration_seconds", DefaultMaxRetryDuration)
 }
 
 func (c *Client) responseHeaderTimeout() time.Duration {
+	var override time.Duration
 	if c != nil {
-		if c.ResponseHeaderTimeout < 0 {
-			return 0
-		}
-		if c.ResponseHeaderTimeout > 0 {
-			return c.ResponseHeaderTimeout
-		}
-		if cfg := c.config(); cfg != nil {
-			for _, path := range [][]string{{"llm", "response_header_timeout_seconds"}, {"response_header_timeout_seconds"}} {
-				if raw, ok := cfg.Get(path...); ok && raw != nil {
-					if secs, valid := configFloat64(raw); valid {
-						if secs <= 0 {
-							return 0
-						}
-						return time.Duration(secs * float64(time.Second))
-					}
-				}
-			}
-		}
+		override = c.ResponseHeaderTimeout
 	}
-	return DefaultResponseHeaderTimeout
+	return c.resolveDurationSetting(override, "response_header_timeout_seconds", DefaultResponseHeaderTimeout)
 }
 
 func (c *Client) sseIdleTimeout() time.Duration {
+	var override time.Duration
 	if c != nil {
-		if c.SSEIdleTimeout < 0 {
-			return 0
-		}
-		if c.SSEIdleTimeout > 0 {
-			return c.SSEIdleTimeout
-		}
-		if cfg := c.config(); cfg != nil {
-			for _, path := range [][]string{{"llm", "sse_idle_timeout_seconds"}, {"sse_idle_timeout_seconds"}} {
-				if raw, ok := cfg.Get(path...); ok && raw != nil {
-					if secs, valid := configFloat64(raw); valid {
-						if secs <= 0 {
-							return 0
-						}
-						return time.Duration(secs * float64(time.Second))
-					}
-				}
-			}
-		}
+		override = c.SSEIdleTimeout
 	}
-	return DefaultSSEIdleTimeout
+	return c.resolveDurationSetting(override, "sse_idle_timeout_seconds", DefaultSSEIdleTimeout)
 }
 
 func (c *Client) retryJitter() float64 {

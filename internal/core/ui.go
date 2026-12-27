@@ -37,7 +37,7 @@ var Colors = map[string]string{
 // in UTF-8 sowie C0-Steuerzeichen außer \n und \t und DEL), um Escape-Injection und
 // Layout-Verfälschungen in der Terminal-Ausgabe zu verhindern.
 func needsControlSequenceStrip(s string, allowCR bool) bool {
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		b := s[i]
 		if (b < 0x20 && b != '\n' && b != '\t' && (!allowCR || b != '\r')) || b == 0x7f || b == 0xc2 {
 			return true
@@ -221,7 +221,7 @@ func sanitizeMark(mark string) string {
 	cleaned := sanitizeTerminalText(mark)
 	var b strings.Builder
 	b.Grow(len(cleaned))
-	for i := 0; i < len(cleaned); i++ {
+	for i := range len(cleaned) {
 		ch := cleaned[i]
 		if ch < 0x20 || ch == 0x7f {
 			continue
@@ -328,14 +328,14 @@ func sameReaderValue(va, vb reflect.Value) bool {
 		}
 		return sameReaderValue(va.Elem(), vb.Elem())
 	case reflect.Struct:
-		for i := 0; i < va.NumField(); i++ {
+		for i := range va.NumField() {
 			if !sameReaderValue(va.Field(i), vb.Field(i)) {
 				return false
 			}
 		}
 		return true
 	case reflect.Array:
-		for i := 0; i < va.Len(); i++ {
+		for i := range va.Len() {
 			if !sameReaderValue(va.Index(i), vb.Index(i)) {
 				return false
 			}

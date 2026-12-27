@@ -38,18 +38,19 @@ func ResolveProjectID(cwd string) (string, error) {
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
-		if errors.Is(err, exec.ErrNotFound) {
+		switch {
+		case errors.Is(err, exec.ErrNotFound):
 			// git nicht installiert -> Fallback auf cwd
 			basePath = absCwd
-		} else if errors.As(err, &exitErr) && strings.Contains(strings.ToLower(stderr.String()), "not a git repository") {
+		case errors.As(err, &exitErr) && strings.Contains(strings.ToLower(stderr.String()), "not a git repository"):
 			// regulärer Non-Repo-Fall -> Fallback auf cwd
 			basePath = absCwd
-		} else {
+		default:
 			detail := strings.TrimSpace(stderr.String())
 			if detail == "" {
 				detail = err.Error()
 			}
-			return "", &Error{Code: ErrUnavailable, Message: fmt.Sprintf("git rev-parse failed: %s", detail)}
+			return "", &Error{Code: ErrUnavailable, Message: "git rev-parse failed: " + detail}
 		}
 	} else {
 		top := strings.TrimSpace(stdout.String())

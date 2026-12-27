@@ -134,7 +134,7 @@ func DefaultKeyEnv(name string) string {
 	var b strings.Builder
 	b.Grow(len(trimmed) + 9)
 	b.WriteByte('$')
-	for i := 0; i < len(trimmed); i++ {
+	for i := range len(trimmed) {
 		ch := trimmed[i]
 		switch {
 		case ch >= 'a' && ch <= 'z':

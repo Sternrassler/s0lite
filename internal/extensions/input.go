@@ -251,7 +251,7 @@ func (i *InputExtension) LayoutMarked(text, mark string, width int) string {
 		}
 		trailingNL := strings.HasSuffix(t, "\n")
 		trimmed := strings.TrimSuffix(t, "\n")
-		wrapped := Wrap(trimmed, w)
+		wrapped := core.WrapText(trimmed, w)
 		out := strings.Join(wrapped, "\n")
 		if trailingNL {
 			out += "\n"
@@ -325,19 +325,20 @@ func (i *InputExtension) Hints(box *Box) []string {
 		choices, _ := box.Snapshot()
 		hasChoices = len(choices) > 0
 	}
-	if box != nil && box.Session {
+	switch {
+	case box != nil && box.Session:
 		defaults = []string{"↵ Send  ⇧↵ Line  / Commands  ↑ Previous  ^Z Undo  ^Y Redo"}
-	} else if box != nil && box.KeysOnly && box.AnyKey {
+	case box != nil && box.KeysOnly && box.AnyKey:
 		defaults = []string{"Press any key to exit"}
-	} else if box != nil && box.FreeInput {
+	case box != nil && box.FreeInput:
 		if hasChoices {
 			defaults = []string{"↵ Select  ↑↓ Navigate  Type custom ID  Esc Cancel"}
 		} else {
 			defaults = []string{"Type ID  ↵ Confirm  Esc Cancel"}
 		}
-	} else if hasChoices {
+	case hasChoices:
 		defaults = []string{"↵ Select  ↑↓ Navigate  Esc Cancel"}
-	} else {
+	default:
 		defaults = []string{"↵ Confirm  Esc Cancel"}
 	}
 	res, err := i.hooks().Invoke("input.hints", func(c *core.Call) (any, error) {

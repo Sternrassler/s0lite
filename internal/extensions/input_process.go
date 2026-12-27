@@ -2,7 +2,6 @@ package extensions
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -23,12 +22,13 @@ func (i *InputExtension) historyUp(box *Box) bool {
 	if len(inputs) == 0 {
 		return false
 	}
-	if box.histIdx == -1 {
+	switch {
+	case box.histIdx == -1:
 		box.draft = box.Text
 		box.histIdx = len(inputs) - 1
-	} else if box.histIdx > 0 {
+	case box.histIdx > 0:
 		box.histIdx--
-	} else {
+	default:
 		return false
 	}
 	box.Text = sanitizeBoxText(inputs[box.histIdx])
@@ -224,7 +224,7 @@ func (i *InputExtension) processEditKey(ctx context.Context, box *Box, key KeyEv
 		if box.Session {
 			replaced, pasteErr := i.invokePasteHook(ctx, key.Text)
 			if pasteErr != nil {
-				box.setValidationNote(fmt.Sprintf("Einfügen fehlgeschlagen: %s", pasteErr.Error()))
+				box.setValidationNote("Einfügen fehlgeschlagen: " + pasteErr.Error())
 			} else if replaced != "" {
 				box.Paste(replaced)
 			}

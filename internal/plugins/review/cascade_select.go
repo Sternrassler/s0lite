@@ -17,6 +17,142 @@ import (
 
 // CandidateOutcome beschreibt das Prüfergebnis eines Review-Kandidaten in der Kaskade.
 
+type cascadeRunContext struct {
+	s           *CascadeSelector
+	ctx         context.Context
+	req         CascadeRequest
+	invokeFn    CascadeInvokeFunc
+	totalCtx    context.Context
+	candTimeout time.Duration
+	authCli     *llm.Client
+	res         *CascadeResult
+}
+
+func (r *cascadeRunContext) tryCandidate(cand CascadeCandidate, independent, sameVendorDiff bool) (succeeded bool, canceled bool, totalTimedOut bool, err error) {
+	vr := ResolveVendor(r.s.Config, cand.Provider.Name, cand.Model)
+	att := CandidateAttempt{
+		Candidate:       cand.Name,
+		Provider:        vr.Provider,
+		Model:           cand.Model,
+		Vendor:          vr.Vendor,
+		Endpoint:        candidateEndpoint(cand),
+		Active:          cand.IsActive(),
+		Checked:         true,
+		Independent:     independent,
+		SameVendorDiff:  sameVendorDiff,
+		RateLimitStatus: RateLimitStatusUnknown,
+	}
+
+	if errors.Is(r.ctx.Err(), context.Canceled) {
+		return false, true, false, context.Canceled
+	}
+	if r.totalCtx.Err() != nil {
+		att.Checked = false
+		att.Outcome = CandidateUntried
+		att.Reason = "Gesamt-Timeout (totalTimeoutSeconds) vor Prüfung abgelaufen"
+		r.res.CandidatesTried = append(r.res.CandidatesTried, att)
+		return false, false, true, nil
+	}
+
+	if cand.UnsupportedTrigger || (r.s.SupportsTrigger != nil && !r.s.SupportsTrigger(cand, r.req.Trigger)) {
+		att.Outcome = CandidateUnsupportedTrigger
+		att.Reason = "Trigger wird vom Kandidaten nicht unterstützt"
+		r.res.CandidatesTried = append(r.res.CandidatesTried, att)
+		return false, false, false, nil
+	}
+
+	candCtx, candCancel := r.s.withTimeout(r.totalCtx, r.candTimeout)
+	defer candCancel()
+
+	authRes := r.authCli.CheckAuthReady(candCtx, cand.Provider)
+	if errors.Is(r.ctx.Err(), context.Canceled) {
+		return false, true, false, context.Canceled
+	}
+	if r.totalCtx.Err() != nil {
+		att.Outcome = CandidateTimeout
+		att.ErrorCode = "timeout"
+		att.Reason = "Gesamt-Timeout (totalTimeoutSeconds) während Auth-Prüfung abgelaufen"
+		r.res.CandidatesTried = append(r.res.CandidatesTried, att)
+		return false, false, true, nil
+	}
+	if candCtx.Err() != nil {
+		att.Outcome = CandidateTimeout
+		att.ErrorCode = "timeout"
+		att.Reason = "Kandidaten-Timeout (candidateTimeoutSeconds) während Auth-Prüfung abgelaufen"
+		r.res.CandidatesTried = append(r.res.CandidatesTried, att)
+		return false, false, false, nil
+	}
+	att.AuthStatus = authRes.Status
+	att.AuthContextHash = authRes.AuthContextHash
+	if authRes.Status == llm.AuthStatusExcluded {
+		att.Outcome = CandidateExcludedAuth
+		att.Reason = authRes.Reason
+		r.res.CandidatesTried = append(r.res.CandidatesTried, att)
+		return false, false, false, nil
+	}
+
+	rlAss, rl := r.s.assessRateLimits(candCtx, cand, authRes, r.req)
+	if errors.Is(r.ctx.Err(), context.Canceled) {
+		return false, true, false, context.Canceled
+	}
+	if r.totalCtx.Err() != nil {
+		att.Outcome = CandidateTimeout
+		att.ErrorCode = "timeout"
+		att.Reason = "Gesamt-Timeout (totalTimeoutSeconds) während Rate-Limit-Prüfung abgelaufen"
+		r.res.CandidatesTried = append(r.res.CandidatesTried, att)
+		return false, false, true, nil
+	}
+	if candCtx.Err() != nil {
+		att.Outcome = CandidateTimeout
+		att.ErrorCode = "timeout"
+		att.Reason = "Kandidaten-Timeout (candidateTimeoutSeconds) während Rate-Limit-Prüfung abgelaufen"
+		r.res.CandidatesTried = append(r.res.CandidatesTried, att)
+		return false, false, false, nil
+	}
+	att.RateLimitStatus = rlAss.Status
+	att.RateLimits = rl
+	if rlAss.Excluded {
+		att.Outcome = CandidateLimit
+		att.Reason = rlAss.Reason
+		r.res.CandidatesTried = append(r.res.CandidatesTried, att)
+		return false, false, false, nil
+	}
+
+	if r.invokeFn == nil {
+		return false, false, false, errors.New("CascadeSelector erfordert eine Invoke-Funktion")
+	}
+
+	invokeRes, invokeErr := r.invokeFn(candCtx, cand)
+	candDeadlineErr := candCtx.Err()
+
+	if invokeErr == nil {
+		att.Outcome = CandidateSucceeded
+		if invokeRes.RateLimits != nil {
+			att.RateLimits = invokeRes.RateLimits.Clone()
+		}
+		r.res.CandidatesTried = append(r.res.CandidatesTried, att)
+		selectedCopy := att
+		r.res.Selected = &selectedCopy
+		r.res.Response = &invokeRes
+		return true, false, false, nil
+	}
+
+	if errors.Is(r.ctx.Err(), context.Canceled) || (errors.Is(invokeErr, context.Canceled) && r.ctx.Err() != nil) {
+		return false, true, false, context.Canceled
+	}
+
+	outcome, errCode := classifyCandidateFailure(invokeErr, candDeadlineErr, r.totalCtx.Err())
+	att.Outcome = outcome
+	att.ErrorCode = errCode
+	att.Reason = core.SanitizeTerminalText(invokeErr.Error())
+	r.res.CandidatesTried = append(r.res.CandidatesTried, att)
+
+	if r.totalCtx.Err() != nil && !errors.Is(r.ctx.Err(), context.Canceled) {
+		return false, false, true, nil
+	}
+	return false, false, false, nil
+}
+
 func (s *CascadeSelector) SelectAndRun(ctx context.Context, req CascadeRequest) (CascadeResult, error) {
 	if s == nil {
 		return CascadeResult{}, errors.New("CascadeSelector darf nicht nil sein")
@@ -52,129 +188,15 @@ func (s *CascadeSelector) SelectAndRun(ctx context.Context, req CascadeRequest) 
 		independentBudgetExhausted bool
 	)
 
-	tryCandidate := func(cand CascadeCandidate, independent, sameVendorDiff bool) (succeeded bool, canceled bool, totalTimedOut bool, err error) {
-		vr := ResolveVendor(s.Config, cand.Provider.Name, cand.Model)
-		att := CandidateAttempt{
-			Candidate:       cand.Name,
-			Provider:        vr.Provider,
-			Model:           cand.Model,
-			Vendor:          vr.Vendor,
-			Endpoint:        candidateEndpoint(cand),
-			Active:          cand.IsActive(),
-			Checked:         true,
-			Independent:     independent,
-			SameVendorDiff:  sameVendorDiff,
-			RateLimitStatus: RateLimitStatusUnknown,
-		}
-
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return false, true, false, context.Canceled
-		}
-		if totalCtx.Err() != nil {
-			att.Checked = false
-			att.Outcome = CandidateUntried
-			att.Reason = "Gesamt-Timeout (totalTimeoutSeconds) vor Prüfung abgelaufen"
-			res.CandidatesTried = append(res.CandidatesTried, att)
-			return false, false, true, nil
-		}
-
-		if cand.UnsupportedTrigger || (s.SupportsTrigger != nil && !s.SupportsTrigger(cand, req.Trigger)) {
-			att.Outcome = CandidateUnsupportedTrigger
-			att.Reason = "Trigger wird vom Kandidaten nicht unterstützt"
-			res.CandidatesTried = append(res.CandidatesTried, att)
-			return false, false, false, nil
-		}
-
-		candCtx, candCancel := s.withTimeout(totalCtx, candTimeout)
-		defer candCancel()
-
-		authRes := authCli.CheckAuthReady(candCtx, cand.Provider)
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return false, true, false, context.Canceled
-		}
-		if totalCtx.Err() != nil {
-			att.Outcome = CandidateTimeout
-			att.ErrorCode = "timeout"
-			att.Reason = "Gesamt-Timeout (totalTimeoutSeconds) während Auth-Prüfung abgelaufen"
-			res.CandidatesTried = append(res.CandidatesTried, att)
-			return false, false, true, nil
-		}
-		if candCtx.Err() != nil {
-			att.Outcome = CandidateTimeout
-			att.ErrorCode = "timeout"
-			att.Reason = "Kandidaten-Timeout (candidateTimeoutSeconds) während Auth-Prüfung abgelaufen"
-			res.CandidatesTried = append(res.CandidatesTried, att)
-			return false, false, false, nil
-		}
-		att.AuthStatus = authRes.Status
-		att.AuthContextHash = authRes.AuthContextHash
-		if authRes.Status == llm.AuthStatusExcluded {
-			att.Outcome = CandidateExcludedAuth
-			att.Reason = authRes.Reason
-			res.CandidatesTried = append(res.CandidatesTried, att)
-			return false, false, false, nil
-		}
-
-		rlAss, rl := s.assessRateLimits(candCtx, cand, authRes, req)
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return false, true, false, context.Canceled
-		}
-		if totalCtx.Err() != nil {
-			att.Outcome = CandidateTimeout
-			att.ErrorCode = "timeout"
-			att.Reason = "Gesamt-Timeout (totalTimeoutSeconds) während Rate-Limit-Prüfung abgelaufen"
-			res.CandidatesTried = append(res.CandidatesTried, att)
-			return false, false, true, nil
-		}
-		if candCtx.Err() != nil {
-			att.Outcome = CandidateTimeout
-			att.ErrorCode = "timeout"
-			att.Reason = "Kandidaten-Timeout (candidateTimeoutSeconds) während Rate-Limit-Prüfung abgelaufen"
-			res.CandidatesTried = append(res.CandidatesTried, att)
-			return false, false, false, nil
-		}
-		att.RateLimitStatus = rlAss.Status
-		att.RateLimits = rl
-		if rlAss.Excluded {
-			att.Outcome = CandidateLimit
-			att.Reason = rlAss.Reason
-			res.CandidatesTried = append(res.CandidatesTried, att)
-			return false, false, false, nil
-		}
-
-		if invokeFn == nil {
-			return false, false, false, errors.New("CascadeSelector erfordert eine Invoke-Funktion")
-		}
-
-		invokeRes, invokeErr := invokeFn(candCtx, cand)
-		candDeadlineErr := candCtx.Err()
-
-		if invokeErr == nil {
-			att.Outcome = CandidateSucceeded
-			if invokeRes.RateLimits != nil {
-				att.RateLimits = invokeRes.RateLimits.Clone()
-			}
-			res.CandidatesTried = append(res.CandidatesTried, att)
-			selectedCopy := att
-			res.Selected = &selectedCopy
-			res.Response = &invokeRes
-			return true, false, false, nil
-		}
-
-		if errors.Is(ctx.Err(), context.Canceled) || (errors.Is(invokeErr, context.Canceled) && ctx.Err() != nil) {
-			return false, true, false, context.Canceled
-		}
-
-		outcome, errCode := classifyCandidateFailure(invokeErr, candDeadlineErr, totalCtx.Err())
-		att.Outcome = outcome
-		att.ErrorCode = errCode
-		att.Reason = core.SanitizeTerminalText(invokeErr.Error())
-		res.CandidatesTried = append(res.CandidatesTried, att)
-
-		if totalCtx.Err() != nil && !errors.Is(ctx.Err(), context.Canceled) {
-			return false, false, true, nil
-		}
-		return false, false, false, nil
+	runner := &cascadeRunContext{
+		s:           s,
+		ctx:         ctx,
+		req:         req,
+		invokeFn:    invokeFn,
+		totalCtx:    totalCtx,
+		candTimeout: candTimeout,
+		authCli:     authCli,
+		res:         &res,
 	}
 
 	// Pass 1: Unabhängige Kandidaten anderer Vendoren entlang Config.Cascade prüfen.
@@ -240,7 +262,7 @@ func (s *CascadeSelector) SelectAndRun(ctx context.Context, req CascadeRequest) 
 			continue
 		}
 
-		succeeded, canceled, totalTimedOut, err := tryCandidate(cand, true, false)
+		succeeded, canceled, totalTimedOut, err := runner.tryCandidate(cand, true, false)
 		if err != nil {
 			return res, err
 		}
@@ -283,7 +305,7 @@ func (s *CascadeSelector) SelectAndRun(ctx context.Context, req CascadeRequest) 
 	// auf gleiche Vendoren mit abweichendem Modell zurückfallen.
 	if !independentBudgetExhausted && len(sameVendorDiffCandidates) > 0 && totalCtx.Err() == nil {
 		for _, cand := range sameVendorDiffCandidates {
-			succeeded, canceled, totalTimedOut, err := tryCandidate(cand, false, true)
+			succeeded, canceled, totalTimedOut, err := runner.tryCandidate(cand, false, true)
 			if err != nil {
 				return res, err
 			}
@@ -338,18 +360,6 @@ func isDifferentModelFromWriters(candModel string, writerModels []string) bool {
 		}
 	}
 	return true
-}
-
-// ClassifyCandidateError klassifiziert einen Ausführungsfehler deterministisch für candidatesTried.
-func ClassifyCandidateError(err error, candCtx, totalCtx context.Context) (CandidateOutcome, string) {
-	var candErr, totalErr error
-	if candCtx != nil {
-		candErr = candCtx.Err()
-	}
-	if totalCtx != nil {
-		totalErr = totalCtx.Err()
-	}
-	return classifyCandidateFailure(err, candErr, totalErr)
 }
 
 func classifyCandidateFailure(err, candCtxErr, totalCtxErr error) (CandidateOutcome, string) {

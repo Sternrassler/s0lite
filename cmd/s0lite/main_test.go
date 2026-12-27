@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -2758,11 +2759,225 @@ func TestExecuteDisabledInputPluginBlocksAskingAndDialogs(t *testing.T) {
 		t.Fatalf("core.RunDialog(nil) bei plugins.input=false = (%q, %v, %v), erwartet (\"\", true, nil)", res, cancelled, err)
 	}
 
-	extBox := extensions.NewBox()
-	extBox.Label = "SecretDialogExt"
-	extBox.Secret = true
-	res, cancelled, err = extensions.RunDialog(context.Background(), hooks, capturedUI, extBox)
-	if err != nil || !cancelled || res != "" {
-		t.Fatalf("extensions.RunDialog(hooks) bei plugins.input=false = (%q, %v, %v), erwartet (\"\", true, nil)", res, cancelled, err)
+}
+
+func executeWithRegistries(
+	ctx context.Context,
+	argv []string,
+	stdin io.Reader,
+	stdout io.Writer,
+	stderr io.Writer,
+	sigCh <-chan os.Signal,
+	hooks *core.HookRegistry,
+	cmds *core.CommandRegistry,
+	plugins *core.PluginRegistry,
+) int {
+	return executeWithSignalStop(ctx, argv, stdin, stdout, stderr, sigCh, nil, hooks, cmds, plugins)
+}
+
+func TestParseLaunchArgsMaxSteps(t *testing.T) {
+	t.Run("valid values and combinations", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			argv     []string
+			wantSet  bool
+			wantVal  int
+			wantIso  bool
+			wantRest []string
+		}{
+			{
+				name:     "positive",
+				argv:     []string{"--max-steps=500", "help"},
+				wantSet:  true,
+				wantVal:  500,
+				wantRest: []string{"help"},
+			},
+			{
+				name:     "single dash zero unlimited",
+				argv:     []string{"-max-steps=0"},
+				wantSet:  true,
+				wantVal:  0,
+				wantRest: []string{},
+			},
+			{
+				name:     "negative unlimited with isolated",
+				argv:     []string{"--isolated", "--max-steps=-1", "message", "hi"},
+				wantSet:  true,
+				wantVal:  -1,
+				wantIso:  true,
+				wantRest: []string{"message", "hi"},
+			},
+			{
+				name:     "combined with empty session disable",
+				argv:     []string{"--session=", "--max-steps=25", "version"},
+				wantSet:  true,
+				wantVal:  25,
+				wantRest: []string{"version"},
+			},
+			{
+				name:     "after double dash treated as command arg",
+				argv:     []string{"message", "--", "--max-steps=10"},
+				wantSet:  false,
+				wantVal:  0,
+				wantRest: []string{"message", "--", "--max-steps=10"},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				opts, err := parseLaunchArgs(tc.argv)
+				if err != nil {
+					t.Fatalf("parseLaunchArgs(%v) Fehler: %v", tc.argv, err)
+				}
+				if opts.maxStepsSet != tc.wantSet || opts.maxSteps != tc.wantVal || opts.isolated != tc.wantIso {
+					t.Fatalf("opts = %+v, erwartet set=%v val=%d iso=%v", opts, tc.wantSet, tc.wantVal, tc.wantIso)
+				}
+				if !slices.Equal(opts.rest, tc.wantRest) {
+					t.Fatalf("rest = %v, erwartet %v", opts.rest, tc.wantRest)
+				}
+			})
+		}
+	})
+
+	t.Run("invalid invocations", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			argv    []string
+			wantErr string
+		}{
+			{name: "bare --max-steps", argv: []string{"--max-steps", "10"}, wantErr: "--max-steps=<n>"},
+			{name: "bare -max-steps", argv: []string{"-max-steps"}, wantErr: "--max-steps=<n>"},
+			{name: "empty value", argv: []string{"--max-steps="}, wantErr: "ganze Zahl"},
+			{name: "non-integer", argv: []string{"--max-steps=abc"}, wantErr: "ganze Zahl"},
+			{name: "float", argv: []string{"--max-steps=2.5"}, wantErr: "ganze Zahl"},
+			{name: "trailing after command", argv: []string{"message", "hi", "--max-steps=10"}, wantErr: "muss vor Befehlen angegeben werden"},
+			{name: "combined with non-empty session", argv: []string{"--max-steps=10", "--session=abc", "message", "hi"}, wantErr: "nicht kombiniert werden"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := parseLaunchArgs(tc.argv)
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("parseLaunchArgs(%v) Fehler = %v, erwartet Teilstring %q", tc.argv, err, tc.wantErr)
+				}
+			})
+		}
+	})
+}
+
+func TestExecuteCLIMaxStepsPrecedenceAndEnforcement(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "s0home")
+	t.Setenv("HOME", filepath.Join(base, "user"))
+	t.Setenv("S0LITE_HOME", home)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("S0LITE_SESSION", "")
+
+	var reqCount atomic.Int32
+	var stopAfter atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		n := reqCount.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if limit := stopAfter.Load(); limit > 0 && n > limit {
+			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		_, _ = fmt.Fprintf(
+			w,
+			"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_%d\",\"type\":\"function\",\"function\":{\"name\":\"terminal\",\"arguments\":\"{\\\"command\\\":\\\"printf ok\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+			n,
+		)
+	}))
+	defer srv.Close()
+
+	globalRoot := filepath.Join(home, "config", ".s0lite")
+	if err := os.MkdirAll(globalRoot, 0o700); err != nil {
+		t.Fatal(err)
 	}
+	cfgJSON, err := json.Marshal(map[string]any{
+		"provider": "mock",
+		"model":    "mock-model",
+		"agent": map[string]any{
+			"maxSteps": 10,
+		},
+		"providers": map[string]any{
+			"mock": map[string]any{
+				"url": srv.URL,
+				"key": "",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(globalRoot, "config.json"), cfgJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("--max-steps=2 overrides env and config", func(t *testing.T) {
+		t.Setenv("S0LITE_MAX_STEPS", "10")
+		reqCount.Store(0)
+		stopAfter.Store(0)
+
+		var stdout, stderr bytes.Buffer
+		hooks := core.NewHookRegistry()
+		cmds := core.NewCommandRegistry()
+		plugins := core.NewPluginRegistry()
+
+		code := executeWithRegistries(
+			context.Background(),
+			[]string{"--max-steps=2"},
+			strings.NewReader("loop bitte\n"),
+			&stdout,
+			&stderr,
+			nil,
+			hooks,
+			cmds,
+			plugins,
+		)
+		if code != 0 {
+			t.Fatalf("Pipe-Session Exit-Code = %d, erwartet 0 (Fehler wird pro Turn gemeldet), stderr=%q", code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "Maximale Agent-Schrittzahl erreicht (2)") {
+			t.Fatalf("erwartet Schrittzahl-Fehler (2) auf stderr, bekam %q", stderr.String())
+		}
+		if reqCount.Load() != 2 {
+			t.Fatalf("erwartet 2 LLM-Requests, bekam %d", reqCount.Load())
+		}
+	})
+
+	t.Run("--max-steps=0 overrides env=1 to unlimited", func(t *testing.T) {
+		t.Setenv("S0LITE_MAX_STEPS", "1")
+		reqCount.Store(0)
+		stopAfter.Store(2)
+
+		var stdout, stderr bytes.Buffer
+		hooks := core.NewHookRegistry()
+		cmds := core.NewCommandRegistry()
+		plugins := core.NewPluginRegistry()
+
+		code := executeWithRegistries(
+			context.Background(),
+			[]string{"--max-steps=0"},
+			strings.NewReader("unbegrenzt bitte\n"),
+			&stdout,
+			&stderr,
+			nil,
+			hooks,
+			cmds,
+			plugins,
+		)
+		if code != 0 {
+			t.Fatalf("erwartet Exit-Code 0 bei --max-steps=0, bekam %d stderr=%q", code, stderr.String())
+		}
+		if reqCount.Load() != 3 {
+			t.Fatalf("erwartet 3 LLM-Requests, bekam %d", reqCount.Load())
+		}
+		if !strings.Contains(stdout.String(), "done") {
+			t.Fatalf("erwartet finale Antwort 'done' auf stdout, bekam %q", stdout.String())
+		}
+	})
 }

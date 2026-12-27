@@ -122,7 +122,7 @@ func trimUnquotedTrailingDelimiters(linePrefix, val string) (string, string) {
 
 	matched := make([]bool, len(val))
 	var valOpeners []byte
-	for i := 0; i < len(val); i++ {
+	for i := range len(val) {
 		switch val[i] {
 		case '(', '[':
 			valOpeners = append(valOpeners, val[i])
@@ -142,7 +142,7 @@ func trimUnquotedTrailingDelimiters(linePrefix, val string) (string, string) {
 	maxK := min(len(val), len(activeOpeners))
 	for k := maxK; k >= 1; k-- {
 		ok := true
-		for j := 0; j < k; j++ {
+		for j := range k {
 			idx := len(val) - k + j
 			expected := closerForOpener(activeOpeners[len(activeOpeners)-1-j])
 			if matched[idx] || val[idx] != expected {

@@ -72,7 +72,7 @@ func (r *ReasoningExtension) config() *core.Config {
 
 func (r *ReasoningExtension) resolveCurrentProviderAndModel(ctx context.Context) (llm.Provider, string, error) {
 	cfg := r.config()
-	provName, modelID := activeProviderAndModel(cfg)
+	provName, modelID := core.ActiveProviderAndModel(cfg)
 	var prov llm.Provider
 	if provName != "" {
 		if loaded, ok := llm.ProviderFromConfig(cfg, provName); ok {
@@ -103,10 +103,6 @@ func (r *ReasoningExtension) resolveCurrentProviderAndModel(ctx context.Context)
 	return prov, modelID, nil
 }
 
-func reasoningFieldPath(prov llm.Provider) ([]string, error) {
-	return core.ReasoningFieldPath(prov.Reasoning.Field)
-}
-
 func allowedReasoningLevels(prov llm.Provider) []string {
 	if len(prov.Reasoning.Levels) == 0 {
 		return append([]string(nil), DefaultReasoningLevels...)
@@ -120,10 +116,6 @@ func allowedReasoningLevels(prov llm.Provider) []string {
 		levels = append(levels, norm)
 	}
 	return levels
-}
-
-func currentReasoningLevel(cfg *core.Config, provName, modelID string, fieldPath []string) string {
-	return core.CurrentReasoningLevel(cfg, provName, modelID, fieldPath)
 }
 
 func (r *ReasoningExtension) runReasoningCommand(ctx context.Context, args string) (int, error) {
@@ -140,7 +132,7 @@ func (r *ReasoningExtension) runReasoningCommand(ctx context.Context, args strin
 		return 1, errors.New("kein aktiver Provider oder kein aktives Modell konfiguriert (nutze /provider und /model)")
 	}
 
-	fieldPath, err := reasoningFieldPath(prov)
+	fieldPath, err := core.ReasoningFieldPath(prov.Reasoning.Field)
 	if err != nil {
 		return 1, err
 	}
@@ -148,8 +140,8 @@ func (r *ReasoningExtension) runReasoningCommand(ctx context.Context, args strin
 	fields := commandFieldArgs(ctx, args)
 
 	if len(fields) == 0 {
-		cur := currentReasoningLevel(cfg, prov.Name, modelID, fieldPath)
-		if asking(ctx, r.hooks(), ui) {
+		cur := core.CurrentReasoningLevel(cfg, prov.Name, modelID, fieldPath)
+		if core.Asking(ctx, r.hooks(), ui) {
 			opts := r.reasoningCommand().Options
 			choices := make([]Choice, len(allowed))
 			for idx, lvl := range allowed {
@@ -191,7 +183,7 @@ func (r *ReasoningExtension) runReasoningCommand(ctx context.Context, args strin
 	targetPath = append(targetPath, "providers", prov.Name, "models", modelID, "body")
 	targetPath = append(targetPath, fieldPath...)
 
-	patch := buildNestedPatch(targetPath, stored)
+	patch := core.BuildNestedPatch(targetPath, stored)
 	if err := cfg.Save(patch, true); err != nil {
 		return 1, err
 	}

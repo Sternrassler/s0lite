@@ -4,7 +4,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Sternrassler/s0lite/assets"
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/core"
 )
@@ -45,18 +44,7 @@ func (t *TodayExtension) now() time.Time {
 }
 
 func (t *TodayExtension) loadPromptTemplate() string {
-	if cfg := t.config(); cfg != nil {
-		if content, err := cfg.Prompt("date"); err == nil && strings.TrimSpace(content) != "" {
-			return content
-		}
-	}
-	if content, err := core.Prompt("date"); err == nil && strings.TrimSpace(content) != "" {
-		return content
-	}
-	if raw, err := assets.FS.ReadFile("prompts/date.md"); err == nil {
-		return string(raw)
-	}
-	return "Today is {date}."
+	return loadPromptTemplate(t.config(), "date", "prompts/date.md", "Today is {date}.")
 }
 
 func (t *TodayExtension) onAgentSections(call *core.Call) error {

@@ -267,7 +267,8 @@ func (k *Kernel) configure(argv []string, skipReload bool) error {
 		cfg := k.Config
 		k.mu.Unlock()
 
-		if cfg == nil {
+		switch {
+		case cfg == nil:
 			loaded, err := NewConfigWithHooks("", "", k.Hooks)
 			if err != nil {
 				return nil, err
@@ -276,12 +277,12 @@ func (k *Kernel) configure(argv []string, skipReload bool) error {
 			k.Config = loaded
 			cfg = loaded
 			k.mu.Unlock()
-		} else if !skipReload {
+		case !skipReload:
 			cfg.bindHookRegistryIfUnset(k.Hooks)
 			if err := cfg.Reload(); err != nil {
 				return nil, err
 			}
-		} else {
+		default:
 			cfg.bindHookRegistryIfUnset(k.Hooks)
 		}
 		cfg.SetPluginRegistry(k.Plugins)

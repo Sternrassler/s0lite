@@ -49,95 +49,126 @@ func Verify(ctx context.Context, req VerifyRequest) (VerifyResult, error) {
 	}
 	var res VerifyResult
 
-	if err := req.Config.Validate(); err != nil {
+	baseDir, runDir, rec, recordDiskSHA, err := loadVerifiedRunRecord(req, &res)
+	if err != nil {
 		return failVerify(res, err.Error())
+	}
+	res.Record = &rec
+
+	verifyRecordIdentity(req, &rec, &res.Violations)
+	verifiedArtifactSHAs := verifyRecordArtifacts(baseDir, runDir, &rec, recordDiskSHA, &res.Violations)
+	verifyReviewerReports(&rec, verifiedArtifactSHAs, &res.Violations)
+
+	// Finales Verify erfordert Commit-Modus (working-tree wird strikt abgelehnt).
+	if rec.SnapshotMode != SnapshotModeCommit {
+		res.Violations = append(res.Violations, fmt.Sprintf("finales Verify erfordert snapshotMode=%q (bekam %q)", SnapshotModeCommit, rec.SnapshotMode))
+	}
+
+	verifyVerdictAndCoverage(&rec, &res.Violations)
+	verifyStageRequirements(req, &rec, &res)
+	verifyCommitHeadBinding(ctx, req, &rec, verifiedArtifactSHAs, &res)
+
+	if len(res.Violations) > 0 {
+		res.Passed = false
+		return res, fmt.Errorf("Verify-Gate fehlgeschlagen: %s", strings.Join(res.Violations, "; "))
+	}
+
+	res.Passed = true
+	return res, nil
+}
+
+func loadVerifiedRunRecord(req VerifyRequest, res *VerifyResult) (string, string, ReviewRecord, string, error) {
+	if err := req.Config.Validate(); err != nil {
+		return "", "", ReviewRecord{}, "", err
 	}
 	if err := ValidatePathSegment("task-id", req.TaskID); err != nil {
-		return failVerify(res, err.Error())
+		return "", "", ReviewRecord{}, "", err
 	}
 	if err := ValidatePathSegment("runId", req.RunID); err != nil {
-		return failVerify(res, err.Error())
+		return "", "", ReviewRecord{}, "", err
 	}
 	if req.Config.RecordDir == RecordDirHome || req.RepoID != "" {
 		if err := ValidatePathSegment("repo-id", req.RepoID); err != nil {
-			return failVerify(res, err.Error())
+			return "", "", ReviewRecord{}, "", err
 		}
 	}
 
 	baseDir, err := resolveRecordBaseDir(req.Config, req.RepoRoot)
 	if err != nil {
-		return failVerify(res, err.Error())
+		return "", "", ReviewRecord{}, "", err
 	}
 	runDir, err := req.Config.ResolveRunDir(req.RepoRoot, req.RepoID, req.TaskID, req.RunID)
 	if err != nil {
-		return failVerify(res, err.Error())
+		return "", "", ReviewRecord{}, "", err
 	}
 	res.RunDir = runDir
 
 	if err := ensureNoSymlinkWithinBase(baseDir, runDir); err != nil {
-		return failVerify(res, err.Error())
+		return "", "", ReviewRecord{}, "", err
 	}
 	runInfo, err := os.Lstat(runDir)
 	if err != nil {
-		return failVerify(res, fmt.Sprintf("Run-Verzeichnis %q nicht lesbar: %v", runDir, err))
+		return "", "", ReviewRecord{}, "", fmt.Errorf("Run-Verzeichnis %q nicht lesbar: %w", runDir, err)
 	}
 	if runInfo.Mode()&os.ModeSymlink != 0 || !runInfo.IsDir() {
-		return failVerify(res, fmt.Sprintf("Run-Verzeichnis %q ist kein reguläres Verzeichnis", runDir))
+		return "", "", ReviewRecord{}, "", fmt.Errorf("Run-Verzeichnis %q ist kein reguläres Verzeichnis", runDir)
 	}
 
 	// Keine Symlinks im Run-Verzeichnis tolerieren.
 	dirEntries, err := os.ReadDir(runDir)
 	if err != nil {
-		return failVerify(res, fmt.Sprintf("Run-Verzeichnis %q lesen fehlgeschlagen: %v", runDir, err))
+		return "", "", ReviewRecord{}, "", fmt.Errorf("Run-Verzeichnis %q lesen fehlgeschlagen: %w", runDir, err)
 	}
 	for _, de := range dirEntries {
 		entryPath := filepath.Join(runDir, de.Name())
 		info, statErr := os.Lstat(entryPath)
 		if statErr != nil {
-			return failVerify(res, fmt.Sprintf("Artefakt %q prüfen fehlgeschlagen: %v", de.Name(), statErr))
+			return "", "", ReviewRecord{}, "", fmt.Errorf("Artefakt %q prüfen fehlgeschlagen: %w", de.Name(), statErr)
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
-			return failVerify(res, fmt.Sprintf("Symlink-Artefakt %q im Run-Verzeichnis unzulässig", de.Name()))
+			return "", "", ReviewRecord{}, "", fmt.Errorf("Symlink-Artefakt %q im Run-Verzeichnis unzulässig", de.Name())
 		}
 	}
 
 	recordPath := filepath.Join(runDir, RecordFileName)
 	if err := ensureNoSymlinkWithinBase(baseDir, recordPath); err != nil {
-		return failVerify(res, err.Error())
+		return "", "", ReviewRecord{}, "", err
 	}
 	recordRaw, err := readRegularFileBounded(recordPath, maxVerifyArtifactBytes)
 	if err != nil {
-		return failVerify(res, fmt.Sprintf("record.json nicht regulär lesbar: %v", err))
+		return "", "", ReviewRecord{}, "", fmt.Errorf("record.json nicht regulär lesbar: %w", err)
 	}
 	recordDiskSHA := sha256HexBytes(recordRaw)
 
 	var rec ReviewRecord
 	if err := json.Unmarshal(recordRaw, &rec); err != nil {
-		return failVerify(res, fmt.Sprintf("record.json ungültig: %v", err))
+		return "", "", ReviewRecord{}, "", fmt.Errorf("record.json ungültig: %w", err)
 	}
-	res.Record = &rec
+	return baseDir, runDir, rec, recordDiskSHA, nil
+}
 
-	// Identitäts- und Digest-Prüfung.
+func verifyRecordIdentity(req VerifyRequest, rec *ReviewRecord, violations *[]string) {
 	if rec.RunID != req.RunID {
-		res.Violations = append(res.Violations, fmt.Sprintf("record.runId %q passt nicht zu %q", rec.RunID, req.RunID))
+		*violations = append(*violations, fmt.Sprintf("record.runId %q passt nicht zu %q", rec.RunID, req.RunID))
 	}
 	if rec.TaskID != req.TaskID {
-		res.Violations = append(res.Violations, fmt.Sprintf("record.taskId %q passt nicht zu %q", rec.TaskID, req.TaskID))
+		*violations = append(*violations, fmt.Sprintf("record.taskId %q passt nicht zu %q", rec.TaskID, req.TaskID))
 	}
 	if req.RepoID != "" && rec.RepoID != req.RepoID {
-		res.Violations = append(res.Violations, fmt.Sprintf("record.repoId %q passt nicht zu %q", rec.RepoID, req.RepoID))
+		*violations = append(*violations, fmt.Sprintf("record.repoId %q passt nicht zu %q", rec.RepoID, req.RepoID))
 	}
 	if rec.RecordDir != req.Config.RecordDir {
-		res.Violations = append(res.Violations, fmt.Sprintf("record.recordDir %q passt nicht zu konfiguriertem recordDir %q", rec.RecordDir, req.Config.RecordDir))
+		*violations = append(*violations, fmt.Sprintf("record.recordDir %q passt nicht zu konfiguriertem recordDir %q", rec.RecordDir, req.Config.RecordDir))
 	}
 	if rec.Round < 1 {
-		res.Violations = append(res.Violations, fmt.Sprintf("record.round %d muss >= 1 sein", rec.Round))
+		*violations = append(*violations, fmt.Sprintf("record.round %d muss >= 1 sein", rec.Round))
 	}
-	if err := VerifyRecordDigest(&rec); err != nil {
-		res.Violations = append(res.Violations, err.Error())
+	if err := VerifyRecordDigest(rec); err != nil {
+		*violations = append(*violations, err.Error())
 	}
+}
 
-	// Alle Artefaktdateien regulär und integritätsgeprüft verifizieren.
+func verifyRecordArtifacts(baseDir, runDir string, rec *ReviewRecord, recordDiskSHA string, violations *[]string) map[string]string {
 	verifiedArtifactSHAs := map[string]string{
 		RecordFileName: recordDiskSHA,
 	}
@@ -147,37 +178,8 @@ func Verify(ctx context.Context, req VerifyRequest) (VerifyResult, error) {
 	expectedReportName := ReviewReportFileName(rec.Round)
 
 	for _, art := range rec.Artifacts {
-		if art.Name == RecordFileName || !IsAllowedArtifactFileName(art.Name) {
-			res.Violations = append(res.Violations, fmt.Sprintf("unzulässiger Artefaktname %q in record.artifacts", art.Name))
-			continue
-		}
-		if _, dup := seenArtifacts[art.Name]; dup {
-			res.Violations = append(res.Violations, fmt.Sprintf("doppelter Artefakteintrag %q in record.artifacts", art.Name))
-			continue
-		}
-		seenArtifacts[art.Name] = struct{}{}
-
-		if !IsValidSHA256Hex(art.SHA256) {
-			res.Violations = append(res.Violations, fmt.Sprintf("ungültiger SHA-256-Digest für Artefakt %q", art.Name))
-			continue
-		}
-		artPath := filepath.Join(runDir, art.Name)
-		if err := ensureNoSymlinkWithinBase(baseDir, artPath); err != nil {
-			res.Violations = append(res.Violations, err.Error())
-			continue
-		}
-		artRaw, readErr := readRegularFileBounded(artPath, maxVerifyArtifactBytes)
-		if readErr != nil {
-			res.Violations = append(res.Violations, fmt.Sprintf("Artefakt %q nicht regulär lesbar: %v", art.Name, readErr))
-			continue
-		}
-		actualSHA := sha256HexBytes(artRaw)
-		if !strings.EqualFold(actualSHA, art.SHA256) {
-			res.Violations = append(res.Violations, fmt.Sprintf("Digest-Abweichung bei Artefakt %q (erwartet %s, tatsächlich %s)", art.Name, art.SHA256, actualSHA))
-			continue
-		}
-		if art.Size >= 0 && int64(len(artRaw)) != art.Size {
-			res.Violations = append(res.Violations, fmt.Sprintf("Größenabweichung bei Artefakt %q (erwartet %d, tatsächlich %d)", art.Name, art.Size, len(artRaw)))
+		actualSHA, ok := verifySingleArtifact(baseDir, runDir, art, seenArtifacts, violations)
+		if !ok {
 			continue
 		}
 		verifiedArtifactSHAs[art.Name] = actualSHA
@@ -185,7 +187,7 @@ func Verify(ctx context.Context, req VerifyRequest) (VerifyResult, error) {
 		if art.Name == DiffPatchFileName {
 			hasDiffPatch = true
 			if !strings.EqualFold(actualSHA, strings.TrimSpace(rec.DiffPatchSHA256)) {
-				res.Violations = append(res.Violations, "diff.patch-Digest stimmt nicht mit record.diffPatchSha256 überein")
+				*violations = append(*violations, "diff.patch-Digest stimmt nicht mit record.diffPatchSha256 überein")
 			}
 		}
 		if art.Name == expectedReportName {
@@ -194,37 +196,72 @@ func Verify(ctx context.Context, req VerifyRequest) (VerifyResult, error) {
 	}
 
 	if !hasDiffPatch {
-		res.Violations = append(res.Violations, "Pflichtartefakt diff.patch fehlt oder ist nicht integritätsgeprüft")
+		*violations = append(*violations, "Pflichtartefakt diff.patch fehlt oder ist nicht integritätsgeprüft")
 	}
 	if !hasRoundReport {
-		res.Violations = append(res.Violations, fmt.Sprintf("Pflichtartefakt %s fehlt oder ist nicht integritätsgeprüft", expectedReportName))
+		*violations = append(*violations, fmt.Sprintf("Pflichtartefakt %s fehlt oder ist nicht integritätsgeprüft", expectedReportName))
 	}
+	return verifiedArtifactSHAs
+}
 
-	// Reviewer-spezifische Report-Digests prüfen.
+func verifySingleArtifact(baseDir, runDir string, art ArtifactDigest, seen map[string]struct{}, violations *[]string) (string, bool) {
+	if art.Name == RecordFileName || !IsAllowedArtifactFileName(art.Name) {
+		*violations = append(*violations, fmt.Sprintf("unzulässiger Artefaktname %q in record.artifacts", art.Name))
+		return "", false
+	}
+	if _, dup := seen[art.Name]; dup {
+		*violations = append(*violations, fmt.Sprintf("doppelter Artefakteintrag %q in record.artifacts", art.Name))
+		return "", false
+	}
+	seen[art.Name] = struct{}{}
+
+	if !IsValidSHA256Hex(art.SHA256) {
+		*violations = append(*violations, fmt.Sprintf("ungültiger SHA-256-Digest für Artefakt %q", art.Name))
+		return "", false
+	}
+	artPath := filepath.Join(runDir, art.Name)
+	if err := ensureNoSymlinkWithinBase(baseDir, artPath); err != nil {
+		*violations = append(*violations, err.Error())
+		return "", false
+	}
+	artRaw, readErr := readRegularFileBounded(artPath, maxVerifyArtifactBytes)
+	if readErr != nil {
+		*violations = append(*violations, fmt.Sprintf("Artefakt %q nicht regulär lesbar: %v", art.Name, readErr))
+		return "", false
+	}
+	actualSHA := sha256HexBytes(artRaw)
+	if !strings.EqualFold(actualSHA, art.SHA256) {
+		*violations = append(*violations, fmt.Sprintf("Digest-Abweichung bei Artefakt %q (erwartet %s, tatsächlich %s)", art.Name, art.SHA256, actualSHA))
+		return "", false
+	}
+	if art.Size >= 0 && int64(len(artRaw)) != art.Size {
+		*violations = append(*violations, fmt.Sprintf("Größenabweichung bei Artefakt %q (erwartet %d, tatsächlich %d)", art.Name, art.Size, len(artRaw)))
+		return "", false
+	}
+	return actualSHA, true
+}
+
+func verifyReviewerReports(rec *ReviewRecord, verifiedArtifactSHAs map[string]string, violations *[]string) {
 	for _, rev := range rec.Reviewers {
 		if rev.ReportFile == "" && rev.ReportSHA256 == "" {
 			continue
 		}
 		if !IsAllowedReviewReportFileName(rev.ReportFile) {
-			res.Violations = append(res.Violations, fmt.Sprintf("unzulässiger Report-Dateiname %q bei Reviewer %q", rev.ReportFile, rev.ReviewerID))
+			*violations = append(*violations, fmt.Sprintf("unzulässiger Report-Dateiname %q bei Reviewer %q", rev.ReportFile, rev.ReviewerID))
 			continue
 		}
 		verifiedSHA, ok := verifiedArtifactSHAs[rev.ReportFile]
 		if !ok {
-			res.Violations = append(res.Violations, fmt.Sprintf("Report-Datei %q von Reviewer %q fehlt in verifizierten Artefakten", rev.ReportFile, rev.ReviewerID))
+			*violations = append(*violations, fmt.Sprintf("Report-Datei %q von Reviewer %q fehlt in verifizierten Artefakten", rev.ReportFile, rev.ReviewerID))
 			continue
 		}
 		if rev.ReportSHA256 != "" && !strings.EqualFold(verifiedSHA, strings.TrimSpace(rev.ReportSHA256)) {
-			res.Violations = append(res.Violations, fmt.Sprintf("Report-Digest von Reviewer %q weicht von %q ab", rev.ReviewerID, rev.ReportFile))
+			*violations = append(*violations, fmt.Sprintf("Report-Digest von Reviewer %q weicht von %q ab", rev.ReviewerID, rev.ReportFile))
 		}
 	}
+}
 
-	// Finales Verify erfordert Commit-Modus (working-tree wird strikt abgelehnt).
-	if rec.SnapshotMode != SnapshotModeCommit {
-		res.Violations = append(res.Violations, fmt.Sprintf("finales Verify erfordert snapshotMode=%q (bekam %q)", SnapshotModeCommit, rec.SnapshotMode))
-	}
-
-	// Coverage-Defizit-Sperre: bei coverageDeficit: true ist erfuellt strikt verboten.
+func verifyVerdictAndCoverage(rec *ReviewRecord, violations *[]string) {
 	hasCoverageDeficit := rec.CoverageDeficit
 	for _, rev := range rec.Reviewers {
 		if rev.CoverageDeficit {
@@ -234,16 +271,15 @@ func Verify(ctx context.Context, req VerifyRequest) (VerifyResult, error) {
 	}
 	if hasCoverageDeficit {
 		if strings.EqualFold(strings.TrimSpace(rec.Verdict), VerdictErfuellt) {
-			res.Violations = append(res.Violations, "coverageDeficit: true verbietet Urteil erfuellt")
+			*violations = append(*violations, "coverageDeficit: true verbietet Urteil erfuellt")
 		} else {
-			res.Violations = append(res.Violations, "coverageDeficit: true blockiert Freigabe im Verify-Gate")
+			*violations = append(*violations, "coverageDeficit: true blockiert Freigabe im Verify-Gate")
 		}
 	}
 
-	// Urteilskonsistenz über AggregateVerdicts prüfen.
 	recRank, normRecVerdict, recVerdictValid := verdictSeverityRank(rec.Verdict)
 	if !recVerdictValid {
-		res.Violations = append(res.Violations, fmt.Sprintf("ungültiges Gesamturteil %q in record.json", rec.Verdict))
+		*violations = append(*violations, fmt.Sprintf("ungültiges Gesamturteil %q in record.json", rec.Verdict))
 	}
 	if len(rec.Reviewers) > 0 {
 		verdicts := make([]string, len(rec.Reviewers))
@@ -252,34 +288,32 @@ func Verify(ctx context.Context, req VerifyRequest) (VerifyResult, error) {
 		}
 		aggVerdict, aggErr := AggregateVerdicts(verdicts...)
 		if aggErr != nil {
-			res.Violations = append(res.Violations, fmt.Sprintf("Urteilsaggregation fehlgeschlagen: %v", aggErr))
+			*violations = append(*violations, fmt.Sprintf("Urteilsaggregation fehlgeschlagen: %v", aggErr))
 		} else if recVerdictValid {
 			aggRank, _, _ := verdictSeverityRank(aggVerdict)
 			if recRank < aggRank {
-				res.Violations = append(res.Violations, fmt.Sprintf("inkonsistentes Gesamturteil %q ist milder als aggregiertes Reviewer-Urteil %q", normRecVerdict, aggVerdict))
+				*violations = append(*violations, fmt.Sprintf("inkonsistentes Gesamturteil %q ist milder als aggregiertes Reviewer-Urteil %q", normRecVerdict, aggVerdict))
 			} else if !hasCoverageDeficit && normRecVerdict != aggVerdict {
-				res.Violations = append(res.Violations, fmt.Sprintf("inkonsistentes Gesamturteil %q weicht vom aggregierten Reviewer-Urteil %q ab", normRecVerdict, aggVerdict))
+				*violations = append(*violations, fmt.Sprintf("inkonsistentes Gesamturteil %q weicht vom aggregierten Reviewer-Urteil %q ab", normRecVerdict, aggVerdict))
 			}
 		}
 	}
 	if recVerdictValid && normRecVerdict != VerdictErfuellt {
-		res.Violations = append(res.Violations, fmt.Sprintf("Gesamturteil ist %q (Verify-Gate erfordert %q)", normRecVerdict, VerdictErfuellt))
+		*violations = append(*violations, fmt.Sprintf("Gesamturteil ist %q (Verify-Gate erfordert %q)", normRecVerdict, VerdictErfuellt))
 	}
+}
 
-	// userApproval-Bindung an runId + recordSha256 prüfen.
+func verifyStageRequirements(req VerifyRequest, rec *ReviewRecord, res *VerifyResult) {
 	var effectiveApproval *UserApproval
-	if rec.UserApproval != nil {
-		if rec.UserApproval.Approved {
-			if err := ValidateUserApprovalBinding(rec.UserApproval, rec.RunID, rec.RecordSHA256); err != nil {
-				res.Violations = append(res.Violations, err.Error())
-			} else {
-				uaCopy := *rec.UserApproval
-				effectiveApproval = &uaCopy
-			}
+	if rec.UserApproval != nil && rec.UserApproval.Approved {
+		if err := ValidateUserApprovalBinding(rec.UserApproval, rec.RunID, rec.RecordSHA256); err != nil {
+			res.Violations = append(res.Violations, err.Error())
+		} else {
+			uaCopy := *rec.UserApproval
+			effectiveApproval = &uaCopy
 		}
 	}
 
-	// Stufenpflichten via EvaluateStage prüfen.
 	stageInput := StageInput{
 		Files:                         rec.Files,
 		Manifest:                      rec.Manifest,
@@ -294,75 +328,70 @@ func Verify(ctx context.Context, req VerifyRequest) (VerifyResult, error) {
 	stageDec, stageErr := EvaluateStage(req.Config, stageInput)
 	if stageErr != nil {
 		res.Violations = append(res.Violations, fmt.Sprintf("Stufenbewertung fehlgeschlagen: %v", stageErr))
+		return
+	}
+	res.StageDecision = stageDec
+	if !rec.Stage.Valid() {
+		res.Violations = append(res.Violations, fmt.Sprintf("ungültige Review-Stufe %d im Record", int(rec.Stage)))
+	} else if rec.Stage < stageDec.Stage {
+		res.Violations = append(res.Violations, fmt.Sprintf("Record-Stufe %s unterschreitet erforderliche Stufe %s", rec.Stage.String(), stageDec.Stage.String()))
+	}
+	if err := stageDec.Validate(); err != nil {
+		res.Violations = append(res.Violations, err.Error())
+	}
+	if stageDec.RequiresLLMReview && len(rec.Reviewers) == 0 {
+		res.Violations = append(res.Violations, fmt.Sprintf("Stufe %s erfordert mindestens einen ausgeführten Reviewer", stageDec.Stage.String()))
+	}
+	if stageDec.SecondReviewerRequired && distinctReviewerCount(rec.Reviewers) < 2 {
+		res.Violations = append(res.Violations, "Stufe 3 erfordert mindestens zwei unabhängige Reviewer-Ergebnisse")
+	}
+}
+
+func verifyCommitHeadBinding(ctx context.Context, req VerifyRequest, rec *ReviewRecord, verifiedArtifactSHAs map[string]string, res *VerifyResult) {
+	if rec.SnapshotMode != SnapshotModeCommit {
+		return
+	}
+	headRef := strings.TrimSpace(req.HeadRef)
+	if headRef == "" {
+		headRef = "HEAD"
+	}
+	if strings.TrimSpace(req.RepoRoot) == "" {
+		res.Violations = append(res.Violations, "RepoRoot für HEAD-Prüfung im Commit-Modus erforderlich")
+		return
+	}
+	reviewedHead := rec.EffectiveReviewedHead()
+	if !IsValidSHA40(reviewedHead) {
+		res.Violations = append(res.Violations, fmt.Sprintf("ungültige reviewedHead-SHA %q im Record", reviewedHead))
+		return
+	}
+	if rec.HeadSHA != "" && rec.ReviewedHead != "" && !strings.EqualFold(strings.TrimSpace(rec.HeadSHA), strings.TrimSpace(rec.ReviewedHead)) {
+		res.Violations = append(res.Violations, fmt.Sprintf("record.headSha %q stimmt nicht mit record.reviewedHead %q überein", rec.HeadSHA, rec.ReviewedHead))
+		return
+	}
+	currentHead, headErr := ResolveCommitSHA(ctx, req.RepoRoot, headRef)
+	if headErr != nil {
+		res.Violations = append(res.Violations, fmt.Sprintf("aktueller HEAD nicht auflösbar: %v", headErr))
+		return
+	}
+	res.CurrentHeadSHA = currentHead
+	if reviewedHead == currentHead {
+		return
+	}
+	followUpErr := verifyArtifactFollowUpCommit(
+		ctx,
+		req.Config,
+		req.RepoRoot,
+		req.TaskID,
+		req.RunID,
+		reviewedHead,
+		currentHead,
+		verifiedArtifactSHAs,
+	)
+	if followUpErr != nil {
+		res.Violations = append(res.Violations, followUpErr.Error())
 	} else {
-		res.StageDecision = stageDec
-		if !rec.Stage.Valid() {
-			res.Violations = append(res.Violations, fmt.Sprintf("ungültige Review-Stufe %d im Record", int(rec.Stage)))
-		} else if rec.Stage < stageDec.Stage {
-			res.Violations = append(res.Violations, fmt.Sprintf("Record-Stufe %s unterschreitet erforderliche Stufe %s", rec.Stage.String(), stageDec.Stage.String()))
-		}
-		if err := stageDec.Validate(); err != nil {
-			res.Violations = append(res.Violations, err.Error())
-		}
-		if stageDec.RequiresLLMReview && len(rec.Reviewers) == 0 {
-			res.Violations = append(res.Violations, fmt.Sprintf("Stufe %s erfordert mindestens einen ausgeführten Reviewer", stageDec.Stage.String()))
-		}
-		if stageDec.SecondReviewerRequired {
-			if distinctReviewerCount(rec.Reviewers) < 2 {
-				res.Violations = append(res.Violations, "Stufe 3 erfordert mindestens zwei unabhängige Reviewer-Ergebnisse")
-			}
-		}
+		res.ArtifactFollowUp = true
 	}
-
-	// Commit-Bindung reviewedHead == HEAD bzw. strenge Artefakt-Folgecommit-Ausnahme.
-	if rec.SnapshotMode == SnapshotModeCommit {
-		headRef := strings.TrimSpace(req.HeadRef)
-		if headRef == "" {
-			headRef = "HEAD"
-		}
-		if strings.TrimSpace(req.RepoRoot) == "" {
-			res.Violations = append(res.Violations, "RepoRoot für HEAD-Prüfung im Commit-Modus erforderlich")
-		} else {
-			reviewedHead := rec.EffectiveReviewedHead()
-			if !IsValidSHA40(reviewedHead) {
-				res.Violations = append(res.Violations, fmt.Sprintf("ungültige reviewedHead-SHA %q im Record", reviewedHead))
-			} else if rec.HeadSHA != "" && rec.ReviewedHead != "" && !strings.EqualFold(strings.TrimSpace(rec.HeadSHA), strings.TrimSpace(rec.ReviewedHead)) {
-				res.Violations = append(res.Violations, fmt.Sprintf("record.headSha %q stimmt nicht mit record.reviewedHead %q überein", rec.HeadSHA, rec.ReviewedHead))
-			} else {
-				currentHead, headErr := ResolveCommitSHA(ctx, req.RepoRoot, headRef)
-				if headErr != nil {
-					res.Violations = append(res.Violations, fmt.Sprintf("aktueller HEAD nicht auflösbar: %v", headErr))
-				} else {
-					res.CurrentHeadSHA = currentHead
-					if reviewedHead != currentHead {
-						followUpErr := verifyArtifactFollowUpCommit(
-							ctx,
-							req.Config,
-							req.RepoRoot,
-							req.TaskID,
-							req.RunID,
-							reviewedHead,
-							currentHead,
-							verifiedArtifactSHAs,
-						)
-						if followUpErr != nil {
-							res.Violations = append(res.Violations, followUpErr.Error())
-						} else {
-							res.ArtifactFollowUp = true
-						}
-					}
-				}
-			}
-		}
-	}
-
-	if len(res.Violations) > 0 {
-		res.Passed = false
-		return res, fmt.Errorf("Verify-Gate fehlgeschlagen: %s", strings.Join(res.Violations, "; "))
-	}
-
-	res.Passed = true
-	return res, nil
 }
 
 func failVerify(res VerifyResult, msg string) (VerifyResult, error) {

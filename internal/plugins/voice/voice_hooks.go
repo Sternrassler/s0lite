@@ -329,6 +329,104 @@ func shouldClearErrorNoteOnKey(keyName string) bool {
 	}
 }
 
+func (e *Extension) clearIdleErrorNote() {
+	e.mu.Lock()
+	if e.state == stateIdle && e.errorNote != "" {
+		e.clearErrorNoteLocked()
+	}
+	e.mu.Unlock()
+}
+
+func (e *Extension) handleRecordingKey(call *core.Call, keyName string, repeat bool) {
+	switch keyName {
+	case "f5":
+		if !repeat {
+			e.triggerFinish()
+		}
+		call.SetResult(true)
+	case "enter":
+		e.triggerFinish()
+		call.SetResult(true)
+	case "esc", "ctrl+c":
+		e.cancelActiveSession(true)
+		call.SetResult(true)
+	}
+}
+
+func (e *Extension) handleFinalizingKey(call *core.Call, keyName string) {
+	switch keyName {
+	case "f5", "enter":
+		call.SetResult(true)
+	case "esc", "ctrl+c":
+		e.cancelActiveSession(true)
+		call.SetResult(true)
+	}
+}
+
+func (e *Extension) handleIdleF5(call *core.Call, box core.InputBoxPort, repeat bool) {
+	vcfg, cfgErr := e.LoadConfig()
+	if cfgErr != nil {
+		if repeat {
+			call.SetResult(true)
+			return
+		}
+		e.mu.Lock()
+		if e.state == stateIdle && !e.stopped {
+			e.setErrorNoteLocked("Voice-Konfiguration ungültig: "+cfgErr.Error()+" (config.json / S0LITE_VOICE_* prüfen)", true)
+		}
+		e.mu.Unlock()
+		e.refresh()
+		call.SetResult(true)
+		return
+	}
+	if !vcfg.Enabled {
+		return
+	}
+	if repeat {
+		call.SetResult(true)
+		return
+	}
+	e.startRecording(box, vcfg)
+	call.SetResult(true)
+}
+
+func (e *Extension) handleIdleKey(call *core.Call, box core.InputBoxPort, keyName string, repeat bool, guardUntil time.Time, hasErrNote, errIsConfig bool) {
+	if e.turnActive() {
+		return
+	}
+	switch keyName {
+	case "esc":
+		if !hasErrNote {
+			return
+		}
+		vcfg, cfgErr := e.LoadConfig()
+		visible := cfgErr != nil || (vcfg.Enabled && !errIsConfig)
+		e.clearIdleErrorNote()
+		if visible {
+			e.refresh()
+			call.SetResult(true)
+		}
+	case "f5":
+		e.handleIdleF5(call, box, repeat)
+	case "enter":
+		if !guardUntil.IsZero() && e.now().Before(guardUntil) {
+			if vcfg, cfgErr := e.LoadConfig(); cfgErr == nil && vcfg.Enabled {
+				call.SetResult(true)
+				return
+			}
+		}
+		if hasErrNote {
+			e.clearIdleErrorNote()
+			e.refresh()
+		}
+	default:
+		if hasErrNote && shouldClearErrorNoteOnKey(keyName) {
+			e.clearIdleErrorNote()
+			e.refresh()
+		}
+	}
+}
+
 func (e *Extension) onInputKey(call *core.Call) error {
 	if call == nil || call.HasResult() || !e.isPluginActive() {
 		return nil
@@ -338,7 +436,6 @@ func (e *Extension) onInputKey(call *core.Call) error {
 	}
 	box, _ := call.Args[0].(core.InputBoxPort)
 	key, _ := call.Args[1].(core.KeyEvent)
-
 	if box == nil || !box.IsSession() || box.IsKeysOnly() {
 		return nil
 	}
@@ -363,110 +460,14 @@ func (e *Extension) onInputKey(call *core.Call) error {
 
 	switch st {
 	case stateRecording:
-		switch keyName {
-		case "f5":
-			if !key.Repeat {
-				e.triggerFinish()
-			}
-			call.SetResult(true)
-		case "enter":
-			e.triggerFinish()
-			call.SetResult(true)
-		case "esc", "ctrl+c":
-			e.cancelActiveSession(true)
-			call.SetResult(true)
-		}
-		return nil
-
+		e.handleRecordingKey(call, keyName, key.Repeat)
 	case stateFinalizing:
-		switch keyName {
-		case "f5", "enter":
-			call.SetResult(true)
-		case "esc", "ctrl+c":
-			e.cancelActiveSession(true)
-			call.SetResult(true)
-		}
-		return nil
-
-	default: // stateIdle
-		if e.turnActive() {
-			return nil
-		}
-		switch keyName {
-		case "esc":
-			if hasErrNote {
-				vcfg, cfgErr := e.LoadConfig()
-				visible := cfgErr != nil || (vcfg.Enabled && !errIsConfig)
-				e.mu.Lock()
-				if e.state == stateIdle && e.errorNote != "" {
-					e.clearErrorNoteLocked()
-				}
-				e.mu.Unlock()
-				if visible {
-					e.refresh()
-					call.SetResult(true)
-				}
-			}
-			return nil
-
-		case "f5":
-			vcfg, cfgErr := e.LoadConfig()
-			if cfgErr != nil {
-				if key.Repeat {
-					call.SetResult(true)
-					return nil
-				}
-				e.mu.Lock()
-				if e.state == stateIdle && !e.stopped {
-					e.setErrorNoteLocked("Voice-Konfiguration ungültig: "+cfgErr.Error()+" (config.json / S0LITE_VOICE_* prüfen)", true)
-				}
-				e.mu.Unlock()
-				e.refresh()
-				call.SetResult(true)
-				return nil
-			}
-			if !vcfg.Enabled {
-				return nil
-			}
-			if key.Repeat {
-				call.SetResult(true)
-				return nil
-			}
-			e.startRecording(box, vcfg)
-			call.SetResult(true)
-			return nil
-
-		case "enter":
-			if !guardUntil.IsZero() && e.now().Before(guardUntil) {
-				if vcfg, cfgErr := e.LoadConfig(); cfgErr == nil && vcfg.Enabled {
-					call.SetResult(true)
-					return nil
-				}
-			}
-			if hasErrNote {
-				e.mu.Lock()
-				if e.state == stateIdle && e.errorNote != "" {
-					e.clearErrorNoteLocked()
-				}
-				e.mu.Unlock()
-				e.refresh()
-			}
-			return nil
-
-		default:
-			if hasErrNote && shouldClearErrorNoteOnKey(keyName) {
-				e.mu.Lock()
-				if e.state == stateIdle && e.errorNote != "" {
-					e.clearErrorNoteLocked()
-				}
-				e.mu.Unlock()
-				e.refresh()
-			}
-		}
-		return nil
+		e.handleFinalizingKey(call, keyName)
+	default:
+		e.handleIdleKey(call, box, keyName, key.Repeat, guardUntil, hasErrNote, errIsConfig)
 	}
+	return nil
 }
-
 func (e *Extension) onInputNotes(call *core.Call) error {
 	if call == nil || !e.isPluginActive() {
 		return nil

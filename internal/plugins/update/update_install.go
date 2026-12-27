@@ -220,26 +220,7 @@ func (e *Extension) Latest(ctx context.Context) (Release, error) {
 	req.Header.Set("User-Agent", "s0lite")
 	req.Header.Set("Accept", "application/json")
 
-	baseClient := e.httpClient()
-	assetClient := *baseClient
-	origCheckRedirect := baseClient.CheckRedirect
-	assetClient.CheckRedirect = func(r *http.Request, via []*http.Request) error {
-		if r != nil && r.URL != nil {
-			scheme := strings.ToLower(r.URL.Scheme)
-			if scheme != "https" {
-				if scheme != "http" || (!e.AllowInsecureHTTP && !isLoopbackAssetHost(r.URL.Hostname())) {
-					return fmt.Errorf("Update abgebrochen: unsichere Redirect-Ziel-URL %q (HTTPS erforderlich)", r.URL.String())
-				}
-			}
-		}
-		if origCheckRedirect != nil {
-			return origCheckRedirect(r, via)
-		}
-		if len(via) >= 10 {
-			return errors.New("zu viele HTTP-Weiterleitungen")
-		}
-		return nil
-	}
+	assetClient := e.newAssetHTTPClient()
 	resp, err := assetClient.Do(req)
 	if err != nil {
 		return Release{}, fmt.Errorf("Release-Manifest (%s) abrufen fehlgeschlagen (Netzwerk prüfen oder `/update check` erneut ausführen): %w", targetURL, err)
@@ -474,26 +455,7 @@ func (e *Extension) installRelease(ctx context.Context, rel Release) error {
 	}
 	req.Header.Set("User-Agent", "s0lite")
 
-	baseClient := e.httpClient()
-	assetClient := *baseClient
-	origCheckRedirect := baseClient.CheckRedirect
-	assetClient.CheckRedirect = func(r *http.Request, via []*http.Request) error {
-		if r != nil && r.URL != nil {
-			scheme := strings.ToLower(r.URL.Scheme)
-			if scheme != "https" {
-				if scheme != "http" || (!e.AllowInsecureHTTP && !isLoopbackAssetHost(r.URL.Hostname())) {
-					return fmt.Errorf("Update abgebrochen: unsichere Redirect-Ziel-URL %q (HTTPS erforderlich)", r.URL.String())
-				}
-			}
-		}
-		if origCheckRedirect != nil {
-			return origCheckRedirect(r, via)
-		}
-		if len(via) >= 10 {
-			return errors.New("zu viele HTTP-Weiterleitungen")
-		}
-		return nil
-	}
+	assetClient := e.newAssetHTTPClient()
 	resp, err := assetClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("Binary-Download fehlgeschlagen: %w", err)
@@ -640,10 +602,10 @@ func (e *Extension) runUpdateCommand(ctx context.Context, args string) (int, err
 		case "-y", "--yes":
 			yes = true
 		default:
-			return 1, fmt.Errorf("Verwendung: /update [check|-y|on|off]")
+			return 1, errors.New("Verwendung: /update [check|-y|on|off]")
 		}
 	default:
-		return 1, fmt.Errorf("Verwendung: /update [check|-y|on|off]")
+		return 1, errors.New("Verwendung: /update [check|-y|on|off]")
 	}
 
 	ui := e.ui()
@@ -757,4 +719,28 @@ func (e *Extension) Plugin() core.Plugin {
 func isLoopbackAssetHost(host string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))
 	return h == "127.0.0.1" || h == "::1" || h == "localhost"
+}
+
+func (e *Extension) newAssetHTTPClient() *http.Client {
+	baseClient := e.httpClient()
+	assetClient := *baseClient
+	origCheckRedirect := baseClient.CheckRedirect
+	assetClient.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if r != nil && r.URL != nil {
+			scheme := strings.ToLower(r.URL.Scheme)
+			if scheme != "https" {
+				if scheme != "http" || (!e.AllowInsecureHTTP && !isLoopbackAssetHost(r.URL.Hostname())) {
+					return fmt.Errorf("Update abgebrochen: unsichere Redirect-Ziel-URL %q (HTTPS erforderlich)", r.URL.String())
+				}
+			}
+		}
+		if origCheckRedirect != nil {
+			return origCheckRedirect(r, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("zu viele HTTP-Weiterleitungen")
+		}
+		return nil
+	}
+	return &assetClient
 }

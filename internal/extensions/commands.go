@@ -43,15 +43,7 @@ func NewCommandsExtension(
 	ag *agent.Agent,
 	ui *core.UI,
 ) *CommandsExtension {
-	if hooks == nil {
-		hooks = core.Hooks
-	}
-	if cmds == nil {
-		cmds = core.Commands
-	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	hooks, cmds, ui = defaultExtensionDeps(hooks, cmds, ui)
 	return &CommandsExtension{
 		Config:   cfg,
 		Hooks:    hooks,
@@ -178,6 +170,7 @@ func (c *CommandsExtension) runHelpCommand(ctx context.Context, args string) (in
 	ui.Write("Startoptionen:\n", core.WriteOptions{Bold: true})
 	ui.Write("  --isolated             Startet einen isolierten Chat im eigenen Chat-Ordner\n", core.WriteOptions{})
 	ui.Write("  --session=<id>         Leitet Befehle an eine laufende Session weiter (--session= deaktiviert)\n", core.WriteOptions{})
+	ui.Write("  --max-steps=<n>        Begrenzt Agent-Schritte pro Turn (<= 0 = unbegrenzt, Standard: 200)\n", core.WriteOptions{})
 	ui.Write("  resume <id> [command]  Setzt einen gespeicherten Chat fort\n", core.WriteOptions{})
 	ui.Write("  --version, -v          Zeigt die Version an\n", core.WriteOptions{})
 	ui.Write("  --help, -h             Zeigt diese Hilfe an\n\n", core.WriteOptions{})
@@ -227,7 +220,7 @@ func (c *CommandsExtension) runInitCommand(ctx context.Context, args string) (in
 	if len(fields) > 0 {
 		arg := strings.ToLower(strings.TrimSpace(fields[0]))
 		if arg != "shared" || len(fields) > 1 {
-			return 1, fmt.Errorf("Verwendung: /init [shared]")
+			return 1, errors.New("Verwendung: /init [shared]")
 		}
 		shared = true
 	}
@@ -291,7 +284,7 @@ func (c *CommandsExtension) runCleanupCommand(ctx context.Context, args string) 
 			return 1, fmt.Errorf("ungültige Tagesanzahl %q", fields[0])
 		}
 		days = parsed
-	} else if asking(ctx, c.hooks(), c.ui()) {
+	} else if core.Asking(ctx, c.hooks(), c.ui()) {
 		box := NewBox()
 		box.Label = "Cleanup inactive chats older than (days)"
 		box.Text = "7"
@@ -334,27 +327,6 @@ func (c *CommandsExtension) turnActive() bool {
 	return false
 }
 
-func startedEnvSlice(cfg *core.Config) []string {
-	return core.StartedEnvSlice(cfg)
-}
-
-func resolveExecutableForExec(executableFunc func() (string, error), hasCustomExec bool) (string, error) {
-	return core.ResolveExecutableForExec(executableFunc, hasCustomExec)
-}
-
-func reloadProcess(
-	ctx context.Context,
-	cfg *core.Config,
-	hooks *core.HookRegistry,
-	store *chat.Store,
-	ag *agent.Agent,
-	executableFunc func() (string, error),
-	execFunc func(argv0 string, argv []string, envv []string) error,
-	turnActive bool,
-) error {
-	return ReloadProcess(ctx, cfg, hooks, store, ag, executableFunc, execFunc, turnActive)
-}
-
 // ReloadProcess startet das aktuelle Binary neu und setzt bei aktiver Sitzung den Chat fort.
 func ReloadProcess(
 	ctx context.Context,
@@ -380,7 +352,7 @@ func ReloadProcess(
 }
 
 func (c *CommandsExtension) runReloadCommand(ctx context.Context, _ string) (int, error) {
-	if err := reloadProcess(
+	if err := ReloadProcess(
 		ctx,
 		c.config(),
 		c.hooks(),

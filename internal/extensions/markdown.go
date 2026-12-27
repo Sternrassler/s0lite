@@ -57,16 +57,6 @@ func (m *MarkdownExtension) ClearCache() {
 	m.mu.Unlock()
 }
 
-// CacheLen liefert die Anzahl aktuell zwischengespeicherter Render-Einträge.
-func (m *MarkdownExtension) CacheLen() int {
-	if m == nil {
-		return 0
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return len(m.cache)
-}
-
 func (m *MarkdownExtension) onInputLayout(call *core.Call) error {
 	if call == nil || call.HasResult() || len(call.Args) < 2 {
 		return nil
@@ -104,12 +94,6 @@ func (m *MarkdownExtension) Plugin() core.Plugin {
 			reg.After("core.ui.clear", 0, m.onUIClear)
 		},
 	}
-}
-
-// Inline rendert Inline-Markdown (Inline-Code, Fett, Kursiv, Links) wortweise gepaintet,
-// sodass Styles bei Zeilenumbrüchen je Zeile erhalten bleiben.
-func (m *MarkdownExtension) Inline(text string) string {
-	return renderInlineTop(m.ui(), text)
 }
 
 // Render rendert einen vollständigen Markdown-Text auf die angegebene Terminal-Breite.

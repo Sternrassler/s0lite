@@ -140,9 +140,6 @@ func TestNativeTransportIsolatedRequestToolLoopAndVerdictParsing(t *testing.T) {
 
 	client := llm.NewClient(nil, hooks, srv.Client())
 	transport := NewNativeTransport(client)
-	if transport.Name() != TransportNative {
-		t.Fatalf("Name()=%q, erwartet %q", transport.Name(), TransportNative)
-	}
 
 	cfg := DefaultConfig()
 	res, err := transport.RunReview(context.Background(), ReviewerRequest{

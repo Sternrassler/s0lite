@@ -27,7 +27,7 @@ func asciiHasPrefixFold(s, prefix string) bool {
 	if len(s) < len(prefix) {
 		return false
 	}
-	for i := 0; i < len(prefix); i++ {
+	for i := range len(prefix) {
 		c := s[i]
 		if c >= 'A' && c <= 'Z' {
 			c += 'a' - 'A'
@@ -184,13 +184,6 @@ func appendTextToMessage(msg *Message, extra string) {
 	default:
 		msg.Content = extra
 	}
-}
-
-// Write konvertiert kanonische Nachrichten inklusive tool_calls und tool-Ergebnissen
-// in das Text-Tool-Format (<tool_call>, <tool_response>) und ergänzt bei Bedarf
-// die <tools>-Sektion aus prompts/tools.md (ohne Mutation der Eingabe).
-func Write(messages []Message, tools []ToolDef) []Message {
-	return WriteWithConfig(nil, messages, tools)
 }
 
 // WriteWithConfig arbeitet wie Write, löst prompts/tools.md jedoch über cfg auf.
@@ -501,11 +494,6 @@ func (f *StreamFilter) Flush() {
 			},
 		})
 	}
-}
-
-// Text gibt den gesamten bisher sichtbaren Text zurück.
-func (f *StreamFilter) Text() string {
-	return f.visibleBuf.String()
 }
 
 // Calls gibt eine Kopie aller bisher erkannten ToolCalls zurück.

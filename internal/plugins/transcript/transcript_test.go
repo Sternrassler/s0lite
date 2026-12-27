@@ -243,7 +243,7 @@ func TestTranscriptInteractiveViewerLiveKeepBufferedOutputResizeAndRedraw(t *tes
 	if strings.Contains(out.String(), "GEPUFFERTER_STREAM") {
 		t.Fatalf("Gepufferter Stream-Output durfte nicht direkt in den Viewer geschrieben werden")
 	}
-	if buffered := tr.BufferedOutput(); len(buffered) != 1 || buffered[0] != "GEPUFFERTER_STREAM" {
+	if buffered := bufferedOutput(tr); len(buffered) != 1 || buffered[0] != "GEPUFFERTER_STREAM" {
 		t.Fatalf("BufferedOutput unerwartet: %#v", buffered)
 	}
 
@@ -271,4 +271,10 @@ func TestTranscriptInteractiveViewerLiveKeepBufferedOutputResizeAndRedraw(t *tes
 	if !strings.Contains(exitOut, "SCROLLBACK_MARKER") {
 		t.Fatalf("Store.Redraw() beim Verlassen fehlgeschlagen: %q", exitOut)
 	}
+}
+
+func bufferedOutput(e *Extension) []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string(nil), e.bufferedOutput...)
 }

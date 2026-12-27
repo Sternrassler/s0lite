@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -44,7 +45,7 @@ type Store struct {
 
 func NewStore(root string, sources []string) (*Store, error) {
 	if strings.TrimSpace(root) == "" {
-		return nil, fmt.Errorf("--root is required")
+		return nil, errors.New("--root is required")
 	}
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
@@ -234,7 +235,7 @@ func (s *Store) scopeDir(scope, projectID string) (string, error) {
 		return filepath.Join(s.root, "global"), nil
 	case "project":
 		if projectID == "" || strings.ContainsAny(projectID, `/\..`) {
-			return "", fmt.Errorf("invalid project_id")
+			return "", errors.New("invalid project_id")
 		}
 		return filepath.Join(s.root, "projects", projectID), nil
 	default:
@@ -362,7 +363,7 @@ func (s *Store) Update(id, scope, projectID, content string) (map[string]any, er
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if strings.HasPrefix(id, "ro-") {
-		return nil, fmt.Errorf("permission_denied: read-only source item cannot be updated")
+		return nil, errors.New("permission_denied: read-only source item cannot be updated")
 	}
 	dir, err := s.scopeDir(scope, projectID)
 	if err != nil {
@@ -392,7 +393,7 @@ func (s *Store) Forget(id, scope, projectID string) (map[string]any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if strings.HasPrefix(id, "ro-") {
-		return nil, fmt.Errorf("permission_denied: read-only source item cannot be deleted")
+		return nil, errors.New("permission_denied: read-only source item cannot be deleted")
 	}
 	dir, err := s.scopeDir(scope, projectID)
 	if err != nil {

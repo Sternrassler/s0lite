@@ -97,7 +97,7 @@ func TestCompleteIsolatedFailsClosedWithoutHooksOrCalls(t *testing.T) {
 	}
 
 	// Paket-Wrapper CompleteIsolated schlägt ebenfalls fail-closed fehl.
-	if _, err := CompleteIsolated(context.Background(), Request{
+	if _, err := DefaultClient.CompleteIsolated(context.Background(), Request{
 		Provider: Provider{Name: " ", URL: srv.URL, HasKey: true},
 		Model:    "m",
 	}); err == nil {

@@ -73,7 +73,7 @@ func (b *BranchExtension) onStatuslineItems(call *core.Call) error {
 	if branch := b.CurrentBranch(); branch != "" {
 		text = "⌥ " + branch
 	}
-	appendStatuslineItem(call, Item{
+	core.AppendStatusItem(call, Item{
 		Title: "branch",
 		Text:  text,
 	})
@@ -133,7 +133,7 @@ func isGitHex(s string) bool {
 	if len(s) != 40 && len(s) != 64 {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		c := s[i]
 		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
 			return false

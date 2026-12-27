@@ -415,7 +415,7 @@ func (p *PluginsExtension) runInstallSubcommand(ctx context.Context, args []stri
 	ui.Write("CAUTION: Plugins erweitern Konfiguration, Prompts und Skills. Nur vertrauenswürdige Quellen installieren.\n", core.WriteOptions{Color: "warning"})
 
 	if !yes {
-		if !asking(ctx, p.hooks(), ui) {
+		if !core.Asking(ctx, p.hooks(), ui) {
 			return 1, errors.New("Installation abgebrochen: im Non-TTY-Modus ist -y erforderlich")
 		}
 		names := make([]string, len(toInstall))
@@ -644,7 +644,7 @@ func (p *PluginsExtension) runPluginsCommand(ctx context.Context, args string) (
 
 	fields := commandFieldArgs(ctx, args)
 	if len(fields) == 0 {
-		if asking(ctx, p.hooks(), p.ui()) {
+		if core.Asking(ctx, p.hooks(), p.ui()) {
 			return p.runToggleDialog(ctx)
 		}
 		return p.runList()

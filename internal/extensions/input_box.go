@@ -666,18 +666,18 @@ func (b *Box) visualCursor(width int) (row, col int, spans []wrappedSpan) {
 	for idx, sp := range spans {
 		if b.Pos >= sp.runeStart && b.Pos <= sp.runeEnd {
 			row = idx
-			col = Cells(string(rs[sp.runeStart:b.Pos]))
+			col = core.Cells(string(rs[sp.runeStart:b.Pos]))
 			return row, col, spans
 		}
 		if idx+1 < len(spans) && b.Pos > sp.runeEnd && b.Pos < spans[idx+1].runeStart {
 			row = idx
-			col = Cells(string(rs[sp.runeStart:sp.runeEnd]))
+			col = core.Cells(string(rs[sp.runeStart:sp.runeEnd]))
 			return row, col, spans
 		}
 	}
 	last := spans[row]
 	end := max(min(b.Pos, last.runeEnd), last.runeStart)
-	col = Cells(string(rs[last.runeStart:end]))
+	col = core.Cells(string(rs[last.runeStart:end]))
 	return row, col, spans
 }
 

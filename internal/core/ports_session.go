@@ -34,7 +34,7 @@ func IsValidSessionChatID(id string) bool {
 	if strings.ContainsAny(id, `/\:`+"\x00") || filepath.Base(id) != id {
 		return false
 	}
-	for i := 0; i < len(id); i++ {
+	for i := range len(id) {
 		c := id[i]
 		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
 			return false

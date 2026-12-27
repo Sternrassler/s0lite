@@ -314,8 +314,8 @@ func TestProgressStepRowGlowTintSlowGroupsAndCancelCleanup(t *testing.T) {
 
 	stepTerm := &tools.Step{Tool: "terminal", Title: "git status --short --branch --verbose --extra-long-argument"}
 	rowRun := prog.Row(stepTerm, true, 2*time.Second, "", 36)
-	if !strings.Contains(rowRun, core.Colors["blue"]) || !strings.Contains(rowRun, "…") || Cells(rowRun) > 36 {
-		t.Fatalf("Laufende Step-Row unerwartet (Cells=%d): %q", Cells(rowRun), rowRun)
+	if !strings.Contains(rowRun, core.Colors["blue"]) || !strings.Contains(rowRun, "…") || core.Cells(rowRun) > 36 {
+		t.Fatalf("Laufende Step-Row unerwartet (Cells=%d): %q", core.Cells(rowRun), rowRun)
 	}
 	// progress.tint nutzt terminal.Highlight (blue für Kommando, purple für Option)
 	if !strings.Contains(rowRun, core.Colors["purple"]) {
@@ -335,8 +335,8 @@ func TestProgressStepRowGlowTintSlowGroupsAndCancelCleanup(t *testing.T) {
 		t.Fatalf("OK==nil Step unter SLOW=10s unerwartet: %q", rowNil)
 	}
 
-	// 2. Group(count): muted Klammern mit führendem Backspace
-	brackets := prog.Group(3)
+	// 2. GroupBracket(index, count): muted Klammern mit führendem Backspace
+	brackets := []string{prog.GroupBracket(0, 3), prog.GroupBracket(1, 3), prog.GroupBracket(2, 3)}
 	if len(brackets) != 3 ||
 		!strings.HasPrefix(brackets[0], "\b\x1b["+core.Colors["muted"]+"m┌") ||
 		!strings.HasPrefix(brackets[1], "\b\x1b["+core.Colors["muted"]+"m│") ||

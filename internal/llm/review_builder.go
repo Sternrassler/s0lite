@@ -351,7 +351,7 @@ func setNestedBodyValue(m map[string]any, path []string, val any) {
 		return
 	}
 	cur := m
-	for i := 0; i < len(path)-1; i++ {
+	for i := range len(path) - 1 {
 		seg := path[i]
 		next, ok := cur[seg].(map[string]any)
 		if !ok || next == nil {

@@ -50,7 +50,7 @@ func (a *Agent) maxRepeatedToolErrors() int {
 	}
 	if cfg := a.config(); cfg != nil {
 		if raw, ok := cfg.Get("agent", "maxRepeatedToolErrors"); ok && raw != nil {
-			if n, valid := parseLoopBreakerLimit(raw); valid {
+			if n, valid := parseAgentLimit(raw); valid {
 				if n <= 0 {
 					return 0
 				}
@@ -61,7 +61,7 @@ func (a *Agent) maxRepeatedToolErrors() int {
 	return DefaultMaxRepeatedToolErrors
 }
 
-func parseLoopBreakerLimit(raw any) (int, bool) {
+func parseAgentLimit(raw any) (int, bool) {
 	switch v := raw.(type) {
 	case int:
 		return v, true

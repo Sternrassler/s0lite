@@ -382,7 +382,7 @@ func (c *CompactExtension) StatusItem() string {
 		pct := (size*100 + limit/2) / limit
 		return fmt.Sprintf("⊞ %s (%d%%)", core.Number(size), pct)
 	}
-	return fmt.Sprintf("⊞ %s", core.Number(size))
+	return "⊞ " + core.Number(size)
 }
 
 func extractUsageFromCountCall(call *core.Call) (llm.Usage, bool) {

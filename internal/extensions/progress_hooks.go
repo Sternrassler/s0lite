@@ -511,7 +511,7 @@ func (p *ProgressExtension) runVerbosityCommand(ctx context.Context, args string
 
 	if len(fields) == 0 {
 		cur := p.Verbosity()
-		if asking(ctx, p.hooks(), ui) {
+		if core.Asking(ctx, p.hooks(), ui) {
 			opts := p.verbosityCommand().Options
 			choices := make([]Choice, len(validVerbosityLevels))
 			for i, lvl := range validVerbosityLevels {

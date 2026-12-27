@@ -628,7 +628,7 @@ func (c *CompactExtension) contextCommand() core.Command {
 }
 
 func (c *CompactExtension) onStatuslineItems(call *core.Call) error {
-	appendStatuslineItem(call, Item{
+	core.AppendStatusItem(call, Item{
 		Title: "context",
 		Text:  c.StatusItem(),
 	})

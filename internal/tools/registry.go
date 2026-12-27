@@ -376,7 +376,7 @@ func (r *Registry) Run(ctx context.Context, call llm.ToolCall) (out Result) {
 			}
 			var msg string
 			if strings.TrimSpace(activeCall.Function.Name) == "" {
-				msg = fmt.Sprintf("Error: invalid tool call (missing tool name). %s", availText)
+				msg = "Error: invalid tool call (missing tool name). " + availText
 			} else {
 				msg = fmt.Sprintf("Error: unknown tool %q. %s", activeCall.Function.Name, availText)
 			}

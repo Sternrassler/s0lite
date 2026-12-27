@@ -407,7 +407,10 @@ func appendTurnBlocks(turns []anthropicTurn, role string, blocks []map[string]an
 	}
 	if n := len(turns); n > 0 && turns[n-1].Role == role {
 		existing, _ := turns[n-1].Content.([]map[string]any)
-		turns[n-1].Content = append(existing, blocks...)
+		merged := make([]map[string]any, 0, len(existing)+len(blocks))
+		merged = append(merged, existing...)
+		merged = append(merged, blocks...)
+		turns[n-1].Content = merged
 		return turns
 	}
 	return append(turns, anthropicTurn{

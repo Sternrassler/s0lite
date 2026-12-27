@@ -183,7 +183,7 @@ func escapeGitRef(ref string) string {
 }
 
 func (g *GitHubExtension) promptSecretToken(ctx context.Context, src PluginSource) (string, bool, error) {
-	if !asking(ctx, g.hooks(), g.ui()) {
+	if !core.Asking(ctx, g.hooks(), g.ui()) {
 		return "", false, nil
 	}
 	box := NewBox()

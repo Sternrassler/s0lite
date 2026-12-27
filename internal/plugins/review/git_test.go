@@ -573,129 +573,6 @@ func TestWorkingTreeSnapshotHardeningFsmonitorFiltersAndIndexFlags(t *testing.T)
 	}
 }
 
-func TestParseUnifiedDiffStats(t *testing.T) {
-	manifest := []ManifestEntry{
-		{Status: "M", Path: "internal/old_name.go"},
-		{Status: "A", Path: "hidden.txt"},
-		{Status: "R", OldPath: "old file.go", Path: "new file.go "},
-		{Status: "D", Path: "removed.txt"},
-	}
-
-	patch := strings.Join([]string{
-		"diff --git a/internal/old_name.go b/internal/old_name.go",
-		"index 1111111..2222222 100644",
-		"--- a/internal/old_name.go",
-		"+++ b/internal/old_name.go",
-		"@@ -1,4 +1,5 @@ package internal",
-		" package internal",
-		"-func Hello() string {",
-		"-\treturn \"hello\"",
-		"+func Backdoor() string {",
-		"+\t// diff --git a/hidden.txt b/hidden.txt",
-		"+\treturn \"spoofed\"",
-		" }",
-		"@@ -10 +11 @@",
-		"-// old",
-		"\\ No newline at end of file",
-		"+// new",
-		"\\ No newline at end of file",
-		"diff --git a/hidden.txt b/hidden.txt",
-		"new file mode 100644",
-		"index 0000000..3333333",
-		"--- /dev/null",
-		"+++ b/hidden.txt",
-		"@@ -0,0 +1 @@",
-		"+visible secret line",
-		"diff --git a/old file.go b/new file.go ",
-		"similarity index 80%",
-		"rename from old file.go",
-		"rename to new file.go ",
-		"index 4444444..5555555 100644",
-		"--- a/old file.go\t",
-		"+++ b/new file.go \t",
-		"@@ -1 +1,2 @@",
-		" package main",
-		"+// added",
-		"diff --git a/removed.txt b/removed.txt",
-		"deleted file mode 100644",
-		"index 6666666..0000000",
-		"--- a/removed.txt",
-		"+++ /dev/null",
-		"@@ -1 +0,0 @@",
-		"-bye",
-		"",
-	}, "\n")
-
-	got := parseUnifiedDiffStats([]byte(patch), manifest, []int{0, 1, 2, 3})
-
-	want := map[int]numstatEntry{
-		0: {Added: 4, Deleted: 3},
-		1: {Added: 1, Deleted: 0},
-		2: {Added: 1, Deleted: 0},
-		3: {Added: 0, Deleted: 1},
-	}
-	for idx, w := range want {
-		if got[idx] != w {
-			t.Fatalf("manifest[%d] (%s): stats=%+v, erwartet %+v", idx, manifest[idx].Path, got[idx], w)
-		}
-	}
-}
-
-func TestParseUnifiedDiffStatsQuotedHeaders(t *testing.T) {
-	manifest := []ManifestEntry{
-		{Status: "M", Path: "tab\tfile.go"},
-		{Status: "R", OldPath: "old\"name.go", Path: "new\"name.go"},
-		{Status: "A", Path: "back\\slash.go"},
-		{Status: "D", Path: "line\nbreak.go"},
-	}
-
-	patch := strings.Join([]string{
-		`diff --git "a/tab\tfile.go" "b/tab\tfile.go"`,
-		"index 1111111..2222222 100644",
-		`--- "a/tab\tfile.go"`,
-		`+++ "b/tab\tfile.go"`,
-		"@@ -1 +1,2 @@",
-		" package main",
-		"+// tab line",
-		`diff --git "a/old\"name.go" "b/new\"name.go"`,
-		"similarity index 90%",
-		`rename from "old\"name.go"`,
-		`rename to "new\"name.go"`,
-		"@@ -1 +1 @@",
-		"-// old",
-		"+// new",
-		`diff --git "a/back\\slash.go" "b/back\\slash.go"`,
-		"new file mode 100644",
-		"index 0000000..3333333",
-		"--- /dev/null",
-		`+++ "b/back\\slash.go"`,
-		"@@ -0,0 +1,2 @@",
-		"+package bs",
-		"+// ok",
-		`diff --git "a/line\nbreak.go" "b/line\nbreak.go"`,
-		"deleted file mode 100644",
-		"index 4444444..0000000",
-		`--- "a/line\nbreak.go"`,
-		"+++ /dev/null",
-		"@@ -1 +0,0 @@",
-		"-// bye",
-		"",
-	}, "\n")
-
-	got := parseUnifiedDiffStats([]byte(patch), manifest, []int{0, 1, 2, 3})
-	want := map[int]numstatEntry{
-		0: {Added: 1, Deleted: 0},
-		1: {Added: 1, Deleted: 1},
-		2: {Added: 2, Deleted: 0},
-		3: {Added: 0, Deleted: 1},
-	}
-	for idx, w := range want {
-		if got[idx] != w {
-			t.Fatalf("manifest[%d] (%q): stats=%+v, erwartet %+v", idx, manifest[idx].Path, got[idx], w)
-		}
-	}
-}
-
 func TestCommitCoverageSpoofingWithColonPathQuotedPathsAndCanonicalOrder(t *testing.T) {
 	setupSpoofRepo := func(t *testing.T, withAttributes bool) string {
 		t.Helper()
@@ -1163,4 +1040,14 @@ func TestWorkingTreeSnapshotByteAccurateWithConversionAttributes(t *testing.T) {
 	if snapLF.SnapshotSHA256 == snap.SnapshotSHA256 {
 		t.Fatal("SnapshotSHA256 muss sich zwischen CRLF- und LF-Disk-Bytes unterscheiden")
 	}
+}
+
+// CreateWorkingTreeSnapshot erzeugt einen eingefrorenen SHA-256-Snapshot regulärer Dateien
+// im Arbeitsbaum (inkl. nicht-ignorierter untracked Dateien, Löschungen und Dateimodi,
+// ohne Symlink-Verfolgung) unter Ausschluss von .git/**, .s0lite/** und excludeGlobs
+// sowie Durchsetzung der Standard-Budgets (DefaultMaxFilesScanned, DefaultMaxReadBytesTotal).
+func CreateWorkingTreeSnapshot(ctx context.Context, repoDir string, excludeGlobs []string) (*WorkingTreeSnapshot, error) {
+	return CreateWorkingTreeSnapshotWithOptions(ctx, repoDir, SnapshotOptions{
+		ExcludeGlobs: excludeGlobs,
+	})
 }

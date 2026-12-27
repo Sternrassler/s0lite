@@ -286,8 +286,8 @@ func TestPluginsListCutMissingAndSessionStartHint(t *testing.T) {
 		}
 	}
 	for line := range strings.SplitSeq(strings.TrimSuffix(out, "\n"), "\n") {
-		if Cells(line) > 65 {
-			t.Errorf("Zeile überschreitet ui.Cut-Breite 65 (%d): %q", Cells(line), line)
+		if core.Cells(line) > 65 {
+			t.Errorf("Zeile überschreitet ui.Cut-Breite 65 (%d): %q", core.Cells(line), line)
 		}
 	}
 
@@ -557,8 +557,18 @@ func TestPluginsInstallUpdateRemoveAndDiskAssets(t *testing.T) {
 	if !strings.Contains(skillsExt.Listing(), "asset-skill") {
 		t.Fatalf("Plugin-Skill nicht erkannt: %q", skillsExt.Listing())
 	}
-	if gotTips := pluginsExt.Tips(); !slices.Equal(gotTips, []string{"Tip one", "Tip two"}) {
-		t.Fatalf("Tips() = %v, erwartet [Tip one Tip two]", gotTips)
+	var gotTips []string
+	for _, dir := range pluginsExt.plugins().Folders("") {
+		if raw, err := os.ReadFile(filepath.Join(dir, "tips.txt")); err == nil {
+			for line := range strings.SplitSeq(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+				if trimmed := strings.TrimSpace(line); trimmed != "" {
+					gotTips = append(gotTips, trimmed)
+				}
+			}
+		}
+	}
+	if !slices.Equal(gotTips, []string{"Tip one", "Tip two"}) {
+		t.Fatalf("Plugin tips.txt = %v, erwartet [Tip one Tip two]", gotTips)
 	}
 	prov, ok := llm.ProviderFromConfig(pluginsExt.config(), "plugprov")
 	if !ok || prov.URL != "https://plugprov.example/v1" || prov.Title != "User Title Wins" {
@@ -606,8 +616,10 @@ func TestPluginsInstallUpdateRemoveAndDiskAssets(t *testing.T) {
 	if _, exists := pluginsExt.config().Get("plugins", "acme/full"); exists {
 		t.Fatal("Gespeicherter Toggle für acme/full wurde durch remove nicht gelöscht")
 	}
-	if len(pluginsExt.Tips()) != 0 {
-		t.Fatalf("Tips() nach remove hätte leer sein müssen: %v", pluginsExt.Tips())
+	for _, dir := range pluginsExt.plugins().Folders("") {
+		if _, err := os.Stat(filepath.Join(dir, "tips.txt")); err == nil {
+			t.Fatalf("tips.txt nach remove hätte entfernt sein müssen: %s", dir)
+		}
 	}
 	_ = ag
 	_ = plugins

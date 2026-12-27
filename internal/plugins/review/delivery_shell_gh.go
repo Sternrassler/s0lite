@@ -45,44 +45,10 @@ func ghFlagTakesValue(label, flag string) bool {
 }
 
 func analyzeGhCommand(assigns []envAssign, _ []dirChange, args []shellWord) (isDelivery bool, label string, targetRef string, releaseTag string, reason string) {
-	hasRepoFlag := false
-	repoFlagName := ""
-
-	i := 0
-	for i < len(args) {
-		w := args[i]
-		val := w.value
-		if !w.isDynamic() && val == "--" {
-			i++
-			break
-		}
-		if w.isDynamic() && strings.HasPrefix(val, "-") {
-			return false, "", "", "", "dynamische Option bei gh ist im Modus enforce blockiert"
-		}
-		if !strings.HasPrefix(val, "-") || val == "-" {
-			break
-		}
-		switch {
-		case val == "-R" || val == "--repo":
-			if i+1 >= len(args) {
-				return false, "", "", "", fmt.Sprintf("gh-Option %q ohne Wert", val)
-			}
-			if args[i+1].isDynamic() {
-				return false, "", "", "", "dynamisches --repo bei gh ist im Modus enforce blockiert"
-			}
-			hasRepoFlag = true
-			repoFlagName = val
-			i += 2
-			continue
-		case strings.HasPrefix(val, "--repo=") || strings.HasPrefix(val, "-R=") || (strings.HasPrefix(val, "-R") && len(val) > 2):
-			hasRepoFlag = true
-			repoFlagName = val
-			i++
-			continue
-		}
-		i++
+	i, hasRepoFlag, repoFlagName, optErr := parseGhGlobalFlags(args)
+	if optErr != "" {
+		return false, "", "", "", optErr
 	}
-
 	if i >= len(args) {
 		return false, "", "", "", ""
 	}
@@ -90,92 +56,134 @@ func analyzeGhCommand(assigns []envAssign, _ []dirChange, args []shellWord) (isD
 	if group.isDynamic() {
 		return false, "", "", "", "dynamisches gh-Subkommando ist im Modus enforce blockiert"
 	}
-	if group.value == "alias" {
-		if i+1 < len(args) {
-			act := args[i+1]
-			if act.isDynamic() || act.value == "set" || act.value == "import" {
-				return false, "", "", "", fmt.Sprintf("gh alias %s ist im Modus enforce blockiert", act.value)
-			}
-		}
-		return false, "", "", "", ""
-	}
 	if !isKnownGhBuiltin(group.value) {
 		return false, "", "", "", fmt.Sprintf("unbekanntes gh-Subkommando oder gh-Alias %q ist im Modus enforce blockiert", group.value)
 	}
-	if group.value == "api" {
-		if apiErr := checkGhApiInvocation(args[i+1:]); apiErr != "" {
-			return false, "gh api", "", "", apiErr
-		}
+	rest := args[i+1:]
+	switch group.value {
+	case "alias", "api", "workflow", "repo":
+		blkLabel, blkReason := checkGhNonDeliveryGroup(group.value, rest)
+		return false, blkLabel, "", "", blkReason
+	case "pr", "release":
+		return analyzeGhPRorRelease(group.value, assigns, hasRepoFlag, repoFlagName, rest)
+	default:
 		return false, "", "", "", ""
 	}
-	if group.value == "workflow" {
-		if i+1 < len(args) {
-			act := args[i+1]
+}
+
+func parseGhGlobalFlags(args []shellWord) (idx int, hasRepoFlag bool, repoFlagName string, errMsg string) {
+	for idx < len(args) {
+		w := args[idx]
+		val := w.value
+		if !w.isDynamic() && val == "--" {
+			idx++
+			break
+		}
+		if w.isDynamic() && strings.HasPrefix(val, "-") {
+			return 0, false, "", "dynamische Option bei gh ist im Modus enforce blockiert"
+		}
+		if !strings.HasPrefix(val, "-") || val == "-" {
+			break
+		}
+		switch {
+		case val == "-R" || val == "--repo":
+			if idx+1 >= len(args) {
+				return 0, false, "", fmt.Sprintf("gh-Option %q ohne Wert", val)
+			}
+			if args[idx+1].isDynamic() {
+				return 0, false, "", "dynamisches --repo bei gh ist im Modus enforce blockiert"
+			}
+			hasRepoFlag = true
+			repoFlagName = val
+			idx += 2
+		case strings.HasPrefix(val, "--repo=") || strings.HasPrefix(val, "-R=") || (strings.HasPrefix(val, "-R") && len(val) > 2):
+			hasRepoFlag = true
+			repoFlagName = val
+			idx++
+		default:
+			idx++
+		}
+	}
+	return idx, hasRepoFlag, repoFlagName, ""
+}
+
+func checkGhNonDeliveryGroup(group string, rest []shellWord) (string, string) {
+	switch group {
+	case "alias":
+		if len(rest) > 0 {
+			act := rest[0]
+			if act.isDynamic() || act.value == "set" || act.value == "import" {
+				return "", fmt.Sprintf("gh alias %s ist im Modus enforce blockiert", act.value)
+			}
+		}
+	case "api":
+		if apiErr := checkGhApiInvocation(rest); apiErr != "" {
+			return "gh api", apiErr
+		}
+	case "workflow":
+		if len(rest) > 0 {
+			act := rest[0]
 			if act.isDynamic() {
-				return false, "", "", "", "dynamische gh-workflow-Aktion ist im Modus enforce blockiert"
+				return "", "dynamische gh-workflow-Aktion ist im Modus enforce blockiert"
 			}
 			if act.value == "run" {
-				return false, "gh workflow run", "", "", "gh workflow run ist im Modus enforce blockiert"
+				return "gh workflow run", "gh workflow run ist im Modus enforce blockiert"
 			}
 		}
-		return false, "", "", "", ""
-	}
-	if group.value == "repo" {
-		if i+1 < len(args) {
-			act := args[i+1]
+	case "repo":
+		if len(rest) > 0 {
+			act := rest[0]
 			if act.isDynamic() {
-				return false, "", "", "", "dynamische gh-repo-Aktion ist im Modus enforce blockiert"
+				return "", "dynamische gh-repo-Aktion ist im Modus enforce blockiert"
 			}
 			switch act.value {
 			case "sync":
-				return false, "gh repo sync", "", "", "gh repo sync ist im Modus enforce blockiert"
+				return "gh repo sync", "gh repo sync ist im Modus enforce blockiert"
 			case "create", "new":
-				if pushErr := checkGhRepoCreatePush(args[i+2:]); pushErr != "" {
-					return false, "gh repo " + act.value, "", "", pushErr
+				if pushErr := checkGhRepoCreatePush(rest[1:]); pushErr != "" {
+					return "gh repo " + act.value, pushErr
 				}
 			}
 		}
+	}
+	return "", ""
+}
+
+func analyzeGhPRorRelease(group string, assigns []envAssign, hasRepoFlag bool, repoFlagName string, rest []shellWord) (bool, string, string, string, string) {
+	if len(rest) == 0 {
 		return false, "", "", "", ""
 	}
-	if group.value != "pr" && group.value != "release" {
-		return false, "", "", "", ""
-	}
-	if i+1 >= len(args) {
-		return false, "", "", "", ""
-	}
-	action := args[i+1]
+	action := rest[0]
 	if action.isDynamic() {
-		return false, "", "", "", fmt.Sprintf("dynamische gh-%s-Aktion ist im Modus enforce blockiert", group.value)
+		return false, "", "", "", fmt.Sprintf("dynamische gh-%s-Aktion ist im Modus enforce blockiert", group)
 	}
-	if group.value == "release" && action.value == "edit" {
-		if editErr := checkGhReleaseEditInvocation(args[i+2:]); editErr != "" {
+	actionArgs := rest[1:]
+	if group == "release" && action.value == "edit" {
+		if editErr := checkGhReleaseEditInvocation(actionArgs); editErr != "" {
 			return false, "gh release edit", "", "", editErr
 		}
 		return false, "", "", "", ""
 	}
-	if group.value == "pr" && action.value == "ready" {
-		if isUndo, readyErr := checkGhPrReadyUndo(args[i+2:]); readyErr != "" {
+	if group == "pr" && action.value == "ready" {
+		if isUndo, readyErr := checkGhPrReadyUndo(actionArgs); readyErr != "" {
 			return false, "gh pr ready", "", "", readyErr
 		} else if isUndo {
 			return false, "", "", "", ""
 		}
 	}
-
-	isDeliv := (group.value == "pr" && (action.value == "create" || action.value == "new" || action.value == "merge" || action.value == "ready")) ||
-		(group.value == "release" && (action.value == "create" || action.value == "new" || action.value == "upload"))
+	isDeliv := (group == "pr" && (action.value == "create" || action.value == "new" || action.value == "merge" || action.value == "ready")) ||
+		(group == "release" && (action.value == "create" || action.value == "new" || action.value == "upload"))
 	if !isDeliv {
 		return false, "", "", "", ""
 	}
-
-	label = "gh " + group.value + " " + action.value
+	label := "gh " + group + " " + action.value
 	if envErr := hasForbiddenGhEnv(assigns); envErr != "" {
 		return true, label, "", "", envErr
 	}
 	if hasRepoFlag {
 		return true, label, "", "", fmt.Sprintf("%s: explizites Ziel-Repository (%s) ist im Modus enforce wegen nicht eindeutiger Repo-Bindung blockiert", label, repoFlagName)
 	}
-
-	ref, relTag, errMsg := parseGhDeliveryRefArgs(label, args[i+2:])
+	ref, relTag, errMsg := parseGhDeliveryRefArgs(label, actionArgs)
 	if errMsg != "" {
 		return true, label, "", "", errMsg
 	}
@@ -198,97 +206,81 @@ func parseGhDeliveryRefArgs(label string, args []shellWord) (string, string, str
 			afterEnd = true
 			continue
 		}
-		if !afterEnd {
-			switch {
-			case val == "--head" || val == "-H":
-				if i+1 >= len(args) {
-					return "", "", fmt.Sprintf("%s: Option %s ohne Ref-Wert", label, val)
-				}
-				next := args[i+1]
-				if next.isDynamic() {
-					return "", "", fmt.Sprintf("%s: dynamische Ziel-Ref bei %s ist im Modus enforce blockiert", label, val)
-				}
-				if errMsg := assignUniqueRef(&headRef, next, label, val); errMsg != "" {
-					return "", "", errMsg
-				}
-				i++
-				continue
-
-			case strings.HasPrefix(val, "--head=") || strings.HasPrefix(val, "-H="):
-				if w.isDynamic() {
-					return "", "", fmt.Sprintf("%s: dynamische Ziel-Ref bei --head ist im Modus enforce blockiert", label)
-				}
-				_, rawRef, _ := strings.Cut(val, "=")
-				if errMsg := assignUniqueRef(&headRef, shellWord{value: rawRef, hasWildcard: w.hasWildcard}, label, "--head"); errMsg != "" {
-					return "", "", errMsg
-				}
-				continue
-
-			case strings.HasPrefix(val, "-H") && len(val) > 2:
-				if w.isDynamic() {
-					return "", "", fmt.Sprintf("%s: dynamische Ziel-Ref bei -H ist im Modus enforce blockiert", label)
-				}
-				if errMsg := assignUniqueRef(&headRef, shellWord{value: val[2:], hasWildcard: w.hasWildcard}, label, "-H"); errMsg != "" {
-					return "", "", errMsg
-				}
-				continue
-
-			case val == "--target":
-				if i+1 >= len(args) {
-					return "", "", fmt.Sprintf("%s: Option --target ohne Ref-Wert", label)
-				}
-				next := args[i+1]
-				if next.isDynamic() {
-					return "", "", fmt.Sprintf("%s: dynamische Ziel-Ref bei --target ist im Modus enforce blockiert", label)
-				}
-				if errMsg := assignUniqueRef(&targetRef, next, label, "--target"); errMsg != "" {
-					return "", "", errMsg
-				}
-				i++
-				continue
-
-			case strings.HasPrefix(val, "--target="):
-				if w.isDynamic() {
-					return "", "", fmt.Sprintf("%s: dynamische Ziel-Ref bei --target ist im Modus enforce blockiert", label)
-				}
-				rawRef := strings.TrimPrefix(val, "--target=")
-				if errMsg := assignUniqueRef(&targetRef, shellWord{value: rawRef, hasWildcard: w.hasWildcard}, label, "--target"); errMsg != "" {
-					return "", "", errMsg
-				}
-				continue
-
-			case val == "--repo" || val == "-R" || strings.HasPrefix(val, "--repo=") || strings.HasPrefix(val, "-R=") || (strings.HasPrefix(val, "-R") && len(val) > 2):
-				return "", "", fmt.Sprintf("%s: explizites Ziel-Repository (%s) ist im Modus enforce wegen nicht eindeutiger Repo-Bindung blockiert", label, val)
-
-			case ghFlagTakesValue(label, val):
-				if i+1 >= len(args) {
-					return "", "", fmt.Sprintf("%s: Option %s ohne Wert", label, val)
-				}
-				next := args[i+1]
-				if next.hasCmdSub || next.hasANSI {
-					return "", "", fmt.Sprintf("dynamische Substitution bei %s %s ist im Modus enforce blockiert", label, val)
-				}
-				if val == "--match-head-commit" && next.isDynamic() {
-					return "", "", fmt.Sprintf("%s: dynamischer Wert bei --match-head-commit ist im Modus enforce blockiert", label)
-				}
-				i++
-				continue
-
-			case strings.HasPrefix(val, "-") && val != "-":
-				continue
+		if !afterEnd && strings.HasPrefix(val, "-") && val != "-" {
+			step, errMsg := parseGhDeliveryFlag(label, args, i, &headRef, &targetRef)
+			if errMsg != "" {
+				return "", "", errMsg
 			}
+			i += step
+			continue
 		}
-
-		// Positionsargument: bei variabler Expansion oder Wildcards in Ref/Tag blockieren.
 		if w.isDynamic() {
-			return "", "", fmt.Sprintf("%s: dynamisches Positionsargument ist im Modus enforce blockiert", label)
+			return "", "", label + ": dynamisches Positionsargument ist im Modus enforce blockiert"
 		}
 		if w.hasWildcard || strings.ContainsAny(val, "*?[") {
 			return "", "", fmt.Sprintf("%s: Wildcards in Zielargument %q sind im Modus enforce blockiert", label, val)
 		}
 		positionalArgs = append(positionalArgs, val)
 	}
+	return finalizeGhDeliveryRefs(label, headRef, targetRef, positionalArgs)
+}
 
+func parseGhDeliveryFlag(label string, args []shellWord, i int, headRef, targetRef *string) (int, string) {
+	w := args[i]
+	val := w.value
+	switch {
+	case val == "--head" || val == "-H":
+		return consumeGhRefOption(label, args, i, val, headRef)
+	case strings.HasPrefix(val, "--head=") || strings.HasPrefix(val, "-H="):
+		if w.isDynamic() {
+			return 0, label + ": dynamische Ziel-Ref bei --head ist im Modus enforce blockiert"
+		}
+		_, rawRef, _ := strings.Cut(val, "=")
+		return 0, assignUniqueRef(headRef, shellWord{value: rawRef, hasWildcard: w.hasWildcard}, label, "--head")
+	case strings.HasPrefix(val, "-H") && len(val) > 2:
+		if w.isDynamic() {
+			return 0, label + ": dynamische Ziel-Ref bei -H ist im Modus enforce blockiert"
+		}
+		return 0, assignUniqueRef(headRef, shellWord{value: val[2:], hasWildcard: w.hasWildcard}, label, "-H")
+	case val == "--target":
+		return consumeGhRefOption(label, args, i, "--target", targetRef)
+	case strings.HasPrefix(val, "--target="):
+		if w.isDynamic() {
+			return 0, label + ": dynamische Ziel-Ref bei --target ist im Modus enforce blockiert"
+		}
+		rawRef := strings.TrimPrefix(val, "--target=")
+		return 0, assignUniqueRef(targetRef, shellWord{value: rawRef, hasWildcard: w.hasWildcard}, label, "--target")
+	case val == "--repo" || val == "-R" || strings.HasPrefix(val, "--repo=") || strings.HasPrefix(val, "-R=") || (strings.HasPrefix(val, "-R") && len(val) > 2):
+		return 0, fmt.Sprintf("%s: explizites Ziel-Repository (%s) ist im Modus enforce wegen nicht eindeutiger Repo-Bindung blockiert", label, val)
+	case ghFlagTakesValue(label, val):
+		if i+1 >= len(args) {
+			return 0, fmt.Sprintf("%s: Option %s ohne Wert", label, val)
+		}
+		next := args[i+1]
+		if next.hasCmdSub || next.hasANSI {
+			return 0, fmt.Sprintf("dynamische Substitution bei %s %s ist im Modus enforce blockiert", label, val)
+		}
+		if val == "--match-head-commit" && next.isDynamic() {
+			return 0, label + ": dynamischer Wert bei --match-head-commit ist im Modus enforce blockiert"
+		}
+		return 1, ""
+	default:
+		return 0, ""
+	}
+}
+
+func consumeGhRefOption(label string, args []shellWord, i int, opt string, dst *string) (int, string) {
+	if i+1 >= len(args) {
+		return 0, fmt.Sprintf("%s: Option %s ohne Ref-Wert", label, opt)
+	}
+	next := args[i+1]
+	if next.isDynamic() {
+		return 0, fmt.Sprintf("%s: dynamische Ziel-Ref bei %s ist im Modus enforce blockiert", label, opt)
+	}
+	return 1, assignUniqueRef(dst, next, label, opt)
+}
+
+func finalizeGhDeliveryRefs(label, headRef, targetRef string, positionalArgs []string) (string, string, string) {
 	if headRef != "" && targetRef != "" && headRef != targetRef {
 		return "", "", fmt.Sprintf("%s: widersprüchliche Ziel-Refs (--head=%q, --target=%q)", label, headRef, targetRef)
 	}
@@ -344,69 +336,85 @@ func checkGhApiInvocation(args []shellWord) string {
 		if !strings.HasPrefix(val, "-") || val == "-" {
 			continue
 		}
-		switch {
-		case val == "-X" || val == "--method":
-			if i+1 >= len(args) {
-				return fmt.Sprintf("gh api %s ohne HTTP-Methode ist im Modus enforce blockiert", val)
-			}
-			next := args[i+1]
-			if next.isDynamic() {
-				return fmt.Sprintf("dynamische HTTP-Methode bei gh api %s ist im Modus enforce blockiert", val)
-			}
-			if !strings.EqualFold(strings.TrimSpace(next.value), "GET") {
-				return fmt.Sprintf("gh api mit nicht lesender HTTP-Methode %q ist im Modus enforce blockiert", next.value)
-			}
-			i++
-		case strings.HasPrefix(val, "--method=") || strings.HasPrefix(val, "-X="):
-			_, method, _ := strings.Cut(val, "=")
-			if !strings.EqualFold(strings.TrimSpace(method), "GET") {
-				return fmt.Sprintf("gh api mit nicht lesender HTTP-Methode %q ist im Modus enforce blockiert", method)
-			}
-		case val == "-f" || val == "-F" || val == "--field" || val == "--raw-field" ||
-			strings.HasPrefix(val, "--field=") || strings.HasPrefix(val, "--raw-field="):
-			return fmt.Sprintf("gh api mit Schreibfeld (%s) ist im Modus enforce blockiert", val)
-		case val == "--input" || strings.HasPrefix(val, "--input="):
-			return fmt.Sprintf("gh api mit Eingabedaten (%s) ist im Modus enforce blockiert", val)
-		case val == "--header" || val == "--jq" || val == "--template" || val == "--hostname" ||
-			val == "--cache" || val == "--preview":
-			if i+1 < len(args) {
-				i++
-			}
-		case !strings.HasPrefix(val, "--") && len(val) > 1:
-			flags := val[1:]
-			for j := 0; j < len(flags); j++ {
-				ch := flags[j]
-				switch ch {
-				case 'f', 'F':
-					return fmt.Sprintf("gh api mit Schreibfeld (%s) ist im Modus enforce blockiert", val)
-				case 'X':
-					var method string
-					if j+1 < len(flags) {
-						method = flags[j+1:]
-					} else {
-						if i+1 >= len(args) {
-							return "gh api -X ohne HTTP-Methode ist im Modus enforce blockiert"
-						}
-						if args[i+1].isDynamic() {
-							return "dynamische HTTP-Methode bei gh api -X ist im Modus enforce blockiert"
-						}
-						method = args[i+1].value
-						i++
-					}
-					if !strings.EqualFold(strings.TrimSpace(method), "GET") {
-						return fmt.Sprintf("gh api mit nicht lesender HTTP-Methode %q ist im Modus enforce blockiert", method)
-					}
-					j = len(flags)
-				case 'H', 'q', 't', 'p':
-					if j+1 >= len(flags) && i+1 < len(args) {
-						i++
-					}
-					j = len(flags)
-				}
-			}
+		step, reason := checkGhApiOption(args, i)
+		if reason != "" {
+			return reason
 		}
+		i += step
 	}
 	return ""
+}
+
+func checkGhApiOption(args []shellWord, i int) (int, string) {
+	val := args[i].value
+	switch {
+	case val == "-X" || val == "--method":
+		if i+1 >= len(args) {
+			return 0, fmt.Sprintf("gh api %s ohne HTTP-Methode ist im Modus enforce blockiert", val)
+		}
+		next := args[i+1]
+		if next.isDynamic() {
+			return 0, fmt.Sprintf("dynamische HTTP-Methode bei gh api %s ist im Modus enforce blockiert", val)
+		}
+		if !strings.EqualFold(strings.TrimSpace(next.value), "GET") {
+			return 0, fmt.Sprintf("gh api mit nicht lesender HTTP-Methode %q ist im Modus enforce blockiert", next.value)
+		}
+		return 1, ""
+	case strings.HasPrefix(val, "--method=") || strings.HasPrefix(val, "-X="):
+		_, method, _ := strings.Cut(val, "=")
+		if !strings.EqualFold(strings.TrimSpace(method), "GET") {
+			return 0, fmt.Sprintf("gh api mit nicht lesender HTTP-Methode %q ist im Modus enforce blockiert", method)
+		}
+	case val == "-f" || val == "-F" || val == "--field" || val == "--raw-field" ||
+		strings.HasPrefix(val, "--field=") || strings.HasPrefix(val, "--raw-field="):
+		return 0, fmt.Sprintf("gh api mit Schreibfeld (%s) ist im Modus enforce blockiert", val)
+	case val == "--input" || strings.HasPrefix(val, "--input="):
+		return 0, fmt.Sprintf("gh api mit Eingabedaten (%s) ist im Modus enforce blockiert", val)
+	case val == "--header" || val == "--jq" || val == "--template" || val == "--hostname" ||
+		val == "--cache" || val == "--preview":
+		if i+1 < len(args) {
+			return 1, ""
+		}
+	case !strings.HasPrefix(val, "--") && len(val) > 1:
+		return checkGhApiShortFlagCluster(args, i)
+	}
+	return 0, ""
+}
+
+func checkGhApiShortFlagCluster(args []shellWord, i int) (int, string) {
+	val := args[i].value
+	flags := val[1:]
+	for j := range len(flags) {
+		switch flags[j] {
+		case 'f', 'F':
+			return 0, fmt.Sprintf("gh api mit Schreibfeld (%s) ist im Modus enforce blockiert", val)
+		case 'X':
+			var method string
+			step := 0
+			if j+1 < len(flags) {
+				method = flags[j+1:]
+			} else {
+				if i+1 >= len(args) {
+					return 0, "gh api -X ohne HTTP-Methode ist im Modus enforce blockiert"
+				}
+				if args[i+1].isDynamic() {
+					return 0, "dynamische HTTP-Methode bei gh api -X ist im Modus enforce blockiert"
+				}
+				method = args[i+1].value
+				step = 1
+			}
+			if !strings.EqualFold(strings.TrimSpace(method), "GET") {
+				return 0, fmt.Sprintf("gh api mit nicht lesender HTTP-Methode %q ist im Modus enforce blockiert", method)
+			}
+			return step, ""
+		case 'H', 'q', 't', 'p':
+			if j+1 >= len(flags) && i+1 < len(args) {
+				return 1, ""
+			}
+			return 0, ""
+		}
+	}
+	return 0, ""
 }
 
 func checkGhReleaseEditInvocation(args []shellWord) string {

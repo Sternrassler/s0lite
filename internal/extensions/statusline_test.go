@@ -188,15 +188,15 @@ func TestStatuslineCommandWithArgsAndPersistence(t *testing.T) {
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
 
 	hooks.After("statusline.items", -5, func(c *core.Call) error {
-		appendStatuslineItem(c, Item{Title: "cwd", Text: "~/proj"})
+		core.AppendStatusItem(c, Item{Title: "cwd", Text: "~/proj"})
 		return nil
 	})
 	hooks.After("statusline.items", -4, func(c *core.Call) error {
-		appendStatuslineItem(c, Item{Title: "model", Text: "✻ m1"})
+		core.AppendStatusItem(c, Item{Title: "model", Text: "✻ m1"})
 		return nil
 	})
 	hooks.After("statusline.items", -1, func(c *core.Call) error {
-		appendStatuslineItem(c, Item{Title: "cache", Text: "↺ 40%", Off: true})
+		core.AppendStatusItem(c, Item{Title: "cache", Text: "↺ 40%", Off: true})
 		return nil
 	})
 
@@ -252,15 +252,15 @@ func TestStatuslineInteractiveDialogLeftRightEnterAndLivePreview(t *testing.T) {
 	inp := NewInputExtension(cfg, hooks, cmds, nil, store, ui)
 
 	hooks.After("statusline.items", -5, func(c *core.Call) error {
-		appendStatuslineItem(c, Item{Title: "cwd", Text: "~/proj"})
+		core.AppendStatusItem(c, Item{Title: "cwd", Text: "~/proj"})
 		return nil
 	})
 	hooks.After("statusline.items", -4, func(c *core.Call) error {
-		appendStatuslineItem(c, Item{Title: "model", Text: "✻ m1"})
+		core.AppendStatusItem(c, Item{Title: "model", Text: "✻ m1"})
 		return nil
 	})
 	hooks.After("statusline.items", -1, func(c *core.Call) error {
-		appendStatuslineItem(c, Item{Title: "cache", Text: "↺ 75%", Off: true})
+		core.AppendStatusItem(c, Item{Title: "cache", Text: "↺ 75%", Off: true})
 		return nil
 	})
 

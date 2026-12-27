@@ -29,37 +29,16 @@ func (a *Adapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refr
 }
 
 func (a *Adapter) ensureFreshToken(ctx context.Context, cfg *core.Config) (string, error) {
-	toks := auth.ReadEnvTokens(cfg, tokenSpec)
-	if err := a.validateStaticToken(toks); err != nil {
-		return "", err
-	}
-	if !a.needsRefresh(toks) {
-		return toks.AccessToken, nil
-	}
-
-	a.authMu.Lock()
-	defer a.authMu.Unlock()
-
-	toks = auth.ReadEnvTokens(cfg, tokenSpec)
-	if err := a.validateStaticToken(toks); err != nil {
-		return "", err
-	}
-	if !a.needsRefresh(toks) {
-		return toks.AccessToken, nil
-	}
-
-	res, err := a.refreshAccessToken(ctx, cfg, toks.RefreshToken)
-	if err != nil {
-		return "", fmt.Errorf("Kimi-OAuth-Token-Erneuerung fehlgeschlagen (%w) – bitte über den interaktiven /provider-Dialog (kimi) erneut anmelden", err)
-	}
-	newRefresh := strings.TrimSpace(res.RefreshToken)
-	if newRefresh == "" {
-		newRefresh = toks.RefreshToken
-	}
-	if err := auth.SaveEnvTokens(cfg, tokenSpec, res.AccessToken, newRefresh, auth.ComputeExpiresAt(a.now(), res.ExpiresIn)); err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(res.AccessToken), nil
+	return auth.EnsureFreshEnvToken(ctx, cfg, &a.authMu, auth.RefreshTokenSpec{
+		TokenSpec:      tokenSpec,
+		Now:            a.now,
+		RefreshSkew:    RefreshSkew,
+		FallbackJWTExp: true,
+		MissingMsg:     "nicht bei Kimi angemeldet (keine Kimi-OAuth-Tokens gefunden) – wähle kimi im interaktiven /provider-Dialog zur Anmeldung",
+		ExpiredMsg:     "Kimi-OAuth-Access-Token ist abgelaufen und es ist kein Refresh-Token vorhanden – bitte über den interaktiven /provider-Dialog (kimi) erneut anmelden",
+		RefreshErrFmt:  "Kimi-OAuth-Token-Erneuerung fehlgeschlagen (%w) – bitte über den interaktiven /provider-Dialog (kimi) erneut anmelden",
+		Refresh:        a.refreshAccessToken,
+	})
 }
 
 func (a *Adapter) requestDeviceCodeWithBase(ctx context.Context, cfg *core.Config, httpClient *http.Client, baseURL string) (deviceCodeGrant, error) {
@@ -239,134 +218,38 @@ func (a *Adapter) wrapChooseProvider(call *core.Call, next func() error) error {
 
 func (a *Adapter) handleChooseProvider(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
 	prov, _ := llm.ProviderFromConfig(cfg, PresetName)
-	curMode := auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg)
-	if curMode == "" {
-		toks := auth.ReadEnvTokens(cfg, tokenSpec)
-		if strings.TrimSpace(core.Resolve(prov.EffectiveKey())) == "" && (toks.AccessToken != "" || toks.RefreshToken != "") {
-			curMode = authModeOAuth
-		} else {
-			curMode = authModeAPIKey
-		}
-	}
-
-	modeBox := core.NewBox()
-	modeBox.Label = "Kimi Auth"
-	modeBox.Note = "Authentifizierungsmethode für Kimi wählen"
-	modeBox.Choices = []core.Choice{
-		{
-			Value:       authModeAPIKey,
-			Label:       "API-Key",
-			Description: "Kimi / Moonshot API-Key ($KIMI_API_KEY)",
-			Current:     curMode != authModeOAuth,
+	return auth.HandleChooseAuthMode(ctx, call, cfg, hooks, ui, auth.ChooseAuthModeSpec{
+		PresetName:    PresetName,
+		ProviderLabel: "Kimi",
+		DialogLabel:   "Kimi Auth",
+		DialogNote:    "Authentifizierungsmethode für Kimi wählen",
+		APIKeyDesc:    "Kimi API-Key ($KIMI_API_KEY)",
+		OAuthChoices: []auth.OAuthModeChoice{
+			{
+				Value:       authModeOAuth,
+				Label:       "Kimi-Subscription-OAuth (kimi.com)",
+				Description: "Kimi Subscription (OAuth Device-Code Login via auth.kimi.com)",
+				Aliases:     []string{"kimi-subscription-oauth", "subscription"},
+				Current:     func(curMode string) bool { return curMode == authModeOAuth && a.authBaseURL() != DefaultAuthBaseURLAI },
+				OnSelect: func(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
+					return a.handleDeviceLogin(ctx, call, cfg, hooks, ui, DefaultAuthBaseURL)
+				},
+			},
+			{
+				Value:       authModeOAuthAI,
+				Label:       "Kimi-Subscription-OAuth (kimi.ai)",
+				Description: "Kimi Code (OAuth Device-Code Login via auth.kimi.ai)",
+				Current:     func(curMode string) bool { return curMode == authModeOAuth && a.authBaseURL() == DefaultAuthBaseURLAI },
+				OnSelect: func(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
+					return a.handleDeviceLogin(ctx, call, cfg, hooks, ui, DefaultAuthBaseURLAI)
+				},
+			},
 		},
-		{
-			Value:       authModeOAuth,
-			Label:       "Kimi-Subscription-OAuth (kimi.com)",
-			Description: "Kimi Subscription (OAuth Device-Code Login via auth.kimi.com)",
-			Current:     curMode == authModeOAuth && a.authBaseURL() != DefaultAuthBaseURLAI,
-		},
-		{
-			Value:       authModeOAuthAI,
-			Label:       "Kimi-Subscription-OAuth (kimi.ai)",
-			Description: "Kimi Code (OAuth Device-Code Login via auth.kimi.ai)",
-			Current:     curMode == authModeOAuth && a.authBaseURL() == DefaultAuthBaseURLAI,
-		},
-	}
-
-	selectedMode, cancelled, dlgErr := core.RunDialog(ctx, hooks, ui, modeBox)
-	if dlgErr != nil {
-		return dlgErr
-	}
-	if cancelled || strings.TrimSpace(selectedMode) == "" {
-		call.SetResult("")
-		return nil
-	}
-
-	switch strings.ToLower(strings.TrimSpace(selectedMode)) {
-	case authModeAPIKey, "api_key", "apikey":
-		return a.handleAPIKeyAuth(ctx, call, cfg, hooks, ui, prov)
-	case authModeOAuth, "kimi-subscription-oauth", "subscription":
-		return a.handleDeviceLogin(ctx, call, cfg, hooks, ui, DefaultAuthBaseURL)
-	case authModeOAuthAI:
-		return a.handleDeviceLogin(ctx, call, cfg, hooks, ui, DefaultAuthBaseURLAI)
-	default:
-		call.SetResult("")
-		return nil
-	}
-}
-
-func (a *Adapter) handleAPIKeyAuth(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI, prov llm.Provider) error {
-	keyExpr := prov.EffectiveKey()
-	if keyExpr == "" {
-		keyExpr = "$KIMI_API_KEY"
-	}
-	keyDisplay := keyExpr
-	if !strings.HasPrefix(keyExpr, "$") {
-		keyDisplay = "configured"
-	}
-	resolved := keyExpr
-	envName := "KIMI_API_KEY"
-	if strings.HasPrefix(keyExpr, "$") {
-		resolved = core.Resolve(keyExpr)
-		envName = keyExpr[1:]
-	}
-
-	if resolved != "" {
-		actBox := core.NewBox()
-		actBox.Label = fmt.Sprintf("API Key (%s)", keyDisplay)
-		actBox.Choices = []core.Choice{
-			{Value: "use", Label: "use", Description: fmt.Sprintf("Use existing key (%s)", keyDisplay)},
-			{Value: "change", Label: "change", Description: "Enter a new API key"},
-		}
-		act, actCancelled, actErr := core.RunDialog(ctx, hooks, ui, actBox)
-		if actErr != nil {
-			return actErr
-		}
-		if actCancelled {
-			call.SetResult("")
-			return nil
-		}
-		if strings.EqualFold(strings.TrimSpace(act), "change") {
-			secBox := core.NewBox()
-			secBox.Label = fmt.Sprintf("API Key (%s)", keyDisplay)
-			secBox.Secret = true
-			newKey, secCancelled, secErr := core.RunDialog(ctx, hooks, ui, secBox)
-			if secErr != nil {
-				return secErr
-			}
-			if secCancelled {
-				call.SetResult("")
-				return nil
-			}
-			if strings.TrimSpace(newKey) != "" {
-				if err := cfg.SetEnv(envName, newKey); err != nil {
-					return err
-				}
-				if !strings.HasPrefix(keyExpr, "$") {
-					_ = cfg.Save(map[string]any{"providers": map[string]any{PresetName: map[string]any{"key": "$" + envName}}}, true)
-				}
-			}
-		}
-	} else {
-		secBox := core.NewBox()
-		secBox.Label = fmt.Sprintf("API Key (%s)", keyDisplay)
-		secBox.Secret = true
-		newKey, secCancelled, secErr := core.RunDialog(ctx, hooks, ui, secBox)
-		if secErr != nil {
-			return secErr
-		}
-		if secCancelled {
-			call.SetResult("")
-			return nil
-		}
-		if strings.TrimSpace(newKey) != "" {
-			if err := cfg.SetEnv(envName, newKey); err != nil {
-				return err
-			}
-		}
-	}
-
-	return setKimiAuthMode(cfg, authModeAPIKey)
+		DefaultKeyEnv:    "KIMI_API_KEY",
+		TokenSpec:        tokenSpec,
+		CurrentMode:      auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg),
+		EffectiveKeyExpr: prov.EffectiveKey(),
+	})
 }
 
 func formatTTL(d time.Duration) string {
@@ -380,27 +263,9 @@ func formatTTL(d time.Duration) string {
 }
 
 func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI, targetAuthBaseURL string) error {
-	toks := auth.ReadEnvTokens(cfg, tokenSpec)
-	if toks.AccessToken != "" || toks.RefreshToken != "" {
-		choiceBox := core.NewBox()
-		choiceBox.Label = "Kimi Subscription OAuth Login"
-		choiceBox.Note = core.SanitizeTerminalText("Bestehender Kimi-OAuth-Login gefunden")
-		choiceBox.Choices = []core.Choice{
-			{Value: "keep", Label: "keep", Description: "Bestehenden Login beibehalten", Current: true},
-			{Value: "new", Label: "new", Description: "Mit neuem Device-Code anmelden"},
-		}
-		act, cancelled, dlgErr := core.RunDialog(ctx, hooks, ui, choiceBox)
-		if dlgErr != nil {
-			return dlgErr
-		}
-		if cancelled {
-			call.SetResult("")
-			return nil
-		}
-		switch strings.ToLower(strings.TrimSpace(act)) {
-		case "", "keep", "use":
-			return setKimiAuthMode(cfg, authModeOAuth)
-		}
+	proceed, err := auth.PromptKeepOrNewOAuthLogin(ctx, call, cfg, hooks, ui, tokenSpec, PresetName, "Kimi", "Kimi Subscription OAuth Login", "Bestehender Kimi-OAuth-Login gefunden", "Mit neuem Device-Code anmelden")
+	if err != nil || !proceed {
+		return err
 	}
 
 	httpClient := a.authHTTPClient()

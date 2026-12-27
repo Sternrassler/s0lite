@@ -2,10 +2,8 @@ package voice
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -359,31 +357,14 @@ func parseVoiceBool(val any) (bool, error) {
 }
 
 func parsePositiveInt(val any, field string) (int, error) {
-	switch v := val.(type) {
-	case int:
-		if v <= 0 {
-			return 0, fmt.Errorf("voice.%s muss > 0 sein (bekam %d)", field, v)
-		}
-		return v, nil
-	case int64:
-		if v <= 0 || v > math.MaxInt {
-			return 0, fmt.Errorf("voice.%s muss > 0 sein (bekam %d)", field, v)
-		}
-		return int(v), nil
-	case float64:
-		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v || v <= 0 || v > float64(math.MaxInt) {
-			return 0, fmt.Errorf("voice.%s muss eine positive Ganzzahl sein (bekam %v)", field, v)
-		}
-		return int(v), nil
-	case json.Number:
-		n, err := v.Int64()
-		if err != nil || n <= 0 || n > math.MaxInt {
-			return 0, fmt.Errorf("voice.%s muss eine positive Ganzzahl sein (bekam %q)", field, v.String())
-		}
-		return int(n), nil
-	default:
-		return 0, fmt.Errorf("voice.%s muss eine positive Ganzzahl sein (%T)", field, val)
+	n, ok := core.ParseIntValue(val)
+	if !ok {
+		return 0, fmt.Errorf("voice.%s muss eine positive Ganzzahl sein (%v)", field, val)
 	}
+	if n <= 0 {
+		return 0, fmt.Errorf("voice.%s muss > 0 sein (bekam %d)", field, n)
+	}
+	return n, nil
 }
 
 func parseNonEmptyString(val any, field string) (string, error) {

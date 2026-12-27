@@ -105,7 +105,8 @@ func withDirLock(dir string, fn func() error) error {
 	return fn()
 }
 
-func userHomeDir() string {
+// UserHomeDir liefert das bereinigte Home-Verzeichnis des aktuellen Nutzers.
+func UserHomeDir() string {
 	if h, err := os.UserHomeDir(); err == nil && strings.TrimSpace(h) != "" {
 		return filepath.Clean(h)
 	}
@@ -157,7 +158,7 @@ func Home() string {
 	if env := strings.TrimSpace(os.Getenv("S0LITE_HOME")); env != "" {
 		return absClean(env)
 	}
-	return filepath.Join(userHomeDir(), ".s0lite")
+	return filepath.Join(UserHomeDir(), ".s0lite")
 }
 
 // Personal liefert den persönlichen Konfigurationsordner für folder unter <HOME>/config/.
@@ -185,7 +186,7 @@ func Personal(folder string) string {
 func Projects(cwd string) []string {
 	dir := absClean(cwd)
 	home := Home()
-	userAgentsSkills := filepath.Join(userHomeDir(), ".agents", "skills")
+	userAgentsSkills := filepath.Join(UserHomeDir(), ".agents", "skills")
 
 	var result []string
 	for {
@@ -431,7 +432,7 @@ func NewLazyTrustChecker() func(dir string) bool {
 func Roots(cwd string, includeSkills bool) []string {
 	dir := absClean(cwd)
 	home := Home()
-	userAgents := filepath.Join(userHomeDir(), ".agents")
+	userAgents := filepath.Join(UserHomeDir(), ".agents")
 
 	seen := make(map[string]struct{})
 	var roots []string

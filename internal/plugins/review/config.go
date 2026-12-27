@@ -341,7 +341,7 @@ func parseBudgetFields(m map[string]any, prefix string, alreadySet map[string]st
 			}
 		}
 		seen[f.key] = struct{}{}
-		n, ok := parseIntValue(raw)
+		n, ok := core.ParseIntValue(raw)
 		if !ok {
 			*errs = append(*errs, fmt.Sprintf("%s%s: Ganzzahl erwartet (bekam %T)", prefix, f.key, raw))
 			continue
@@ -356,7 +356,7 @@ func parseThresholdField(m map[string]any, key string, dst *int, errs *[]string)
 	if !exists || raw == nil {
 		return
 	}
-	n, ok := parseIntValue(raw)
+	n, ok := core.ParseIntValue(raw)
 	if !ok {
 		*errs = append(*errs, fmt.Sprintf("review.%s: Ganzzahl erwartet (bekam %T)", key, raw))
 		return
@@ -519,7 +519,7 @@ func ValidatePathSegment(kind, value string) error {
 	if strings.ContainsAny(value, `/\:`+"\x00") || filepath.IsAbs(value) || filepath.Base(value) != value {
 		return fmt.Errorf("%s %q enthält unzulässige Pfadtrennzeichen", kind, value)
 	}
-	for i := 0; i < len(value); i++ {
+	for i := range len(value) {
 		c := value[i]
 		isValid := (c >= 'a' && c <= 'z') ||
 			(c >= 'A' && c <= 'Z') ||

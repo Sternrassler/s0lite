@@ -321,3 +321,15 @@ func TestWriterTracker_SnapshotFallsBackToSessionID(t *testing.T) {
 		t.Fatalf("expected fallback writerVendors=[google], got %#v", snap.WriterVendors)
 	}
 }
+
+// WithTaskID bindet eine Session-/Task-ID an ctx für das Writer-Tracking.
+func WithTaskID(ctx context.Context, taskID string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	trimmed := strings.TrimSpace(taskID)
+	if trimmed == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, taskIDContextKey{}, trimmed)
+}

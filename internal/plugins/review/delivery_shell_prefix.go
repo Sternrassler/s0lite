@@ -3,622 +3,638 @@ package review
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
 func unwrapCommandPrefix(words []shellWord) (assigns []envAssign, rest []shellWord, dirChanges []dirChange, queryOnly bool, sawExec bool, blockErr string) {
-	i := 0
-	for i < len(words) {
-		w := words[i]
+	u := &prefixUnwrapper{words: words}
+	return u.run()
+}
+
+type prefixUnwrapper struct {
+	words      []shellWord
+	i          int
+	assigns    []envAssign
+	dirChanges []dirChange
+	queryOnly  bool
+	sawExec    bool
+	blockErr   string
+}
+
+func (u *prefixUnwrapper) run() ([]envAssign, []shellWord, []dirChange, bool, bool, string) {
+	for u.i < len(u.words) {
+		w := u.words[u.i]
 		if w.isEnvAssign {
-			assigns = append(assigns, envAssignFromWord(w))
-			i++
+			u.assigns = append(u.assigns, envAssignFromWord(w))
+			u.i++
 			continue
 		}
 		if w.isDynamic() {
 			break
 		}
-		base := filepath.Base(w.value)
-		switch base {
-		case "env":
-			i++
-			for i < len(words) {
-				cur := words[i]
-				if cur.isEnvAssign {
-					assigns = append(assigns, envAssignFromWord(cur))
-					i++
-					continue
-				}
-				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei env ist im Modus enforce blockiert"
-				}
-				val := cur.value
-				if val == "--" {
-					i++
-					break
-				}
-				if !strings.HasPrefix(val, "-") || val == "-" {
-					break
-				}
-				switch {
-				case val == "--ignore-environment":
-					assigns = append(assigns, envAssign{name: "HOME"}, envAssign{name: "XDG_CONFIG_HOME"})
-					i++
-				case val == "--null" || val == "--debug":
-					i++
-				case val == "--unset" || val == "--chdir" || val == "--split-string":
-					if i+1 >= len(words) {
-						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("env-Option %q ohne Wert", val)
-					}
-					next := words[i+1]
-					if val == "--unset" {
-						if next.isDynamic() {
-							return assigns, nil, dirChanges, false, sawExec, "dynamisches env --unset ist im Modus enforce blockiert"
-						}
-						if name := strings.TrimSpace(next.value); name != "" {
-							assigns = append(assigns, envAssign{name: name})
-						}
-					}
-					if val == "--chdir" {
-						if errMsg := validateLiteralDirWord(next, "env --chdir"); errMsg != "" {
-							return assigns, nil, dirChanges, false, sawExec, errMsg
-						}
-						dirChanges = append(dirChanges, dirChange{Path: next.value, Physical: true})
-					}
-					if val == "--split-string" {
-						if next.isDynamic() {
-							return assigns, nil, dirChanges, false, sawExec, "dynamisches env --split-string ist im Modus enforce blockiert"
-						}
-						if subIntent, reason := analyzeShellScript(next.value, true); reason != "" {
-							return assigns, nil, dirChanges, false, sawExec, reason
-						} else if subIntent != nil {
-							return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("Delivery-Konstrukt über env -S (%s) ist im Modus enforce blockiert", subIntent.CommandLabel)
-						}
-					}
-					i += 2
-				case strings.HasPrefix(val, "--unset="):
-					if name := strings.TrimSpace(strings.TrimPrefix(val, "--unset=")); name != "" {
-						assigns = append(assigns, envAssign{name: name})
-					}
-					i++
-				case strings.HasPrefix(val, "--chdir="):
-					dir := strings.TrimPrefix(val, "--chdir=")
-					if errMsg := validateLiteralDirString(dir, "env --chdir"); errMsg != "" {
-						return assigns, nil, dirChanges, false, sawExec, errMsg
-					}
-					dirChanges = append(dirChanges, dirChange{Path: dir, Physical: true})
-					i++
-				case strings.HasPrefix(val, "--split-string="):
-					script := strings.TrimPrefix(val, "--split-string=")
-					if subIntent, reason := analyzeShellScript(script, true); reason != "" {
-						return assigns, nil, dirChanges, false, sawExec, reason
-					} else if subIntent != nil {
-						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("Delivery-Konstrukt über env -S (%s) ist im Modus enforce blockiert", subIntent.CommandLabel)
-					}
-					i++
-				case !strings.HasPrefix(val, "--") && len(val) > 1:
-					flags := val[1:]
-					for j := 0; j < len(flags); j++ {
-						switch flags[j] {
-						case 'i':
-							assigns = append(assigns, envAssign{name: "HOME"}, envAssign{name: "XDG_CONFIG_HOME"})
-						case 'u':
-							if j+1 < len(flags) {
-								if name := strings.TrimSpace(flags[j+1:]); name != "" {
-									assigns = append(assigns, envAssign{name: name})
-								}
-							} else {
-								if i+1 >= len(words) {
-									return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("env-Option %q ohne Wert", val)
-								}
-								next := words[i+1]
-								if next.isDynamic() {
-									return assigns, nil, dirChanges, false, sawExec, "dynamisches env -u ist im Modus enforce blockiert"
-								}
-								if name := strings.TrimSpace(next.value); name != "" {
-									assigns = append(assigns, envAssign{name: name})
-								}
-								i++
-							}
-							j = len(flags)
-						case 'C':
-							if j+1 < len(flags) {
-								dir := flags[j+1:]
-								if errMsg := validateLiteralDirString(dir, "env -C"); errMsg != "" {
-									return assigns, nil, dirChanges, false, sawExec, errMsg
-								}
-								dirChanges = append(dirChanges, dirChange{Path: dir, Physical: true})
-							} else {
-								if i+1 >= len(words) {
-									return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("env-Option %q ohne Wert", val)
-								}
-								next := words[i+1]
-								if errMsg := validateLiteralDirWord(next, "env -C"); errMsg != "" {
-									return assigns, nil, dirChanges, false, sawExec, errMsg
-								}
-								dirChanges = append(dirChanges, dirChange{Path: next.value, Physical: true})
-								i++
-							}
-							j = len(flags)
-						case 'S':
-							var script string
-							if j+1 < len(flags) {
-								script = flags[j+1:]
-							} else {
-								if i+1 >= len(words) {
-									return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("env-Option %q ohne Wert", val)
-								}
-								next := words[i+1]
-								if next.isDynamic() {
-									return assigns, nil, dirChanges, false, sawExec, "dynamisches env -S ist im Modus enforce blockiert"
-								}
-								script = next.value
-								i++
-							}
-							if subIntent, reason := analyzeShellScript(script, true); reason != "" {
-								return assigns, nil, dirChanges, false, sawExec, reason
-							} else if subIntent != nil {
-								return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("Delivery-Konstrukt über env -S (%s) ist im Modus enforce blockiert", subIntent.CommandLabel)
-							}
-							j = len(flags)
-						}
-					}
-					i++
-				default:
-					i++
-				}
-			}
-			continue
+		if !u.unwrapOne(filepath.Base(w.value)) {
+			break
+		}
+		if u.blockErr != "" || u.queryOnly {
+			return u.assigns, nil, u.dirChanges, u.queryOnly, u.sawExec, u.blockErr
+		}
+	}
+	return u.assigns, u.words[u.i:], u.dirChanges, false, u.sawExec, ""
+}
 
-		case "command":
-			i++
-			for i < len(words) {
-				cur := words[i]
-				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei command ist im Modus enforce blockiert"
-				}
-				val := cur.value
-				if val == "--" {
-					i++
-					break
-				}
-				if !strings.HasPrefix(val, "-") || val == "-" {
-					break
-				}
-				if (val == "-v" || val == "-V") && !sawExec {
-					return assigns, nil, dirChanges, true, sawExec, ""
-				}
-				i++
-			}
-			continue
+func (u *prefixUnwrapper) unwrapOne(base string) bool {
+	switch base {
+	case "env":
+		u.unwrapEnv()
+	case "command":
+		u.unwrapCommand()
+	case "exec":
+		u.unwrapExec()
+	case "nohup", "builtin", "eatmydata":
+		u.i++
+		if u.i < len(u.words) && !u.words[u.i].isDynamic() && u.words[u.i].value == "--" {
+			u.i++
+		}
+	case "time":
+		u.unwrapTime()
+	case "timeout":
+		return u.unwrapTimeout()
+	case "nice":
+		u.unwrapNice()
+	case "ionice":
+		u.unwrapIonice()
+	case "stdbuf":
+		u.unwrapStdbuf()
+	case "sudo":
+		u.unwrapSudo()
+	case "doas":
+		u.unwrapDoas()
+	case "chronic":
+		u.unwrapAllowlistFlags("chronic", "-e", "-v", "-ev", "-ve")
+	case "unbuffer":
+		u.unwrapAllowlistFlags("unbuffer", "-p")
+	case "setsid":
+		u.unwrapAllowlistFlags("setsid", "-c", "--ctty", "-f", "--fork", "-w", "--wait")
+	default:
+		return false
+	}
+	return true
+}
 
-		case "exec":
-			sawExec = true
-			i++
-			for i < len(words) {
-				cur := words[i]
-				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei exec ist im Modus enforce blockiert"
-				}
-				val := cur.value
-				if val == "--" {
-					i++
-					break
-				}
-				if !strings.HasPrefix(val, "-") || val == "-" {
-					break
-				}
-				switch val {
-				case "-c":
-					assigns = append(assigns, envAssign{name: "HOME"}, envAssign{name: "XDG_CONFIG_HOME"})
-					i++
-				case "-l":
-					i++
-				case "-a":
-					if i+1 >= len(words) {
-						return assigns, nil, dirChanges, false, sawExec, "exec-Option \"-a\" ohne Wert"
-					}
-					if words[i+1].isDynamic() {
-						return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei exec -a ist im Modus enforce blockiert"
-					}
-					i += 2
-				default:
-					return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte exec-Option %q ist im Modus enforce blockiert", val)
-				}
-			}
-			continue
+func (u *prefixUnwrapper) nextFlag(cmd string) (string, bool) {
+	if u.i >= len(u.words) {
+		return "", false
+	}
+	cur := u.words[u.i]
+	if cur.isDynamic() {
+		u.blockErr = fmt.Sprintf("dynamisches Argument bei %s ist im Modus enforce blockiert", cmd)
+		return "", false
+	}
+	val := cur.value
+	if val == "--" {
+		u.i++
+		return "", false
+	}
+	if !strings.HasPrefix(val, "-") || val == "-" {
+		return "", false
+	}
+	return val, true
+}
 
-		case "nohup", "builtin", "eatmydata":
-			i++
-			if i < len(words) && !words[i].isDynamic() && words[i].value == "--" {
-				i++
-			}
-			continue
+func (u *prefixUnwrapper) skipOptionValue(cmd, opt string) bool {
+	if u.i+1 >= len(u.words) {
+		u.blockErr = fmt.Sprintf("%s-Option %q ohne Wert", cmd, opt)
+		return false
+	}
+	if u.words[u.i+1].isDynamic() {
+		u.blockErr = fmt.Sprintf("dynamisches Argument bei %s ist im Modus enforce blockiert", cmd)
+		return false
+	}
+	u.i += 2
+	return true
+}
 
-		case "time":
-			i++
-			for i < len(words) {
-				cur := words[i]
-				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei time ist im Modus enforce blockiert"
-				}
-				val := cur.value
-				if val == "--" {
-					i++
-					break
-				}
-				if !strings.HasPrefix(val, "-") || val == "-" {
-					break
-				}
-				switch {
-				case val == "-p" || val == "--portability" || val == "-v" || val == "--verbose" ||
-					val == "-a" || val == "--append" || val == "-q" || val == "--quiet":
-					i++
-				case val == "-f" || val == "--format" || val == "-o" || val == "--output":
-					if i+1 >= len(words) {
-						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("time-Option %q ohne Wert", val)
-					}
-					if words[i+1].isDynamic() {
-						return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei time ist im Modus enforce blockiert"
-					}
-					i += 2
-				case strings.HasPrefix(val, "--format=") || strings.HasPrefix(val, "--output=") ||
-					(len(val) > 2 && (val[1] == 'f' || val[1] == 'o')):
-					i++
-				default:
-					return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte time-Option %q ist im Modus enforce blockiert", val)
-				}
-			}
-			continue
-
-		case "timeout":
-			i++
-			for i < len(words) {
-				cur := words[i]
-				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei timeout ist im Modus enforce blockiert"
-				}
-				val := cur.value
-				if val == "--" {
-					i++
-					break
-				}
-				if !strings.HasPrefix(val, "-") || val == "-" {
-					break
-				}
-				switch {
-				case val == "--help" || val == "--version":
-					return assigns, nil, dirChanges, true, sawExec, ""
-				case val == "-v" || val == "--verbose" || val == "--preserve-status" || val == "--foreground":
-					i++
-				case val == "-k" || val == "--kill-after" || val == "-s" || val == "--signal":
-					if i+1 >= len(words) {
-						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("timeout-Option %q ohne Wert", val)
-					}
-					if words[i+1].isDynamic() {
-						return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei timeout ist im Modus enforce blockiert"
-					}
-					i += 2
-				case strings.HasPrefix(val, "--kill-after=") || strings.HasPrefix(val, "--signal=") ||
-					(len(val) > 2 && (val[1] == 'k' || val[1] == 's')):
-					i++
-				default:
-					return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte timeout-Option %q ist im Modus enforce blockiert", val)
-				}
-			}
-			if i >= len(words) {
-				break
-			}
-			if words[i].isDynamic() {
-				return assigns, nil, dirChanges, false, sawExec, "dynamische Dauer bei timeout ist im Modus enforce blockiert"
-			}
-			i++
-			continue
-
-		case "nice":
-			i++
-			for i < len(words) {
-				cur := words[i]
-				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei nice ist im Modus enforce blockiert"
-				}
-				val := cur.value
-				if val == "--" {
-					i++
-					break
-				}
-				if !strings.HasPrefix(val, "-") || val == "-" {
-					break
-				}
-				switch {
-				case val == "--help" || val == "--version":
-					return assigns, nil, dirChanges, true, sawExec, ""
-				case val == "-n" || val == "--adjustment":
-					if i+1 >= len(words) {
-						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("nice-Option %q ohne Wert", val)
-					}
-					if words[i+1].isDynamic() {
-						return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei nice ist im Modus enforce blockiert"
-					}
-					i += 2
-				case strings.HasPrefix(val, "--adjustment=") || (strings.HasPrefix(val, "-n") && len(val) > 2) || isLegacyNiceAdjustment(val):
-					i++
-				default:
-					return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte nice-Option %q ist im Modus enforce blockiert", val)
-				}
-			}
-			continue
-
-		case "ionice":
-			i++
-			for i < len(words) {
-				cur := words[i]
-				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei ionice ist im Modus enforce blockiert"
-				}
-				val := cur.value
-				if val == "--" {
-					i++
-					break
-				}
-				if !strings.HasPrefix(val, "-") || val == "-" {
-					break
-				}
-				switch {
-				case val == "-h" || val == "--help" || val == "-V" || val == "--version":
-					return assigns, nil, dirChanges, true, sawExec, ""
-				case val == "-t" || val == "--ignore":
-					i++
-				case val == "-c" || val == "--class" || val == "-n" || val == "--classdata" ||
-					val == "-p" || val == "--pid" || val == "-P" || val == "--pgid" || val == "-u" || val == "--uid":
-					if i+1 >= len(words) {
-						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("ionice-Option %q ohne Wert", val)
-					}
-					if words[i+1].isDynamic() {
-						return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei ionice ist im Modus enforce blockiert"
-					}
-					i += 2
-				case strings.HasPrefix(val, "--class=") || strings.HasPrefix(val, "--classdata=") ||
-					strings.HasPrefix(val, "--pid=") || strings.HasPrefix(val, "--pgid=") || strings.HasPrefix(val, "--uid=") ||
-					(len(val) > 2 && (val[1] == 'c' || val[1] == 'n' || val[1] == 'p' || val[1] == 'P' || val[1] == 'u')):
-					i++
-				default:
-					return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte ionice-Option %q ist im Modus enforce blockiert", val)
-				}
-			}
-			continue
-
-		case "stdbuf":
-			i++
-			for i < len(words) {
-				cur := words[i]
-				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei stdbuf ist im Modus enforce blockiert"
-				}
-				val := cur.value
-				if val == "--" {
-					i++
-					break
-				}
-				if !strings.HasPrefix(val, "-") || val == "-" {
-					break
-				}
-				switch {
-				case val == "--help" || val == "--version":
-					return assigns, nil, dirChanges, true, sawExec, ""
-				case val == "-i" || val == "--input" || val == "-o" || val == "--output" || val == "-e" || val == "--error":
-					if i+1 >= len(words) {
-						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("stdbuf-Option %q ohne Wert", val)
-					}
-					if words[i+1].isDynamic() {
-						return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei stdbuf ist im Modus enforce blockiert"
-					}
-					i += 2
-				case strings.HasPrefix(val, "--input=") || strings.HasPrefix(val, "--output=") || strings.HasPrefix(val, "--error=") ||
-					(len(val) > 2 && (val[1] == 'i' || val[1] == 'o' || val[1] == 'e')):
-					i++
-				default:
-					return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte stdbuf-Option %q ist im Modus enforce blockiert", val)
-				}
-			}
-			continue
-
-		case "sudo":
-			i++
-			for i < len(words) {
-				cur := words[i]
-				if cur.isEnvAssign {
-					assigns = append(assigns, envAssignFromWord(cur))
-					i++
-					continue
-				}
-				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei sudo ist im Modus enforce blockiert"
-				}
-				val := cur.value
-				if val == "--" {
-					i++
-					break
-				}
-				if !strings.HasPrefix(val, "-") || val == "-" {
-					break
-				}
-				switch {
-				case val == "--help" || val == "-V" || val == "--version" || val == "-l" || val == "--list" ||
-					val == "-v" || val == "--validate" || val == "-k" || val == "--reset-timestamp" || val == "-K" || val == "--remove-timestamp":
-					i++
-				case val == "-s" || val == "--shell" || val == "-i" || val == "--login":
-					return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("sudo %s (Shell-Aufruf) ist im Modus enforce blockiert", val)
-				case val == "-R" || val == "--chroot" || strings.HasPrefix(val, "--chroot=") || (strings.HasPrefix(val, "-R") && len(val) > 2):
-					return assigns, nil, dirChanges, false, sawExec, "sudo --chroot ist im Modus enforce blockiert"
-				case val == "-D" || val == "--chdir":
-					if i+1 >= len(words) {
-						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("sudo-Option %q ohne Wert", val)
-					}
-					if errMsg := validateLiteralDirWord(words[i+1], "sudo -D"); errMsg != "" {
-						return assigns, nil, dirChanges, false, sawExec, errMsg
-					}
-					dirChanges = append(dirChanges, dirChange{Path: words[i+1].value, Physical: true})
-					i += 2
-				case strings.HasPrefix(val, "--chdir="):
-					dir := strings.TrimPrefix(val, "--chdir=")
-					if errMsg := validateLiteralDirString(dir, "sudo --chdir"); errMsg != "" {
-						return assigns, nil, dirChanges, false, sawExec, errMsg
-					}
-					dirChanges = append(dirChanges, dirChange{Path: dir, Physical: true})
-					i++
-				case strings.HasPrefix(val, "-D") && len(val) > 2:
-					dir := val[2:]
-					if errMsg := validateLiteralDirString(dir, "sudo -D"); errMsg != "" {
-						return assigns, nil, dirChanges, false, sawExec, errMsg
-					}
-					dirChanges = append(dirChanges, dirChange{Path: dir, Physical: true})
-					i++
-				case val == "-A" || val == "--askpass" || val == "-b" || val == "--background" ||
-					val == "-E" || val == "--preserve-env" || val == "-H" || val == "--set-home" ||
-					val == "-n" || val == "--non-interactive" || val == "-P" || val == "--preserve-groups" ||
-					val == "-S" || val == "--stdin" || strings.HasPrefix(val, "--preserve-env="):
-					i++
-				case val == "-h":
-					if i+1 < len(words) && !strings.HasPrefix(words[i+1].value, "-") {
-						if words[i+1].isDynamic() {
-							return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei sudo -h ist im Modus enforce blockiert"
-						}
-						i += 2
-					} else {
-						i++
-					}
-				case val == "-u" || val == "--user" || val == "-g" || val == "--group" ||
-					val == "--host" || val == "-p" || val == "--prompt" ||
-					val == "-r" || val == "--role" || val == "-t" || val == "--type" ||
-					val == "-C" || val == "--close-from" || val == "-T" || val == "--command-timeout" ||
-					val == "-U" || val == "--other-user":
-					if i+1 >= len(words) {
-						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("sudo-Option %q ohne Wert", val)
-					}
-					if words[i+1].isDynamic() {
-						return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei sudo ist im Modus enforce blockiert"
-					}
-					i += 2
-				case strings.HasPrefix(val, "--user=") || strings.HasPrefix(val, "--group=") ||
-					strings.HasPrefix(val, "--host=") || strings.HasPrefix(val, "--prompt=") ||
-					strings.HasPrefix(val, "--role=") || strings.HasPrefix(val, "--type=") ||
-					strings.HasPrefix(val, "--close-from=") || strings.HasPrefix(val, "--command-timeout=") ||
-					strings.HasPrefix(val, "--other-user=") ||
-					(len(val) > 2 && (val[1] == 'u' || val[1] == 'g' || val[1] == 'p' || val[1] == 'r' || val[1] == 't' || val[1] == 'C' || val[1] == 'T' || val[1] == 'U')):
-					i++
-				default:
-					return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte sudo-Option %q ist im Modus enforce blockiert", val)
-				}
-			}
-			continue
-
-		case "doas":
-			i++
-			for i < len(words) {
-				cur := words[i]
-				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei doas ist im Modus enforce blockiert"
-				}
-				val := cur.value
-				if val == "--" {
-					i++
-					break
-				}
-				if !strings.HasPrefix(val, "-") || val == "-" {
-					break
-				}
-				switch {
-				case val == "-s":
-					return assigns, nil, dirChanges, false, sawExec, "doas -s (Shell-Aufruf) ist im Modus enforce blockiert"
-				case val == "-L" || val == "-n":
-					i++
-				case val == "-C" || val == "-u" || val == "-a":
-					if i+1 >= len(words) {
-						return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("doas-Option %q ohne Wert", val)
-					}
-					if words[i+1].isDynamic() {
-						return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei doas ist im Modus enforce blockiert"
-					}
-					i += 2
-				case len(val) > 2 && (val[1] == 'C' || val[1] == 'u' || val[1] == 'a'):
-					i++
-				default:
-					return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte doas-Option %q ist im Modus enforce blockiert", val)
-				}
-			}
-			continue
-
-		case "chronic":
-			i++
-			for i < len(words) {
-				cur := words[i]
-				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei chronic ist im Modus enforce blockiert"
-				}
-				val := cur.value
-				if val == "--" {
-					i++
-					break
-				}
-				if !strings.HasPrefix(val, "-") || val == "-" {
-					break
-				}
-				if val == "-e" || val == "-v" || val == "-ev" || val == "-ve" {
-					i++
-					continue
-				}
-				return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte chronic-Option %q ist im Modus enforce blockiert", val)
-			}
-			continue
-
-		case "unbuffer":
-			i++
-			for i < len(words) {
-				cur := words[i]
-				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei unbuffer ist im Modus enforce blockiert"
-				}
-				val := cur.value
-				if val == "--" {
-					i++
-					break
-				}
-				if !strings.HasPrefix(val, "-") || val == "-" {
-					break
-				}
-				if val == "-p" {
-					i++
-					continue
-				}
-				return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte unbuffer-Option %q ist im Modus enforce blockiert", val)
-			}
-			continue
-
-		case "setsid":
-			i++
-			for i < len(words) {
-				cur := words[i]
-				if cur.isDynamic() {
-					return assigns, nil, dirChanges, false, sawExec, "dynamisches Argument bei setsid ist im Modus enforce blockiert"
-				}
-				val := cur.value
-				if val == "--" {
-					i++
-					break
-				}
-				if !strings.HasPrefix(val, "-") || val == "-" {
-					break
-				}
-				if val == "-c" || val == "--ctty" || val == "-f" || val == "--fork" || val == "-w" || val == "--wait" {
-					i++
-					continue
-				}
-				return assigns, nil, dirChanges, false, sawExec, fmt.Sprintf("unbekannte setsid-Option %q ist im Modus enforce blockiert", val)
-			}
+func (u *prefixUnwrapper) unwrapAllowlistFlags(cmd string, allowed ...string) {
+	u.i++
+	for {
+		val, ok := u.nextFlag(cmd)
+		if !ok {
+			return
+		}
+		if slices.Contains(allowed, val) {
+			u.i++
 			continue
 		}
-		break
+		u.blockErr = fmt.Sprintf("unbekannte %s-Option %q ist im Modus enforce blockiert", cmd, val)
+		return
 	}
-	return assigns, words[i:], dirChanges, false, sawExec, ""
+}
+
+func (u *prefixUnwrapper) unwrapEnv() {
+	u.i++
+	for u.i < len(u.words) {
+		cur := u.words[u.i]
+		if cur.isEnvAssign {
+			u.assigns = append(u.assigns, envAssignFromWord(cur))
+			u.i++
+			continue
+		}
+		val, ok := u.nextFlag("env")
+		if !ok {
+			return
+		}
+		if !u.handleEnvFlag(val) {
+			return
+		}
+	}
+}
+
+func (u *prefixUnwrapper) handleEnvFlag(val string) bool {
+	switch {
+	case val == "--ignore-environment":
+		u.assigns = append(u.assigns, envAssign{name: "HOME"}, envAssign{name: "XDG_CONFIG_HOME"})
+		u.i++
+	case val == "--null" || val == "--debug":
+		u.i++
+	case val == "--unset" || val == "--chdir" || val == "--split-string":
+		if u.i+1 >= len(u.words) {
+			u.blockErr = fmt.Sprintf("env-Option %q ohne Wert", val)
+			return false
+		}
+		if !u.handleEnvLongValueFlag(val, u.words[u.i+1]) {
+			return false
+		}
+		u.i += 2
+	case strings.HasPrefix(val, "--unset="):
+		if name := strings.TrimSpace(strings.TrimPrefix(val, "--unset=")); name != "" {
+			u.assigns = append(u.assigns, envAssign{name: name})
+		}
+		u.i++
+	case strings.HasPrefix(val, "--chdir="):
+		dir := strings.TrimPrefix(val, "--chdir=")
+		if errMsg := validateLiteralDirString(dir, "env --chdir"); errMsg != "" {
+			u.blockErr = errMsg
+			return false
+		}
+		u.dirChanges = append(u.dirChanges, dirChange{Path: dir, Physical: true})
+		u.i++
+	case strings.HasPrefix(val, "--split-string="):
+		if !u.checkEnvSplitScript(strings.TrimPrefix(val, "--split-string=")) {
+			return false
+		}
+		u.i++
+	case !strings.HasPrefix(val, "--") && len(val) > 1:
+		if !u.handleEnvShortFlags(val) {
+			return false
+		}
+		u.i++
+	default:
+		u.i++
+	}
+	return true
+}
+
+func (u *prefixUnwrapper) handleEnvLongValueFlag(val string, next shellWord) bool {
+	switch val {
+	case "--unset":
+		if next.isDynamic() {
+			u.blockErr = "dynamisches env --unset ist im Modus enforce blockiert"
+			return false
+		}
+		if name := strings.TrimSpace(next.value); name != "" {
+			u.assigns = append(u.assigns, envAssign{name: name})
+		}
+	case "--chdir":
+		if errMsg := validateLiteralDirWord(next, "env --chdir"); errMsg != "" {
+			u.blockErr = errMsg
+			return false
+		}
+		u.dirChanges = append(u.dirChanges, dirChange{Path: next.value, Physical: true})
+	case "--split-string":
+		if next.isDynamic() {
+			u.blockErr = "dynamisches env --split-string ist im Modus enforce blockiert"
+			return false
+		}
+		return u.checkEnvSplitScript(next.value)
+	}
+	return true
+}
+
+func (u *prefixUnwrapper) handleEnvShortFlags(val string) bool {
+	flags := val[1:]
+	for j := range len(flags) {
+		switch flags[j] {
+		case 'i':
+			u.assigns = append(u.assigns, envAssign{name: "HOME"}, envAssign{name: "XDG_CONFIG_HOME"})
+		case 'u':
+			return u.handleEnvShortUnset(val, flags[j+1:])
+		case 'C':
+			return u.handleEnvShortChdir(val, flags[j+1:])
+		case 'S':
+			return u.handleEnvShortSplit(val, flags[j+1:])
+		}
+	}
+	return true
+}
+
+func (u *prefixUnwrapper) handleEnvShortUnset(val, rest string) bool {
+	if rest != "" {
+		if name := strings.TrimSpace(rest); name != "" {
+			u.assigns = append(u.assigns, envAssign{name: name})
+		}
+		return true
+	}
+	if u.i+1 >= len(u.words) {
+		u.blockErr = fmt.Sprintf("env-Option %q ohne Wert", val)
+		return false
+	}
+	next := u.words[u.i+1]
+	if next.isDynamic() {
+		u.blockErr = "dynamisches env -u ist im Modus enforce blockiert"
+		return false
+	}
+	if name := strings.TrimSpace(next.value); name != "" {
+		u.assigns = append(u.assigns, envAssign{name: name})
+	}
+	u.i++
+	return true
+}
+
+func (u *prefixUnwrapper) handleEnvShortChdir(val, rest string) bool {
+	if rest != "" {
+		if errMsg := validateLiteralDirString(rest, "env -C"); errMsg != "" {
+			u.blockErr = errMsg
+			return false
+		}
+		u.dirChanges = append(u.dirChanges, dirChange{Path: rest, Physical: true})
+		return true
+	}
+	if u.i+1 >= len(u.words) {
+		u.blockErr = fmt.Sprintf("env-Option %q ohne Wert", val)
+		return false
+	}
+	next := u.words[u.i+1]
+	if errMsg := validateLiteralDirWord(next, "env -C"); errMsg != "" {
+		u.blockErr = errMsg
+		return false
+	}
+	u.dirChanges = append(u.dirChanges, dirChange{Path: next.value, Physical: true})
+	u.i++
+	return true
+}
+
+func (u *prefixUnwrapper) handleEnvShortSplit(val, rest string) bool {
+	script := rest
+	if script == "" {
+		if u.i+1 >= len(u.words) {
+			u.blockErr = fmt.Sprintf("env-Option %q ohne Wert", val)
+			return false
+		}
+		next := u.words[u.i+1]
+		if next.isDynamic() {
+			u.blockErr = "dynamisches env -S ist im Modus enforce blockiert"
+			return false
+		}
+		script = next.value
+		u.i++
+	}
+	return u.checkEnvSplitScript(script)
+}
+
+func (u *prefixUnwrapper) checkEnvSplitScript(script string) bool {
+	if subIntent, reason := analyzeShellScript(script, true); reason != "" {
+		u.blockErr = reason
+		return false
+	} else if subIntent != nil {
+		u.blockErr = fmt.Sprintf("Delivery-Konstrukt über env -S (%s) ist im Modus enforce blockiert", subIntent.CommandLabel)
+		return false
+	}
+	return true
+}
+
+func (u *prefixUnwrapper) unwrapCommand() {
+	u.i++
+	for {
+		val, ok := u.nextFlag("command")
+		if !ok {
+			return
+		}
+		if (val == "-v" || val == "-V") && !u.sawExec {
+			u.queryOnly = true
+			return
+		}
+		u.i++
+	}
+}
+
+func (u *prefixUnwrapper) unwrapExec() {
+	u.sawExec = true
+	u.i++
+	for {
+		val, ok := u.nextFlag("exec")
+		if !ok {
+			return
+		}
+		switch val {
+		case "-c":
+			u.assigns = append(u.assigns, envAssign{name: "HOME"}, envAssign{name: "XDG_CONFIG_HOME"})
+			u.i++
+		case "-l":
+			u.i++
+		case "-a":
+			if u.i+1 >= len(u.words) {
+				u.blockErr = "exec-Option \"-a\" ohne Wert"
+				return
+			}
+			if u.words[u.i+1].isDynamic() {
+				u.blockErr = "dynamisches Argument bei exec -a ist im Modus enforce blockiert"
+				return
+			}
+			u.i += 2
+		default:
+			u.blockErr = fmt.Sprintf("unbekannte exec-Option %q ist im Modus enforce blockiert", val)
+			return
+		}
+	}
+}
+
+func (u *prefixUnwrapper) unwrapTime() {
+	u.i++
+	for {
+		val, ok := u.nextFlag("time")
+		if !ok {
+			return
+		}
+		switch {
+		case val == "-p" || val == "--portability" || val == "-v" || val == "--verbose" ||
+			val == "-a" || val == "--append" || val == "-q" || val == "--quiet":
+			u.i++
+		case val == "-f" || val == "--format" || val == "-o" || val == "--output":
+			if !u.skipOptionValue("time", val) {
+				return
+			}
+		case strings.HasPrefix(val, "--format=") || strings.HasPrefix(val, "--output=") ||
+			(len(val) > 2 && (val[1] == 'f' || val[1] == 'o')):
+			u.i++
+		default:
+			u.blockErr = fmt.Sprintf("unbekannte time-Option %q ist im Modus enforce blockiert", val)
+			return
+		}
+	}
+}
+
+func (u *prefixUnwrapper) unwrapTimeout() bool {
+	u.i++
+	for {
+		val, ok := u.nextFlag("timeout")
+		if !ok {
+			break
+		}
+		switch {
+		case val == "--help" || val == "--version":
+			u.queryOnly = true
+			return true
+		case val == "-v" || val == "--verbose" || val == "--preserve-status" || val == "--foreground":
+			u.i++
+		case val == "-k" || val == "--kill-after" || val == "-s" || val == "--signal":
+			if !u.skipOptionValue("timeout", val) {
+				return true
+			}
+		case strings.HasPrefix(val, "--kill-after=") || strings.HasPrefix(val, "--signal=") ||
+			(len(val) > 2 && (val[1] == 'k' || val[1] == 's')):
+			u.i++
+		default:
+			u.blockErr = fmt.Sprintf("unbekannte timeout-Option %q ist im Modus enforce blockiert", val)
+			return true
+		}
+	}
+	if u.blockErr != "" {
+		return true
+	}
+	if u.i >= len(u.words) {
+		return false
+	}
+	if u.words[u.i].isDynamic() {
+		u.blockErr = "dynamische Dauer bei timeout ist im Modus enforce blockiert"
+		return true
+	}
+	u.i++
+	return true
+}
+
+func (u *prefixUnwrapper) unwrapNice() {
+	u.i++
+	for {
+		val, ok := u.nextFlag("nice")
+		if !ok {
+			return
+		}
+		switch {
+		case val == "--help" || val == "--version":
+			u.queryOnly = true
+			return
+		case val == "-n" || val == "--adjustment":
+			if !u.skipOptionValue("nice", val) {
+				return
+			}
+		case strings.HasPrefix(val, "--adjustment=") || (strings.HasPrefix(val, "-n") && len(val) > 2) || isLegacyNiceAdjustment(val):
+			u.i++
+		default:
+			u.blockErr = fmt.Sprintf("unbekannte nice-Option %q ist im Modus enforce blockiert", val)
+			return
+		}
+	}
+}
+
+func (u *prefixUnwrapper) unwrapIonice() {
+	u.i++
+	for {
+		val, ok := u.nextFlag("ionice")
+		if !ok {
+			return
+		}
+		switch {
+		case val == "-h" || val == "--help" || val == "-V" || val == "--version":
+			u.queryOnly = true
+			return
+		case val == "-t" || val == "--ignore":
+			u.i++
+		case val == "-c" || val == "--class" || val == "-n" || val == "--classdata" ||
+			val == "-p" || val == "--pid" || val == "-P" || val == "--pgid" || val == "-u" || val == "--uid":
+			if !u.skipOptionValue("ionice", val) {
+				return
+			}
+		case strings.HasPrefix(val, "--class=") || strings.HasPrefix(val, "--classdata=") ||
+			strings.HasPrefix(val, "--pid=") || strings.HasPrefix(val, "--pgid=") || strings.HasPrefix(val, "--uid=") ||
+			(len(val) > 2 && (val[1] == 'c' || val[1] == 'n' || val[1] == 'p' || val[1] == 'P' || val[1] == 'u')):
+			u.i++
+		default:
+			u.blockErr = fmt.Sprintf("unbekannte ionice-Option %q ist im Modus enforce blockiert", val)
+			return
+		}
+	}
+}
+
+func (u *prefixUnwrapper) unwrapStdbuf() {
+	u.i++
+	for {
+		val, ok := u.nextFlag("stdbuf")
+		if !ok {
+			return
+		}
+		switch {
+		case val == "--help" || val == "--version":
+			u.queryOnly = true
+			return
+		case val == "-i" || val == "--input" || val == "-o" || val == "--output" || val == "-e" || val == "--error":
+			if !u.skipOptionValue("stdbuf", val) {
+				return
+			}
+		case strings.HasPrefix(val, "--input=") || strings.HasPrefix(val, "--output=") || strings.HasPrefix(val, "--error=") ||
+			(len(val) > 2 && (val[1] == 'i' || val[1] == 'o' || val[1] == 'e')):
+			u.i++
+		default:
+			u.blockErr = fmt.Sprintf("unbekannte stdbuf-Option %q ist im Modus enforce blockiert", val)
+			return
+		}
+	}
+}
+
+func (u *prefixUnwrapper) unwrapSudo() {
+	u.i++
+	for u.i < len(u.words) {
+		cur := u.words[u.i]
+		if cur.isEnvAssign {
+			u.assigns = append(u.assigns, envAssignFromWord(cur))
+			u.i++
+			continue
+		}
+		val, ok := u.nextFlag("sudo")
+		if !ok {
+			return
+		}
+		if !u.handleSudoFlag(val) {
+			return
+		}
+	}
+}
+
+func (u *prefixUnwrapper) handleSudoFlag(val string) bool {
+	switch {
+	case isSudoNoArgFlag(val):
+		u.i++
+	case val == "-s" || val == "--shell" || val == "-i" || val == "--login":
+		u.blockErr = fmt.Sprintf("sudo %s (Shell-Aufruf) ist im Modus enforce blockiert", val)
+		return false
+	case val == "-R" || val == "--chroot" || strings.HasPrefix(val, "--chroot=") || (strings.HasPrefix(val, "-R") && len(val) > 2):
+		u.blockErr = "sudo --chroot ist im Modus enforce blockiert"
+		return false
+	case val == "-D" || val == "--chdir":
+		if u.i+1 >= len(u.words) {
+			u.blockErr = fmt.Sprintf("sudo-Option %q ohne Wert", val)
+			return false
+		}
+		if errMsg := validateLiteralDirWord(u.words[u.i+1], "sudo -D"); errMsg != "" {
+			u.blockErr = errMsg
+			return false
+		}
+		u.dirChanges = append(u.dirChanges, dirChange{Path: u.words[u.i+1].value, Physical: true})
+		u.i += 2
+	case strings.HasPrefix(val, "--chdir="):
+		dir := strings.TrimPrefix(val, "--chdir=")
+		if errMsg := validateLiteralDirString(dir, "sudo --chdir"); errMsg != "" {
+			u.blockErr = errMsg
+			return false
+		}
+		u.dirChanges = append(u.dirChanges, dirChange{Path: dir, Physical: true})
+		u.i++
+	case strings.HasPrefix(val, "-D") && len(val) > 2:
+		dir := val[2:]
+		if errMsg := validateLiteralDirString(dir, "sudo -D"); errMsg != "" {
+			u.blockErr = errMsg
+			return false
+		}
+		u.dirChanges = append(u.dirChanges, dirChange{Path: dir, Physical: true})
+		u.i++
+	case val == "-h":
+		if u.i+1 < len(u.words) && !strings.HasPrefix(u.words[u.i+1].value, "-") {
+			if u.words[u.i+1].isDynamic() {
+				u.blockErr = "dynamisches Argument bei sudo -h ist im Modus enforce blockiert"
+				return false
+			}
+			u.i += 2
+		} else {
+			u.i++
+		}
+	case isSudoValueFlag(val):
+		return u.skipOptionValue("sudo", val)
+	case isSudoInlineValueFlag(val):
+		u.i++
+	default:
+		u.blockErr = fmt.Sprintf("unbekannte sudo-Option %q ist im Modus enforce blockiert", val)
+		return false
+	}
+	return true
+}
+
+func isSudoNoArgFlag(val string) bool {
+	switch val {
+	case "--help", "-V", "--version", "-l", "--list",
+		"-v", "--validate", "-k", "--reset-timestamp", "-K", "--remove-timestamp",
+		"-A", "--askpass", "-b", "--background",
+		"-E", "--preserve-env", "-H", "--set-home",
+		"-n", "--non-interactive", "-P", "--preserve-groups",
+		"-S", "--stdin":
+		return true
+	}
+	return strings.HasPrefix(val, "--preserve-env=")
+}
+
+func isSudoValueFlag(val string) bool {
+	switch val {
+	case "-u", "--user", "-g", "--group", "--host", "-p", "--prompt",
+		"-r", "--role", "-t", "--type", "-C", "--close-from",
+		"-T", "--command-timeout", "-U", "--other-user":
+		return true
+	}
+	return false
+}
+
+func isSudoInlineValueFlag(val string) bool {
+	for _, pref := range []string{
+		"--user=", "--group=", "--host=", "--prompt=",
+		"--role=", "--type=", "--close-from=", "--command-timeout=", "--other-user=",
+	} {
+		if strings.HasPrefix(val, pref) {
+			return true
+		}
+	}
+	return len(val) > 2 && strings.ContainsRune("ugprtCTU", rune(val[1]))
+}
+
+func (u *prefixUnwrapper) unwrapDoas() {
+	u.i++
+	for {
+		val, ok := u.nextFlag("doas")
+		if !ok {
+			return
+		}
+		switch {
+		case val == "-s":
+			u.blockErr = "doas -s (Shell-Aufruf) ist im Modus enforce blockiert"
+			return
+		case val == "-L" || val == "-n":
+			u.i++
+		case val == "-C" || val == "-u" || val == "-a":
+			if !u.skipOptionValue("doas", val) {
+				return
+			}
+		case len(val) > 2 && (val[1] == 'C' || val[1] == 'u' || val[1] == 'a'):
+			u.i++
+		default:
+			u.blockErr = fmt.Sprintf("unbekannte doas-Option %q ist im Modus enforce blockiert", val)
+			return
+		}
+	}
 }

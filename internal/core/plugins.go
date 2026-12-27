@@ -49,36 +49,39 @@ func (p *PluginRegistrar) PluginName() string {
 	return p.plugin
 }
 
+type disableableRegistry interface {
+	comparable
+	setDisabledPlugins(map[string]bool)
+}
+
+func snapshotRegistrySet[T comparable](r *PluginRegistry, set map[T]struct{}) []T {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if len(set) == 0 {
+		return nil
+	}
+	out := make([]T, 0, len(set))
+	for item := range set {
+		out = append(out, item)
+	}
+	return out
+}
+
 func (p *PluginRegistrar) hookRegistries() []*HookRegistry {
 	if p == nil || p.registry == nil {
 		return nil
 	}
-	p.registry.mu.RLock()
-	defer p.registry.mu.RUnlock()
-	if len(p.registry.hookRegs) == 0 {
-		return nil
-	}
-	out := make([]*HookRegistry, 0, len(p.registry.hookRegs))
-	for h := range p.registry.hookRegs {
-		out = append(out, h)
-	}
-	return out
+	return snapshotRegistrySet(p.registry, p.registry.hookRegs)
 }
 
 func (p *PluginRegistrar) commandRegistries() []*CommandRegistry {
 	if p == nil || p.registry == nil {
 		return nil
 	}
-	p.registry.mu.RLock()
-	defer p.registry.mu.RUnlock()
-	if len(p.registry.cmdRegs) == 0 {
-		return nil
-	}
-	out := make([]*CommandRegistry, 0, len(p.registry.cmdRegs))
-	for c := range p.registry.cmdRegs {
-		out = append(out, c)
-	}
-	return out
+	return snapshotRegistrySet(p.registry, p.registry.cmdRegs)
 }
 
 // Before registriert einen Before-Hook explizit für dieses Plugin in allen
@@ -216,7 +219,7 @@ func currentGoroutineID() (uint64, bool) {
 	return id, digits > 0 && i < n && buf[i] == ' '
 }
 
-func currentActivePluginForHookRegistry(h *HookRegistry) string {
+func currentActivePluginForRegistry[T disableableRegistry](reg T, has func(*PluginRegistry, T) bool, tryBind func(*PluginRegistry, T) bool) string {
 	if activePluginInitCount.Load() == 0 {
 		return ""
 	}
@@ -230,150 +233,106 @@ func currentActivePluginForHookRegistry(h *HookRegistry) string {
 	if !exists || scope.reg == nil || scope.name == "" {
 		return ""
 	}
-	if scope.reg.hasHookRegistry(h) || scope.reg.tryBindHookRegistryIfUnbound(h) {
+	if has(scope.reg, reg) || tryBind(scope.reg, reg) {
 		return scope.name
 	}
 	return ""
+}
+
+func currentActivePluginForHookRegistry(h *HookRegistry) string {
+	return currentActivePluginForRegistry(h, (*PluginRegistry).hasHookRegistry, (*PluginRegistry).tryBindHookRegistryIfUnbound)
 }
 
 func currentActivePluginForCommandRegistry(c *CommandRegistry) string {
-	if activePluginInitCount.Load() == 0 {
-		return ""
+	return currentActivePluginForRegistry(c, (*PluginRegistry).hasCommandRegistry, (*PluginRegistry).tryBindCommandRegistryIfUnbound)
+}
+
+func hasRegistry[T comparable](r *PluginRegistry, reg T, getSet func(*PluginRegistry) map[T]struct{}) bool {
+	var zero T
+	if r == nil || reg == zero {
+		return false
 	}
-	gid, ok := currentGoroutineID()
-	if !ok {
-		return ""
+	r.mu.RLock()
+	_, ok := getSet(r)[reg]
+	r.mu.RUnlock()
+	return ok
+}
+
+func tryBindRegistryIfUnbound[T disableableRegistry](r *PluginRegistry, reg T, setPtr func(*PluginRegistry) *map[T]struct{}) bool {
+	var zero T
+	if r == nil || reg == zero {
+		return false
 	}
-	activePluginScopesMu.RLock()
-	scope, exists := activePluginScopes[gid]
-	activePluginScopesMu.RUnlock()
-	if !exists || scope.reg == nil || scope.name == "" {
-		return ""
+	r.mu.Lock()
+	sp := setPtr(r)
+	if len(*sp) > 0 {
+		_, ok := (*sp)[reg]
+		r.mu.Unlock()
+		return ok
 	}
-	if scope.reg.hasCommandRegistry(c) || scope.reg.tryBindCommandRegistryIfUnbound(c) {
-		return scope.name
+	if *sp == nil {
+		*sp = make(map[T]struct{})
 	}
-	return ""
+	(*sp)[reg] = struct{}{}
+	var disabledCopy map[string]bool
+	if len(r.disabled) > 0 {
+		disabledCopy = make(map[string]bool, len(r.disabled))
+		maps.Copy(disabledCopy, r.disabled)
+	}
+	r.mu.Unlock()
+	if disabledCopy != nil {
+		reg.setDisabledPlugins(disabledCopy)
+	}
+	return true
+}
+
+func bindRegistry[T disableableRegistry](r *PluginRegistry, reg T, setPtr func(*PluginRegistry) *map[T]struct{}) {
+	var zero T
+	if r == nil || reg == zero {
+		return
+	}
+	r.mu.Lock()
+	sp := setPtr(r)
+	if *sp == nil {
+		*sp = make(map[T]struct{})
+	}
+	_, already := (*sp)[reg]
+	if !already {
+		(*sp)[reg] = struct{}{}
+	}
+	var disabledCopy map[string]bool
+	if !already && len(r.disabled) > 0 {
+		disabledCopy = make(map[string]bool, len(r.disabled))
+		maps.Copy(disabledCopy, r.disabled)
+	}
+	r.mu.Unlock()
+	if disabledCopy != nil {
+		reg.setDisabledPlugins(disabledCopy)
+	}
 }
 
 func (r *PluginRegistry) hasHookRegistry(h *HookRegistry) bool {
-	if r == nil || h == nil {
-		return false
-	}
-	r.mu.RLock()
-	_, ok := r.hookRegs[h]
-	r.mu.RUnlock()
-	return ok
+	return hasRegistry(r, h, func(pr *PluginRegistry) map[*HookRegistry]struct{} { return pr.hookRegs })
 }
 
 func (r *PluginRegistry) tryBindHookRegistryIfUnbound(h *HookRegistry) bool {
-	if r == nil || h == nil {
-		return false
-	}
-	r.mu.Lock()
-	if len(r.hookRegs) > 0 {
-		_, ok := r.hookRegs[h]
-		r.mu.Unlock()
-		return ok
-	}
-	if r.hookRegs == nil {
-		r.hookRegs = make(map[*HookRegistry]struct{})
-	}
-	r.hookRegs[h] = struct{}{}
-	var disabledCopy map[string]bool
-	if len(r.disabled) > 0 {
-		disabledCopy = make(map[string]bool, len(r.disabled))
-		maps.Copy(disabledCopy, r.disabled)
-	}
-	r.mu.Unlock()
-	if disabledCopy != nil {
-		h.setDisabledPlugins(disabledCopy)
-	}
-	return true
+	return tryBindRegistryIfUnbound(r, h, func(pr *PluginRegistry) *map[*HookRegistry]struct{} { return &pr.hookRegs })
 }
 
 func (r *PluginRegistry) hasCommandRegistry(c *CommandRegistry) bool {
-	if r == nil || c == nil {
-		return false
-	}
-	r.mu.RLock()
-	_, ok := r.cmdRegs[c]
-	r.mu.RUnlock()
-	return ok
+	return hasRegistry(r, c, func(pr *PluginRegistry) map[*CommandRegistry]struct{} { return pr.cmdRegs })
 }
 
 func (r *PluginRegistry) tryBindCommandRegistryIfUnbound(c *CommandRegistry) bool {
-	if r == nil || c == nil {
-		return false
-	}
-	r.mu.Lock()
-	if len(r.cmdRegs) > 0 {
-		_, ok := r.cmdRegs[c]
-		r.mu.Unlock()
-		return ok
-	}
-	if r.cmdRegs == nil {
-		r.cmdRegs = make(map[*CommandRegistry]struct{})
-	}
-	r.cmdRegs[c] = struct{}{}
-	var disabledCopy map[string]bool
-	if len(r.disabled) > 0 {
-		disabledCopy = make(map[string]bool, len(r.disabled))
-		maps.Copy(disabledCopy, r.disabled)
-	}
-	r.mu.Unlock()
-	if disabledCopy != nil {
-		c.setDisabledPlugins(disabledCopy)
-	}
-	return true
+	return tryBindRegistryIfUnbound(r, c, func(pr *PluginRegistry) *map[*CommandRegistry]struct{} { return &pr.cmdRegs })
 }
 
 func (r *PluginRegistry) bindHookRegistry(h *HookRegistry) {
-	if r == nil || h == nil {
-		return
-	}
-	r.mu.Lock()
-	if r.hookRegs == nil {
-		r.hookRegs = make(map[*HookRegistry]struct{})
-	}
-	_, already := r.hookRegs[h]
-	if !already {
-		r.hookRegs[h] = struct{}{}
-	}
-	var disabledCopy map[string]bool
-	if !already && len(r.disabled) > 0 {
-		disabledCopy = make(map[string]bool, len(r.disabled))
-		maps.Copy(disabledCopy, r.disabled)
-	}
-	r.mu.Unlock()
-
-	if disabledCopy != nil {
-		h.setDisabledPlugins(disabledCopy)
-	}
+	bindRegistry(r, h, func(pr *PluginRegistry) *map[*HookRegistry]struct{} { return &pr.hookRegs })
 }
 
 func (r *PluginRegistry) bindCommandRegistry(c *CommandRegistry) {
-	if r == nil || c == nil {
-		return
-	}
-	r.mu.Lock()
-	if r.cmdRegs == nil {
-		r.cmdRegs = make(map[*CommandRegistry]struct{})
-	}
-	_, already := r.cmdRegs[c]
-	if !already {
-		r.cmdRegs[c] = struct{}{}
-	}
-	var disabledCopy map[string]bool
-	if !already && len(r.disabled) > 0 {
-		disabledCopy = make(map[string]bool, len(r.disabled))
-		maps.Copy(disabledCopy, r.disabled)
-	}
-	r.mu.Unlock()
-
-	if disabledCopy != nil {
-		c.setDisabledPlugins(disabledCopy)
-	}
+	bindRegistry(r, c, func(pr *PluginRegistry) *map[*CommandRegistry]struct{} { return &pr.cmdRegs })
 }
 
 // RegisterBundled registriert ein im Binary gebündeltes Plugin.

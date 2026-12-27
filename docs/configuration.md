@@ -103,6 +103,7 @@ Long-term memory adapter configuration is documented in [`docs/plugins/memory.md
 
 | Key | Type | Default | Description |
 |---|---|---|---|
+| `agent.maxSteps` | `int` | `200` | Maximum number of agent loop iterations per turn (`<= 0` = unlimited). Precedence: CLI `--max-steps=<n>` > env `S0LITE_MAX_STEPS` > `config.json` `agent.maxSteps` > default `200`. |
 | `agent.maxRepeatedToolErrors` | `int` | `3` | Turn-local doom-loop breaker threshold for consecutive identical failing tool calls (canonical JSON signature). Short-circuits the `N`th identical failure before re-invoking the tool and aborts the turn with `ErrRepeatedToolCallLoop` if repeated again (`<= 0` disables). |
 
 ## LLM Timeouts & Retry Budget (`llm`)

@@ -340,7 +340,7 @@ func (b *BackgroundExtension) watchLoop(ctx context.Context, done chan struct{})
 }
 
 func (b *BackgroundExtension) onStatuslineItems(call *core.Call) error {
-	appendStatuslineItem(call, Item{
+	core.AppendStatusItem(call, Item{
 		Title: "terminals",
 		Text:  b.StatusItem(),
 	})

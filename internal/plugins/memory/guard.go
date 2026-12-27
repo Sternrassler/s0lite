@@ -47,15 +47,16 @@ func checkReturnedScope(reqScope, reqProjectID, gotScope, gotProjectID string) e
 			return &Error{Code: ErrInvalidResponse, Message: "adapter returned item outside requested global scope"}
 		}
 	case ScopeAll:
-		if gotScope == ScopeProject {
+		switch {
+		case gotScope == ScopeProject:
 			if gotProjectID != reqProjectID {
 				return &Error{Code: ErrInvalidResponse, Message: "adapter returned item from foreign project"}
 			}
-		} else if gotScope == ScopeGlobal {
+		case gotScope == ScopeGlobal:
 			if gotProjectID != "" {
 				return &Error{Code: ErrInvalidResponse, Message: "adapter returned global item with project_id"}
 			}
-		} else {
+		default:
 			return &Error{Code: ErrInvalidResponse, Message: "adapter returned item with invalid scope"}
 		}
 	}

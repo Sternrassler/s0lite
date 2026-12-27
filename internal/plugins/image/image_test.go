@@ -212,7 +212,7 @@ func TestRefusedImageRecoveryStagesUnavailableRollbackAndPrefixMatch(t *testing.
 			if !messageHasImage(payload.Messages[0]) {
 				t.Errorf("Stufe 1 darf älteres Bild vor letzter Assistant-Nachricht nicht entfernen")
 			}
-			if messageHasImage(payload.Messages[2]) || !strings.Contains(payload.Messages[2].Text(), PlaceholderText()) {
+			if messageHasImage(payload.Messages[2]) || !strings.Contains(payload.Messages[2].Text(), strings.TrimSpace(refusedPlaceholder)) {
 				t.Errorf("Stufe 1 hat neues Bild nicht ersetzt: %#v", payload.Messages[2])
 			}
 			w.Header().Set("Content-Type", "text/event-stream")

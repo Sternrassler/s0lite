@@ -186,16 +186,6 @@ func gitBlobSHA1Hex(data []byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// CreateWorkingTreeSnapshot erzeugt einen eingefrorenen SHA-256-Snapshot regulärer Dateien
-// im Arbeitsbaum (inkl. nicht-ignorierter untracked Dateien, Löschungen und Dateimodi,
-// ohne Symlink-Verfolgung) unter Ausschluss von .git/**, .s0lite/** und excludeGlobs
-// sowie Durchsetzung der Standard-Budgets (DefaultMaxFilesScanned, DefaultMaxReadBytesTotal).
-func CreateWorkingTreeSnapshot(ctx context.Context, repoDir string, excludeGlobs []string) (*WorkingTreeSnapshot, error) {
-	return CreateWorkingTreeSnapshotWithOptions(ctx, repoDir, SnapshotOptions{
-		ExcludeGlobs: excludeGlobs,
-	})
-}
-
 // CreateWorkingTreeSnapshotWithOptions erzeugt einen eingefrorenen SHA-256-Snapshot
 // regulärer Dateien im Arbeitsbaum unter Berücksichtigung von .gitignore,
 // Ausschlussmustern und fail-closed Budgetgrenzen (MaxFilesScanned, MaxReadBytesTotal).
@@ -203,377 +193,454 @@ func CreateWorkingTreeSnapshot(ctx context.Context, repoDir string, excludeGlobs
 // eingefroren; für Pfade mit .gitattributes-Konvertierungsattributen (ident,
 // working-tree-encoding sowie text/eol/crlf bei abweichender Disk-Größe) wird
 // der bytegenaue Disk-Read erzwungen.
-func CreateWorkingTreeSnapshotWithOptions(ctx context.Context, repoDir string, opts SnapshotOptions) (*WorkingTreeSnapshot, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+type wtSnapshotBuilder struct {
+	cleanDir          string
+	opts              SnapshotOptions
+	maxFilesScanned   int
+	maxReadBytesTotal int
+	extraCfgArgs      []string
+	headSHA           string
+
+	statusByPath    map[string]ManifestEntry
+	numstatByPath   map[string]numstatEntry
+	trackedPaths    map[string]struct{}
+	flaggedTracked  map[string]struct{}
+	untrackedPaths  map[string]struct{}
+	deletedSet      map[string]struct{}
+	headTree        map[string]headTreeEntry
+	conversionAttrs map[string]conversionAttrMode
+	candidates      []string
+
+	files           []SnapshotFile
+	skippedSymlinks []string
+	excluded        []string
+	scannedFiles    int
+	totalReadBytes  int64
+}
+
+func newWTSnapshotBuilder(repoDir string, opts SnapshotOptions) (*wtSnapshotBuilder, error) {
 	if strings.TrimSpace(repoDir) == "" {
 		return nil, errors.New("Repository-Verzeichnis darf nicht leer sein")
 	}
-	cleanDir := filepath.Clean(repoDir)
-
 	if opts.MaxFilesScanned < 0 {
 		return nil, fmt.Errorf("maxFilesScanned darf nicht negativ sein (bekam %d)", opts.MaxFilesScanned)
 	}
 	if opts.MaxReadBytesTotal < 0 {
 		return nil, fmt.Errorf("maxReadBytesTotal darf nicht negativ sein (bekam %d)", opts.MaxReadBytesTotal)
 	}
-	maxFilesScanned := opts.MaxFilesScanned
-	if maxFilesScanned == 0 {
-		maxFilesScanned = DefaultMaxFilesScanned
-	}
-	maxReadBytesTotal := opts.MaxReadBytesTotal
-	if maxReadBytesTotal == 0 {
-		maxReadBytesTotal = DefaultMaxReadBytesTotal
-	}
-
 	for idx, pat := range opts.ExcludeGlobs {
 		if err := ValidateGlob(pat); err != nil {
 			return nil, fmt.Errorf("excludeGlobs[%d]: ungültiges Glob-Muster %q: %w", idx, pat, err)
 		}
 	}
-
-	if err := ensureGitWorkTree(ctx, cleanDir); err != nil {
-		return nil, err
+	maxFiles := opts.MaxFilesScanned
+	if maxFiles == 0 {
+		maxFiles = DefaultMaxFilesScanned
 	}
-	extraCfgArgs, err := collectLocalConfigNeutralizationArgs(ctx, cleanDir)
+	maxBytes := opts.MaxReadBytesTotal
+	if maxBytes == 0 {
+		maxBytes = DefaultMaxReadBytesTotal
+	}
+	return &wtSnapshotBuilder{
+		cleanDir:          filepath.Clean(repoDir),
+		opts:              opts,
+		maxFilesScanned:   maxFiles,
+		maxReadBytesTotal: maxBytes,
+		statusByPath:      make(map[string]ManifestEntry),
+		numstatByPath:     make(map[string]numstatEntry),
+		trackedPaths:      make(map[string]struct{}),
+		flaggedTracked:    make(map[string]struct{}),
+		untrackedPaths:    make(map[string]struct{}),
+		deletedSet:        make(map[string]struct{}),
+	}, nil
+}
+
+func (b *wtSnapshotBuilder) collectGitState(ctx context.Context) error {
+	if err := ensureGitWorkTree(ctx, b.cleanDir); err != nil {
+		return err
+	}
+	var err error
+	if b.extraCfgArgs, err = collectLocalConfigNeutralizationArgs(ctx, b.cleanDir); err != nil {
+		return err
+	}
+	if b.headSHA, err = resolveOptionalHeadSHA(ctx, b.cleanDir); err != nil {
+		return err
+	}
+	if b.headSHA != "" {
+		if err := b.collectHeadDiffStatus(ctx); err != nil {
+			return err
+		}
+	}
+	if err := b.collectTrackedAndUntracked(ctx); err != nil {
+		return err
+	}
+	if b.headSHA != "" {
+		if b.headTree, err = loadHeadTree(ctx, b.cleanDir, b.extraCfgArgs, b.headSHA); err != nil {
+			return err
+		}
+	}
+	b.buildSortedCandidates()
+	return b.collectFastPathConversionAttrs(ctx)
+}
+
+func (b *wtSnapshotBuilder) collectHeadDiffStatus(ctx context.Context) error {
+	nsRaw, err := runGitRaw(ctx, b.cleanDir, b.extraCfgArgs, buildDiffArgs("--name-status", "-z", b.headSHA, "--")...)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	headSHA, err := resolveOptionalHeadSHA(ctx, cleanDir)
+	entries, err := parseNameStatusZ(nsRaw)
 	if err != nil {
-		return nil, err
+		return err
 	}
-
-	var (
-		statusByPath   = make(map[string]ManifestEntry)
-		numstatByPath  = make(map[string]numstatEntry)
-		trackedPaths   = make(map[string]struct{})
-		flaggedTracked = make(map[string]struct{})
-		untrackedPaths = make(map[string]struct{})
-		deletedSet     = make(map[string]struct{})
-	)
-
-	if headSHA != "" {
-		nsRaw, nsErr := runGitRaw(ctx, cleanDir, extraCfgArgs, buildDiffArgs("--name-status", "-z", headSHA, "--")...)
-		if nsErr != nil {
-			return nil, nsErr
-		}
-		entries, parseErr := parseNameStatusZ(nsRaw)
-		if parseErr != nil {
-			return nil, parseErr
-		}
-		numRaw, numErr := runGitRaw(ctx, cleanDir, extraCfgArgs, buildDiffArgs("--numstat", "-z", headSHA, "--")...)
-		if numErr != nil {
-			return nil, numErr
-		}
-		numstats, numParseErr := parseNumstatZ(numRaw)
-		if numParseErr != nil {
-			return nil, numParseErr
-		}
-		numstatByPath = numstats
-		for _, e := range entries {
-			if e.Status == "D" {
-				if !isSnapshotExcluded(e.Path, opts.ExcludeGlobs) {
-					deletedSet[e.Path] = struct{}{}
-				}
-				continue
+	numRaw, err := runGitRaw(ctx, b.cleanDir, b.extraCfgArgs, buildDiffArgs("--numstat", "-z", b.headSHA, "--")...)
+	if err != nil {
+		return err
+	}
+	numstats, err := parseNumstatZ(numRaw)
+	if err != nil {
+		return err
+	}
+	b.numstatByPath = numstats
+	for _, e := range entries {
+		if e.Status == "D" {
+			if !isSnapshotExcluded(e.Path, b.opts.ExcludeGlobs) {
+				b.deletedSet[e.Path] = struct{}{}
 			}
-			if e.Status == "R" && e.OldPath != "" && e.OldPath != e.Path {
-				if !isSnapshotExcluded(e.OldPath, opts.ExcludeGlobs) {
-					deletedSet[e.OldPath] = struct{}{}
-				}
-			}
-			statusByPath[e.Path] = e
+			continue
 		}
+		if e.Status == "R" && e.OldPath != "" && e.OldPath != e.Path {
+			if !isSnapshotExcluded(e.OldPath, b.opts.ExcludeGlobs) {
+				b.deletedSet[e.OldPath] = struct{}{}
+			}
+		}
+		b.statusByPath[e.Path] = e
 	}
+	return nil
+}
 
-	lsRaw, err := runGitRaw(ctx, cleanDir, extraCfgArgs, "ls-files", "-v", "-z", "--")
+func (b *wtSnapshotBuilder) collectTrackedAndUntracked(ctx context.Context) error {
+	lsRaw, err := runGitRaw(ctx, b.cleanDir, b.extraCfgArgs, "ls-files", "-v", "-z", "--")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, tok := range splitNulTokens(lsRaw) {
 		if len(tok) < 3 || tok[1] != ' ' {
-			return nil, fmt.Errorf("unerwartetes git ls-files -v Format: %q", tok)
+			return fmt.Errorf("unerwartetes git ls-files -v Format: %q", tok)
 		}
 		tag := tok[0]
 		p := normalizeRepoPath(tok[2:])
 		if p == "" {
 			continue
 		}
-		trackedPaths[p] = struct{}{}
+		b.trackedPaths[p] = struct{}{}
 		if tag == 'S' || (tag >= 'a' && tag <= 'z') {
-			flaggedTracked[p] = struct{}{}
+			b.flaggedTracked[p] = struct{}{}
 		}
 	}
 
-	delRaw, err := runGitRaw(ctx, cleanDir, extraCfgArgs, "ls-files", "--deleted", "-z", "--")
+	delRaw, err := runGitRaw(ctx, b.cleanDir, b.extraCfgArgs, "ls-files", "--deleted", "-z", "--")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, tok := range splitNulTokens(delRaw) {
 		p := normalizeRepoPath(tok)
-		if p != "" && !isSnapshotExcluded(p, opts.ExcludeGlobs) {
-			deletedSet[p] = struct{}{}
+		if p != "" && !isSnapshotExcluded(p, b.opts.ExcludeGlobs) {
+			b.deletedSet[p] = struct{}{}
 		}
 	}
 
-	othersRaw, err := runGitRaw(ctx, cleanDir, extraCfgArgs, "ls-files", "-z", "--others", "--exclude-standard", "--")
+	othersRaw, err := runGitRaw(ctx, b.cleanDir, b.extraCfgArgs, "ls-files", "-z", "--others", "--exclude-standard", "--")
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, tok := range splitNulTokens(othersRaw) {
 		if strings.HasSuffix(tok, "/") {
 			continue
 		}
-		p := normalizeRepoPath(tok)
-		if p != "" {
-			untrackedPaths[p] = struct{}{}
+		if p := normalizeRepoPath(tok); p != "" {
+			b.untrackedPaths[p] = struct{}{}
 		}
 	}
+	return nil
+}
 
-	var headTree map[string]headTreeEntry
-	if headSHA != "" {
-		headTree, err = loadHeadTree(ctx, cleanDir, extraCfgArgs, headSHA)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	candidateSet := make(map[string]struct{}, len(trackedPaths)+len(untrackedPaths))
-	for p := range trackedPaths {
+func (b *wtSnapshotBuilder) buildSortedCandidates() {
+	candidateSet := make(map[string]struct{}, len(b.trackedPaths)+len(b.untrackedPaths))
+	for p := range b.trackedPaths {
 		candidateSet[p] = struct{}{}
 	}
-	for p := range untrackedPaths {
+	for p := range b.untrackedPaths {
 		candidateSet[p] = struct{}{}
 	}
-	candidates := make([]string, 0, len(candidateSet))
+	b.candidates = make([]string, 0, len(candidateSet))
 	for p := range candidateSet {
-		candidates = append(candidates, p)
+		b.candidates = append(b.candidates, p)
 	}
-	slices.Sort(candidates)
+	slices.Sort(b.candidates)
+}
 
-	var conversionAttrs map[string]conversionAttrMode
-	if headSHA != "" {
-		fastPathCandidates := make([]string, 0, len(candidates))
-		for _, relSlash := range candidates {
-			if isReservedSnapshotDir(relSlash) || MatchAnyGlob(opts.ExcludeGlobs, relSlash) {
-				continue
-			}
-			_, isUntracked := untrackedPaths[relSlash]
-			_, isChanged := statusByPath[relSlash]
-			_, isFlagged := flaggedTracked[relSlash]
-			_, isDeleted := deletedSet[relSlash]
-			if !isUntracked && !isChanged && !isFlagged && !isDeleted {
-				if headEntry, inHead := headTree[relSlash]; inHead && headEntry.Type == "blob" && (headEntry.Mode == "100644" || headEntry.Mode == "100755") {
-					fastPathCandidates = append(fastPathCandidates, relSlash)
-				}
-			}
-		}
-		if len(fastPathCandidates) > 0 {
-			conversionAttrs, err = collectConversionAttributedPaths(ctx, cleanDir, extraCfgArgs, fastPathCandidates)
-			if err != nil {
-				return nil, err
-			}
-		}
+func (b *wtSnapshotBuilder) isCleanHeadCandidate(relSlash string) bool {
+	if b.headSHA == "" {
+		return false
 	}
+	_, isUntracked := b.untrackedPaths[relSlash]
+	_, isChanged := b.statusByPath[relSlash]
+	_, isFlagged := b.flaggedTracked[relSlash]
+	_, isDeleted := b.deletedSet[relSlash]
+	return !isUntracked && !isChanged && !isFlagged && !isDeleted
+}
 
-	var (
-		files           []SnapshotFile
-		skippedSymlinks []string
-		excluded        []string
-		scannedFiles    int
-		totalReadBytes  int64
-	)
-
-	for _, relSlash := range candidates {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
-		}
-		if isReservedSnapshotDir(relSlash) {
+func (b *wtSnapshotBuilder) collectFastPathConversionAttrs(ctx context.Context) error {
+	if b.headSHA == "" {
+		return nil
+	}
+	fastPathCandidates := make([]string, 0, len(b.candidates))
+	for _, relSlash := range b.candidates {
+		if isReservedSnapshotDir(relSlash) || MatchAnyGlob(b.opts.ExcludeGlobs, relSlash) {
 			continue
 		}
-		if MatchAnyGlob(opts.ExcludeGlobs, relSlash) {
-			excluded = append(excluded, relSlash)
-			continue
-		}
-
-		_, isUntracked := untrackedPaths[relSlash]
-		_, isChanged := statusByPath[relSlash]
-		_, isFlagged := flaggedTracked[relSlash]
-		_, isDeleted := deletedSet[relSlash]
-		if headSHA != "" && !isUntracked && !isChanged && !isFlagged && !isDeleted {
-			if headEntry, inHead := headTree[relSlash]; inHead {
-				if headEntry.Type == "blob" && headEntry.Mode == "120000" {
-					skippedSymlinks = append(skippedSymlinks, relSlash)
-					continue
-				}
-				if headEntry.Type != "blob" || (headEntry.Mode != "100644" && headEntry.Mode != "100755") {
-					continue
-				}
-				canFreezeFromHead := true
-				switch conversionAttrs[relSlash] {
-				case attrConvForceRead:
-					canFreezeFromHead = false
-				case attrConvSizeCheck:
-					fullPath := filepath.Join(cleanDir, filepath.FromSlash(relSlash))
-					linfo, lerr := os.Lstat(fullPath)
-					if lerr != nil || !linfo.Mode().IsRegular() || linfo.Size() != headEntry.Size {
-						canFreezeFromHead = false
-					}
-				}
-				if canFreezeFromHead {
-					var mode os.FileMode = 0o644
-					if headEntry.Mode == "100755" {
-						mode = 0o755
-					}
-					files = append(files, SnapshotFile{
-						Path:    relSlash,
-						Status:  "unmodified",
-						Mode:    mode,
-						Size:    headEntry.Size,
-						BlobSHA: headEntry.SHA,
-						Bundle:  TopLevelBundle(relSlash),
-					})
-					continue
-				}
+		if b.isCleanHeadCandidate(relSlash) {
+			if headEntry, inHead := b.headTree[relSlash]; inHead && headEntry.Type == "blob" && (headEntry.Mode == "100644" || headEntry.Mode == "100755") {
+				fastPathCandidates = append(fastPathCandidates, relSlash)
 			}
 		}
+	}
+	if len(fastPathCandidates) == 0 {
+		return nil
+	}
+	var err error
+	b.conversionAttrs, err = collectConversionAttributedPaths(ctx, b.cleanDir, b.extraCfgArgs, fastPathCandidates)
+	return err
+}
 
-		fullPath := filepath.Join(cleanDir, filepath.FromSlash(relSlash))
+func (b *wtSnapshotBuilder) tryHandleCleanHeadEntry(relSlash string) bool {
+	if !b.isCleanHeadCandidate(relSlash) {
+		return false
+	}
+	headEntry, inHead := b.headTree[relSlash]
+	if !inHead {
+		return false
+	}
+	if headEntry.Type == "blob" && headEntry.Mode == "120000" {
+		b.skippedSymlinks = append(b.skippedSymlinks, relSlash)
+		return true
+	}
+	if headEntry.Type != "blob" || (headEntry.Mode != "100644" && headEntry.Mode != "100755") {
+		return true
+	}
+	switch b.conversionAttrs[relSlash] {
+	case attrConvForceRead:
+		return false
+	case attrConvSizeCheck:
+		fullPath := filepath.Join(b.cleanDir, filepath.FromSlash(relSlash))
 		linfo, lerr := os.Lstat(fullPath)
-		if lerr != nil {
-			if errors.Is(lerr, os.ErrNotExist) {
-				if _, isTracked := trackedPaths[relSlash]; isTracked {
-					deletedSet[relSlash] = struct{}{}
-				}
-				continue
-			}
-			return nil, lerr
+		if lerr != nil || !linfo.Mode().IsRegular() || linfo.Size() != headEntry.Size {
+			return false
 		}
-		if linfo.Mode()&os.ModeSymlink != 0 {
-			skippedSymlinks = append(skippedSymlinks, relSlash)
-			continue
-		}
-		if !linfo.Mode().IsRegular() {
-			continue
-		}
-
-		scannedFiles++
-		if scannedFiles+len(deletedSet) > maxFilesScanned {
-			return nil, fmt.Errorf("Working-Tree-Snapshot überschreitet maxFilesScanned-Budget (%d Dateien)", maxFilesScanned)
-		}
-		remainingBytes := int64(maxReadBytesTotal) - totalReadBytes
-		if linfo.Size() > remainingBytes {
-			return nil, fmt.Errorf("Working-Tree-Snapshot überschreitet maxReadBytesTotal-Budget (%d Bytes) bei %q", maxReadBytesTotal, relSlash)
-		}
-
-		content, mode, readErr := readRegularFileNoFollow(fullPath, linfo, remainingBytes)
-		if readErr != nil {
-			if errors.Is(readErr, errNotRegularOrSymlink) {
-				skippedSymlinks = append(skippedSymlinks, relSlash)
-				continue
-			}
-			if errors.Is(readErr, errSnapshotReadBudgetExceeded) {
-				return nil, fmt.Errorf("Working-Tree-Snapshot überschreitet maxReadBytesTotal-Budget (%d Bytes) bei %q", maxReadBytesTotal, relSlash)
-			}
-			return nil, readErr
-		}
-		totalReadBytes += int64(len(content))
-
-		// assume-unchanged / skip-worktree über Hash- und Modus-Abgleich gegen HEAD absichern.
-		if headSHA != "" {
-			if _, isFlagged := flaggedTracked[relSlash]; isFlagged {
-				if _, alreadyChanged := statusByPath[relSlash]; !alreadyChanged {
-					diskGitMode := "100644"
-					if mode&0o111 != 0 {
-						diskGitMode = "100755"
-					}
-					headEntry, inHead := headTree[relSlash]
-					if !inHead {
-						statusByPath[relSlash] = ManifestEntry{
-							Status:    "A",
-							RawStatus: "A",
-							Path:      relSlash,
-							Bundle:    TopLevelBundle(relSlash),
-						}
-					} else if headEntry.Type == "blob" && (headEntry.SHA != gitBlobSHA1Hex(content) || headEntry.Mode != diskGitMode) {
-						statusByPath[relSlash] = ManifestEntry{
-							Status:    "M",
-							RawStatus: "M",
-							Path:      relSlash,
-							Bundle:    TopLevelBundle(relSlash),
-						}
-					}
-				}
-			}
-		}
-
-		sum := sha256.Sum256(content)
-		fileStatus := classifyWorkingTreeFileStatus(relSlash, statusByPath, trackedPaths, headSHA)
-		isBin := isBinaryContent(content)
-		if !isBin && headSHA != "" {
-			if ns, ok := numstatByPath[relSlash]; ok && ns.Binary {
-				headPath := relSlash
-				if st, hasSt := statusByPath[relSlash]; hasSt && st.OldPath != "" {
-					headPath = st.OldPath
-				}
-				headBin, isBlob, _, binErr := isCommitBlobBinary(ctx, cleanDir, extraCfgArgs, headSHA, headPath)
-				if binErr != nil {
-					return nil, binErr
-				}
-				if isBlob && headBin {
-					isBin = true
-				}
-			}
-		}
-
-		files = append(files, SnapshotFile{
-			Path:    relSlash,
-			Status:  fileStatus,
-			Mode:    mode,
-			Size:    int64(len(content)),
-			SHA256:  hex.EncodeToString(sum[:]),
-			Content: content,
-			Binary:  isBin,
-			Bundle:  TopLevelBundle(relSlash),
-		})
 	}
-
-	if scannedFiles+len(deletedSet) > maxFilesScanned {
-		return nil, fmt.Errorf("Working-Tree-Snapshot überschreitet maxFilesScanned-Budget (%d Dateien)", maxFilesScanned)
+	var mode os.FileMode = 0o644
+	if headEntry.Mode == "100755" {
+		mode = 0o755
 	}
-
-	slices.SortFunc(files, func(a, b SnapshotFile) int {
-		return cmp.Compare(a.Path, b.Path)
+	b.files = append(b.files, SnapshotFile{
+		Path:    relSlash,
+		Status:  "unmodified",
+		Mode:    mode,
+		Size:    headEntry.Size,
+		BlobSHA: headEntry.SHA,
+		Bundle:  TopLevelBundle(relSlash),
 	})
-	slices.Sort(skippedSymlinks)
-	slices.Sort(excluded)
+	return true
+}
 
-	deleted := make([]string, 0, len(deletedSet))
-	for p := range deletedSet {
+func (b *wtSnapshotBuilder) reconcileFlaggedStatus(relSlash string, content []byte, mode os.FileMode) {
+	if b.headSHA == "" {
+		return
+	}
+	if _, isFlagged := b.flaggedTracked[relSlash]; !isFlagged {
+		return
+	}
+	if _, alreadyChanged := b.statusByPath[relSlash]; alreadyChanged {
+		return
+	}
+	diskGitMode := "100644"
+	if mode&0o111 != 0 {
+		diskGitMode = "100755"
+	}
+	headEntry, inHead := b.headTree[relSlash]
+	if !inHead {
+		b.statusByPath[relSlash] = ManifestEntry{
+			Status:    "A",
+			RawStatus: "A",
+			Path:      relSlash,
+			Bundle:    TopLevelBundle(relSlash),
+		}
+		return
+	}
+	if headEntry.Type == "blob" && (headEntry.SHA != gitBlobSHA1Hex(content) || headEntry.Mode != diskGitMode) {
+		b.statusByPath[relSlash] = ManifestEntry{
+			Status:    "M",
+			RawStatus: "M",
+			Path:      relSlash,
+			Bundle:    TopLevelBundle(relSlash),
+		}
+	}
+}
+
+func (b *wtSnapshotBuilder) isBinaryContentWithHead(ctx context.Context, relSlash string, content []byte) (bool, error) {
+	if isBinaryContent(content) {
+		return true, nil
+	}
+	if b.headSHA == "" {
+		return false, nil
+	}
+	ns, ok := b.numstatByPath[relSlash]
+	if !ok || !ns.Binary {
+		return false, nil
+	}
+	headPath := relSlash
+	if st, hasSt := b.statusByPath[relSlash]; hasSt && st.OldPath != "" {
+		headPath = st.OldPath
+	}
+	headBin, isBlob, _, err := isCommitBlobBinary(ctx, b.cleanDir, b.extraCfgArgs, b.headSHA, headPath)
+	if err != nil {
+		return false, err
+	}
+	return isBlob && headBin, nil
+}
+
+func (b *wtSnapshotBuilder) scanCandidate(ctx context.Context, relSlash string) error {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	if isReservedSnapshotDir(relSlash) {
+		return nil
+	}
+	if MatchAnyGlob(b.opts.ExcludeGlobs, relSlash) {
+		b.excluded = append(b.excluded, relSlash)
+		return nil
+	}
+	if b.tryHandleCleanHeadEntry(relSlash) {
+		return nil
+	}
+
+	fullPath := filepath.Join(b.cleanDir, filepath.FromSlash(relSlash))
+	linfo, lerr := os.Lstat(fullPath)
+	if lerr != nil {
+		if errors.Is(lerr, os.ErrNotExist) {
+			if _, isTracked := b.trackedPaths[relSlash]; isTracked {
+				b.deletedSet[relSlash] = struct{}{}
+			}
+			return nil
+		}
+		return lerr
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		b.skippedSymlinks = append(b.skippedSymlinks, relSlash)
+		return nil
+	}
+	if !linfo.Mode().IsRegular() {
+		return nil
+	}
+
+	b.scannedFiles++
+	if b.scannedFiles+len(b.deletedSet) > b.maxFilesScanned {
+		return fmt.Errorf("Working-Tree-Snapshot überschreitet maxFilesScanned-Budget (%d Dateien)", b.maxFilesScanned)
+	}
+	remainingBytes := int64(b.maxReadBytesTotal) - b.totalReadBytes
+	if linfo.Size() > remainingBytes {
+		return fmt.Errorf("Working-Tree-Snapshot überschreitet maxReadBytesTotal-Budget (%d Bytes) bei %q", b.maxReadBytesTotal, relSlash)
+	}
+
+	content, mode, readErr := readRegularFileNoFollow(fullPath, linfo, remainingBytes)
+	if readErr != nil {
+		if errors.Is(readErr, errNotRegularOrSymlink) {
+			b.skippedSymlinks = append(b.skippedSymlinks, relSlash)
+			return nil
+		}
+		if errors.Is(readErr, errSnapshotReadBudgetExceeded) {
+			return fmt.Errorf("Working-Tree-Snapshot überschreitet maxReadBytesTotal-Budget (%d Bytes) bei %q", b.maxReadBytesTotal, relSlash)
+		}
+		return readErr
+	}
+	b.totalReadBytes += int64(len(content))
+
+	// assume-unchanged / skip-worktree über Hash- und Modus-Abgleich gegen HEAD absichern.
+	b.reconcileFlaggedStatus(relSlash, content, mode)
+
+	sum := sha256.Sum256(content)
+	fileStatus := classifyWorkingTreeFileStatus(relSlash, b.statusByPath, b.trackedPaths, b.headSHA)
+	isBin, err := b.isBinaryContentWithHead(ctx, relSlash, content)
+	if err != nil {
+		return err
+	}
+
+	b.files = append(b.files, SnapshotFile{
+		Path:    relSlash,
+		Status:  fileStatus,
+		Mode:    mode,
+		Size:    int64(len(content)),
+		SHA256:  hex.EncodeToString(sum[:]),
+		Content: content,
+		Binary:  isBin,
+		Bundle:  TopLevelBundle(relSlash),
+	})
+	return nil
+}
+
+func (b *wtSnapshotBuilder) finalize() (*WorkingTreeSnapshot, error) {
+	if b.scannedFiles+len(b.deletedSet) > b.maxFilesScanned {
+		return nil, fmt.Errorf("Working-Tree-Snapshot überschreitet maxFilesScanned-Budget (%d Dateien)", b.maxFilesScanned)
+	}
+	slices.SortFunc(b.files, func(a, c SnapshotFile) int {
+		return cmp.Compare(a.Path, c.Path)
+	})
+	slices.Sort(b.skippedSymlinks)
+	slices.Sort(b.excluded)
+
+	deleted := make([]string, 0, len(b.deletedSet))
+	for p := range b.deletedSet {
 		deleted = append(deleted, p)
 	}
 	slices.Sort(deleted)
 
-	manifest := buildWorkingTreeManifest(files, deleted, statusByPath, numstatByPath)
+	manifest := buildWorkingTreeManifest(b.files, deleted, b.statusByPath, b.numstatByPath)
 	sortManifest(manifest)
 	bundles := DeriveBundles(manifest)
-	snapSHA := computeSnapshotSHA256(files, deleted)
+	snapSHA := computeSnapshotSHA256(b.files, deleted)
 
 	return &WorkingTreeSnapshot{
-		RepoDir:         cleanDir,
+		RepoDir:         b.cleanDir,
 		SnapshotMode:    SnapshotModeWorkingTree,
-		HeadSHA:         headSHA,
-		Files:           files,
+		HeadSHA:         b.headSHA,
+		Files:           b.files,
 		Deleted:         deleted,
 		Manifest:        manifest,
 		Bundles:         bundles,
-		SkippedSymlinks: skippedSymlinks,
-		Excluded:        excluded,
+		SkippedSymlinks: b.skippedSymlinks,
+		Excluded:        b.excluded,
 		SnapshotSHA256:  snapSHA,
 		CreatedAt:       time.Now().UTC(),
 	}, nil
+}
+
+func CreateWorkingTreeSnapshotWithOptions(ctx context.Context, repoDir string, opts SnapshotOptions) (*WorkingTreeSnapshot, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	b, err := newWTSnapshotBuilder(repoDir, opts)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.collectGitState(ctx); err != nil {
+		return nil, err
+	}
+	for _, relSlash := range b.candidates {
+		if err := b.scanCandidate(ctx, relSlash); err != nil {
+			return nil, err
+		}
+	}
+	return b.finalize()
 }
 
 var (

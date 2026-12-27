@@ -102,15 +102,6 @@ func NewStore(cfg *core.Config, hooks *core.HookRegistry, cmds *core.CommandRegi
 	return s
 }
 
-// NewIsolatedStore erzeugt einen sofort persistierten, isolierten Chat-Store inklusive lokaler config.json und .env.
-func NewIsolatedStore(cfg *core.Config, hooks *core.HookRegistry, cmds *core.CommandRegistry, ui *core.UI) (*Store, error) {
-	s := NewStore(cfg, hooks, cmds, ui)
-	if err := s.SetIsolated(true); err != nil {
-		return nil, err
-	}
-	return s, nil
-}
-
 // GenerateID erzeugt eine zufällige 10-stellige ID aus [a-z0-9] ohne Modulo-Verzerrung (Rejection-Sampling).
 func GenerateID() (string, error) {
 	const limit = (256 / len(idAlphabet)) * len(idAlphabet)
@@ -168,7 +159,7 @@ func Age(d time.Duration) string {
 		{name: "s", secs: 1},
 	}
 
-	for i := 0; i < len(units)-1; i++ {
+	for i := range len(units) - 1 {
 		if secs >= units[i].secs {
 			major := secs / units[i].secs
 			minor := (secs % units[i].secs) / units[i+1].secs
@@ -193,7 +184,7 @@ func isValidChatID(id string) bool {
 	if strings.ContainsAny(trimmed, `/\:`+"\x00") || filepath.Base(trimmed) != trimmed {
 		return false
 	}
-	for i := 0; i < len(trimmed); i++ {
+	for i := range len(trimmed) {
 		c := trimmed[i]
 		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
 			return false

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
@@ -242,9 +241,4 @@ func (e *Extension) onLLMComplete(call *core.Call) error {
 	call.Result = llm.Response{}
 	call.Err = origErr
 	return nil
-}
-
-// PlaceholderText liefert den verwendeten Ersatztext für entfernte Bilder.
-func PlaceholderText() string {
-	return strings.TrimSpace(refusedPlaceholder)
 }

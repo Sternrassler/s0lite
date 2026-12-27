@@ -28,11 +28,6 @@ const (
 	sessionIPCReadTimeout = 5 * time.Second
 )
 
-// IsRemoteSession meldet, ob ctx aus einer externen Socket-IPC-Verbindung stammt.
-func IsRemoteSession(ctx context.Context) bool {
-	return core.IsRemoteSession(ctx)
-}
-
 // SessionMessage beschreibt eine eingehende JSON-Line-IPC-Nachricht.
 type SessionMessage struct {
 	Type string   `json:"type"`
@@ -344,7 +339,7 @@ func (s *SessionExtension) bindSocket(chatID string) (net.Listener, string, erro
 			if err := verifySafeSocketFile(sockPath); err != nil {
 				return err
 			}
-			if conn, dialErr := net.DialTimeout("unix", sockPath, sessionProbeTimeout); dialErr == nil {
+			if conn, dialErr := (&net.Dialer{Timeout: sessionProbeTimeout}).DialContext(context.Background(), "unix", sockPath); dialErr == nil {
 				_ = conn.Close()
 				return fmt.Errorf("Chat %q ist bereits in einer anderen Session aktiv", chatID)
 			}
@@ -355,7 +350,7 @@ func (s *SessionExtension) bindSocket(chatID string) (net.Listener, string, erro
 			return statErr
 		}
 
-		created, listenErr := net.Listen("unix", sockPath)
+		created, listenErr := (&net.ListenConfig{}).Listen(context.Background(), "unix", sockPath)
 		if listenErr != nil {
 			return listenErr
 		}
@@ -504,16 +499,16 @@ func (s *SessionExtension) claimPending(chatID string) error {
 	return nil
 }
 
-func (s *SessionExtension) rollbackPending() {
+func (s *SessionExtension) closeListenerSlot(lnPtr *net.Listener, pathPtr, idPtr *string) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
-	ln := s.pendingLn
-	path := s.pendingPath
-	s.pendingLn = nil
-	s.pendingPath = ""
-	s.pendingID = ""
+	ln := *lnPtr
+	path := *pathPtr
+	*lnPtr = nil
+	*pathPtr = ""
+	*idPtr = ""
 	s.mu.Unlock()
 
 	if ln != nil {
@@ -524,24 +519,12 @@ func (s *SessionExtension) rollbackPending() {
 	}
 }
 
-func (s *SessionExtension) closeActiveListener() {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	ln := s.listener
-	path := s.sockPath
-	s.listener = nil
-	s.sockPath = ""
-	s.chatID = ""
-	s.mu.Unlock()
+func (s *SessionExtension) rollbackPending() {
+	s.closeListenerSlot(&s.pendingLn, &s.pendingPath, &s.pendingID)
+}
 
-	if ln != nil {
-		_ = ln.Close()
-		if path != "" {
-			_ = safeRemoveSocket(filepath.Dir(path), path)
-		}
-	}
+func (s *SessionExtension) closeActiveListener() {
+	s.closeListenerSlot(&s.listener, &s.sockPath, &s.chatID)
 }
 
 // Close schließt den Session-Socket, wartet auf laufende IPC-Verbindungen,

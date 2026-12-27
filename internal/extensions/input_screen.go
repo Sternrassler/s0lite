@@ -384,11 +384,12 @@ func (s *Screen) Draw(lines []string, final bool) {
 	}
 
 	var buf strings.Builder
-	if s.drawnLines > 1 {
+	switch {
+	case s.drawnLines > 1:
 		fmt.Fprintf(&buf, "\r\x1b[%dA", s.drawnLines-1)
-	} else if s.drawnLines == 1 {
+	case s.drawnLines == 1:
 		buf.WriteByte('\r')
-	} else if s.colDirty {
+	case s.colDirty:
 		buf.WriteString("\r\n")
 		s.colDirty = false
 		if !final && s.partialLine != "" {
