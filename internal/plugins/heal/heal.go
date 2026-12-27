@@ -89,8 +89,16 @@ func (e *Extension) clientFromCall(call *core.Call) (*llm.Client, error) {
 	return llm.DefaultClient, nil
 }
 
-func (e *Extension) onLLMComplete(call *core.Call, resp llm.Response, req llm.Request) error {
-	if call == nil || call.Err != nil {
+func (e *Extension) onLLMComplete(call *core.Call) error {
+	resp, err := core.CallArg[llm.Response](call, 0)
+	if err != nil {
+		return err
+	}
+	req, err := core.CallArg[llm.Request](call, 1)
+	if err != nil {
+		return err
+	}
+	if call.Err != nil {
 		return nil
 	}
 	if isHealGuarded(call.Context) {
@@ -156,7 +164,7 @@ func (e *Extension) Plugin() core.Plugin {
 			if e == nil {
 				return
 			}
-			core.RegistrarAfterTyped2(reg, "llm.complete", 0, e.onLLMComplete)
+			reg.After("llm.complete", 0, e.onLLMComplete)
 		},
 	}
 }

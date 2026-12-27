@@ -30,7 +30,7 @@ func TestSessionSocketDirAndPath(t *testing.T) {
 	t.Setenv("HOME", filepath.Join(base, "user"))
 	t.Setenv("S0LITE_HOME", s0Home)
 
-	resolved := resolveSessionHomePath(s0Home)
+	resolved := CanonicalPath(s0Home)
 	sum := sha256.Sum256([]byte(resolved))
 	wantDir := filepath.Join("/tmp", fmt.Sprintf("s0lite-%d-%s", os.Geteuid(), hex.EncodeToString(sum[:])[:12]))
 	if got := SessionSocketDir(); got != wantDir {

@@ -70,7 +70,7 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 	if a.Config != nil {
 		cfg = a.Config
 	} else if cfg != nil {
-		a.rememberConfig(cfg)
+		a.cfgCache.Remember(cfg)
 	} else {
 		cfg = a.config()
 	}

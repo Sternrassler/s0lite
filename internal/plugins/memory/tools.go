@@ -16,19 +16,17 @@ import (
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
-func boolPtr(b bool) *bool { return &b }
-
 func errResult(err error) tools.Result {
 	var merr *Error
 	if !errors.As(err, &merr) {
 		merr = &Error{Code: ErrUnavailable, Message: err.Error()}
 	}
 	b, _ := json.Marshal(merr)
-	return tools.Result{Text: string(b), OK: boolPtr(false)}
+	return tools.Result{Text: string(b), OK: new(false)}
 }
 
 func okResult(raw []byte) tools.Result {
-	return tools.Result{Text: string(raw), OK: boolPtr(true)}
+	return tools.Result{Text: string(raw), OK: new(true)}
 }
 
 func strArg(args map[string]any, key string) string {
@@ -635,7 +633,7 @@ func (e *Extension) infoSection() core.InfoSection {
 	if server := strings.TrimSpace(e.Config.Server); server != "" {
 		lines = append(lines, "Server: "+server)
 	}
-	if policy := strings.TrimSpace(string(e.Config.WritePolicy)); policy != "" {
+	if policy := strings.TrimSpace(e.Config.WritePolicy); policy != "" {
 		lines = append(lines, "Write policy: "+policy)
 	}
 	lines = append(lines, fmt.Sprintf("Isolate: %v", e.Isolate))

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/redact"
 	"slices"
 	"strings"
 	"time"
@@ -23,7 +24,7 @@ type ParsedReviewerOutput struct {
 // Fehlt das Urteil oder enthält einen unzulässigen Wert (erlaubt: erfuellt | offen | gestoppt),
 // wird ein Fehler zurückgegeben (niemals erfuellt).
 func ParseReviewerOutput(raw string) (ParsedReviewerOutput, error) {
-	san := SanitizeAndScan(raw).Text
+	san := redact.Scan(raw).Text
 	jsonBlob, ok := extractJSONObject(san)
 	if !ok {
 		return ParsedReviewerOutput{}, errors.New("kein strukturiertes JSON-Urteil in der Reviewer-Antwort gefunden")
@@ -39,12 +40,12 @@ func ParseReviewerOutput(raw string) (ParsedReviewerOutput, error) {
 		return ParsedReviewerOutput{}, fmt.Errorf("ungültiges Urteil %q (erlaubt: erfuellt, offen, gestoppt)", parsed.Verdict)
 	}
 	parsed.Verdict = normVerdict
-	parsed.Summary = SanitizeAndScan(strings.TrimSpace(parsed.Summary)).Text
+	parsed.Summary = redact.Scan(strings.TrimSpace(parsed.Summary)).Text
 
 	if len(parsed.Gaps) > 0 {
 		cleaned := make([]string, 0, len(parsed.Gaps))
 		for _, g := range parsed.Gaps {
-			s := strings.TrimSpace(SanitizeAndScan(g).Text)
+			s := strings.TrimSpace(redact.Scan(g).Text)
 			if s != "" {
 				cleaned = append(cleaned, s)
 			}
@@ -55,8 +56,8 @@ func ParseReviewerOutput(raw string) (ParsedReviewerOutput, error) {
 	for i := range parsed.Findings {
 		parsed.Findings[i].Severity = strings.ToLower(strings.TrimSpace(parsed.Findings[i].Severity))
 		parsed.Findings[i].File = strings.TrimSpace(parsed.Findings[i].File)
-		parsed.Findings[i].Title = strings.TrimSpace(SanitizeAndScan(parsed.Findings[i].Title).Text)
-		parsed.Findings[i].Detail = strings.TrimSpace(SanitizeAndScan(parsed.Findings[i].Detail).Text)
+		parsed.Findings[i].Title = strings.TrimSpace(redact.Scan(parsed.Findings[i].Title).Text)
+		parsed.Findings[i].Detail = strings.TrimSpace(redact.Scan(parsed.Findings[i].Detail).Text)
 	}
 	return parsed, nil
 }
@@ -78,20 +79,20 @@ func extractJSONObject(text string) (string, bool) {
 			break
 		}
 		afterFence := search[startFence+3:]
-		nl := strings.IndexByte(afterFence, '\n')
-		if nl < 0 {
+		_, after0, ok0 := strings.Cut(afterFence, "\n")
+		if !ok0 {
 			break
 		}
-		body := afterFence[nl+1:]
-		endFence := strings.Index(body, "```")
-		if endFence < 0 {
+		body := after0
+		before, after, ok := strings.Cut(body, "```")
+		if !ok {
 			break
 		}
-		candidate := strings.TrimSpace(body[:endFence])
+		candidate := strings.TrimSpace(before)
 		if strings.HasPrefix(candidate, "{") && json.Valid([]byte(candidate)) {
 			return candidate, true
 		}
-		search = body[endFence+3:]
+		search = after
 	}
 
 	// Balanciertes JSON-Objekt im Text finden.
@@ -349,7 +350,7 @@ func renderSingleReviewerMarkdown(res *ReviewerResult) string {
 			fmt.Fprintf(&b, "- %s\n", r)
 		}
 	}
-	return SanitizeAndScan(b.String()).Text
+	return redact.Scan(b.String()).Text
 }
 
 func effectiveReviewReasoning(req ReviewerRequest) string {

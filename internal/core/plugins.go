@@ -3,6 +3,7 @@ package core
 import (
 	"cmp"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -282,9 +283,7 @@ func (r *PluginRegistry) tryBindHookRegistryIfUnbound(h *HookRegistry) bool {
 	var disabledCopy map[string]bool
 	if len(r.disabled) > 0 {
 		disabledCopy = make(map[string]bool, len(r.disabled))
-		for k, v := range r.disabled {
-			disabledCopy[k] = v
-		}
+		maps.Copy(disabledCopy, r.disabled)
 	}
 	r.mu.Unlock()
 	if disabledCopy != nil {
@@ -320,9 +319,7 @@ func (r *PluginRegistry) tryBindCommandRegistryIfUnbound(c *CommandRegistry) boo
 	var disabledCopy map[string]bool
 	if len(r.disabled) > 0 {
 		disabledCopy = make(map[string]bool, len(r.disabled))
-		for k, v := range r.disabled {
-			disabledCopy[k] = v
-		}
+		maps.Copy(disabledCopy, r.disabled)
 	}
 	r.mu.Unlock()
 	if disabledCopy != nil {
@@ -346,9 +343,7 @@ func (r *PluginRegistry) bindHookRegistry(h *HookRegistry) {
 	var disabledCopy map[string]bool
 	if !already && len(r.disabled) > 0 {
 		disabledCopy = make(map[string]bool, len(r.disabled))
-		for k, v := range r.disabled {
-			disabledCopy[k] = v
-		}
+		maps.Copy(disabledCopy, r.disabled)
 	}
 	r.mu.Unlock()
 
@@ -372,9 +367,7 @@ func (r *PluginRegistry) bindCommandRegistry(c *CommandRegistry) {
 	var disabledCopy map[string]bool
 	if !already && len(r.disabled) > 0 {
 		disabledCopy = make(map[string]bool, len(r.disabled))
-		for k, v := range r.disabled {
-			disabledCopy[k] = v
-		}
+		maps.Copy(disabledCopy, r.disabled)
 	}
 	r.mu.Unlock()
 
@@ -426,13 +419,11 @@ func (r *PluginRegistry) Found(cwd string) []Plugin {
 	byName := make(map[string]Plugin)
 
 	r.mu.RLock()
-	for name, p := range r.bundled {
-		byName[name] = p
-	}
+	maps.Copy(byName, r.bundled)
 	r.mu.RUnlock()
 
 	home := Home()
-	isTrusted := newLazyTrustChecker()
+	isTrusted := NewLazyTrustChecker()
 	diskSeen := make(map[string]struct{})
 	for _, root := range Roots(cwd, false) {
 		safeRoot, ok := resolveRootForRead(root, home, isTrusted)

@@ -269,7 +269,7 @@ func TestHealTypedHookErrorsResultOverrideAndPluginRegistrar(t *testing.T) {
 			t.Fatalf("Aufrufe = %d, erwartet 2", calls.Load())
 		}
 
-		// Nach Deaktivieren des Plugins darf der über RegistrarAfterTyped2 registrierte Hook nicht mehr laufen.
+		// Nach Deaktivieren des Plugins darf der über reg.After registrierte Hook nicht mehr laufen.
 		if err := cfg.Save(map[string]any{"plugins": map[string]any{PluginName: false}}, false); err != nil {
 			t.Fatal(err)
 		}

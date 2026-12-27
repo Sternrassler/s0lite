@@ -30,6 +30,12 @@ case "$MODE" in
   --merge)
     echo "==> [Gate: --merge] go test -race -count=1 ./..."
     go test -race -count=1 ./...
+    if command -v golangci-lint >/dev/null 2>&1; then
+      echo "==> [Gate: --merge] golangci-lint run ./..."
+      golangci-lint run ./...
+    else
+      echo "Hinweis: golangci-lint nicht installiert (übersprungen im --merge-Lauf)."
+    fi
     if command -v govulncheck >/dev/null 2>&1; then
       echo "==> [Gate: --merge] govulncheck ./..."
       govulncheck ./...
@@ -43,6 +49,12 @@ case "$MODE" in
   --release)
     echo "==> [Gate: --release] go test -race -count=1 ./..."
     go test -race -count=1 ./...
+    if command -v golangci-lint >/dev/null 2>&1; then
+      echo "==> [Gate: --release] golangci-lint run ./..."
+      golangci-lint run ./...
+    else
+      echo "Hinweis: golangci-lint nicht installiert (übersprungen im --release-Lauf)."
+    fi
     echo "==> [Gate: --release] Build-Check"
     go build -o /tmp/s0lite-release-check ./cmd/s0lite
     rm -f /tmp/s0lite-release-check

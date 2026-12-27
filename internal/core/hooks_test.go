@@ -202,7 +202,7 @@ func TestHookWrapRetryReexecutesOriginalAndBeforeAfter(t *testing.T) {
 	})
 	reg.Wrap("retry", 1, func(_ *Call, next func() error) error {
 		var err error
-		for i := 0; i < 3; i++ {
+		for range 3 {
 			err = next()
 			if err == nil {
 				return nil

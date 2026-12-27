@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/Sternrassler/s0lite/internal/chat"
@@ -228,14 +229,14 @@ func (i *InfoExtension) Collect(ctx context.Context) ([]InfoSection, error) {
 		sections = append(sections, InfoSection{Title: "Config roots", Lines: hierarchy})
 	}
 
-	if untrusted, err := untrustedProjectDirs(cwd); err == nil && len(untrusted) > 0 {
+	if untrusted := untrustedProjectDirs(cwd); len(untrusted) > 0 {
 		sections = append(sections, InfoSection{Title: "Untrusted", Lines: untrusted})
 	}
 
 	if ctxFiles := i.contextExt(cfg).Files(cwd); len(ctxFiles) > 0 {
 		ordered := make([]string, 0, len(ctxFiles))
-		for idx := len(ctxFiles) - 1; idx >= 0; idx-- {
-			ordered = append(ordered, ctxFiles[idx])
+		for _, ctxFile := range slices.Backward(ctxFiles) {
+			ordered = append(ordered, ctxFile)
 		}
 		sections = append(sections, InfoSection{Title: "Context", Lines: ordered})
 	}

@@ -340,10 +340,7 @@ func RenderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int,
 	if needScrollbar {
 		availCols = cols - 1
 	}
-	descWidth := availCols - 2 - labelWidth - 2
-	if descWidth < 8 {
-		descWidth = 8
-	}
+	descWidth := max(availCols-2-labelWidth-2, 8)
 
 	buildItemLines := func(idx int, _ menuItem) []string {
 		lbl := Cut(cleanLabels[idx], labelWidth)
@@ -416,16 +413,13 @@ func RenderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int,
 	total := len(items)
 	vis := len(rendered)
 	barH := len(flat)
-	thumbLen := max(1, (vis*barH)/total)
-	if thumbLen > barH {
-		thumbLen = barH
-	}
+	thumbLen := min(max(1, (vis*barH)/total), barH)
 	thumbStart := 0
 	if total > vis {
 		thumbStart = (start * (barH - thumbLen)) / (total - vis)
 	}
 
-	for r := 0; r < barH; r++ {
+	for r := range barH {
 		w := Cells(flat[r])
 		pad := strings.Repeat(" ", max(0, availCols-w))
 		barChar := u.Paint("│", "rule", false)

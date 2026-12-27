@@ -236,7 +236,7 @@ func TestACPTTYRejectionAndFD1Isolation(t *testing.T) {
 	})
 
 	isoUI := core.NewUI(strings.NewReader(""), os.Stdout, os.Stderr, func() bool { return false })
-	protoOut, restoreFD := isolateProtocolStdout(isoUI)
+	protoOut, restoreFD := core.IsolateProtocolStdout(isoUI)
 	isoUI.Write("ui-stdout-to-stderr\n", core.WriteOptions{})
 	_, _ = fmt.Fprintln(os.Stdout, "fd1-to-stderr")
 	_, _ = io.WriteString(protoOut, "{\"jsonrpc\":\"2.0\"}\n")
@@ -261,7 +261,7 @@ func TestACPWorkerAnswerFallbackPromptConcurrencyAndHooks(t *testing.T) {
 	t.Setenv("S0LITE_HOME", home)
 	t.Setenv("NO_COLOR", "1")
 	t.Cleanup(func() {
-		_ = os.RemoveAll(extensions.SessionSocketDir())
+		_ = os.RemoveAll(core.SessionSocketDir())
 	})
 
 	hooks := core.NewHookRegistry()
@@ -338,7 +338,7 @@ func TestACPWorkerAnswerFallbackPromptConcurrencyAndHooks(t *testing.T) {
 	}
 
 	sendSocket := func(rawMsg string) []map[string]any {
-		sockPath, err := extensions.SessionSocketPath(chatID)
+		sockPath, err := core.SessionSocketPath(chatID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -449,7 +449,7 @@ func TestACPE2ERouterWorkerHandshakeToolsSetOptionCancelResumeAndEOF(t *testing.
 	t.Setenv("ACP_STARTED_MARKER", "from-started-env")
 	t.Setenv("S0LITE_SESSION", "parent-session-should-be-stripped")
 	t.Cleanup(func() {
-		_ = os.RemoveAll(extensions.SessionSocketDir())
+		_ = os.RemoveAll(core.SessionSocketDir())
 	})
 
 	// Globale .env anlegen, die ACP_STARTED_MARKER NICHT überschreiben darf (StartedEnv-Vorrang)
@@ -879,7 +879,7 @@ func TestACPE2ERouterWorkerHandshakeToolsSetOptionCancelResumeAndEOF(t *testing.
 	}
 
 	// Worker-Socket muss nach sauberem Beenden aller Worker entfernt sein.
-	sockPath, _ := extensions.SessionSocketPath(sessionID)
+	sockPath, _ := core.SessionSocketPath(sessionID)
 	if _, err := os.Lstat(sockPath); !os.IsNotExist(err) {
 		t.Fatalf("Worker-Socket %q nach Router-EOF nicht aufgeräumt: %v", sockPath, err)
 	}

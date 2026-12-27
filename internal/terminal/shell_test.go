@@ -412,7 +412,7 @@ func TestShellKillDuringWaitReturnsSessionClosedNotStaleResult(t *testing.T) {
 	mgr := NewManager(core.NewHookRegistry(), nil)
 	defer mgr.CloseAll()
 
-	for i := 0; i < 6; i++ {
+	for i := range 6 {
 		prev := mgr.Execute(context.Background(), Request{Session: 0, Command: "echo prev-ok"})
 		if prev.OK == nil || !*prev.OK || prev.Output != "prev-ok" {
 			t.Fatalf("Vorlauf %d fehlgeschlagen: %#v", i, prev)

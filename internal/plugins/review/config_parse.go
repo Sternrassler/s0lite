@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/core"
 	"math"
 	"path"
 	"path/filepath"
@@ -25,7 +26,7 @@ func ValidateGlob(pattern string) error {
 	if _, err := path.Match(cleaned, "a"); err != nil {
 		return err
 	}
-	for _, seg := range strings.Split(filepath.ToSlash(trimmed), "/") {
+	for seg := range strings.SplitSeq(filepath.ToSlash(trimmed), "/") {
 		if seg == "**" {
 			continue
 		}
@@ -49,7 +50,7 @@ func MatchGlob(pattern, target string) bool {
 	}
 	patSegs := strings.Split(pat, "/")
 	tgtSegs := strings.Split(tgt, "/")
-	return matchGlobSegments(patSegs, tgtSegs)
+	return core.MatchGlobSegments(patSegs, tgtSegs)
 }
 
 // MatchAnyGlob meldet, ob target mindestens auf ein Muster in patterns passt.
@@ -60,34 +61,6 @@ func MatchAnyGlob(patterns []string, target string) bool {
 		}
 	}
 	return false
-}
-
-func matchGlobSegments(patSegs, tgtSegs []string) bool {
-	if len(patSegs) == 0 {
-		return len(tgtSegs) == 0
-	}
-	if patSegs[0] == "**" {
-		for len(patSegs) > 1 && patSegs[1] == "**" {
-			patSegs = patSegs[1:]
-		}
-		if len(patSegs) == 1 {
-			return true
-		}
-		for i := 0; i <= len(tgtSegs); i++ {
-			if matchGlobSegments(patSegs[1:], tgtSegs[i:]) {
-				return true
-			}
-		}
-		return false
-	}
-	if len(tgtSegs) == 0 {
-		return false
-	}
-	ok, err := path.Match(patSegs[0], tgtSegs[0])
-	if err != nil || !ok {
-		return false
-	}
-	return matchGlobSegments(patSegs[1:], tgtSegs[1:])
 }
 
 func normalizeSlashPath(p string) string {

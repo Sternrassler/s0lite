@@ -12,6 +12,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/redact"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
@@ -243,13 +244,13 @@ func (e *Extension) onAgentSections(call *core.Call) error {
 	e.mu.Unlock()
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "Mode: %s\n", SanitizeAndScan(rc.Mode).Text)
+	fmt.Fprintf(&b, "Mode: %s\n", redact.Scan(rc.Mode).Text)
 
 	if hasRun {
 		fmt.Fprintf(&b, "Stage: %s (%d)\n", runRep.Stage.String(), int(runRep.Stage))
 		fmt.Fprintf(&b, "Last run: %s (verdict=%s, coverageDeficit=%t)\n",
-			SanitizeAndScan(runRep.RunID).Text,
-			SanitizeAndScan(runRep.Verdict).Text,
+			redact.Scan(runRep.RunID).Text,
+			redact.Scan(runRep.Verdict).Text,
 			runRep.CoverageDeficit,
 		)
 	} else if hasScope {
@@ -261,7 +262,7 @@ func (e *Extension) onAgentSections(call *core.Call) error {
 
 	if hasVerify {
 		if verifyRep.Passed {
-			fmt.Fprintf(&b, "Verify: passed (%s)\n", SanitizeAndScan(verifyRep.RunID).Text)
+			fmt.Fprintf(&b, "Verify: passed (%s)\n", redact.Scan(verifyRep.RunID).Text)
 		} else {
 			fmt.Fprintf(&b, "Verify: failed (%d violation(s))\n", len(verifyRep.Violations))
 		}
@@ -279,7 +280,7 @@ func (e *Extension) onAgentSections(call *core.Call) error {
 		openEvidence = append(openEvidence, runRep.Gaps...)
 	}
 	if len(openEvidence) > 0 {
-		sanitizedOpen, _ := SanitizeStrings(openEvidence)
+		sanitizedOpen, _ := redact.Strings(openEvidence)
 		fmt.Fprintf(&b, "Open evidence: %s\n", strings.Join(sanitizedOpen, "; "))
 	}
 

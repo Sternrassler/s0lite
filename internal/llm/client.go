@@ -211,8 +211,7 @@ func isPermanentTransportError(err error) bool {
 		errors.As(err, &escapeErr) {
 		return true
 	}
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
 		if urlErr.Op == "parse" {
 			return true
 		}
@@ -248,16 +247,13 @@ func IsUnavailable(err error) bool {
 	if errors.Is(err, ErrUnavailable) {
 		return true
 	}
-	var httpErr *HTTPError
-	if errors.As(err, &httpErr) {
+	if httpErr, ok := errors.AsType[*HTTPError](err); ok {
 		return errors.Is(httpErr.Unwrap(), ErrUnavailable)
 	}
-	var netErr net.Error
-	if errors.As(err, &netErr) {
+	if _, ok := errors.AsType[net.Error](err); ok {
 		return true
 	}
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
 		if errors.Is(urlErr.Err, context.Canceled) || isPermanentTransportError(urlErr.Err) {
 			return false
 		}
@@ -659,8 +655,8 @@ func ResolveProviderKey(cfg *core.Config, prov Provider) (keySource, resolvedKey
 		}
 		return "missing", ""
 	}
-	if strings.HasPrefix(effectiveKey, "$") {
-		envName := strings.TrimSpace(strings.TrimPrefix(effectiveKey, "$"))
+	if after, ok := strings.CutPrefix(effectiveKey, "$"); ok {
+		envName := strings.TrimSpace(after)
 		return "env:" + envName, strings.TrimSpace(resolveConfigExpr(cfg, effectiveKey))
 	}
 	return "inline", effectiveKey

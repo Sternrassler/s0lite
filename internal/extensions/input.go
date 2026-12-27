@@ -208,7 +208,7 @@ func (i *InputExtension) Screen() *Screen {
 	}
 	i.mu.Unlock()
 
-	out := io.Writer(io.Discard)
+	out := io.Discard
 	if u := i.ui(); u != nil {
 		if stdout, _ := u.Writers(); stdout != nil {
 			out = stdout

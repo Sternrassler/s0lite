@@ -104,23 +104,23 @@ func parseBlockquoteLine(line string) (string, bool) {
 	return rest, true
 }
 
-func parseListItem(line string) (indentCols int, ordered bool, marker string, text string, ok bool) {
+func parseListItem(line string) (indentCols int, marker string, text string, ok bool) {
 	leading := 0
 	for leading < len(line) && line[leading] == ' ' {
 		leading++
 	}
 	rest := line[leading:]
 	if len(rest) >= 2 && (rest[0] == '-' || rest[0] == '*' || rest[0] == '+') && (rest[1] == ' ' || rest[1] == '\t') {
-		return leading, false, "•", strings.TrimSpace(rest[2:]), true
+		return leading, "•", strings.TrimSpace(rest[2:]), true
 	}
 	digits := 0
 	for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
 		digits++
 	}
 	if digits > 0 && digits <= 9 && digits+1 < len(rest) && (rest[digits] == '.' || rest[digits] == ')') && (rest[digits+1] == ' ' || rest[digits+1] == '\t') {
-		return leading, true, rest[:digits] + ".", strings.TrimSpace(rest[digits+2:]), true
+		return leading, rest[:digits] + ".", strings.TrimSpace(rest[digits+2:]), true
 	}
-	return 0, false, "", "", false
+	return 0, "", "", false
 }
 
 func isTableRow(line string) bool {
@@ -187,10 +187,7 @@ func wrapCodeLine(line string, width int) []string {
 	var cur strings.Builder
 	curW := 0
 	for _, r := range expanded {
-		rw := core.RuneDisplayWidth(r)
-		if rw < 0 {
-			rw = 0
-		}
+		rw := max(core.RuneDisplayWidth(r), 0)
 		if curW+rw > width && curW > 0 {
 			out = append(out, cur.String())
 			cur.Reset()
@@ -231,7 +228,7 @@ func renderTable(u *core.UI, header []string, rows [][]string, width int) []stri
 	hdrClean := normRow(header)
 	hdrStyled := make([]string, ncols)
 	colW := make([]int, ncols)
-	for c := 0; c < ncols; c++ {
+	for c := range ncols {
 		hdrStyled[c] = renderInlineStyled(u, hdrClean[c], "highlight", true, false)
 		colW[c] = max(1, Cells(hdrStyled[c]))
 	}
@@ -240,7 +237,7 @@ func renderTable(u *core.UI, header []string, rows [][]string, width int) []stri
 	for rIdx, rawRow := range rows {
 		norm := normRow(rawRow)
 		styledRow := make([]string, ncols)
-		for c := 0; c < ncols; c++ {
+		for c := range ncols {
 			styledRow[c] = renderInlineStyled(u, norm[c], "", false, false)
 			if cw := Cells(styledRow[c]); cw > colW[c] {
 				colW[c] = cw
@@ -258,7 +255,7 @@ func renderTable(u *core.UI, header []string, rows [][]string, width int) []stri
 	if naturalTotal <= width {
 		out := make([]string, 0, 2+len(bodyStyled))
 		hdrParts := make([]string, ncols)
-		for c := 0; c < ncols; c++ {
+		for c := range ncols {
 			if c < ncols-1 {
 				hdrParts[c] = padCell(hdrStyled[c], colW[c])
 			} else {
@@ -269,7 +266,7 @@ func renderTable(u *core.UI, header []string, rows [][]string, width int) []stri
 		out = append(out, u.Paint(strings.Repeat("━", naturalTotal), "rule", false))
 		for _, row := range bodyStyled {
 			parts := make([]string, ncols)
-			for c := 0; c < ncols; c++ {
+			for c := range ncols {
 				if c < ncols-1 {
 					parts[c] = padCell(row[c], colW[c])
 				} else {
@@ -310,7 +307,7 @@ func renderTable(u *core.UI, header []string, rows [][]string, width int) []stri
 		emitWrappedRow := func(cells []string) []string {
 			wrappedCols := make([][]string, ncols)
 			maxLines := 1
-			for c := 0; c < ncols; c++ {
+			for c := range ncols {
 				wLines := Wrap(cells[c], widths[c])
 				if len(wLines) == 0 {
 					wLines = []string{""}
@@ -323,7 +320,7 @@ func renderTable(u *core.UI, header []string, rows [][]string, width int) []stri
 			rowLines := make([]string, 0, maxLines)
 			for li := 0; li < maxLines; li++ {
 				parts := make([]string, ncols)
-				for c := 0; c < ncols; c++ {
+				for c := range ncols {
 					val := ""
 					if li < len(wrappedCols[c]) {
 						val = wrappedCols[c][li]
@@ -359,7 +356,7 @@ func renderTable(u *core.UI, header []string, rows [][]string, width int) []stri
 		if rIdx > 0 {
 			out = append(out, recSep)
 		}
-		for c := 0; c < ncols; c++ {
+		for c := range ncols {
 			lbl := renderInlineStyled(u, hdrClean[c]+":", "highlight", true, false)
 			val := row[c]
 			line := lbl
@@ -405,7 +402,7 @@ func startsBlockSpecial(lines []string, idx int) bool {
 	if _, ok := parseBlockquoteLine(line); ok {
 		return true
 	}
-	if _, _, _, _, ok := parseListItem(line); ok {
+	if _, _, _, ok := parseListItem(line); ok {
 		return true
 	}
 	if idx+1 < len(lines) && isTableRow(line) && isTableSeparator(lines[idx+1]) {
@@ -536,7 +533,7 @@ func renderMarkdownBlocks(u *core.UI, text string, width int) string {
 		}
 
 		// 6. Liste (ungeordnet / nummeriert)
-		if indentCols, _, marker, itemText, ok := parseListItem(line); ok {
+		if indentCols, marker, itemText, ok := parseListItem(line); ok {
 			var parts []string
 			parts = append(parts, itemText)
 			idx++

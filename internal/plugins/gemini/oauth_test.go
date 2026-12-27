@@ -381,14 +381,12 @@ func TestGeminiOAuthAutoRefreshSkipMissingAndConcurrency(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	errs := make(chan error, 5)
-	for i := 0; i < 5; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 5 {
+		wg.Go(func() {
 			if _, err := adapter.ensureFreshToken(context.Background(), cfg); err != nil {
 				errs <- err
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	close(errs)
@@ -615,7 +613,7 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 		noteMu.Unlock()
 
 		var authURLStr string
-		for _, field := range strings.Fields(note) {
+		for field := range strings.FieldsSeq(note) {
 			if strings.HasPrefix(field, "https://") || strings.HasPrefix(field, "http://") {
 				authURLStr = field
 				break

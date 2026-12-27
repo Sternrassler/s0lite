@@ -17,13 +17,13 @@ func skipC1Sequence(s string, start int) int {
 	}
 	switch s[start+1] {
 	case 0x9b:
-		return skipCSIPayload(s, start+2)
+		return SkipCSIPayload(s, start+2)
 	case 0x9d:
-		return skipStringTerminated(s, start+2, true)
+		return SkipStringTerminated(s, start+2, true)
 	case 0x9f:
-		return skipNestedAPC(s, start+2)
+		return SkipNestedAPC(s, start+2)
 	case 0x90, 0x98, 0x9e:
-		return skipStringTerminated(s, start+2, false)
+		return SkipStringTerminated(s, start+2, false)
 	default:
 		return start + 2
 	}
@@ -82,10 +82,7 @@ func WrapText(text string, width int) []string {
 				continue
 			}
 			r, size := utf8.DecodeRuneInString(logical[i:])
-			rw := runeDisplayWidth(r)
-			if rw < 0 {
-				rw = 0
-			}
+			rw := max(runeDisplayWidth(r), 0)
 
 			if curWidth+rw > width && curWidth > 0 {
 				if r == ' ' && lastSpaceByte < segStartByte {

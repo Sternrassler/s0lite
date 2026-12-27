@@ -227,7 +227,7 @@ func (m *Manager) finishSpillAttempt(
 	path string,
 	out string,
 	totalRunes int,
-) (preview string, writeErr error, retired bool, closed bool) {
+) (preview string, retired bool, closed bool, writeErr error) {
 	defer func() {
 		retired, closed = m.releaseSpillBucket(bucket)
 		if retired {
@@ -235,15 +235,15 @@ func (m *Manager) finishSpillAttempt(
 		}
 	}()
 	if m.isSpillBucketRetired(bucket) {
-		return "", nil, true, false
+		return "", true, false, nil
 	}
 	if fn == nil {
 		fn = os.WriteFile
 	}
 	if err := fn(path, []byte(out), 0o600); err != nil {
-		return "", err, false, false
+		return "", false, false, err
 	}
-	return formatSpillPreview(out, path, totalRunes), nil, false, false
+	return formatSpillPreview(out, path, totalRunes), false, false, nil
 }
 
 // maybeSpillOutput lagert große Terminal-Ausgaben in eine Session-Tempdatei aus
@@ -262,7 +262,7 @@ func (m *Manager) maybeSpillOutput(out string) string {
 	}
 
 	var err error
-	for attempt := 0; attempt < maxSpillAttempts; attempt++ {
+	for range maxSpillAttempts {
 		bucket, seq, writeFn, acqRetired, acqClosed, acqErr := m.acquireSpillBucket()
 		if acqErr != nil {
 			if acqRetired && !acqClosed {
@@ -277,7 +277,7 @@ func (m *Manager) maybeSpillOutput(out string) string {
 			break
 		}
 		path := filepath.Join(bucket.dir, fmt.Sprintf("out-%d.txt", seq))
-		preview, writeErr, retired, closed := m.finishSpillAttempt(bucket, writeFn, path, out, totalRunes)
+		preview, retired, closed, writeErr := m.finishSpillAttempt(bucket, writeFn, path, out, totalRunes)
 		if retired {
 			if closed {
 				err = errors.New("terminal manager closed")

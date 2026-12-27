@@ -202,20 +202,6 @@ func (p *ProgressExtension) Verbosity() string {
 	return "default"
 }
 
-func formatProgressDuration(d time.Duration) string {
-	if d < 0 {
-		d = 0
-	}
-	secs := int(d.Seconds())
-	if secs < 60 {
-		return fmt.Sprintf("%ds", secs)
-	}
-	if secs < 3600 {
-		return fmt.Sprintf("%dm%02ds", secs/60, secs%60)
-	}
-	return fmt.Sprintf("%dh%02dm", secs/3600, (secs%3600)/60)
-}
-
 func shortProgressModel(model string) string {
 	trimmed := strings.TrimSpace(model)
 	if trimmed == "" {
@@ -291,7 +277,7 @@ func (p *ProgressExtension) Group(count int) []string {
 	}
 	u := p.ui()
 	brackets := make([]string, count)
-	for i := 0; i < count; i++ {
+	for i := range count {
 		var sym string
 		switch {
 		case i == 0:
@@ -364,7 +350,7 @@ func (p *ProgressExtension) Row(step *tools.Step, running bool, elapsed time.Dur
 	prefix := "  " + groupBracket
 	durSuffix := ""
 	if !running && elapsed >= SLOW {
-		durSuffix = " " + u.Paint(formatProgressDuration(elapsed), "muted", false)
+		durSuffix = " " + u.Paint(core.FormatElapsed(elapsed), "muted", false)
 	}
 	maxTitleW := max(1, width-Cells(prefix)-Cells(hex+" ")-Cells(durSuffix))
 	cutTitle := u.Cut(tinted, maxTitleW)
@@ -394,7 +380,7 @@ func formatStepPreviewLines(u *core.UI, output string, groupIdx, groupSize, widt
 
 	limit := min(len(rawLines), PEEK)
 	out := make([]string, 0, limit+1)
-	for i := 0; i < limit; i++ {
+	for i := range limit {
 		var prefix string
 		if i == 0 {
 			prefix = groupPad + u.Paint("└", "muted", false) + " "
@@ -448,19 +434,16 @@ func (p *ProgressExtension) activeStatusLabelLocked(now time.Time) string {
 	case "waiting":
 		rem := time.Duration(0)
 		if !p.waitUntil.IsZero() {
-			rem = p.waitUntil.Sub(now)
-			if rem < 0 {
-				rem = 0
-			}
+			rem = max(p.waitUntil.Sub(now), 0)
 		}
 		if p.waitAttempt > 0 && p.waitReason != "" {
-			return fmt.Sprintf("Waiting %s (retry #%d: %s)...", formatProgressDuration(rem), p.waitAttempt, p.waitReason)
+			return fmt.Sprintf("Waiting %s (retry #%d: %s)...", core.FormatElapsed(rem), p.waitAttempt, p.waitReason)
 		}
 		if p.waitAttempt > 0 {
-			return fmt.Sprintf("Waiting %s (retry #%d)...", formatProgressDuration(rem), p.waitAttempt)
+			return fmt.Sprintf("Waiting %s (retry #%d)...", core.FormatElapsed(rem), p.waitAttempt)
 		}
 		if rem > 0 {
-			return fmt.Sprintf("Waiting %s...", formatProgressDuration(rem))
+			return fmt.Sprintf("Waiting %s...", core.FormatElapsed(rem))
 		}
 		return "Waiting..."
 	default:
@@ -504,7 +487,7 @@ func (p *ProgressExtension) Line(now time.Time) string {
 	if model != "" {
 		parts = append(parts, u.Paint(core.SanitizeTerminalText(model), "muted", false))
 	}
-	parts = append(parts, u.Paint(formatProgressDuration(elapsed), "muted", false))
+	parts = append(parts, u.Paint(core.FormatElapsed(elapsed), "muted", false))
 	if reqs > 0 {
 		parts = append(parts, u.Paint(fmt.Sprintf("↻ %d", reqs), "muted", false))
 	}
@@ -551,7 +534,7 @@ func (p *ProgressExtension) FinishLine(now time.Time, err error) string {
 	if model != "" {
 		parts = append(parts, u.Paint(core.SanitizeTerminalText(model), "muted", false))
 	}
-	parts = append(parts, u.Paint(formatProgressDuration(elapsed), "muted", false))
+	parts = append(parts, u.Paint(core.FormatElapsed(elapsed), "muted", false))
 	if reqs > 0 {
 		parts = append(parts, u.Paint(fmt.Sprintf("↻ %d", reqs), "muted", false))
 	}
@@ -583,7 +566,7 @@ func (p *ProgressExtension) compactLineLocked(now time.Time, width int) string {
 		}
 		b.WriteString(p.stepHex(!st.finished, dur, st.ok))
 		if st.finished && dur >= SLOW {
-			b.WriteString(u.Paint(formatProgressDuration(dur), "muted", false))
+			b.WriteString(u.Paint(core.FormatElapsed(dur), "muted", false))
 		}
 		prevGroup = st.groupID
 	}

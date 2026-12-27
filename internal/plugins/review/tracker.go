@@ -44,7 +44,7 @@ type WriterCall struct {
 	Model    string    `json:"model"`
 	Vendor   string    `json:"vendor"`
 	Failed   bool      `json:"failed,omitempty"`
-	At       time.Time `json:"at,omitempty"`
+	At       time.Time `json:"at"`
 }
 
 // WriterSnapshot bündelt alle für eine Session-/Task-ID erfassten Writer-Aufrufe,
@@ -257,7 +257,7 @@ func (t *WriterTracker) onLLMComplete(call *core.Call) error {
 		return nil
 	}
 
-	req, hasReq := extractRequestFromCall(call)
+	req, hasReq := llm.ExtractRequestFromCall(call)
 	if hasReq && req.Isolated {
 		return nil
 	}
@@ -483,23 +483,6 @@ func CheckVendorIndependence(writerVendors []string, reviewerVendor string) Inde
 		Independent: true,
 		Open:        false,
 	}
-}
-
-func extractRequestFromCall(call *core.Call) (llm.Request, bool) {
-	if call == nil {
-		return llm.Request{}, false
-	}
-	for _, arg := range call.Args {
-		switch v := arg.(type) {
-		case llm.Request:
-			return v, true
-		case *llm.Request:
-			if v != nil {
-				return *v, true
-			}
-		}
-	}
-	return llm.Request{}, false
 }
 
 func extractResponseFromCall(call *core.Call) (llm.Response, bool) {

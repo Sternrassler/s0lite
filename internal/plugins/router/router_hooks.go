@@ -121,15 +121,15 @@ func normalizeKey(s string) string {
 	return replacer.Replace(trimmed)
 }
 
-func resolveProviderFromConfig(cfg *core.Config, name string) (string, llm.Provider, bool) {
+func resolveProviderFromConfig(cfg *core.Config, name string) (llm.Provider, bool) {
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" {
-		return "", llm.Provider{}, false
+		return llm.Provider{}, false
 	}
 	if cfg != nil {
 		if canonical, ok := core.ResolveProviderKey(cfg, trimmed); ok {
 			if prov, ok := llm.ProviderFromConfig(cfg, canonical); ok {
-				return canonical, prov, true
+				return prov, true
 			}
 		}
 		normWant := normalizeKey(trimmed)
@@ -142,14 +142,14 @@ func resolveProviderFromConfig(cfg *core.Config, name string) (string, llm.Provi
 			for _, k := range names {
 				if normalizeKey(k) == normWant {
 					if prov, ok := llm.ProviderFromConfig(cfg, k); ok {
-						return k, prov, true
+						return prov, true
 					}
 				}
 			}
 		}
 	}
 	if preset, ok := llm.Presets.Get(trimmed); ok {
-		return preset.Name, preset, true
+		return preset, true
 	}
 	normWant := normalizeKey(trimmed)
 	allPresets := llm.Presets.All()
@@ -160,10 +160,10 @@ func resolveProviderFromConfig(cfg *core.Config, name string) (string, llm.Provi
 	slices.Sort(presetKeys)
 	for _, k := range presetKeys {
 		if strings.EqualFold(k, trimmed) || (normWant != "" && normalizeKey(k) == normWant) {
-			return k, allPresets[k], true
+			return allPresets[k], true
 		}
 	}
-	return "", llm.Provider{}, false
+	return llm.Provider{}, false
 }
 
 func tiersForProvider(rc RouterConfig, providerName string) (map[string]TierSpec, string) {
@@ -262,7 +262,7 @@ func effectiveProviderForTier(cfg *core.Config, current llm.Provider, baseProvNa
 	if targetName == "" {
 		return current
 	}
-	if _, loaded, ok := resolveProviderFromConfig(cfg, targetName); ok {
+	if loaded, ok := resolveProviderFromConfig(cfg, targetName); ok {
 		if strings.TrimSpace(loaded.Name) == "" {
 			loaded.Name = targetName
 		}
@@ -755,7 +755,7 @@ func (e *Extension) runSwitchModelTier(_ context.Context, args map[string]any) (
 	if !active {
 		return tools.Result{
 			Text: "Error: router is inactive or has no configured tiers.",
-			OK:   tools.BoolPtr(false),
+			OK:   new(false),
 		}, nil
 	}
 
@@ -766,13 +766,13 @@ func (e *Extension) runSwitchModelTier(_ context.Context, args map[string]any) (
 	if tierName == "" {
 		return tools.Result{
 			Text: "Error: parameter 'tier' is required.",
-			OK:   tools.BoolPtr(false),
+			OK:   new(false),
 		}, nil
 	}
 	if reason == "" {
 		return tools.Result{
 			Text: "Error: parameter 'reason' is required.",
-			OK:   tools.BoolPtr(false),
+			OK:   new(false),
 		}, nil
 	}
 
@@ -781,7 +781,7 @@ func (e *Extension) runSwitchModelTier(_ context.Context, args map[string]any) (
 		avail := sortedTierNames(tierMap)
 		return tools.Result{
 			Text: fmt.Sprintf("Error: unknown tier %q (available: %s)", tierName, strings.Join(avail, ", ")),
-			OK:   tools.BoolPtr(false),
+			OK:   new(false),
 		}, nil
 	}
 
@@ -807,7 +807,7 @@ func (e *Extension) runSwitchModelTier(_ context.Context, args map[string]any) (
 		return tools.Result{
 			Text: fmt.Sprintf("Hint mode active: recommended tier %q (%s/%s [%s]) without switching (%s). Run /router set %s to apply manually.",
 				tier.Name, targetProv.Name, targetModel, targetReasoning, reason, tier.Name),
-			OK: tools.BoolPtr(true),
+			OK: new(true),
 		}, nil
 	}
 
@@ -816,7 +816,7 @@ func (e *Extension) runSwitchModelTier(_ context.Context, args map[string]any) (
 	if ok, blockReason := e.cacheTel.CheckSwitch(LoadCacheGuardConfig(cfg), curProv, curModel, curRank, targetProv.Name, targetModel, targetRank, false, false); !ok {
 		return tools.Result{
 			Text: "Error: " + blockReason,
-			OK:   tools.BoolPtr(false),
+			OK:   new(false),
 		}, nil
 	}
 	if !strings.EqualFold(curProv, targetProv.Name) || !strings.EqualFold(curModel, targetModel) {
@@ -843,6 +843,6 @@ func (e *Extension) runSwitchModelTier(_ context.Context, args map[string]any) (
 	return tools.Result{
 		Text: fmt.Sprintf("Switched model tier to %q (%s/%s [%s]): %s",
 			tier.Name, targetProv.Name, targetModel, targetReasoning, reason),
-		OK: tools.BoolPtr(true),
+		OK: new(true),
 	}, nil
 }

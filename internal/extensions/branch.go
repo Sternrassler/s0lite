@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"unicode/utf8"
@@ -146,7 +147,7 @@ func parseSingleLineGitFile(raw []byte) (string, bool) {
 		return "", false
 	}
 	var nonEmpty []string
-	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed != "" {
 			nonEmpty = append(nonEmpty, trimmed)
@@ -172,9 +173,9 @@ func splitAbsPathComponents(absPath string) (string, []string) {
 }
 
 func closeRootStack(stack []*os.Root) {
-	for i := len(stack) - 1; i >= 0; i-- {
-		if stack[i] != nil {
-			_ = stack[i].Close()
+	for _, s := range slices.Backward(stack) {
+		if s != nil {
+			_ = s.Close()
 		}
 	}
 }
@@ -237,7 +238,7 @@ func openRelativeDirRootNofollow(baseDir, rawTarget string) (*os.Root, bool) {
 	if !ok {
 		return nil, false
 	}
-	for _, part := range strings.Split(filepath.ToSlash(rawTarget), "/") {
+	for part := range strings.SplitSeq(filepath.ToSlash(rawTarget), "/") {
 		switch part {
 		case "", ".":
 			continue
@@ -338,16 +339,16 @@ func readGitBranch(startDir string) string {
 	if !ok {
 		return ""
 	}
-	if strings.HasPrefix(line, "ref:") {
-		refTarget := strings.TrimSpace(strings.TrimPrefix(line, "ref:"))
+	if after, ok0 := strings.CutPrefix(line, "ref:"); ok0 {
+		refTarget := strings.TrimSpace(after)
 		if refTarget == "" {
 			return ""
 		}
 		if refTarget == "refs/heads/.invalid" {
 			return ""
 		}
-		if strings.HasPrefix(refTarget, "refs/heads/") {
-			return strings.TrimPrefix(refTarget, "refs/heads/")
+		if after, ok0 := strings.CutPrefix(refTarget, "refs/heads/"); ok0 {
+			return after
 		}
 		return strings.TrimPrefix(refTarget, "refs/")
 	}

@@ -133,7 +133,7 @@ func (m *Manager) Client(ctx context.Context, serverName string) (*Client, error
 	gen := m.generation
 	m.mu.Unlock()
 
-	cl, err := m.connect(ctx, cfg)
+	cl, err := m.connect(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +210,7 @@ func (m *Manager) CloseAll() error {
 	return firstErr
 }
 
-func (m *Manager) connect(ctx context.Context, cfg ServerConfig) (*Client, error) {
+func (m *Manager) connect(cfg ServerConfig) (*Client, error) {
 	switch cfg.Transport {
 	case TransportStdio:
 		t, err := NewStdioTransport(m.processContext(), cfg.Command, cfg.Args, cfg.Env)

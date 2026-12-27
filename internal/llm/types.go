@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/Sternrassler/s0lite/internal/core"
 )
 
 // ImageURL beschreibt eine Bild-URL (inklusive optionalem Detailgrad) in einem ContentPart.
@@ -306,13 +308,13 @@ func BuildAuthContextHash(providerName, api, endpoint, mode, sourceOrAccount, se
 
 // RateLimitEvidence beschreibt Herkunft, Alter und Restkapazität einer Rate-Limit-Beobachtung.
 type RateLimitEvidence struct {
-	ObservedAt      time.Time `json:"observed_at,omitempty"`
+	ObservedAt      time.Time `json:"observed_at"`
 	MaxAgeSeconds   int       `json:"max_age_seconds,omitempty"`
 	Source          string    `json:"source,omitempty"`
 	Endpoint        string    `json:"endpoint,omitempty"`
 	AuthContextHash string    `json:"auth_context_hash,omitempty"`
 	Model           string    `json:"model,omitempty"`
-	ResetAt         time.Time `json:"reset_at,omitempty"`
+	ResetAt         time.Time `json:"reset_at"`
 	RemainingPct    *float64  `json:"remaining_pct,omitempty"`
 }
 
@@ -472,3 +474,81 @@ func (r *RateLimits) PopulateEvidence(observedAt time.Time, maxAgeSeconds int, s
 }
 
 // ToolDefFunction beschreibt Name, Beschreibung und Parameter-Schema eines Tools.
+
+// ExtractRequestFromCall extrahiert einen llm.Request (als Wert oder Zeiger) aus call.Args.
+func ExtractRequestFromCall(call *core.Call) (Request, bool) {
+	if call == nil {
+		return Request{}, false
+	}
+	for _, arg := range call.Args {
+		switch v := arg.(type) {
+		case Request:
+			return v, true
+		case *Request:
+			if v != nil {
+				return *v, true
+			}
+		}
+	}
+	return Request{}, false
+}
+
+// ExtractSavedMaps klont und extrahiert gespeicherte Map-Slices (z. B. Anthropic-Blocks,
+// Codex-Reasoning-Items oder Gemini-Parts) aus einem beliebigen Extras-Wert.
+func ExtractSavedMaps(raw any) []map[string]any {
+	if raw == nil {
+		return nil
+	}
+	cloned := CloneAnyValue(raw)
+	switch items := cloned.(type) {
+	case []map[string]any:
+		if len(items) == 0 {
+			return nil
+		}
+		return items
+	case []any:
+		out := make([]map[string]any, 0, len(items))
+		for _, item := range items {
+			if m, ok := item.(map[string]any); ok && len(m) > 0 {
+				out = append(out, m)
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+// ParseJSONObjectArgs parst JSON-Objekt-Argumente eines Tool-Calls oder liefert eine leere Map.
+func ParseJSONObjectArgs(raw string) map[string]any {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return map[string]any{}
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil && parsed != nil {
+		return parsed
+	}
+	return map[string]any{}
+}
+
+// MergePresetOnConfigLoad merkt sich eine geladene Konfiguration und fügt Provider-Presets hinzu.
+func MergePresetOnConfigLoad(call *core.Call, remember func(*core.Config), presets ...Provider) error {
+	if call == nil {
+		return nil
+	}
+	if remember != nil && len(call.Args) > 0 {
+		if cfg, ok := call.Args[0].(*core.Config); ok && cfg != nil {
+			remember(cfg)
+		}
+	}
+	m, _ := call.Result.(map[string]any)
+	for _, preset := range presets {
+		m = MergeProviderPreset(m, preset)
+	}
+	call.Result = m
+	return nil
+}

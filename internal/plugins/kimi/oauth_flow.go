@@ -230,94 +230,11 @@ func (a *Adapter) pollDeviceTokenWithBase(ctx context.Context, cfg *core.Config,
 }
 
 func (a *Adapter) wrapInputRun(call *core.Call, next func() error) error {
-	if call == nil || call.Context == nil || len(call.Args) == 0 {
-		return next()
-	}
-	state, _ := call.Context.Value(chooseProviderStateKey{}).(*chooseProviderState)
-	if state == nil {
-		return next()
-	}
-	box, ok := call.Args[0].(core.DialogLabeler)
-	if !ok || box == nil {
-		return next()
-	}
-	label := box.DialogLabel()
-	if label == "Provider" {
-		err := next()
-		if err == nil {
-			if s, ok := call.Result.(string); ok && strings.EqualFold(strings.TrimSpace(s), PresetName) {
-				state.selectedKimi = true
-			}
-		}
-		return err
-	}
-	if state.selectedKimi && strings.HasPrefix(label, "API Key (") {
-		call.SetResult("")
-		return nil
-	}
-	return next()
+	return auth.WrapProviderInputRun(call, next, PresetName)
 }
 
 func (a *Adapter) wrapChooseProvider(call *core.Call, next func() error) error {
-	if call == nil {
-		return next()
-	}
-	origCtx := call.Context
-	if origCtx == nil {
-		origCtx = context.Background()
-	}
-
-	var cfg *core.Config
-	var hooks *core.HookRegistry
-	var ui *core.UI
-	if len(call.Args) > 1 {
-		cfg, _ = call.Args[1].(*core.Config)
-	}
-	if len(call.Args) > 2 {
-		hooks, _ = call.Args[2].(*core.HookRegistry)
-	}
-	if len(call.Args) > 3 {
-		ui, _ = call.Args[3].(*core.UI)
-	}
-	if hooks == nil {
-		hooks = core.Hooks
-	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
-
-	if !core.Asking(origCtx, hooks, ui) {
-		return next()
-	}
-
-	state := &chooseProviderState{}
-	call.Context = context.WithValue(origCtx, chooseProviderStateKey{}, state)
-	err := next()
-	call.Context = origCtx
-	if err != nil {
-		return err
-	}
-	if call.Err != nil {
-		return call.Err
-	}
-
-	chosen, _ := call.Result.(string)
-	if !strings.EqualFold(strings.TrimSpace(chosen), PresetName) {
-		return nil
-	}
-
-	if a.Config != nil {
-		cfg = a.Config
-	} else if cfg != nil {
-		a.rememberConfig(cfg)
-	} else {
-		cfg = a.config()
-	}
-	if !core.Asking(origCtx, hooks, ui) {
-		return nil
-	}
-
-	return a.handleChooseProvider(origCtx, call, cfg, hooks, ui)
+	return auth.WrapChooseProvider(call, next, PresetName, a.Config, &a.cfgCache, a.handleChooseProvider)
 }
 
 func (a *Adapter) handleChooseProvider(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {

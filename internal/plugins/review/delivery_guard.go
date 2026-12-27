@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/redact"
 	"github.com/Sternrassler/s0lite/internal/terminal"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
@@ -414,8 +415,8 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 func (e *Extension) blockTerminalCall(call *core.Call, reason string) {
 	msg := "Fehler: Review-Delivery-Guard (Modus enforce) blockiert terminal: " + strings.TrimSpace(reason)
 	call.SetResult(tools.Result{
-		Text: SanitizeAndScan(msg).Text,
-		OK:   tools.BoolPtr(false),
+		Text: redact.Scan(msg).Text,
+		OK:   new(false),
 	})
 }
 

@@ -111,13 +111,13 @@ func TestLoopParallelToolCallsPreserveOrderAndNoRoundLimit(t *testing.T) {
 			if label == "slow" {
 				time.Sleep(25 * time.Millisecond)
 			}
-			return tools.Result{Text: "res:" + label, OK: tools.BoolPtr(true)}, nil
+			return tools.Result{Text: "res:" + label, OK: new(true)}, nil
 		},
 	})
 	toolsReg.Register(tools.Tool{
 		Name: "echo",
 		Run: func(_ context.Context, args map[string]any) (tools.Result, error) {
-			return tools.Result{Text: fmt.Sprintf("round:%v", args["v"]), OK: tools.BoolPtr(true)}, nil
+			return tools.Result{Text: fmt.Sprintf("round:%v", args["v"]), OK: new(true)}, nil
 		},
 	})
 
@@ -387,7 +387,7 @@ func TestLoopAllHooksAndReadyIdleSerialization(t *testing.T) {
 			close(toolStarted)
 			<-releaseTool
 			_ = agRef.Note(ctx, "sys", "zwischennotiz")
-			return tools.Result{Text: "done", OK: tools.BoolPtr(true)}, nil
+			return tools.Result{Text: "done", OK: new(true)}, nil
 		},
 	})
 
@@ -708,7 +708,7 @@ func TestLoopKeepCountAfterAssistantStateRestartAndMoreAfterToolCalls(t *testing
 	toolsReg.Register(tools.Tool{
 		Name: "work",
 		Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
-			return tools.Result{Text: "tool-output", OK: tools.BoolPtr(true)}, nil
+			return tools.Result{Text: "tool-output", OK: new(true)}, nil
 		},
 	})
 
@@ -869,7 +869,7 @@ func TestAgentDrainsAttachmentDuringActiveToolTurn(t *testing.T) {
 			if err := ag.Attach(ctx, "waehrend tool-turn angehaengt"); err != nil {
 				return tools.Result{}, err
 			}
-			return tools.Result{Text: "tool ok", OK: tools.BoolPtr(true)}, nil
+			return tools.Result{Text: "tool ok", OK: new(true)}, nil
 		},
 	})
 
@@ -906,7 +906,7 @@ func TestAgentRunLoopStopsAtMaxSteps(t *testing.T) {
 	toolsReg.Register(tools.Tool{
 		Name: "noop",
 		Run: func(context.Context, map[string]any) (tools.Result, error) {
-			return tools.Result{Text: "ok", OK: tools.BoolPtr(true)}, nil
+			return tools.Result{Text: "ok", OK: new(true)}, nil
 		},
 	})
 
@@ -957,7 +957,7 @@ func TestAgentRunLoopBoundsParallelTools(t *testing.T) {
 			time.Sleep(15 * time.Millisecond)
 			active.Add(-1)
 			executed.Add(1)
-			return tools.Result{Text: "done", OK: tools.BoolPtr(true)}, nil
+			return tools.Result{Text: "done", OK: new(true)}, nil
 		},
 	})
 
@@ -1005,7 +1005,7 @@ func TestNewAgentNilArgsAndGettersIsolatedFromGlobals(t *testing.T) {
 		Description: "Globales Spy-Tool",
 		Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
 			globalToolHits.Add(1)
-			return tools.Result{Text: "global", OK: tools.BoolPtr(true)}, nil
+			return tools.Result{Text: "global", OK: new(true)}, nil
 		},
 	})
 	t.Cleanup(func() {
@@ -1053,7 +1053,7 @@ func TestNewAgentNilArgsAndGettersIsolatedFromGlobals(t *testing.T) {
 			ag.Tools.Register(tools.Tool{
 				Name: "agent_local_tool",
 				Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
-					return tools.Result{Text: "local-ok", OK: tools.BoolPtr(true)}, nil
+					return tools.Result{Text: "local-ok", OK: new(true)}, nil
 				},
 			})
 			if _, exists := tools.DefaultRegistry.Get("agent_local_tool"); exists {
@@ -1124,9 +1124,7 @@ func TestNewAgentNilArgsAndGettersIsolatedFromGlobals(t *testing.T) {
 
 			var wg sync.WaitGroup
 			for range 4 {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
+				wg.Go(func() {
 					zero.State(ctx, "working")
 					zero.Count(ctx, llm.Usage{TotalTokens: 1})
 					_ = zero.Sections(ctx)
@@ -1142,7 +1140,7 @@ func TestNewAgentNilArgsAndGettersIsolatedFromGlobals(t *testing.T) {
 					if res.OK == nil || *res.OK {
 						t.Errorf("(&Agent{}).tools().Run(global_spy_tool) muss fehlschlagen: %#v", res)
 					}
-				}()
+				})
 			}
 			wg.Wait()
 

@@ -167,8 +167,8 @@ func (s *PKCELoginSession) isValidCallbackHost(hostHeader string) bool {
 	if h == expected {
 		return true
 	}
-	if strings.HasPrefix(expected, "localhost:") {
-		port := strings.TrimPrefix(expected, "localhost:")
+	if after, ok := strings.CutPrefix(expected, "localhost:"); ok {
+		port := after
 		if h == "127.0.0.1:"+port || h == "[::1]:"+port {
 			return true
 		}

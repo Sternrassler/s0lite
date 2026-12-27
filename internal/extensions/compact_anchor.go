@@ -48,11 +48,7 @@ func (c *CompactExtension) AnchorConfig() (enabled bool, recentCount int) {
 	}
 	if raw, ok := cfg.Get("context", "anchor_messages"); ok {
 		if n, ok := asInt(raw); ok {
-			if n < 0 {
-				recentCount = 0
-			} else {
-				recentCount = n
-			}
+			recentCount = max(n, 0)
 		}
 	}
 	return enabled, recentCount

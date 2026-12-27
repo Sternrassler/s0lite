@@ -165,7 +165,7 @@ func parseSemVer(raw string) ([]int, bool) {
 
 func compareSemVer(a, b []int) int {
 	n := max(len(a), len(b))
-	for i := 0; i < n; i++ {
+	for i := range n {
 		var va, vb int
 		if i < len(a) {
 			va = a[i]
@@ -193,8 +193,8 @@ func Satisfies(have, wanted string) bool {
 		return false
 	}
 
-	clauses := strings.Split(w, ",")
-	for _, rawClause := range clauses {
+	clauses := strings.SplitSeq(w, ",")
+	for rawClause := range clauses {
 		clause := strings.TrimSpace(rawClause)
 		if clause == "" || clause == "*" {
 			continue
@@ -487,7 +487,7 @@ func (p *PluginsExtension) Tips() []string {
 			continue
 		}
 		normalized := strings.ReplaceAll(string(raw), "\r\n", "\n")
-		for _, line := range strings.Split(normalized, "\n") {
+		for line := range strings.SplitSeq(normalized, "\n") {
 			trimmed := strings.TrimSpace(core.SanitizeTerminalText(line))
 			if trimmed != "" {
 				tips = append(tips, trimmed)

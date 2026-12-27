@@ -414,7 +414,7 @@ func isShellBinaryName(name string) bool {
 }
 
 func scanLiteralDeliveryWords(label string, args []shellWord) string {
-	for j := 0; j < len(args); j++ {
+	for j := range args {
 		w := args[j]
 		if w.isDynamic() || w.value == "" {
 			continue

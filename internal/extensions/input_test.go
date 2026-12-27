@@ -162,7 +162,7 @@ func TestBoxEditingSelectionGoalColUndoRedoAndSecret(t *testing.T) {
 
 	// Undo-Limit von MaxUndo = 100
 	bLimit := NewBox()
-	for i := 0; i < 120; i++ {
+	for i := range 120 {
 		bLimit.Insert(fmt.Sprintf("%d", i%10))
 		bLimit.Insert(" ")
 	}
@@ -320,7 +320,7 @@ func TestInputExtensionHistoryMenuScrollbarAndHandlers(t *testing.T) {
 
 	// Volltext-Filter über alle Wörter in Choices + Scrollbar + MENU_ROWS=20 / height-10 + umbrochene Beschreibung
 	var many []Choice
-	for idx := 0; idx < 30; idx++ {
+	for idx := range 30 {
 		many = append(many, Choice{
 			Value:       fmt.Sprintf("item-%02d", idx),
 			Label:       fmt.Sprintf("Eintrag %02d", idx),
@@ -1093,13 +1093,13 @@ func TestInputReviewRound2Fixes(t *testing.T) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		for n := 0; n < 50; n++ {
+		for range 50 {
 			raceUI.Write("parallel\n", core.WriteOptions{})
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		for n := 0; n < 20; n++ {
+		for range 20 {
 			raceInp.install()
 			raceInp.uninstall()
 		}

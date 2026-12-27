@@ -72,7 +72,7 @@ func isTrustedGitExecPathBinary(ctx context.Context, rawPath string) bool {
 	if execPath == "" {
 		return false
 	}
-	for _, execDir := range strings.Split(execPath, string(os.PathListSeparator)) {
+	for execDir := range strings.SplitSeq(execPath, string(os.PathListSeparator)) {
 		execDir = strings.TrimSpace(execDir)
 		if execDir == "" || !filepath.IsAbs(execDir) {
 			continue
@@ -215,8 +215,8 @@ func isForbiddenGitConfigKey(keyLower string) bool {
 func inspectGitInlineConfigOpt(rawKV string) (aliasName string, aliasVal string, isAlias bool, immediateErr string, deliveryErr string) {
 	key, val, hasEq := strings.Cut(rawKV, "=")
 	keyLower := strings.ToLower(strings.TrimSpace(key))
-	if strings.HasPrefix(keyLower, "alias.") {
-		name := strings.TrimPrefix(keyLower, "alias.")
+	if after, ok := strings.CutPrefix(keyLower, "alias."); ok {
+		name := after
 		if name == "" || strings.ContainsAny(name, " \t\n") || !hasEq || !isValidGitAliasConfigKey(name) {
 			return "", "", false, fmt.Sprintf("ungültige git -c Alias-Definition %q ist im Modus enforce blockiert", rawKV), ""
 		}

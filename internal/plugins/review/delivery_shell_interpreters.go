@@ -295,7 +295,7 @@ func checkScriptInterpreterInvocation(cmdBase, kind string, assigns []envAssign,
 		}
 
 	case "pwsh":
-		for i := 0; i < len(args); i++ {
+		for i := range args {
 			w := args[i]
 			lower := strings.ToLower(w.value)
 			if lower == "-c" || lower == "-command" {

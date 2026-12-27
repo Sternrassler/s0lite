@@ -64,7 +64,7 @@ func TestRegistryLifecycleHooksStepAndRunCases(t *testing.T) {
 			msg, _ := args["msg"].(string)
 			return Result{
 				Text:   "ok:" + msg,
-				OK:     BoolPtr(true),
+				OK:     new(true),
 				Extras: map[string]any{"len": len(msg)},
 			}, nil
 		},
@@ -249,7 +249,7 @@ func TestRegistryRunRecoversToolAndHookPanics(t *testing.T) {
 	reg2.Register(Tool{
 		Name: "oktool",
 		Run: func(_ context.Context, _ map[string]any) (Result, error) {
-			return Result{Text: "ok", OK: BoolPtr(true)}, nil
+			return Result{Text: "ok", OK: new(true)}, nil
 		},
 	})
 	hooks2.Before("tools.start", 0, func(_ *core.Call) error {
@@ -274,7 +274,7 @@ func TestRegistryRunCallsFinishAfterHookPanic(t *testing.T) {
 		r.Register(Tool{
 			Name: "oktool",
 			Run: func(_ context.Context, _ map[string]any) (Result, error) {
-				return Result{Text: "ok", OK: BoolPtr(true)}, nil
+				return Result{Text: "ok", OK: new(true)}, nil
 			},
 		})
 		return h, r
@@ -470,7 +470,7 @@ func TestRegistryRunValidateArgsGateAndNormalization(t *testing.T) {
 			},
 			Run: func(_ context.Context, _ map[string]any) (Result, error) {
 				handlerCalls++
-				return Result{Text: "ok", OK: BoolPtr(true)}, nil
+				return Result{Text: "ok", OK: new(true)}, nil
 			},
 		})
 
@@ -522,7 +522,7 @@ func TestRegistryRunValidateArgsGateAndNormalization(t *testing.T) {
 			},
 			Run: func(_ context.Context, _ map[string]any) (Result, error) {
 				handlerCalls++
-				return Result{Text: "ok", OK: BoolPtr(true)}, nil
+				return Result{Text: "ok", OK: new(true)}, nil
 			},
 		})
 
@@ -590,7 +590,7 @@ func TestRegistryRunValidateArgsGateAndNormalization(t *testing.T) {
 			},
 			Run: func(_ context.Context, args map[string]any) (Result, error) {
 				handlerArgs = args
-				return Result{Text: "done", OK: BoolPtr(true)}, nil
+				return Result{Text: "done", OK: new(true)}, nil
 			},
 		})
 
@@ -666,7 +666,7 @@ func TestRegistryRunValidateArgsGateAndNormalization(t *testing.T) {
 			Run: func(_ context.Context, args map[string]any) (Result, error) {
 				handlerCalls++
 				gotID = args["id"]
-				return Result{Text: "ok", OK: BoolPtr(true)}, nil
+				return Result{Text: "ok", OK: new(true)}, nil
 			},
 		})
 
@@ -706,9 +706,9 @@ func TestRegistryRunValidateArgsGateAndNormalization(t *testing.T) {
 					t.Fatal("args darf nicht nil sein")
 				}
 				if v, ok := args["n"].(float64); ok && v == 3 {
-					return Result{Text: "nil-num", OK: BoolPtr(true)}, nil
+					return Result{Text: "nil-num", OK: new(true)}, nil
 				}
-				return Result{Text: "nil-empty", OK: BoolPtr(true)}, nil
+				return Result{Text: "nil-empty", OK: new(true)}, nil
 			},
 		})
 		reg.Register(Tool{
@@ -718,7 +718,7 @@ func TestRegistryRunValidateArgsGateAndNormalization(t *testing.T) {
 				if v, ok := args["n"].(float64); !ok || v != 7 {
 					t.Fatalf("emptyschema: n = %#v (%T), erwartet float64(7)", args["n"], args["n"])
 				}
-				return Result{Text: "empty-ok", OK: BoolPtr(true)}, nil
+				return Result{Text: "empty-ok", OK: new(true)}, nil
 			},
 		})
 
@@ -780,7 +780,7 @@ func TestNewRegistryNilAndZeroValueIsolatedFromGlobalHooks(t *testing.T) {
 		Name:        "global_only_tool",
 		Description: "Nur in DefaultRegistry",
 		Run: func(_ context.Context, _ map[string]any) (Result, error) {
-			return Result{Text: "global", OK: BoolPtr(true)}, nil
+			return Result{Text: "global", OK: new(true)}, nil
 		},
 	})
 	t.Cleanup(func() {
@@ -803,7 +803,7 @@ func TestNewRegistryNilAndZeroValueIsolatedFromGlobalHooks(t *testing.T) {
 				Name:        "isolated_tool",
 				Description: "Isoliertes Test-Tool",
 				Run: func(_ context.Context, _ map[string]any) (Result, error) {
-					return Result{Text: "isolated-ok", OK: BoolPtr(true)}, nil
+					return Result{Text: "isolated-ok", OK: new(true)}, nil
 				},
 			})
 			if _, exists := DefaultRegistry.Get("isolated_tool"); exists {
@@ -849,9 +849,7 @@ func TestNewRegistryNilAndZeroValueIsolatedFromGlobalHooks(t *testing.T) {
 			ctx := context.Background()
 			var wg sync.WaitGroup
 			for range 4 {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
+				wg.Go(func() {
 					if got := zero.List(ctx); len(got) != 0 {
 						t.Errorf("(&Registry{}).List() = %#v, erwartet leer", got)
 					}
@@ -864,7 +862,7 @@ func TestNewRegistryNilAndZeroValueIsolatedFromGlobalHooks(t *testing.T) {
 					if res.OK == nil || *res.OK {
 						t.Errorf("(&Registry{}).Run(global_only_tool) muss fehlschlagen: %#v", res)
 					}
-				}()
+				})
 			}
 			wg.Wait()
 
@@ -872,7 +870,7 @@ func TestNewRegistryNilAndZeroValueIsolatedFromGlobalHooks(t *testing.T) {
 			zeroWithTool.Register(Tool{
 				Name: "zero_local",
 				Run: func(_ context.Context, _ map[string]any) (Result, error) {
-					return Result{Text: "zero-ok", OK: BoolPtr(true)}, nil
+					return Result{Text: "zero-ok", OK: new(true)}, nil
 				},
 			})
 			if _, exists := DefaultRegistry.Get("zero_local"); exists {

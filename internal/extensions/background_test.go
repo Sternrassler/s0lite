@@ -286,14 +286,14 @@ func TestBackgroundStopConcurrentWithAgentTurnAndPreservesEndedOnCancel(t *testi
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		for i := 0; i < 20; i++ {
+		for range 20 {
 			_, _ = hooks.Invoke("agent.turn", nil)
 			time.Sleep(2 * time.Millisecond)
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		for i := 0; i < 20; i++ {
+		for range 20 {
 			bg.Stop()
 			time.Sleep(2 * time.Millisecond)
 		}

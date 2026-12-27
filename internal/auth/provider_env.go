@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
@@ -362,4 +364,235 @@ func ExtractJWTExp(claims map[string]any) (int64, bool) {
 		}
 	}
 	return 0, false
+}
+
+// ConfigCache speichert thread-sicher die zuletzt beobachtete Konfiguration eines Provider-Plugins.
+type ConfigCache struct {
+	mu       sync.RWMutex
+	observed *core.Config
+}
+
+// Remember merkt sich eine nicht-leere Konfiguration.
+func (c *ConfigCache) Remember(cfg *core.Config) {
+	if c == nil || cfg == nil {
+		return
+	}
+	c.mu.Lock()
+	c.observed = cfg
+	c.mu.Unlock()
+}
+
+// Resolve liefert explicit, sonst die zuletzt beobachtete Konfiguration, sonst DefaultConfig.
+func (c *ConfigCache) Resolve(explicit *core.Config) *core.Config {
+	if explicit != nil {
+		return explicit
+	}
+	if c != nil {
+		c.mu.RLock()
+		cfg := c.observed
+		c.mu.RUnlock()
+		if cfg != nil {
+			return cfg
+		}
+	}
+	cfg, _ := core.DefaultConfig()
+	return cfg
+}
+
+// ResolveWithFallback liefert explicit, sonst fallback, sonst Resolve(nil).
+func (c *ConfigCache) ResolveWithFallback(explicit, fallback *core.Config) *core.Config {
+	if explicit != nil {
+		return explicit
+	}
+	if fallback != nil {
+		return fallback
+	}
+	return c.Resolve(nil)
+}
+
+// ResolveClientID liefert explizite Client-ID, sonst Umgebungsvariable, sonst Default.
+func ResolveClientID(explicit, envKey, defaultID string, cfg *core.Config) string {
+	if v := strings.TrimSpace(explicit); v != "" {
+		return v
+	}
+	if v := ReadEnvKey(cfg, envKey); v != "" {
+		return v
+	}
+	return defaultID
+}
+
+// SleepContext wartet d mit optionaler benutzerdefinierter Sleep-Funktion und respektiert ctx.Done().
+func SleepContext(ctx context.Context, d time.Duration, custom func(context.Context, time.Duration) error) error {
+	if d <= 0 {
+		return nil
+	}
+	if custom != nil {
+		return custom(ctx, d)
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// SaveProviderAuthMode persistiert providers.<presetName>.extras.auth in der globalen Konfiguration.
+func SaveProviderAuthMode(cfg *core.Config, presetName, mode, label string) error {
+	if cfg == nil {
+		var err error
+		cfg, err = core.DefaultConfig()
+		if err != nil || cfg == nil {
+			return errors.New("keine Konfiguration zum Speichern des " + label + "-Auth-Modus verfügbar")
+		}
+	}
+	return cfg.Save(map[string]any{
+		"providers": map[string]any{
+			presetName: map[string]any{
+				"extras": map[string]any{
+					"auth": mode,
+				},
+			},
+		},
+	}, true)
+}
+
+// IsSubscriptionAuthActive prüft, ob ein Provider-Request im OAuth-Subscription-Modus authentifiziert werden soll.
+func IsSubscriptionAuthActive(mode, resolvedKey string, req *http.Request, toks EnvTokens, urlMatch func(*url.URL) bool, authHeaders ...string) bool {
+	switch mode {
+	case "oauth":
+		return true
+	case "api-key", "apikey", "api_key":
+		return false
+	}
+	if strings.TrimSpace(resolvedKey) != "" {
+		return false
+	}
+	if req != nil {
+		for _, hdr := range authHeaders {
+			if strings.TrimSpace(req.Header.Get(hdr)) != "" {
+				return false
+			}
+		}
+	}
+	if toks.AccessToken == "" && toks.RefreshToken == "" {
+		return false
+	}
+	return req != nil && urlMatch != nil && urlMatch(req.URL)
+}
+
+type chooseProviderStateKey struct {
+	preset string
+}
+
+type chooseProviderState struct {
+	selected bool
+}
+
+func makeChooseProviderStateKey(presetName string) chooseProviderStateKey {
+	return chooseProviderStateKey{preset: strings.ToLower(strings.TrimSpace(presetName))}
+}
+
+// WrapProviderInputRun unterdrückt den generischen API-Key-Prompt im /provider-Dialog,
+// sobald das angegebene Provider-Preset gewählt wurde.
+func WrapProviderInputRun(call *core.Call, next func() error, presetName string) error {
+	if call == nil || call.Context == nil || len(call.Args) == 0 {
+		return next()
+	}
+	state, _ := call.Context.Value(makeChooseProviderStateKey(presetName)).(*chooseProviderState)
+	if state == nil {
+		return next()
+	}
+	box, ok := call.Args[0].(core.DialogLabeler)
+	if !ok || box == nil {
+		return next()
+	}
+	label := box.DialogLabel()
+	if label == "Provider" {
+		err := next()
+		if err == nil {
+			if s, ok := call.Result.(string); ok && strings.EqualFold(strings.TrimSpace(s), presetName) {
+				state.selected = true
+			}
+		}
+		return err
+	}
+	if state.selected && strings.HasPrefix(label, "API Key (") {
+		call.SetResult("")
+		return nil
+	}
+	return next()
+}
+
+// WrapChooseProvider umschließt model.choose_provider für OAuth-fähige Provider-Presets
+// und ruft onChosen auf, wenn das Preset interaktiv gewählt wurde.
+func WrapChooseProvider(
+	call *core.Call,
+	next func() error,
+	presetName string,
+	explicitCfg *core.Config,
+	cache *ConfigCache,
+	onChosen func(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error,
+) error {
+	if call == nil {
+		return next()
+	}
+	origCtx := call.Context
+	if origCtx == nil {
+		origCtx = context.Background()
+	}
+
+	var cfg *core.Config
+	var hooks *core.HookRegistry
+	var ui *core.UI
+	if len(call.Args) > 1 {
+		cfg, _ = call.Args[1].(*core.Config)
+	}
+	if len(call.Args) > 2 {
+		hooks, _ = call.Args[2].(*core.HookRegistry)
+	}
+	if len(call.Args) > 3 {
+		ui, _ = call.Args[3].(*core.UI)
+	}
+	if hooks == nil {
+		hooks = core.Hooks
+	}
+	if ui == nil {
+		ui = core.DefaultUI
+	}
+
+	if !core.Asking(origCtx, hooks, ui) {
+		return next()
+	}
+
+	state := &chooseProviderState{}
+	call.Context = context.WithValue(origCtx, makeChooseProviderStateKey(presetName), state)
+	err := next()
+	call.Context = origCtx
+	if err != nil {
+		return err
+	}
+	if call.Err != nil {
+		return call.Err
+	}
+
+	chosen, _ := call.Result.(string)
+	if !strings.EqualFold(strings.TrimSpace(chosen), presetName) {
+		return nil
+	}
+
+	if explicitCfg != nil {
+		cfg = explicitCfg
+	} else if cfg != nil {
+		cache.Remember(cfg)
+	} else {
+		cfg = cache.Resolve(nil)
+	}
+	if !core.Asking(origCtx, hooks, ui) {
+		return nil
+	}
+
+	return onChosen(origCtx, call, cfg, hooks, ui)
 }

@@ -8,12 +8,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/redact"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
@@ -143,7 +145,7 @@ func preparePlanReviewSnapshot(repoRoot, planPath string, contextPaths []string,
 		return nil, fmt.Errorf("review_plan: Plan-Datei ungültig: %w", err)
 	}
 	var redactedInputs bool
-	sanPlan := SanitizeAndScan(planText)
+	sanPlan := redact.Scan(planText)
 	if sanPlan.Redacted {
 		redactedInputs = true
 	}
@@ -151,7 +153,7 @@ func preparePlanReviewSnapshot(repoRoot, planPath string, contextPaths []string,
 
 	sanObjective := ""
 	if strings.TrimSpace(objective) != "" {
-		so := SanitizeAndScan(strings.TrimSpace(objective))
+		so := redact.Scan(strings.TrimSpace(objective))
 		if so.Redacted {
 			redactedInputs = true
 		}
@@ -185,7 +187,7 @@ func preparePlanReviewSnapshot(repoRoot, planPath string, contextPaths []string,
 		}
 		seenCtx[cleanCP] = struct{}{}
 
-		sanCtx := SanitizeAndScan(text)
+		sanCtx := redact.Scan(text)
 		if sanCtx.Redacted {
 			redactedInputs = true
 		}
@@ -266,7 +268,7 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 				WithReasoning(strings.TrimSpace(req.Reasoning))
 			builtReq, buildErr := builder.Build()
 			if buildErr != nil {
-				res.Error = SanitizeAndScan(buildErr.Error()).Text
+				res.Error = redact.Scan(buildErr.Error()).Text
 				res.callErr = buildErr
 				results[idx] = res
 				return
@@ -292,7 +294,7 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 				}
 			}
 			if callErr != nil {
-				res.Error = SanitizeAndScan(callErr.Error()).Text
+				res.Error = redact.Scan(callErr.Error()).Text
 				res.callErr = callErr
 				results[idx] = res
 				return
@@ -303,7 +305,7 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 				results[idx] = res
 				return
 			}
-			sanOut := SanitizeAndScan(output).Text
+			sanOut := redact.Scan(output).Text
 			res.Output = sanOut
 			res.Verdict = parsePlanLensVerdict(output)
 			results[idx] = res
@@ -368,8 +370,8 @@ func formatWithLineNumbers(text string) string {
 func parsePlanLensVerdict(output string) string {
 	lines := strings.Split(output, "\n")
 	lastNonEmpty := ""
-	for i := len(lines) - 1; i >= 0; i-- {
-		line := strings.TrimSpace(lines[i])
+	for _, line := range slices.Backward(lines) {
+		line := strings.TrimSpace(line)
 		if line != "" {
 			lastNonEmpty = line
 			break
@@ -665,7 +667,7 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 			for _, att := range cascadeRes.CandidatesTried {
 				reasons = append(reasons, fmt.Sprintf("%s=%s(%s)", att.Candidate, att.Outcome, att.Reason))
 			}
-			return failToolResult(fmt.Errorf("review_plan: kein unabhängiger Reviewer erfolgreich: %s", core.SanitizeTerminalText(SanitizeAndScan(strings.Join(reasons, "; ")).Text))), nil
+			return failToolResult(fmt.Errorf("review_plan: kein unabhängiger Reviewer erfolgreich: %s", core.SanitizeTerminalText(redact.Scan(strings.Join(reasons, "; ")).Text))), nil
 		}
 	} else {
 		var ok bool
@@ -683,7 +685,7 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 	}
 	return tools.Result{
 		Text: encoded,
-		OK:   tools.BoolPtr(!rep.HasErrors && rep.Verdict == PlanVerdictPass),
+		OK:   new(!rep.HasErrors && rep.Verdict == PlanVerdictPass),
 	}, nil
 }
 

@@ -121,7 +121,7 @@ func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, 
 		coverageDeficitReasons []string
 		budgetUsage            BudgetUsage
 		diffSHA256             string
-		publishPatch           = rawPatch
+		publishPatch           string
 	)
 
 	if stageDec.RequiresLLMReview {

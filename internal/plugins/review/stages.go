@@ -122,7 +122,7 @@ func NormalizeSignals(s *ReviewSignals) NormalizedReviewSignals {
 type UserApproval struct {
 	Approved       bool      `json:"approved"`
 	ApprovedBy     string    `json:"approvedBy,omitempty"`
-	ApprovedAt     time.Time `json:"approvedAt,omitempty"`
+	ApprovedAt     time.Time `json:"approvedAt"`
 	RunID          string    `json:"runId,omitempty"`
 	RecordSHA256   string    `json:"recordSha256,omitempty"`
 	OverrideReason string    `json:"overrideReason,omitempty"`

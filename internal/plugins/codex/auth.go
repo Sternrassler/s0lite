@@ -63,39 +63,15 @@ func (a *Adapter) now() time.Time {
 	return time.Now()
 }
 
-func (a *Adapter) rememberConfig(cfg *core.Config) {
-	if a == nil || cfg == nil {
-		return
-	}
-	a.cfgMu.Lock()
-	a.observedCfg = cfg
-	a.cfgMu.Unlock()
-}
-
-func (a *Adapter) config() *core.Config {
-	if a != nil {
-		if a.Config != nil {
-			return a.Config
-		}
-		a.cfgMu.RLock()
-		cfg := a.observedCfg
-		a.cfgMu.RUnlock()
-		if cfg != nil {
-			return cfg
-		}
-	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
-}
-
 func (a *Adapter) resolveEffectiveConfig(client *llm.Client) *core.Config {
-	if a != nil && a.Config != nil {
-		return a.Config
+	var clientCfg *core.Config
+	if client != nil {
+		clientCfg = client.Config
 	}
-	if client != nil && client.Config != nil {
-		return client.Config
+	if a == nil {
+		return (*auth.ConfigCache)(nil).ResolveWithFallback(nil, clientCfg)
 	}
-	return a.config()
+	return a.cfgCache.ResolveWithFallback(a.Config, clientCfg)
 }
 
 func (a *Adapter) isCodexAPIKeyMode(prov llm.Provider, cfg *core.Config, req *http.Request) bool {
@@ -176,20 +152,11 @@ func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthRe
 }
 
 func (a *Adapter) sleep(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return nil
+	var custom func(context.Context, time.Duration) error
+	if a != nil {
+		custom = a.Sleep
 	}
-	if a != nil && a.Sleep != nil {
-		return a.Sleep(ctx, d)
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
+	return auth.SleepContext(ctx, d, custom)
 }
 
 func (a *Adapter) authHTTPClient(fallback *http.Client) *http.Client {

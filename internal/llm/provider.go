@@ -43,7 +43,7 @@ type Provider struct {
 	Headers     map[string]string `json:"headers,omitempty"`
 	Ask         []string          `json:"ask,omitempty"`
 	Placement   string            `json:"placement,omitempty"`
-	Reasoning   ReasoningConfig   `json:"reasoning,omitempty"`
+	Reasoning   ReasoningConfig   `json:"reasoning"`
 	Models      map[string]any    `json:"models,omitempty"`
 	Extras      map[string]any    `json:"extras,omitempty"`
 }

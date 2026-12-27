@@ -317,13 +317,12 @@ func TestRouterTelemetryNoTiersConfiguredSkipsRecording(t *testing.T) {
 func TestRouterTelemetryZeroPII(t *testing.T) {
 	// Struct invariant: no string, byte-slice, map, or pointer fields in telemetry types.
 	for _, typ := range []reflect.Type{
-		reflect.TypeOf(RoutingTelemetry{}),
-		reflect.TypeOf(TelemetrySnapshot{}),
+		reflect.TypeFor[RoutingTelemetry](),
+		reflect.TypeFor[TelemetrySnapshot](),
 	} {
-		for i := 0; i < typ.NumField(); i++ {
-			f := typ.Field(i)
+		for f := range typ.Fields() {
 			switch f.Type.Kind() {
-			case reflect.String, reflect.Slice, reflect.Map, reflect.Ptr, reflect.Interface:
+			case reflect.String, reflect.Slice, reflect.Map, reflect.Pointer, reflect.Interface:
 				t.Fatalf("telemetry type %s contains disallowed field %s (%s) — potential PII storage", typ.Name(), f.Name, f.Type)
 			}
 		}
@@ -411,11 +410,11 @@ func TestRouterTelemetryConcurrentRace(t *testing.T) {
 	const itersPerWorker = 30 // divisible by 3: 10 unmatched, 10 single, 10 multi per worker
 
 	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
+	for w := range workers {
 		wg.Add(1)
 		go func(id int) {
 			defer wg.Done()
-			for i := 0; i < itersPerWorker; i++ {
+			for i := range itersPerWorker {
 				var prompt string
 				switch i % 3 {
 				case 0:

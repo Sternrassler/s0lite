@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -444,7 +445,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 		}
 
 		var dirs []dirChange
-		for i := 0; i < targetIdx; i++ {
+		for i := range targetIdx {
 			prev := analyzed[i]
 			if prev.isEmpty {
 				continue
@@ -552,7 +553,7 @@ func analyzeShellScript(script string, insideNested bool) (*deliveryIntent, stri
 		var aliasDirs []dirChange
 		dirErr := ""
 		preCmdErr := ""
-		for k := 0; k < pIdx; k++ {
+		for k := range pIdx {
 			prev := analyzed[k]
 			if prev.isEmpty {
 				continue
@@ -678,8 +679,8 @@ func applyCompoundScopePrefixes(scopes []compoundScope, st shellStmt) ([]compoun
 }
 
 func closeCompoundScope(scopes []compoundScope, kind string, hasFileInputRedir bool) ([]compoundScope, string) {
-	for idx := len(scopes) - 1; idx >= 0; idx-- {
-		if scopes[idx].kind != kind {
+	for idx, scope := range slices.Backward(scopes) {
+		if scope.kind != kind {
 			continue
 		}
 		hasRead := false

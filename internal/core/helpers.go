@@ -1,0 +1,190 @@
+package core
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func cloneTrueKeys(m map[string]bool) map[string]bool {
+	cp := make(map[string]bool, len(m))
+	for k, v := range m {
+		if v {
+			cp[k] = true
+		}
+	}
+	return cp
+}
+
+// UnwrapWriterFile entpackt verschachtelte io.Writer-Wrapper bis zu einer zugrundeliegenden *os.File.
+func UnwrapWriterFile(w io.Writer) (*os.File, bool) {
+	for w != nil {
+		if f, ok := w.(*os.File); ok {
+			return f, true
+		}
+		unwrapper, ok := w.(interface{ Unwrap() io.Writer })
+		if !ok {
+			return nil, false
+		}
+		next := unwrapper.Unwrap()
+		if next == w {
+			return nil, false
+		}
+		w = next
+	}
+	return nil, false
+}
+
+// IsolateProtocolStdout trennt einen strukturierten Protokoll-Stream (ACP/Pipe) von normalen
+// UI-Stdout-Ausgaben, indem bei realem Stdout-File der FD dupliziert und Stdout auf Stderr umgeleitet wird.
+func IsolateProtocolStdout(u *UI) (protoOut io.Writer, restoreFD func()) {
+	origOut, origErr := u.Writers()
+	if origOut == nil {
+		origOut = os.Stdout
+	}
+	if origErr == nil {
+		origErr = os.Stderr
+	}
+	protoOut = origOut
+	restoreFD = func() {}
+
+	if outFile, ok := u.StdoutFile(); ok && outFile == os.Stdout {
+		outFD := int(outFile.Fd())
+		errFD := int(os.Stderr.Fd())
+		if errFile, errOk := UnwrapWriterFile(origErr); errOk {
+			errFD = int(errFile.Fd())
+		}
+		if errFD != outFD {
+			if dupFD, err := syscall.Dup(outFD); err == nil {
+				syscall.CloseOnExec(dupFD)
+				protoFile := os.NewFile(uintptr(dupFD), "protocol-stdout")
+				if dupErr := DupFD(errFD, outFD); dupErr == nil {
+					protoOut = protoFile
+					restoreFD = func() {
+						_ = DupFD(dupFD, outFD)
+						_ = protoFile.Close()
+					}
+				} else {
+					_ = protoFile.Close()
+				}
+			}
+		}
+	}
+
+	u.SwapWriters(origErr, nil)
+	return protoOut, restoreFD
+}
+
+// MatchGlobSegments vergleicht Pfadsegmente gegen Glob-Segmente inklusive "**".
+func MatchGlobSegments(patSegs, tgtSegs []string) bool {
+	if len(patSegs) == 0 {
+		return len(tgtSegs) == 0
+	}
+	if patSegs[0] == "**" {
+		for len(patSegs) > 1 && patSegs[1] == "**" {
+			patSegs = patSegs[1:]
+		}
+		if len(patSegs) == 1 {
+			return true
+		}
+		for i := 0; i <= len(tgtSegs); i++ {
+			if MatchGlobSegments(patSegs[1:], tgtSegs[i:]) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(tgtSegs) == 0 {
+		return false
+	}
+	ok, err := path.Match(patSegs[0], tgtSegs[0])
+	if err != nil || !ok {
+		return false
+	}
+	return MatchGlobSegments(patSegs[1:], tgtSegs[1:])
+}
+
+// IsASCIIDigits prüft, ob s nicht leer ist und ausschließlich aus ASCII-Ziffern besteht.
+func IsASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// FormatElapsed formatiert eine Zeitspanne kompakt als "12s", "3m05s" oder "1h04m".
+func FormatElapsed(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	secs := int(d.Seconds())
+	if secs < 60 {
+		return fmt.Sprintf("%ds", secs)
+	}
+	if secs < 3600 {
+		return fmt.Sprintf("%dm%02ds", secs/60, secs%60)
+	}
+	return fmt.Sprintf("%dh%02dm", secs/3600, (secs%3600)/60)
+}
+
+// ExpandHomePath ersetzt ein führendes "~" oder "~/" durch das Benutzer-Home-Verzeichnis.
+func ExpandHomePath(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if trimmed == "~" {
+				return home
+			}
+			return filepath.Join(home, trimmed[2:])
+		}
+	}
+	return trimmed
+}
+
+// CountWrappedLines berechnet bei gegebener Terminal-Spaltenbreite die Anzahl der Zeilenumbrüche
+// nach SanitizeTerminalText (inkl. Tabs und breiten/kombinierenden Runen).
+func CountWrappedLines(text string, cols int) int {
+	if cols <= 0 {
+		cols = 80
+	}
+	cleaned := SanitizeTerminalText(text)
+	lines := 0
+	col := 0
+	for _, r := range cleaned {
+		if r == '\n' {
+			lines++
+			col = 0
+			continue
+		}
+		if r == '\t' {
+			nextTab := ((col / 8) + 1) * 8
+			if nextTab > cols {
+				lines++
+				col = 0
+			} else {
+				col = nextTab
+			}
+			continue
+		}
+		rw := RuneDisplayWidth(r)
+		if rw == 0 {
+			continue
+		}
+		if col > 0 && col+rw > cols {
+			lines++
+			col = 0
+		}
+		col += rw
+	}
+	return lines
+}

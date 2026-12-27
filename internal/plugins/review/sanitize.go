@@ -30,20 +30,6 @@ const (
 // SanitizeFinding dokumentiert eine ausgelöste Secret-Redaktionsregel ohne Klartext-Leak.
 type SanitizeFinding = redact.Finding
 
-// SanitizeResult beschreibt das Ergebnis von SanitizeAndScan.
-type SanitizeResult = redact.Result
-
-// SanitizeAndScan erkennt und redigiert bekannte Secret-, Token-, Key- und Zugangsdatenmuster
-// idempotent und gibt den bereinigten Text samt geheimnisfreiem Befundbericht zurück.
-func SanitizeAndScan(input string) SanitizeResult {
-	return redact.Scan(input)
-}
-
-// SanitizeStrings bereinigt alle Zeichenketten in items mittels SanitizeAndScan.
-func SanitizeStrings(items []string) ([]string, bool) {
-	return redact.Strings(items)
-}
-
 // SanitizeHTTPError bildet beliebige Transport-/HTTP-Fehler auf einen geheimnisfreien,
 // strukturierten Fehlercode ab (für *llm.HTTPError ausschließlich via SanitizedCode()).
 func SanitizeHTTPError(err error) string {
@@ -64,8 +50,7 @@ func SanitizeHTTPError(err error) string {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "timeout"
 	}
-	var netErr net.Error
-	if errors.As(err, &netErr) {
+	if netErr, ok := errors.AsType[net.Error](err); ok {
 		if netErr.Timeout() {
 			return "timeout"
 		}
@@ -85,40 +70,27 @@ func SanitizeHTTPError(err error) string {
 }
 
 // sanitizeRecordCopy erstellt eine bereinigte Kopie von rec ohne Klartext-Secrets.
-func sanitizeRecordCopy(rec *ReviewRecord) (*ReviewRecord, bool) {
+func sanitizeRecordCopy(rec *ReviewRecord) *ReviewRecord {
 	if rec == nil {
-		return nil, false
+		return nil
 	}
 	cp := rec.Clone()
-	redacted := false
-
 	apply := func(s *string) {
 		if s == nil || *s == "" {
 			return
 		}
-		res := SanitizeAndScan(*s)
-		*s = res.Text
-		if res.Redacted {
-			redacted = true
+		*s = redact.Scan(*s).Text
+	}
+	applySlice := func(ss *[]string) {
+		if len(*ss) > 0 {
+			*ss, _ = redact.Strings(*ss)
 		}
 	}
 
 	apply(&cp.Objective)
-	if len(cp.SuccessCriteria) > 0 {
-		san, r := SanitizeStrings(cp.SuccessCriteria)
-		cp.SuccessCriteria = san
-		redacted = redacted || r
-	}
-	if len(cp.Gaps) > 0 {
-		san, r := SanitizeStrings(cp.Gaps)
-		cp.Gaps = san
-		redacted = redacted || r
-	}
-	if len(cp.CoverageDeficitReasons) > 0 {
-		san, r := SanitizeStrings(cp.CoverageDeficitReasons)
-		cp.CoverageDeficitReasons = san
-		redacted = redacted || r
-	}
+	applySlice(&cp.SuccessCriteria)
+	applySlice(&cp.Gaps)
+	applySlice(&cp.CoverageDeficitReasons)
 	if cp.SelfCheck != nil {
 		apply(&cp.SelfCheck.Command)
 	}
@@ -130,16 +102,8 @@ func sanitizeRecordCopy(rec *ReviewRecord) (*ReviewRecord, bool) {
 		apply(&cp.Reviewers[i].Summary)
 		apply(&cp.Reviewers[i].ReportMarkdown)
 		apply(&cp.Reviewers[i].RawResponse)
-		if len(cp.Reviewers[i].Gaps) > 0 {
-			san, r := SanitizeStrings(cp.Reviewers[i].Gaps)
-			cp.Reviewers[i].Gaps = san
-			redacted = redacted || r
-		}
-		if len(cp.Reviewers[i].CoverageDeficitReasons) > 0 {
-			san, r := SanitizeStrings(cp.Reviewers[i].CoverageDeficitReasons)
-			cp.Reviewers[i].CoverageDeficitReasons = san
-			redacted = redacted || r
-		}
+		applySlice(&cp.Reviewers[i].Gaps)
+		applySlice(&cp.Reviewers[i].CoverageDeficitReasons)
 		for j := range cp.Reviewers[i].Findings {
 			apply(&cp.Reviewers[i].Findings[j].Title)
 			apply(&cp.Reviewers[i].Findings[j].Detail)
@@ -148,7 +112,7 @@ func sanitizeRecordCopy(rec *ReviewRecord) (*ReviewRecord, bool) {
 	for i := range cp.CandidatesTried {
 		apply(&cp.CandidatesTried[i].Reason)
 	}
-	return &cp, redacted
+	return &cp
 }
 
 // resolveRecordBaseDir liefert das zulässige Basisverzeichnis für Review-Nachweise.
@@ -196,7 +160,7 @@ func ensureNoSymlinkWithinBase(baseDir, target string) error {
 	}
 
 	cur := cleanBase
-	for _, seg := range strings.Split(rel, string(filepath.Separator)) {
+	for seg := range strings.SplitSeq(rel, string(filepath.Separator)) {
 		if seg == "" || seg == "." {
 			continue
 		}
@@ -334,17 +298,17 @@ func LoadPreviousRecord(cfg Config, repoRoot, repoID, taskID, previousRunID stri
 		return nil, fmt.Errorf("previousRecord: Integritätsprüfung fehlgeschlagen: %w", err)
 	}
 
-	sanitized, _ := sanitizeRecordCopy(&rec)
+	sanitized := sanitizeRecordCopy(&rec)
 	return sanitized, nil
 }
 
 // FormatPreviousRecordForPrompt serialisiert ein geladenes previousRecord kompakt und
 // garantiert secret-bereinigt für den externen Reviewer-Handoff.
-func FormatPreviousRecordForPrompt(rec *ReviewRecord) (string, SanitizeResult, error) {
+func FormatPreviousRecordForPrompt(rec *ReviewRecord) (string, redact.Result, error) {
 	if rec == nil {
-		return "", SanitizeResult{}, nil
+		return "", redact.Result{}, nil
 	}
-	sanitized, _ := sanitizeRecordCopy(rec)
+	sanitized := sanitizeRecordCopy(rec)
 	type compactFinding struct {
 		Severity string `json:"severity"`
 		File     string `json:"file,omitempty"`
@@ -365,13 +329,7 @@ func FormatPreviousRecordForPrompt(rec *ReviewRecord) (string, SanitizeResult, e
 		}
 		cf := make([]compactFinding, 0, len(r.Findings))
 		for _, f := range r.Findings {
-			cf = append(cf, compactFinding{
-				Severity: f.Severity,
-				File:     f.File,
-				Line:     f.Line,
-				Title:    f.Title,
-				Detail:   f.Detail,
-			})
+			cf = append(cf, compactFinding(f))
 		}
 		compactReviewers = append(compactReviewers, compactReviewer{
 			ReviewerID: r.ReviewerID,
@@ -399,8 +357,8 @@ func FormatPreviousRecordForPrompt(rec *ReviewRecord) (string, SanitizeResult, e
 	}
 	raw, err := json.Marshal(summary)
 	if err != nil {
-		return "", SanitizeResult{}, err
+		return "", redact.Result{}, err
 	}
-	res := SanitizeAndScan(string(raw))
+	res := redact.Scan(string(raw))
 	return res.Text, res, nil
 }

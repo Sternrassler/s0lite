@@ -119,7 +119,7 @@ func resolveTrustedRoot(root string) (string, bool) {
 
 func appendTipsFromContent(raw string, seen map[string]struct{}, dst []string) []string {
 	normalized := strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n")
-	for _, line := range strings.Split(normalized, "\n") {
+	for line := range strings.SplitSeq(normalized, "\n") {
 		trimmed := strings.TrimSpace(core.SanitizeTerminalText(line))
 		if trimmed == "" {
 			continue

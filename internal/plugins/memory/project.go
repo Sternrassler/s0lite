@@ -2,6 +2,7 @@ package memory
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -10,7 +11,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
+
+const gitResolveTimeout = 5 * time.Second
 
 // ResolveProjectID berechnet die deterministische 16-Hex-Zeichen-Projekt-ID
 // aus dem kanonischen Git-Root oder (falls kein Git-Repo) dem kanonischen cwd.
@@ -25,7 +29,9 @@ func ResolveProjectID(cwd string) (string, error) {
 	}
 	basePath := absCwd
 
-	cmd := exec.Command("git", "-C", absCwd, "rev-parse", "--show-toplevel")
+	ctx, cancel := context.WithTimeout(context.Background(), gitResolveTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", absCwd, "rev-parse", "--show-toplevel")
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -39,7 +45,11 @@ func ResolveProjectID(cwd string) (string, error) {
 			// regulärer Non-Repo-Fall -> Fallback auf cwd
 			basePath = absCwd
 		} else {
-			return "", &Error{Code: ErrUnavailable, Message: fmt.Sprintf("git rev-parse failed: %s", strings.TrimSpace(stderr.String()))}
+			detail := strings.TrimSpace(stderr.String())
+			if detail == "" {
+				detail = err.Error()
+			}
+			return "", &Error{Code: ErrUnavailable, Message: fmt.Sprintf("git rev-parse failed: %s", detail)}
 		}
 	} else {
 		top := strings.TrimSpace(stdout.String())

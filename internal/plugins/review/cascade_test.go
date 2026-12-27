@@ -16,10 +16,6 @@ import (
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
-func floatPtr(v float64) *float64 {
-	return &v
-}
-
 type fakeNetErr struct {
 	msg     string
 	timeout bool
@@ -182,7 +178,7 @@ func TestEvaluateRateLimitEvidenceAllBranches(t *testing.T) {
 			AuthContextHash: "hash-abc",
 			Model:           "claude-sonnet-5",
 			ResetAt:         now.Add(5 * time.Minute),
-			RemainingPct:    floatPtr(0),
+			RemainingPct:    new(0.0),
 		}
 	}
 
@@ -194,7 +190,7 @@ func TestEvaluateRateLimitEvidenceAllBranches(t *testing.T) {
 
 	// 2. Frische, passende Evidenz mit RemainingPct > 0 -> available.
 	availEv := validEv()
-	availEv.RemainingPct = floatPtr(42.5)
+	availEv.RemainingPct = new(42.5)
 	assAvail := EvaluateRateLimitEvidence(availEv, target, now, 120)
 	if assAvail.Status != RateLimitStatusAvailable || assAvail.Excluded {
 		t.Fatalf("Evidenz mit Restkapazität muss available sein, bekam %+v", assAvail)
@@ -270,7 +266,7 @@ func TestEvaluateRateLimitEvidenceAllBranches(t *testing.T) {
 		AuthContextHash: "hash-kimi",
 		Model:           "kimi-for-coding",
 		ResetAt:         now.Add(10 * time.Minute),
-		RemainingPct:    floatPtr(0),
+		RemainingPct:    new(0.0),
 	}
 	if got := EvaluateRateLimitEvidence(sharedEv, sharedTarget, now, 120); got.Status != RateLimitStatusLimit || !got.Excluded {
 		t.Fatalf("gemeinsamer Limitbereich muss erschöpftes Limit erkennen, bekam %+v", got)
@@ -301,7 +297,7 @@ func TestCascadeHookDoesNotRefreshObservedAtAndDoesNotSilentlyExclude(t *testing
 			Endpoint:        "https://chatgpt.com/backend-api/codex/responses",
 			AuthContextHash: "hash-codex",
 			Model:           "gpt-5.4",
-			RemainingPct:    floatPtr(0),
+			RemainingPct:    new(0.0),
 		},
 	}
 
@@ -486,7 +482,7 @@ func TestCascadeLimitSelfReviewRules(t *testing.T) {
 		AuthContextHash: "h-anth",
 		Model:           "claude-sonnet-5",
 		ResetAt:         now.Add(5 * time.Minute),
-		RemainingPct:    floatPtr(0),
+		RemainingPct:    new(0.0),
 	}
 
 	resOK, err := sel.SelectAndRun(context.Background(), CascadeRequest{
@@ -707,7 +703,7 @@ func TestEvaluateRateLimitEvidenceMaxAgeCap(t *testing.T) {
 		AuthContextHash: target.AuthContextHash,
 		Model:           target.Model,
 		ResetAt:         now.Add(10 * time.Minute),
-		RemainingPct:    floatPtr(0),
+		RemainingPct:    new(0.0),
 	}
 	if got := EvaluateRateLimitEvidence(oversizedEv, target, now, 120); got.Status != RateLimitStatusUnknown || got.Excluded {
 		t.Fatalf("ev.MaxAgeSeconds=3600 darf Konfigurationslimit 120s nicht überschreiben, bekam %+v", got)

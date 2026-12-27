@@ -165,10 +165,7 @@ func (s *Shell) compactRawBufLocked() {
 	compacted = append(compacted, s.rawBuf[tailStart:]...)
 	s.rawBuf = compacted
 	if s.deltaStart >= tailStart {
-		s.deltaStart = headEnd + len(sep) + (s.deltaStart - tailStart)
-		if s.deltaStart > len(s.rawBuf) {
-			s.deltaStart = len(s.rawBuf)
-		}
+		s.deltaStart = min(headEnd+len(sep)+(s.deltaStart-tailStart), len(s.rawBuf))
 	} else if s.deltaStart > headEnd {
 		s.deltaStart = headEnd + len(sep)
 	}
@@ -229,7 +226,7 @@ func (s *Shell) handleChunk(p *PTY, chunk []byte, markReady func()) {
 			out := s.extractOutputBeforeMarkerLocked(cleaned, loc[0], markerText)
 			res := Result{
 				Output:   out,
-				OK:       BoolPtr(code == 0),
+				OK:       new(code == 0),
 				ExitCode: code,
 			}
 			wasBG := s.bg && !s.fgWaiting && !s.killed
@@ -281,8 +278,8 @@ func (s *Shell) extractOutputBeforeMarkerLocked(fullClean string, markerIdx int,
 	}
 	if s.deltaStart <= len(s.rawBuf) {
 		deltaClean := Clean(string(s.rawBuf[s.deltaStart:]))
-		if strings.HasSuffix(deltaClean, markerText) {
-			out := strings.TrimSuffix(deltaClean, markerText)
+		if before, ok := strings.CutSuffix(deltaClean, markerText); ok {
+			out := before
 			out = strings.TrimRight(out, "\n")
 			return limitOutput(out, maxOut)
 		}
@@ -322,7 +319,7 @@ func (s *Shell) handleEOF(p *PTY, markReady func()) {
 		}
 		res := Result{
 			Output:   out,
-			OK:       BoolPtr(false),
+			OK:       new(false),
 			ExitCode: 1,
 		}
 		wasBG := s.bg && !s.fgWaiting && !s.killed
@@ -425,7 +422,7 @@ func (s *Shell) closeInternal(killed bool) {
 	if s.running || doneCh != nil {
 		s.cmdResult = Result{
 			Output:   "[session closed]",
-			OK:       BoolPtr(false),
+			OK:       new(false),
 			ExitCode: 1,
 		}
 	}
@@ -528,10 +525,7 @@ func (s *Shell) waitForCommand(ctx context.Context, profile TimeoutProfile, back
 		var timer *time.Timer
 		var timerC <-chan time.Time
 		if !nextDeadline.IsZero() {
-			waitDur := time.Until(nextDeadline)
-			if waitDur < 0 {
-				waitDur = 0
-			}
+			waitDur := max(time.Until(nextDeadline), 0)
 			timer = time.NewTimer(waitDur)
 			timerC = timer.C
 		}
@@ -556,7 +550,7 @@ func (s *Shell) waitForCommand(ctx context.Context, profile TimeoutProfile, back
 			s.mu.Unlock()
 			return Result{
 				Output:   "[session closed]",
-				OK:       BoolPtr(false),
+				OK:       new(false),
 				ExitCode: 1,
 			}
 
@@ -621,7 +615,7 @@ func (s *Shell) waitForCommand(ctx context.Context, profile TimeoutProfile, back
 				} else {
 					res.Output = "[Cancelled]"
 				}
-				res.OK = BoolPtr(false)
+				res.OK = new(false)
 				return res
 			case <-drainTimer.C:
 				s.mu.Lock()
@@ -634,7 +628,7 @@ func (s *Shell) waitForCommand(ctx context.Context, profile TimeoutProfile, back
 					} else {
 						res.Output = "[Cancelled]"
 					}
-					res.OK = BoolPtr(false)
+					res.OK = new(false)
 					return res
 				}
 				out := strings.TrimRight(s.consumeDeltaLocked(), "\n")
@@ -647,7 +641,7 @@ func (s *Shell) waitForCommand(ctx context.Context, profile TimeoutProfile, back
 				}
 				return Result{
 					Output:   out,
-					OK:       BoolPtr(false),
+					OK:       new(false),
 					ExitCode: 130,
 				}
 			}

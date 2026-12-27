@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -94,9 +96,7 @@ func snapshotStartedEnv() map[string]string {
 
 func cloneStringMap(src map[string]string) map[string]string {
 	out := make(map[string]string, len(src))
-	for k, v := range src {
-		out[k] = v
-	}
+	maps.Copy(out, src)
 	return out
 }
 
@@ -277,10 +277,10 @@ func (c *Config) loadMergedData() (map[string]any, error) {
 	}
 
 	home := Home()
-	isTrusted := newLazyTrustChecker()
+	isTrusted := NewLazyTrustChecker()
 	roots := Roots(c.Cwd, false)
-	for i := len(roots) - 1; i >= 0; i-- {
-		safeRoot, ok := resolveRootForRead(roots[i], home, isTrusted)
+	for _, root := range slices.Backward(roots) {
+		safeRoot, ok := resolveRootForRead(root, home, isTrusted)
 		if !ok {
 			continue
 		}
@@ -447,7 +447,7 @@ func (c *Config) Closest() string {
 	}
 	dir := absClean(c.Cwd)
 	home := Home()
-	isTrusted := newLazyTrustChecker()
+	isTrusted := NewLazyTrustChecker()
 	for {
 		personal := Personal(dir)
 		if isDir(personal) {

@@ -55,11 +55,10 @@ type Adapter struct {
 	Sleep       func(context.Context, time.Duration) error
 	Config      *core.Config
 
-	authMu      sync.Mutex
-	cfgMu       sync.RWMutex
-	observedCfg *core.Config
-	usageMu     sync.Mutex
-	usageCache  map[string]*usageCacheEntry
+	authMu     sync.Mutex
+	cfgCache   auth.ConfigCache
+	usageMu    sync.Mutex
+	usageCache map[string]*usageCacheEntry
 }
 
 // NewAdapter erzeugt einen neuen Kimi-Provider-Adapter.
@@ -94,17 +93,7 @@ func (a *Adapter) Plugin() core.Plugin {
 }
 
 func (a *Adapter) onConfigLoad(call *core.Call) error {
-	if call == nil {
-		return nil
-	}
-	if len(call.Args) > 0 {
-		if cfg, ok := call.Args[0].(*core.Config); ok && cfg != nil {
-			a.rememberConfig(cfg)
-		}
-	}
-	m, _ := call.Result.(map[string]any)
-	call.Result = llm.MergeProviderPreset(m, Preset())
-	return nil
+	return llm.MergePresetOnConfigLoad(call, a.cfgCache.Remember, Preset())
 }
 
 func (a *Adapter) onLLMAuth(call *core.Call) error {

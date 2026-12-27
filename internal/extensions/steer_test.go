@@ -257,9 +257,9 @@ func TestSteerFollowUpQueueRunsOnlyAfterCleanSuccess(t *testing.T) {
 			return llm.Response{Message: llm.Message{Role: "assistant", Content: "eins fertig"}}, nil
 		}
 		lastUser := ""
-		for i := len(req.Messages) - 1; i >= 0; i-- {
-			if req.Messages[i].Role == "user" {
-				lastUser = req.Messages[i].Text()
+		for _, v := range slices.Backward(req.Messages) {
+			if v.Role == "user" {
+				lastUser = v.Text()
 				break
 			}
 		}
@@ -450,9 +450,9 @@ func TestSteerKeysF2ToF7CtrlCEscPauseResumeNotesHintsAndCommands(t *testing.T) {
 			return llm.Response{}, ctx.Err()
 		}
 		lastUser := ""
-		for i := len(req.Messages) - 1; i >= 0; i-- {
-			if req.Messages[i].Role == "user" {
-				lastUser = req.Messages[i].Text()
+		for _, v := range slices.Backward(req.Messages) {
+			if v.Role == "user" {
+				lastUser = v.Text()
 				break
 			}
 		}
@@ -655,10 +655,10 @@ func TestSteerKeysF2ToF7CtrlCEscPauseResumeNotesHintsAndCommands(t *testing.T) {
 	var received []string
 	var recMu sync.Mutex
 	hMsg := setupSteerTestHarness(t, func(_ context.Context, _ *llm.Client, req llm.Request) (llm.Response, error) {
-		for i := len(req.Messages) - 1; i >= 0; i-- {
-			if req.Messages[i].Role == "user" {
+		for _, v := range slices.Backward(req.Messages) {
+			if v.Role == "user" {
 				recMu.Lock()
-				received = append(received, req.Messages[i].Text())
+				received = append(received, v.Text())
 				recMu.Unlock()
 				break
 			}
@@ -696,7 +696,7 @@ func TestSteerKeysF2ToF7CtrlCEscPauseResumeNotesHintsAndCommands(t *testing.T) {
 	}()
 	<-blockStart
 
-	if code, err := hBusy.cmds.Run(WithRemoteSession(context.Background()), "/message extern-steer"); err != nil || code != 0 {
+	if code, err := hBusy.cmds.Run(core.WithRemoteSession(context.Background()), "/message extern-steer"); err != nil || code != 0 {
 		t.Fatalf("/message extern (busy) Fehler (%d, %v)", code, err)
 	}
 	if code, err := hBusy.cmds.Run(context.Background(), "/message --queue lokal-queue"); err != nil || code != 0 {
@@ -741,9 +741,9 @@ func TestSteerEnterInterruptsLLMWaitingSleep(t *testing.T) {
 			return llm.Response{}, ctx.Err()
 		}
 		var lastUser string
-		for i := len(req.Messages) - 1; i >= 0; i-- {
-			if req.Messages[i].Role == "user" {
-				lastUser = req.Messages[i].Text()
+		for _, v := range slices.Backward(req.Messages) {
+			if v.Role == "user" {
+				lastUser = v.Text()
 				break
 			}
 		}

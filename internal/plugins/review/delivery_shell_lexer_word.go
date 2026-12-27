@@ -324,10 +324,7 @@ func consumeDollarInWord(src string, idx int, w *shellWord, val *strings.Builder
 			if err != nil {
 				return 0, true, err
 			}
-			exprEnd := endPos - 2
-			if exprEnd < exprStart {
-				exprEnd = exprStart
-			}
+			exprEnd := max(endPos-2, exprStart)
 			w.arithExprs = append(w.arithExprs, shellArithExpr{expr: src[exprStart:exprEnd], label: "$((...))"})
 			w.hasVar = true
 			if w.isEnvAssign {
@@ -353,10 +350,7 @@ func consumeDollarInWord(src string, idx int, w *shellWord, val *strings.Builder
 		if err != nil {
 			return 0, true, err
 		}
-		exprEnd := endPos - 1
-		if exprEnd < exprStart {
-			exprEnd = exprStart
-		}
+		exprEnd := max(endPos-1, exprStart)
 		w.arithExprs = append(w.arithExprs, shellArithExpr{expr: src[exprStart:exprEnd], label: "$[...]"})
 		w.hasVar = true
 		if w.isEnvAssign {

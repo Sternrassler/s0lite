@@ -91,8 +91,8 @@ func TestLoopBreakerCountAndReset(t *testing.T) {
 	sigB := toolCallSignature("toolB", `{"x":1}`)
 
 	// 2 Fehlschläge für A, dann Erfolg mit OK == nil -> Reset
-	b.recordResult(sigA, tools.Result{Text: "err1", OK: tools.BoolPtr(false)})
-	b.recordResult(sigA, tools.Result{Text: "err2", OK: tools.BoolPtr(false)})
+	b.recordResult(sigA, tools.Result{Text: "err1", OK: new(false)})
+	b.recordResult(sigA, tools.Result{Text: "err2", OK: new(false)})
 	if b.failCount != 2 || b.lastSig != sigA {
 		t.Fatalf("unerwarteter Zustand nach 2 Fehlern: count=%d sig=%s", b.failCount, b.lastSig)
 	}
@@ -102,25 +102,25 @@ func TestLoopBreakerCountAndReset(t *testing.T) {
 	}
 
 	// 2 Fehlschläge für A, dann Erfolg mit OK == true -> Reset
-	b.recordResult(sigA, tools.Result{Text: "err1", OK: tools.BoolPtr(false)})
-	b.recordResult(sigA, tools.Result{Text: "err2", OK: tools.BoolPtr(false)})
-	b.recordResult(sigA, tools.Result{Text: "ok", OK: tools.BoolPtr(true)})
+	b.recordResult(sigA, tools.Result{Text: "err1", OK: new(false)})
+	b.recordResult(sigA, tools.Result{Text: "err2", OK: new(false)})
+	b.recordResult(sigA, tools.Result{Text: "ok", OK: new(true)})
 	if b.failCount != 0 || b.lastSig != "" || b.shortCircuited {
 		t.Fatalf("OK == true hat Serie nicht zurückgesetzt: %+v", *b)
 	}
 
 	// 2 Fehlschläge für A, dann Fehlschlag für B -> Reset auf B mit count=1
-	b.recordResult(sigA, tools.Result{Text: "err1", OK: tools.BoolPtr(false)})
-	b.recordResult(sigA, tools.Result{Text: "err2", OK: tools.BoolPtr(false)})
-	b.recordResult(sigB, tools.Result{Text: "errB", OK: tools.BoolPtr(false)})
+	b.recordResult(sigA, tools.Result{Text: "err1", OK: new(false)})
+	b.recordResult(sigA, tools.Result{Text: "err2", OK: new(false)})
+	b.recordResult(sigB, tools.Result{Text: "errB", OK: new(false)})
 	if b.failCount != 1 || b.lastSig != sigB || b.shortCircuited {
 		t.Fatalf("andere Signatur hat Serie nicht zurückgesetzt: %+v", *b)
 	}
 
 	// 3 Fehlschläge -> prepareBatch short-circuit -> erneuter Versuch -> abort
 	b.reset()
-	for i := 0; i < 3; i++ {
-		b.recordResult(sigA, tools.Result{Text: "fail", OK: tools.BoolPtr(false)})
+	for range 3 {
+		b.recordResult(sigA, tools.Result{Text: "fail", OK: new(false)})
 	}
 	callA := llm.ToolCall{ID: "c1", Type: "function", Function: llm.ToolCallFunction{Name: "toolA", Arguments: `{"x":1}`}}
 	_, decs, abortIdx := b.prepareBatch([]llm.ToolCall{callA})
@@ -251,7 +251,7 @@ func TestAgentTurnLoopBreakerShortCircuitAndAbort(t *testing.T) {
 		Name: "fail_tool",
 		Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
 			toolRuns.Add(1)
-			return tools.Result{Text: "Error: boom", OK: tools.BoolPtr(false)}, nil
+			return tools.Result{Text: "Error: boom", OK: new(false)}, nil
 		},
 	})
 
@@ -279,7 +279,7 @@ func TestAgentTurnLoopBreakerShortCircuitAndAbort(t *testing.T) {
 	if len(toolMsgs) != 5 {
 		t.Fatalf("gespeicherte Tool-Nachrichten = %d, erwartet 5: %v", len(toolMsgs), toolMsgs)
 	}
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if toolMsgs[i] != "Error: boom" {
 			t.Fatalf("Tool-Nachricht[%d] = %q, erwartet %q", i, toolMsgs[i], "Error: boom")
 		}
@@ -340,14 +340,14 @@ func TestAgentTurnLoopBreakerFollowUpTurnAfterAbort(t *testing.T) {
 		Name: "fail_tool",
 		Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
 			toolRuns.Add(1)
-			return tools.Result{Text: "Error: boom", OK: tools.BoolPtr(false)}, nil
+			return tools.Result{Text: "Error: boom", OK: new(false)}, nil
 		},
 	})
 	toolsReg.Register(tools.Tool{
 		Name: "other_tool",
 		Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
 			otherRuns.Add(1)
-			return tools.Result{Text: "ok", OK: tools.BoolPtr(true)}, nil
+			return tools.Result{Text: "ok", OK: new(true)}, nil
 		},
 	})
 
@@ -434,9 +434,9 @@ func TestAgentTurnLoopBreakerRecoveryAndTurnIsolation(t *testing.T) {
 		Run: func(_ context.Context, args map[string]any) (tools.Result, error) {
 			failRuns.Add(1)
 			if bVal, ok := args["b"].(float64); ok && bVal == 3 {
-				return tools.Result{Text: "recovered", OK: tools.BoolPtr(true)}, nil
+				return tools.Result{Text: "recovered", OK: new(true)}, nil
 			}
-			return tools.Result{Text: "fail", OK: tools.BoolPtr(false)}, nil
+			return tools.Result{Text: "fail", OK: new(false)}, nil
 		},
 	})
 
@@ -469,7 +469,7 @@ func TestAgentTurnLoopBreakerRecoveryAndTurnIsolation(t *testing.T) {
 		Name: "fail",
 		Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
 			turn2Runs.Add(1)
-			return tools.Result{Text: "fail", OK: tools.BoolPtr(false)}, nil
+			return tools.Result{Text: "fail", OK: new(false)}, nil
 		},
 	})
 	if err := ag2.Turn(context.Background(), "turn A"); err != nil {
@@ -534,7 +534,7 @@ func TestAgentTurnLoopBreakerParallelBatchesDeterministicOrder(t *testing.T) {
 				if n == 3 {
 					time.Sleep(25 * time.Millisecond)
 				}
-				return tools.Result{Text: "err", OK: tools.BoolPtr(false)}, nil
+				return tools.Result{Text: "err", OK: new(false)}, nil
 			},
 		})
 		toolsReg.Register(tools.Tool{
@@ -603,14 +603,14 @@ func TestAgentTurnLoopBreakerParallelBatchesDeterministicOrder(t *testing.T) {
 			Name: "bad",
 			Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
 				failRuns.Add(1)
-				return tools.Result{Text: "bad", OK: tools.BoolPtr(false)}, nil
+				return tools.Result{Text: "bad", OK: new(false)}, nil
 			},
 		})
 		toolsReg.Register(tools.Tool{
 			Name: "good",
 			Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
 				okRuns.Add(1)
-				return tools.Result{Text: "good", OK: tools.BoolPtr(true)}, nil
+				return tools.Result{Text: "good", OK: new(true)}, nil
 			},
 		})
 
@@ -701,14 +701,14 @@ func TestAgentTurnLoopBreakerParallelBatchesDeterministicOrder(t *testing.T) {
 			Name: "bad",
 			Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
 				failRuns.Add(1)
-				return tools.Result{Text: "bad", OK: tools.BoolPtr(false)}, nil
+				return tools.Result{Text: "bad", OK: new(false)}, nil
 			},
 		})
 		toolsReg.Register(tools.Tool{
 			Name: "other",
 			Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
 				otherRuns.Add(1)
-				return tools.Result{Text: "other", OK: tools.BoolPtr(true)}, nil
+				return tools.Result{Text: "other", OK: new(true)}, nil
 			},
 		})
 
@@ -805,7 +805,7 @@ func TestAgentTurnLoopBreakerParallelBatchesDeterministicOrder(t *testing.T) {
 			Name: "bad",
 			Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
 				runs.Add(1)
-				return tools.Result{Text: "bad", OK: tools.BoolPtr(false)}, nil
+				return tools.Result{Text: "bad", OK: new(false)}, nil
 			},
 		})
 
@@ -855,7 +855,7 @@ func TestAgentTurnLoopBreakerConfiguration(t *testing.T) {
 			Name: "fail",
 			Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
 				runs.Add(1)
-				return tools.Result{Text: "err", OK: tools.BoolPtr(false)}, nil
+				return tools.Result{Text: "err", OK: new(false)}, nil
 			},
 		})
 
@@ -896,7 +896,7 @@ func TestAgentTurnLoopBreakerConfiguration(t *testing.T) {
 				Name: "fail",
 				Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
 					runs.Add(1)
-					return tools.Result{Text: "err", OK: tools.BoolPtr(false)}, nil
+					return tools.Result{Text: "err", OK: new(false)}, nil
 				},
 			})
 
@@ -934,7 +934,7 @@ func TestAgentTurnLoopBreakerConfiguration(t *testing.T) {
 			Name: "fail",
 			Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
 				runs.Add(1)
-				return tools.Result{Text: "err", OK: tools.BoolPtr(false)}, nil
+				return tools.Result{Text: "err", OK: new(false)}, nil
 			},
 		})
 

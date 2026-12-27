@@ -52,7 +52,7 @@ func registerMockTerminalTool(reg *tools.Registry, called *atomic.Int32, lastArg
 			}
 			return tools.Result{
 				Text: "mock-terminal-ok",
-				OK:   tools.BoolPtr(true),
+				OK:   new(true),
 			}, nil
 		},
 	})
@@ -698,7 +698,7 @@ func TestDeliveryGuardHardeningWrappersAndInvalidArgs(t *testing.T) {
 
 	rawRes, invokeErr := hNoRun.hooks.Invoke("tools.invoke", func(_ *core.Call) (any, error) {
 		noRunCalls.Add(1)
-		return tools.Result{Text: "should-not-run", OK: tools.BoolPtr(true)}, nil
+		return tools.Result{Text: "should-not-run", OK: new(true)}, nil
 	}, tools.Tool{Name: "terminal"}, "ungueltiger-arg-typ")
 	if invokeErr != nil {
 		t.Fatalf("tools.invoke Fehler unerwartet: %v", invokeErr)
@@ -716,7 +716,7 @@ func TestDeliveryGuardHardeningWrappersAndInvalidArgs(t *testing.T) {
 	}
 	rawAssistRes, assistErr := hNoRun.hooks.Invoke("tools.invoke", func(_ *core.Call) (any, error) {
 		noRunCalls.Add(1)
-		return tools.Result{Text: "assist-ok", OK: tools.BoolPtr(true)}, nil
+		return tools.Result{Text: "assist-ok", OK: new(true)}, nil
 	}, tools.Tool{Name: "terminal"}, "ungueltiger-arg-typ")
 	if assistErr != nil {
 		t.Fatalf("tools.invoke im Modus assist Fehler: %v", assistErr)
@@ -4112,12 +4112,12 @@ func TestDeliveryGuardParallelAndBackgroundTOCTOU(t *testing.T) {
 				if cmd == "slow-other" {
 					close(startedCh)
 					<-releaseCh
-					return tools.Result{Text: "other-done", OK: tools.BoolPtr(true)}, nil
+					return tools.Result{Text: "other-done", OK: new(true)}, nil
 				}
 				if strings.Contains(cmd, "git push") {
 					pushCalls.Add(1)
 				}
-				return tools.Result{Text: "ok", OK: tools.BoolPtr(true)}, nil
+				return tools.Result{Text: "ok", OK: new(true)}, nil
 			},
 		})
 
@@ -4179,10 +4179,10 @@ func TestDeliveryGuardParallelAndBackgroundTOCTOU(t *testing.T) {
 				if strings.Contains(cmd, "git push") {
 					close(delivStarted)
 					<-delivRelease
-					return tools.Result{Text: "push-done", OK: tools.BoolPtr(true)}, nil
+					return tools.Result{Text: "push-done", OK: new(true)}, nil
 				}
 				cdCalls.Add(1)
-				return tools.Result{Text: "ok", OK: tools.BoolPtr(true)}, nil
+				return tools.Result{Text: "ok", OK: new(true)}, nil
 			},
 		})
 

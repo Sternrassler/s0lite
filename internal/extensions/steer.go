@@ -421,22 +421,18 @@ func (s *SteerExtension) launchTurn(text string) {
 		return
 	}
 	bgCtx := s.ensureBgCtx()
-	s.bgWG.Add(1)
-	go func() {
-		defer s.bgWG.Done()
+	s.bgWG.Go(func() {
 		err := s.runTurnSync(bgCtx, text)
 		s.reportBackgroundTurnErr(bgCtx, err)
-	}()
+	})
 }
 
 func (s *SteerExtension) launchContinue() {
 	bgCtx := s.ensureBgCtx()
-	s.bgWG.Add(1)
-	go func() {
-		defer s.bgWG.Done()
+	s.bgWG.Go(func() {
 		err := s.runContinueSync(bgCtx)
 		s.reportBackgroundTurnErr(bgCtx, err)
-	}()
+	})
 }
 
 func (s *SteerExtension) loadSteerPromptTemplate() string {

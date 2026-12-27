@@ -309,20 +309,20 @@ func (b *Box) pushUndo(kind string) {
 }
 
 // Undo stellt den vorherigen Zustand aus der Undo-Historie wieder her (max. 100 Schritte, nicht bei Secret).
-func (b *Box) Undo() bool {
-	if b == nil || b.Secret || len(b.undo) == 0 {
+func (b *Box) applyUndoStep(from, to *[]undoSnapshot) bool {
+	if b == nil || b.Secret || len(*from) == 0 {
 		return false
 	}
 	b.ensureInit()
-	snap := b.undo[len(b.undo)-1]
-	b.undo = b.undo[:len(b.undo)-1]
-	b.redo = append(b.redo, undoSnapshot{
+	snap := (*from)[len(*from)-1]
+	*from = (*from)[:len(*from)-1]
+	*to = append(*to, undoSnapshot{
 		text:   b.Text,
 		pos:    b.Pos,
 		anchor: b.Anchor,
 	})
-	if len(b.redo) > MaxUndo {
-		b.redo = append([]undoSnapshot(nil), b.redo[len(b.redo)-MaxUndo:]...)
+	if len(*to) > MaxUndo {
+		*to = append([]undoSnapshot(nil), (*to)[len(*to)-MaxUndo:]...)
 	}
 	b.Text = snap.text
 	b.Pos = snap.pos
@@ -332,28 +332,13 @@ func (b *Box) Undo() bool {
 	return true
 }
 
+func (b *Box) Undo() bool {
+	return b.applyUndoStep(&b.undo, &b.redo)
+}
+
 // Redo stellt einen per Undo verworfenen Zustand wieder her.
 func (b *Box) Redo() bool {
-	if b == nil || b.Secret || len(b.redo) == 0 {
-		return false
-	}
-	b.ensureInit()
-	snap := b.redo[len(b.redo)-1]
-	b.redo = b.redo[:len(b.redo)-1]
-	b.undo = append(b.undo, undoSnapshot{
-		text:   b.Text,
-		pos:    b.Pos,
-		anchor: b.Anchor,
-	})
-	if len(b.undo) > MaxUndo {
-		b.undo = append([]undoSnapshot(nil), b.undo[len(b.undo)-MaxUndo:]...)
-	}
-	b.Text = snap.text
-	b.Pos = snap.pos
-	b.Anchor = snap.anchor
-	b.GoalCol = -1
-	b.undoKind = ""
-	return true
+	return b.applyUndoStep(&b.redo, &b.undo)
 }
 
 // Selection liefert den aktiven Auswahlbereich [start, end) in Runes.
@@ -691,10 +676,7 @@ func (b *Box) visualCursor(width int) (row, col int, spans []wrappedSpan) {
 		}
 	}
 	last := spans[row]
-	end := min(b.Pos, last.runeEnd)
-	if end < last.runeStart {
-		end = last.runeStart
-	}
+	end := max(min(b.Pos, last.runeEnd), last.runeStart)
 	col = Cells(string(rs[last.runeStart:end]))
 	return row, col, spans
 }
@@ -706,10 +688,7 @@ func runeIndexAtCol(rs []rune, sp wrappedSpan, targetCol int) int {
 	col := 0
 	bestIdx := sp.runeStart
 	for idx := sp.runeStart; idx < sp.runeEnd && idx < len(rs); idx++ {
-		rw := core.RuneDisplayWidth(rs[idx])
-		if rw < 0 {
-			rw = 0
-		}
+		rw := max(core.RuneDisplayWidth(rs[idx]), 0)
 		if col+rw > targetCol {
 			break
 		}

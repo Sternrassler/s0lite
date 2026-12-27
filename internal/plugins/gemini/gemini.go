@@ -75,9 +75,8 @@ type Adapter struct {
 	Now          func() time.Time
 	Config       *core.Config
 
-	authMu      sync.Mutex
-	cfgMu       sync.RWMutex
-	observedCfg *core.Config
+	authMu   sync.Mutex
+	cfgCache auth.ConfigCache
 }
 
 // NewAdapter erzeugt einen neuen Gemini-Provider-Adapter.
@@ -110,19 +109,7 @@ func (a *Adapter) Plugin() core.Plugin {
 }
 
 func (a *Adapter) onConfigLoad(call *core.Call) error {
-	if call == nil {
-		return nil
-	}
-	if len(call.Args) > 0 {
-		if cfg, ok := call.Args[0].(*core.Config); ok && cfg != nil {
-			a.rememberConfig(cfg)
-		}
-	}
-	m, _ := call.Result.(map[string]any)
-	m = llm.MergeProviderPreset(m, Preset())
-	m = llm.MergeProviderPreset(m, OAuthPreset())
-	call.Result = m
-	return nil
+	return llm.MergePresetOnConfigLoad(call, a.cfgCache.Remember, Preset(), OAuthPreset())
 }
 
 func (a *Adapter) onLLMAuth(call *core.Call) error {
@@ -308,45 +295,6 @@ func appendGeminiTurn(contents []geminiContent, role string, parts []map[string]
 	})
 }
 
-func extractSavedParts(raw any) []map[string]any {
-	if raw == nil {
-		return nil
-	}
-	cloned := llm.CloneAnyValue(raw)
-	switch items := cloned.(type) {
-	case []map[string]any:
-		if len(items) == 0 {
-			return nil
-		}
-		return items
-	case []any:
-		out := make([]map[string]any, 0, len(items))
-		for _, item := range items {
-			if m, ok := item.(map[string]any); ok && len(m) > 0 {
-				out = append(out, m)
-			}
-		}
-		if len(out) == 0 {
-			return nil
-		}
-		return out
-	default:
-		return nil
-	}
-}
-
-func parseJSONObjectArgs(raw string) map[string]any {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return map[string]any{}
-	}
-	var parsed map[string]any
-	if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil && parsed != nil {
-		return parsed
-	}
-	return map[string]any{}
-}
-
 func buildGeminiPayload(req llm.Request) map[string]any {
 	payload := make(map[string]any)
 	for k, v := range req.Body {
@@ -422,7 +370,7 @@ func buildGeminiPayload(req llm.Request) map[string]any {
 
 		case "assistant":
 			if msg.Extras != nil {
-				if saved := extractSavedParts(msg.Extras["gemini.parts"]); len(saved) > 0 {
+				if saved := llm.ExtractSavedMaps(msg.Extras["gemini.parts"]); len(saved) > 0 {
 					contents = appendGeminiTurn(contents, "model", saved)
 					continue
 				}
@@ -435,7 +383,7 @@ func buildGeminiPayload(req llm.Request) map[string]any {
 				parts = append(parts, map[string]any{
 					"functionCall": map[string]any{
 						"name": tc.Function.Name,
-						"args": parseJSONObjectArgs(tc.Function.Arguments),
+						"args": llm.ParseJSONObjectArgs(tc.Function.Arguments),
 					},
 				})
 			}
@@ -745,37 +693,8 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 		return nil
 	}
 
-	sseClient := client
-	if sseClient == nil {
-		sseClient = llm.DefaultClient
-	}
-	if err := sseClient.StreamSSE(ctx, resp.Body, processEvent); err != nil {
-		if errors.Is(err, llm.ErrLocalTimeout) {
-			if receivedToken {
-				if errors.Is(err, llm.ErrStreamLost) {
-					return llm.Response{}, err
-				}
-				return llm.Response{}, fmt.Errorf("%w: %v", llm.ErrStreamLost, err)
-			}
-			if errors.Is(err, llm.ErrUnavailable) && !errors.Is(err, llm.ErrStreamLost) {
-				return llm.Response{}, err
-			}
-			return llm.Response{}, fmt.Errorf("%w (%w): %v", llm.ErrUnavailable, llm.ErrLocalTimeout, err)
-		}
-		if errors.Is(err, llm.ErrResponseTooLarge) || errors.Is(err, llm.ErrStreamLost) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
-			return llm.Response{}, err
-		}
-		var httpErr *llm.HTTPError
-		if errors.As(err, &httpErr) {
-			return llm.Response{}, err
-		}
-		if receivedToken {
-			return llm.Response{}, fmt.Errorf("%w: %v", llm.ErrStreamLost, err)
-		}
-		if errors.Is(err, llm.ErrUnavailable) {
-			return llm.Response{}, err
-		}
-		return llm.Response{}, fmt.Errorf("%w: %w", llm.ErrUnavailable, err)
+	if err := llm.RunSSEStream(ctx, client, resp.Body, &receivedToken, processEvent); err != nil {
+		return llm.Response{}, err
 	}
 
 	if blockedErr != nil {

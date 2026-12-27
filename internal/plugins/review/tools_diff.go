@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/redact"
 	"os"
 	"path/filepath"
 	"slices"
@@ -156,7 +157,7 @@ func PrepareDiffForReview(ctx context.Context, input DiffPrepareInput) (Prepared
 		keptPatchBuf  bytes.Buffer
 	)
 	recordBlocked := func(p, reason string) error {
-		cleanReason := SanitizeAndScan(reason).Text
+		cleanReason := redact.Scan(reason).Text
 		if input.FailOnDisallowed {
 			return fmt.Errorf("%w: %s (%s)", ErrPathNotAllowed, p, cleanReason)
 		}
@@ -256,7 +257,7 @@ func PrepareDiffForReview(ctx context.Context, input DiffPrepareInput) (Prepared
 	}
 
 	// 3. SanitizeAndScan vor Promptaufbau und Persistierung.
-	sanRes := SanitizeAndScan(keptPatchBuf.String())
+	sanRes := redact.Scan(keptPatchBuf.String())
 	patchStr := sanRes.Text
 	res.Redacted = sanRes.Redacted
 
@@ -303,7 +304,7 @@ func checkWorkingTreeDiskPathLstat(repoDir, normSlash string) error {
 				// Gelöschte Datei im Arbeitsbaum ist zulässig (nicht mehr vorhanden).
 				return nil
 			}
-			return fmt.Errorf("%w: Lstat für %q fehlgeschlagen: %v", ErrPathNotAllowed, normSlash, err)
+			return fmt.Errorf("%w: Lstat für %q fehlgeschlagen: %w", ErrPathNotAllowed, normSlash, err)
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("%w: Symlink %q im Arbeitsbaum blockiert", ErrPathNotAllowed, normSlash)
@@ -355,8 +356,8 @@ func inspectDiffSectionPathsAndModes(sec parsedDiffSection) ([]string, error) {
 	}
 
 	// Header-Zeilen der Diff-Sektion (vor erstem Hunk @@) auf Symlink-/Submodul-Modi prüfen.
-	lines := strings.Split(string(sec.raw), "\n")
-	for _, line := range lines {
+	lines := strings.SplitSeq(string(sec.raw), "\n")
+	for line := range lines {
 		if strings.HasPrefix(line, "@@ ") {
 			break
 		}

@@ -3,6 +3,7 @@ package review
 import (
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/redact"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -165,7 +166,7 @@ func ValidateSafeRepoPath(raw string) (string, error) {
 	}
 
 	slashed := strings.ReplaceAll(raw, `\`, "/")
-	for _, seg := range strings.Split(slashed, "/") {
+	for seg := range strings.SplitSeq(slashed, "/") {
 		if seg == ".." {
 			return "", fmt.Errorf("%w: Path-Traversal in %q blockiert", ErrPathNotAllowed, raw)
 		}
@@ -188,7 +189,7 @@ func isReservedPath(relSlash string) bool {
 	if isReservedSnapshotDir(relSlash) {
 		return true
 	}
-	for _, seg := range strings.Split(relSlash, "/") {
+	for seg := range strings.SplitSeq(relSlash, "/") {
 		if strings.EqualFold(seg, ".git") || strings.EqualFold(seg, ".s0lite") {
 			return true
 		}
@@ -332,7 +333,7 @@ func (b *BudgetTracker) RecordDeficit(reason string) {
 	if b == nil {
 		return
 	}
-	clean := strings.TrimSpace(SanitizeAndScan(reason).Text)
+	clean := strings.TrimSpace(redact.Scan(reason).Text)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.deficit = true
@@ -524,7 +525,7 @@ func (b *BudgetTracker) RecordDiffBytes(diffBytes int, truncated bool) {
 
 // ClampToolOutput begrenzt eine Tool-Ausgabe auf maxToolOutputBytes und bereinigt sie per SanitizeAndScan.
 func (b *BudgetTracker) ClampToolOutput(raw string) (string, bool) {
-	san := SanitizeAndScan(raw).Text
+	san := redact.Scan(raw).Text
 	b.mu.Lock()
 	maxOut := b.maxToolOutputBytes
 	b.mu.Unlock()

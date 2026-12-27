@@ -61,8 +61,8 @@ func shortenHome(path string) string {
 		if !strings.HasSuffix(prefix, string(filepath.Separator)) {
 			prefix += string(filepath.Separator)
 		}
-		if strings.HasPrefix(clean, prefix) {
-			return "~" + string(filepath.Separator) + strings.TrimPrefix(clean, prefix)
+		if after, ok := strings.CutPrefix(clean, prefix); ok {
+			return "~" + string(filepath.Separator) + after
 		}
 	}
 	return clean
@@ -94,20 +94,6 @@ func resolveExtensionCwd(cfg *core.Config, kernel *core.Kernel) string {
 	return absCleanPath(".")
 }
 
-func newLazyTrustChecker() func(dir string) bool {
-	cache := make(map[string]bool)
-	return func(dir string) bool {
-		clean := absCleanPath(dir)
-		if v, ok := cache[clean]; ok {
-			return v
-		}
-		status, err := core.Trust(clean)
-		trusted := err == nil && status != nil && *status
-		cache[clean] = trusted
-		return trusted
-	}
-}
-
 func unaskedProjectDirs(cwd string) ([]string, error) {
 	projects := core.Projects(cwd)
 	var out []string
@@ -123,7 +109,7 @@ func unaskedProjectDirs(cwd string) ([]string, error) {
 	return out, nil
 }
 
-func untrustedProjectDirs(cwd string) ([]string, error) {
+func untrustedProjectDirs(cwd string) []string {
 	projects := core.Projects(cwd)
 	var out []string
 	for _, dir := range projects {
@@ -136,7 +122,7 @@ func untrustedProjectDirs(cwd string) ([]string, error) {
 			out = append(out, dir)
 		}
 	}
-	return out, nil
+	return out
 }
 
 func isTrustedProjectSubdir(subDir, expectedBase string, isTrusted func(string) bool) bool {
@@ -271,10 +257,10 @@ func isTrustCommandArgv(argv []string) bool {
 		return false
 	}
 	head := strings.TrimSpace(argv[0])
-	if strings.HasPrefix(head, "/") {
-		head = strings.TrimPrefix(head, "/")
-	} else if strings.HasPrefix(head, "--") {
-		head = strings.TrimPrefix(head, "--")
+	if after, ok := strings.CutPrefix(head, "/"); ok {
+		head = after
+	} else if after, ok := strings.CutPrefix(head, "--"); ok {
+		head = after
 	} else if strings.HasPrefix(head, "-") && len(head) > 1 {
 		head = strings.TrimPrefix(head, "-")
 	}

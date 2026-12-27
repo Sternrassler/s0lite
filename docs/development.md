@@ -53,9 +53,9 @@ Overall architecture and hook lifecycle are documented in [docs/architecture.md]
 1. Create a package under `internal/plugins/<name>/` exporting `Plugin() core.Plugin`.
 2. **Strict package boundaries (AST-enforced in `internal/integration/architecture_test.go`):**
    - Never import `internal/extensions` or another `internal/plugins/*` package (`0` allowed edges).
-   - Use `internal/core` contracts for dialogs (`ui_dialog.go`), info tables (`ui_info.go`), statusline/input/reload ports (`ports_tui.go`), session IPC (`ports_session.go`), model/reasoning resolution (`model_config.go`), and typed hooks (`hooks_typed.go`), or domain ports such as `mcp.ServerReserver`.
+   - Use `internal/core` contracts for dialogs (`ui_dialog.go`), info tables (`ui_info.go`), statusline/input/reload ports (`ports_tui.go`), session IPC (`ports_session.go`), model/reasoning resolution (`model_config.go`), and typed call argument extraction (`CallArg[T]` in `hooks_typed.go`), or domain ports such as `mcp.ServerReserver`.
    - Inject dependencies (`HookRegistry`, `CommandRegistry`, `tools.Registry`, `llm.Client`) explicitly; do not rely on global `nil` fallbacks. Keep production `.go` files within the `1000`-line file budget.
-3. Wire tools (with JSON-Schema `Parameters` validated automatically via `tools.ValidateArgs` prior to hooks/handlers) or slash commands via `PluginRegistrar` (`RegisterCommand`, `Before`/`After`/`Wrap` or `core.Registrar*Typed`).
+3. Wire tools (with JSON-Schema `Parameters` validated automatically via `tools.ValidateArgs` prior to hooks/handlers) or slash commands via `PluginRegistrar` (`RegisterCommand`, `Before`/`After`/`Wrap` with `core.CallArg[T]`).
 4. For external LLM/HTTP calls inside plugins that must not mutate chat history, use `llm.Client.CompleteIsolated` (and emit dedicated hooks such as `review.usage` deterministically).
 5. Register as a bundled plugin in `cmd/s0lite/main.go` and run `go test ./internal/integration/...` to verify architecture and cross-platform build gates.
 

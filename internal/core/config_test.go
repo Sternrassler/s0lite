@@ -1062,7 +1062,7 @@ func TestConfigConcurrentSaveAndForgetNoLostMemoryUpdates(t *testing.T) {
 	errCh := make(chan error, 2*iterations)
 	go func() {
 		defer wg.Done()
-		for i := 0; i < iterations; i++ {
+		for i := range iterations {
 			key := fmt.Sprintf("saved_%d", i)
 			val := fmt.Sprintf("v-%d", i)
 			if err := cfg.Save(map[string]any{"keep": map[string]any{key: val}}, true); err != nil {
@@ -1073,7 +1073,7 @@ func TestConfigConcurrentSaveAndForgetNoLostMemoryUpdates(t *testing.T) {
 	}()
 	go func() {
 		defer wg.Done()
-		for i := 0; i < iterations; i++ {
+		for i := range iterations {
 			if err := cfg.Forget(fmt.Sprintf("transient.k_%d", i)); err != nil {
 				errCh <- err
 				return
@@ -1087,7 +1087,7 @@ func TestConfigConcurrentSaveAndForgetNoLostMemoryUpdates(t *testing.T) {
 		t.Fatalf("nebenläufiges Save/Forget fehlgeschlagen: %v", err)
 	}
 
-	for i := 0; i < iterations; i++ {
+	for i := range iterations {
 		key := fmt.Sprintf("saved_%d", i)
 		want := fmt.Sprintf("v-%d", i)
 		if got, ok := cfg.Get("keep", key); !ok || got != want {

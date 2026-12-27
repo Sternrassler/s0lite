@@ -83,7 +83,7 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 	maxTokens := a.resolveMaxTokens(ctx, client, req)
 	useSavedBlocks := true
 
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := range 2 {
 		payload, usedSaved := buildAnthropicPayload(req, maxTokens, useSavedBlocks)
 		resp, err := client.Fetch(ctx, req.Provider, http.MethodPost, "messages", payload, req.Headers)
 		if err != nil {
@@ -369,37 +369,8 @@ func (a *Adapter) readSSE(ctx context.Context, client *llm.Client, req llm.Reque
 		return nil
 	}
 
-	sseClient := client
-	if sseClient == nil {
-		sseClient = llm.DefaultClient
-	}
-	if err := sseClient.StreamSSE(ctx, body, processEvent); err != nil {
-		if errors.Is(err, llm.ErrLocalTimeout) {
-			if receivedToken {
-				if errors.Is(err, llm.ErrStreamLost) {
-					return llm.Response{}, err
-				}
-				return llm.Response{}, fmt.Errorf("%w: %v", llm.ErrStreamLost, err)
-			}
-			if errors.Is(err, llm.ErrUnavailable) && !errors.Is(err, llm.ErrStreamLost) {
-				return llm.Response{}, err
-			}
-			return llm.Response{}, fmt.Errorf("%w (%w): %v", llm.ErrUnavailable, llm.ErrLocalTimeout, err)
-		}
-		if errors.Is(err, llm.ErrResponseTooLarge) || errors.Is(err, llm.ErrStreamLost) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
-			return llm.Response{}, err
-		}
-		var httpErr *llm.HTTPError
-		if errors.As(err, &httpErr) {
-			return llm.Response{}, err
-		}
-		if receivedToken {
-			return llm.Response{}, fmt.Errorf("%w: %v", llm.ErrStreamLost, err)
-		}
-		if errors.Is(err, llm.ErrUnavailable) {
-			return llm.Response{}, err
-		}
-		return llm.Response{}, fmt.Errorf("%w: %w", llm.ErrUnavailable, err)
+	if err := llm.RunSSEStream(ctx, client, body, &receivedToken, processEvent); err != nil {
+		return llm.Response{}, err
 	}
 
 	if stopReason == "refusal" {
@@ -450,7 +421,7 @@ func (a *Adapter) readSSE(ctx context.Context, client *llm.Client, req llm.Reque
 			argsStr := blk.inputBuf.String()
 			var inputMap map[string]any
 			if strings.TrimSpace(argsStr) != "" {
-				inputMap = parseJSONObjectArgs(argsStr)
+				inputMap = llm.ParseJSONObjectArgs(argsStr)
 			} else if len(blk.initialInput) > 0 {
 				inputMap = blk.initialInput
 				if encoded, err := json.Marshal(inputMap); err == nil {

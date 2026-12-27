@@ -256,11 +256,11 @@ func (e *Extension) triggerFinish() {
 	e.refresh()
 }
 
-func (e *Extension) cancelActiveSession(restoreDraft bool) bool {
+func (e *Extension) cancelActiveSession(restoreDraft bool) {
 	e.mu.Lock()
 	if e.state == stateIdle {
 		e.mu.Unlock()
-		return false
+		return
 	}
 	draft := e.draft
 	box := e.box
@@ -287,7 +287,6 @@ func (e *Extension) cancelActiveSession(restoreDraft bool) bool {
 		cancel()
 	}
 	e.refresh()
-	return true
 }
 
 // Stop beendet alle laufenden Aufnahmen, HTTP-Requests und Hintergrund-Goroutinen sauber.
@@ -484,11 +483,9 @@ func (e *Extension) onInputNotes(call *core.Call) error {
 	if errNote != "" && !e.errorNoteUntil.IsZero() && !e.now().Before(e.errorNoteUntil) {
 		e.clearErrorNoteLocked()
 		errNote = ""
-		errIsConfig = false
 	} else if st == stateIdle && errNote != "" && errIsConfig && cfgErr == nil {
 		e.clearErrorNoteLocked()
 		errNote = ""
-		errIsConfig = false
 	}
 	e.mu.Unlock()
 

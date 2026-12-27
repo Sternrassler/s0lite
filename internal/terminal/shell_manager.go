@@ -198,7 +198,7 @@ func (m *Manager) Call(ctx context.Context, args map[string]any) Result {
 	if err != nil {
 		return Result{
 			Output:   err.Error(),
-			OK:       BoolPtr(false),
+			OK:       new(false),
 			ExitCode: 1,
 		}
 	}
@@ -219,7 +219,7 @@ func (m *Manager) executeRaw(ctx context.Context, req Request) Result {
 	if err := ctx.Err(); err != nil {
 		return Result{
 			Output:   "[Cancelled]",
-			OK:       BoolPtr(false),
+			OK:       new(false),
 			ExitCode: 130,
 		}
 	}
@@ -233,7 +233,7 @@ func (m *Manager) executeRaw(ctx context.Context, req Request) Result {
 		case <-ctx.Done():
 			return Result{
 				Output:   "[Cancelled]",
-				OK:       BoolPtr(false),
+				OK:       new(false),
 				ExitCode: 130,
 			}
 		}
@@ -254,13 +254,13 @@ func (m *Manager) executeRaw(ctx context.Context, req Request) Result {
 			if err := sh.ensureStarted(ctx); err != nil {
 				return Result{
 					Output:   err.Error(),
-					OK:       BoolPtr(false),
+					OK:       new(false),
 					ExitCode: 1,
 				}
 			}
 			return Result{
 				Output: fmt.Sprintf("Session %d reset.", req.Session),
-				OK:     BoolPtr(true),
+				OK:     new(true),
 			}
 		}
 	}
@@ -274,7 +274,7 @@ func (m *Manager) executeRaw(ctx context.Context, req Request) Result {
 				sh.mu.Unlock()
 				return Result{
 					Output:   "[session closed]",
-					OK:       BoolPtr(false),
+					OK:       new(false),
 					ExitCode: 1,
 				}
 			}
@@ -295,13 +295,13 @@ func (m *Manager) executeRaw(ctx context.Context, req Request) Result {
 				if closed {
 					return Result{
 						Output:   "[session closed]",
-						OK:       BoolPtr(false),
+						OK:       new(false),
 						ExitCode: 1,
 					}
 				}
 				return Result{
 					Output:   err.Error(),
-					OK:       BoolPtr(false),
+					OK:       new(false),
 					ExitCode: 1,
 				}
 			}
@@ -311,7 +311,7 @@ func (m *Manager) executeRaw(ctx context.Context, req Request) Result {
 			sh.mu.Unlock()
 			return Result{
 				Output:   fmt.Sprintf("Command already running in session %d. %s", req.Session, TimeoutHint),
-				OK:       BoolPtr(false),
+				OK:       new(false),
 				ExitCode: 1,
 			}
 		}
@@ -332,7 +332,7 @@ func (m *Manager) executeRaw(ctx context.Context, req Request) Result {
 			sh.mu.Unlock()
 			return Result{
 				Output:   fmt.Sprintf("No running command in session %d.", req.Session),
-				OK:       BoolPtr(false),
+				OK:       new(false),
 				ExitCode: 1,
 			}
 		}
@@ -345,7 +345,7 @@ func (m *Manager) executeRaw(ctx context.Context, req Request) Result {
 		sh.mu.Unlock()
 		return Result{
 			Output: fmt.Sprintf("No running command in session %d.", req.Session),
-			OK:     BoolPtr(true),
+			OK:     new(true),
 		}
 	}
 	sh.mu.Unlock()
@@ -353,7 +353,7 @@ func (m *Manager) executeRaw(ctx context.Context, req Request) Result {
 	if err := sh.ensureStarted(ctx); err != nil {
 		return Result{
 			Output:   err.Error(),
-			OK:       BoolPtr(false),
+			OK:       new(false),
 			ExitCode: 1,
 		}
 	}
@@ -363,7 +363,7 @@ func (m *Manager) executeRaw(ctx context.Context, req Request) Result {
 		sh.mu.Unlock()
 		return Result{
 			Output:   fmt.Sprintf("Command already running in session %d. %s", req.Session, TimeoutHint),
-			OK:       BoolPtr(false),
+			OK:       new(false),
 			ExitCode: 1,
 		}
 	}
@@ -373,7 +373,7 @@ func (m *Manager) executeRaw(ctx context.Context, req Request) Result {
 		sh.mu.Unlock()
 		return Result{
 			Output:   "Shell ist nicht bereit",
-			OK:       BoolPtr(false),
+			OK:       new(false),
 			ExitCode: 1,
 		}
 	}
@@ -386,7 +386,7 @@ func (m *Manager) executeRaw(ctx context.Context, req Request) Result {
 		sh.mu.Unlock()
 		return Result{
 			Output:   fmt.Sprintf("Skript schreiben fehlgeschlagen: %v", err),
-			OK:       BoolPtr(false),
+			OK:       new(false),
 			ExitCode: 1,
 		}
 	}
@@ -419,13 +419,13 @@ func (m *Manager) executeRaw(ctx context.Context, req Request) Result {
 		if closed {
 			return Result{
 				Output:   "[session closed]",
-				OK:       BoolPtr(false),
+				OK:       new(false),
 				ExitCode: 1,
 			}
 		}
 		return Result{
 			Output:   fmt.Sprintf("PTY schreiben fehlgeschlagen: %v", err),
-			OK:       BoolPtr(false),
+			OK:       new(false),
 			ExitCode: 1,
 		}
 	}

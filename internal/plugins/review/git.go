@@ -226,8 +226,7 @@ func runGitRawWithStdin(ctx context.Context, repoDir string, extraConfigArgs []s
 
 	if err := cmd.Run(); err != nil {
 		exitCode := -1
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			exitCode = exitErr.ExitCode()
 		}
 		return nil, &gitExecError{
@@ -278,8 +277,8 @@ func collectLocalConfigNeutralizationArgs(ctx context.Context, repoDir string) (
 	var extra []string
 	for _, tok := range tokens {
 		key := tok
-		if nl := strings.IndexByte(tok, '\n'); nl >= 0 {
-			key = tok[:nl]
+		if before, _, ok := strings.Cut(tok, "\n"); ok {
+			key = before
 		}
 		if key == "" {
 			continue

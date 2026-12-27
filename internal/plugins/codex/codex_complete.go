@@ -365,37 +365,8 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 		return nil
 	}
 
-	sseClient := client
-	if sseClient == nil {
-		sseClient = llm.DefaultClient
-	}
-	if err := sseClient.StreamSSE(ctx, resp.Body, processEvent); err != nil {
-		if errors.Is(err, llm.ErrLocalTimeout) {
-			if receivedToken {
-				if errors.Is(err, llm.ErrStreamLost) {
-					return llm.Response{}, err
-				}
-				return llm.Response{}, fmt.Errorf("%w: %v", llm.ErrStreamLost, err)
-			}
-			if errors.Is(err, llm.ErrUnavailable) && !errors.Is(err, llm.ErrStreamLost) {
-				return llm.Response{}, err
-			}
-			return llm.Response{}, fmt.Errorf("%w (%w): %v", llm.ErrUnavailable, llm.ErrLocalTimeout, err)
-		}
-		if errors.Is(err, llm.ErrResponseTooLarge) || errors.Is(err, llm.ErrStreamLost) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
-			return llm.Response{}, err
-		}
-		var httpErr *llm.HTTPError
-		if errors.As(err, &httpErr) {
-			return llm.Response{}, err
-		}
-		if receivedToken {
-			return llm.Response{}, fmt.Errorf("%w: %v", llm.ErrStreamLost, err)
-		}
-		if errors.Is(err, llm.ErrUnavailable) {
-			return llm.Response{}, err
-		}
-		return llm.Response{}, fmt.Errorf("%w: %w", llm.ErrUnavailable, err)
+	if err := llm.RunSSEStream(ctx, client, resp.Body, &receivedToken, processEvent); err != nil {
+		return llm.Response{}, err
 	}
 
 	if blockedErr != nil {
