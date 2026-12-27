@@ -108,99 +108,107 @@ func (i *InputExtension) ProcessKey(ctx context.Context, box *Box, key KeyEvent,
 
 	items, isChoiceMenu := i.menuItemsForBox(box)
 	if len(items) > 0 {
-		if box.menuIdx >= len(items) {
-			box.menuIdx = len(items) - 1
-		}
-		if box.menuIdx < 0 {
-			box.menuIdx = 0
-		}
+		box.menuIdx = max(0, min(box.menuIdx, len(items)-1))
 	}
 
 	if box.KeysOnly {
-		switch key.Name {
-		case "esc", "ctrl+c", "ctrl+d":
-			return true, "", ErrDialogCancelled
-		case "up":
-			if len(items) > 0 && box.menuIdx > 0 {
-				box.menuIdx--
-				return false, "", nil
-			}
-		case "down":
-			if len(items) > 0 && box.menuIdx < len(items)-1 {
-				box.menuIdx++
-				return false, "", nil
-			}
-		case "enter":
-			if len(items) > 0 {
-				return true, items[box.menuIdx].submitText, nil
-			}
-			if box.AllowEmpty {
-				return true, box.Text, nil
-			}
-		}
-		if box.AnyKey && key.Name != "" {
-			return true, key.Name, nil
-		}
-		return false, "", nil
+		return processKeysOnlyKey(box, key, items)
 	}
 
 	switch key.Name {
 	case "ctrl+c", "ctrl+d":
-		if box.Session {
-			if box.Text != "" {
-				box.pushUndo("clear")
-				box.Text = ""
-				box.Pos = 0
-				box.Anchor = -1
-				box.GoalCol = -1
-				box.histIdx = -1
-				return false, "", nil
-			}
-			return true, "", io.EOF
-		}
-		return true, "", ErrDialogCancelled
-
+		return processCancelKey(box)
 	case "esc":
 		if !box.Session {
 			return true, "", ErrDialogCancelled
 		}
 		return false, "", nil
+	case "enter":
+		return processEnterKey(box, items, isChoiceMenu)
+	}
 
+	if !i.processEditKey(ctx, box, key, items) {
+		i.processNavigationKey(box, key, items, isChoiceMenu, contentWidth)
+	}
+	return false, "", nil
+}
+
+func processKeysOnlyKey(box *Box, key KeyEvent, items []menuItem) (bool, string, error) {
+	switch key.Name {
+	case "esc", "ctrl+c", "ctrl+d":
+		return true, "", ErrDialogCancelled
+	case "up":
+		if len(items) > 0 && box.menuIdx > 0 {
+			box.menuIdx--
+			return false, "", nil
+		}
+	case "down":
+		if len(items) > 0 && box.menuIdx < len(items)-1 {
+			box.menuIdx++
+			return false, "", nil
+		}
 	case "enter":
 		if len(items) > 0 {
-			if isChoiceMenu {
-				return true, items[box.menuIdx].submitText, nil
-			}
-			if strings.HasPrefix(box.Text, "/") {
-				return true, items[box.menuIdx].submitText, nil
-			}
+			return true, items[box.menuIdx].submitText, nil
 		}
-		if box.FreeInput && strings.TrimSpace(box.Text) != "" {
-			return true, strings.TrimSpace(box.Text), nil
+		if box.AllowEmpty {
+			return true, box.Text, nil
 		}
-		choices, _ := box.Snapshot()
-		if len(choices) > 0 && len(items) == 0 && !box.FreeInput {
-			box.setValidationNote("Keine Treffer (Filter anpassen oder Esc zum Abbrechen)")
-			return false, "", nil
-		}
-		if box.Session && strings.TrimSpace(box.Text) == "" {
-			return false, "", nil
-		}
-		if !box.Session && box.Validate != nil {
-			if msg := box.Validate(box.Text); msg != "" {
-				box.setValidationNote(msg)
-				return false, "", nil
-			}
-		}
-		return true, box.Text, nil
+	}
+	if box.AnyKey && key.Name != "" {
+		return true, key.Name, nil
+	}
+	return false, "", nil
+}
 
+func processCancelKey(box *Box) (bool, string, error) {
+	if !box.Session {
+		return true, "", ErrDialogCancelled
+	}
+	if box.Text != "" {
+		box.pushUndo("clear")
+		box.Text = ""
+		box.Pos = 0
+		box.Anchor = -1
+		box.GoalCol = -1
+		box.histIdx = -1
+		return false, "", nil
+	}
+	return true, "", io.EOF
+}
+
+func processEnterKey(box *Box, items []menuItem, isChoiceMenu bool) (bool, string, error) {
+	if len(items) > 0 && (isChoiceMenu || strings.HasPrefix(box.Text, "/")) {
+		return true, items[box.menuIdx].submitText, nil
+	}
+	if box.FreeInput && strings.TrimSpace(box.Text) != "" {
+		return true, strings.TrimSpace(box.Text), nil
+	}
+	choices, _ := box.Snapshot()
+	if len(choices) > 0 && len(items) == 0 && !box.FreeInput {
+		box.setValidationNote("Keine Treffer (Filter anpassen oder Esc zum Abbrechen)")
+		return false, "", nil
+	}
+	if box.Session && strings.TrimSpace(box.Text) == "" {
+		return false, "", nil
+	}
+	if !box.Session && box.Validate != nil {
+		if msg := box.Validate(box.Text); msg != "" {
+			box.setValidationNote(msg)
+			return false, "", nil
+		}
+	}
+	return true, box.Text, nil
+}
+
+func (i *InputExtension) processEditKey(ctx context.Context, box *Box, key KeyEvent, items []menuItem) bool {
+	switch key.Name {
 	case "shift+enter", "alt+enter", "ctrl+j":
 		choices, _ := box.Snapshot()
 		if box.Session || len(choices) == 0 {
 			box.clearValidationNote()
 			box.Insert("\n")
 		}
-
 	case "tab":
 		if len(items) > 0 {
 			box.clearValidationNote()
@@ -211,7 +219,6 @@ func (i *InputExtension) ProcessKey(ctx context.Context, box *Box, key KeyEvent,
 			box.Anchor = -1
 			box.GoalCol = -1
 		}
-
 	case "paste":
 		box.clearValidationNote()
 		if box.Session {
@@ -224,45 +231,45 @@ func (i *InputExtension) ProcessKey(ctx context.Context, box *Box, key KeyEvent,
 		} else {
 			box.Paste(key.Text)
 		}
-
 	case "char":
 		box.clearValidationNote()
 		box.Insert(string(key.Rune))
 		box.menuIdx = 0
 		box.menuScroll = 0
-
 	case "backspace":
 		box.clearValidationNote()
 		box.Backspace()
 		box.menuIdx = 0
 		box.menuScroll = 0
-
 	case "delete":
 		box.clearValidationNote()
 		box.Delete()
 		box.menuIdx = 0
 		box.menuScroll = 0
-
 	case "ctrl+backspace", "alt+backspace", "ctrl+w":
 		box.clearValidationNote()
 		box.DeleteWordLeft()
 		box.menuIdx = 0
 		box.menuScroll = 0
-
 	case "ctrl+delete", "alt+d":
 		box.clearValidationNote()
 		box.DeleteWordRight()
 		box.menuIdx = 0
 		box.menuScroll = 0
-
 	case "ctrl+z":
 		box.clearValidationNote()
 		box.Undo()
-
 	case "ctrl+y", "ctrl+shift+z":
 		box.clearValidationNote()
 		box.Redo()
+	default:
+		return false
+	}
+	return true
+}
 
+func (i *InputExtension) processNavigationKey(box *Box, key KeyEvent, items []menuItem, isChoiceMenu bool, contentWidth int) {
+	switch key.Name {
 	case "left":
 		box.MoveLeft(false)
 	case "shift+left":
@@ -287,6 +294,13 @@ func (i *InputExtension) ProcessKey(ctx context.Context, box *Box, key KeyEvent,
 		box.MoveEnd(contentWidth, false)
 	case "shift+end":
 		box.MoveEnd(contentWidth, true)
+	default:
+		i.processVerticalKey(box, key, items, isChoiceMenu, contentWidth)
+	}
+}
+
+func (i *InputExtension) processVerticalKey(box *Box, key KeyEvent, items []menuItem, isChoiceMenu bool, contentWidth int) {
+	switch key.Name {
 	case "ctrl+home", "ctrl+up":
 		if len(items) > 0 && isChoiceMenu {
 			box.menuIdx = 0
@@ -303,36 +317,31 @@ func (i *InputExtension) ProcessKey(ctx context.Context, box *Box, key KeyEvent,
 		}
 	case "ctrl+shift+end", "ctrl+shift+down":
 		box.MoveFinish(true)
-
 	case "up":
 		if len(items) > 0 {
 			if box.menuIdx > 0 {
 				box.menuIdx--
 			}
-			return false, "", nil
+			return
 		}
 		if !box.MoveUp(contentWidth, false) && box.Session {
 			i.historyUp(box)
 		}
-
 	case "shift+up":
 		box.MoveUp(contentWidth, true)
-
 	case "down":
 		if len(items) > 0 {
 			if box.menuIdx < len(items)-1 {
 				box.menuIdx++
 			}
-			return false, "", nil
+			return
 		}
 		if !box.MoveDown(contentWidth, false) && box.Session {
 			i.historyDown(box)
 		}
-
 	case "shift+down":
 		box.MoveDown(contentWidth, true)
 	}
-	return false, "", nil
 }
 
 type readChunk struct {

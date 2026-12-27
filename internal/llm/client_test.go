@@ -999,7 +999,7 @@ func TestChatAPISSELineStreamAndBufferLimits(t *testing.T) {
 
 	bigBufSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		for i := 0; i < 10; i++ {
+		for range 10 {
 			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"1234567890\"}}]}\n\n")
 		}
 		_, _ = io.WriteString(w, "data: [DONE]\n\n")
@@ -1022,7 +1022,7 @@ func TestChatAPISSELineStreamAndBufferLimits(t *testing.T) {
 
 	bigStreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		for i := 0; i < 20; i++ {
+		for range 20 {
 			_, _ = io.WriteString(w, ": keep-alive-padding-1234567890\n\n")
 		}
 	}))
@@ -1859,7 +1859,7 @@ func TestPatientRetryJitterRespectsRetryAfterBelowSchedule(t *testing.T) {
 func TestStreamSSEIdleTimeoutMultiReadGenerations(t *testing.T) {
 	pr, pw := io.Pipe()
 	go func() {
-		for i := 0; i < 5; i++ {
+		for i := range 5 {
 			time.Sleep(5 * time.Millisecond)
 			_, _ = fmt.Fprintf(pw, "data: ev%d\n\n", i)
 		}

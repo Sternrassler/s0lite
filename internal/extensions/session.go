@@ -28,11 +28,6 @@ const (
 	sessionIPCReadTimeout = 5 * time.Second
 )
 
-// WithRemoteSession markiert ctx als Aufruf aus einer externen Socket-IPC-Verbindung.
-func WithRemoteSession(ctx context.Context) context.Context {
-	return core.WithRemoteSession(ctx)
-}
-
 // IsRemoteSession meldet, ob ctx aus einer externen Socket-IPC-Verbindung stammt.
 func IsRemoteSession(ctx context.Context) bool {
 	return core.IsRemoteSession(ctx)
@@ -47,49 +42,6 @@ type SessionMessage struct {
 
 // SessionResponse beschreibt die JSON-Line-IPC-Antwort des Socket-Servers.
 type SessionResponse = core.SessionResponse
-
-func resolveHomePath(home string) string {
-	clean := filepath.Clean(home)
-	if abs, err := filepath.Abs(clean); err == nil {
-		clean = filepath.Clean(abs)
-	}
-	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-		return filepath.Clean(resolved)
-	}
-	cur := clean
-	var tail []string
-	for {
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return clean
-		}
-		tail = append(tail, filepath.Base(cur))
-		cur = parent
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			parts := make([]string, 0, 1+len(tail))
-			parts = append(parts, filepath.Clean(resolved))
-			for i := len(tail) - 1; i >= 0; i-- {
-				parts = append(parts, tail[i])
-			}
-			return filepath.Join(parts...)
-		}
-	}
-}
-
-// isValidSessionChatID prüft strikt auf sichere Chat-IDs ohne Pfadbestandteile.
-func isValidSessionChatID(id string) bool {
-	return core.IsValidSessionChatID(id)
-}
-
-// SessionSocketDir liefert /tmp/s0lite-<euid>-<sha256(resolvedHome)[:12]>.
-func SessionSocketDir() string {
-	return core.SessionSocketDir()
-}
-
-// SessionSocketPath validiert chatID strikt und liefert den vollständigen Socket-Pfad.
-func SessionSocketPath(chatID string) (string, error) {
-	return core.SessionSocketPath(chatID)
-}
 
 func verifyOwnerAndPerms(path string, info os.FileInfo) error {
 	if info.Mode()&os.ModeSymlink != 0 {
@@ -172,19 +124,16 @@ func safeRemoveSocket(dir, path string) error {
 	return err
 }
 
-func readLimitedLine(r io.Reader, maxBytes int) ([]byte, error) {
-	if maxBytes <= 0 {
-		maxBytes = MaxIPCMessageBytes
-	}
-	lr := io.LimitReader(r, int64(maxBytes)+1)
-	br := bufio.NewReaderSize(lr, min(maxBytes, 64*1024))
+func readLimitedLine(r io.Reader) ([]byte, error) {
+	lr := io.LimitReader(r, int64(MaxIPCMessageBytes)+1)
+	br := bufio.NewReaderSize(lr, min(MaxIPCMessageBytes, 64*1024))
 	var line []byte
 	for {
 		frag, isPrefix, err := br.ReadLine()
 		if len(frag) > 0 {
 			line = append(line, frag...)
-			if len(line) > maxBytes {
-				return nil, fmt.Errorf("IPC-Nachricht überschreitet Limit von %d Bytes", maxBytes)
+			if len(line) > MaxIPCMessageBytes {
+				return nil, fmt.Errorf("IPC-Nachricht überschreitet Limit von %d Bytes", MaxIPCMessageBytes)
 			}
 		}
 		if err != nil {
@@ -332,7 +281,7 @@ func (s *SessionExtension) isOwnSocket(chatID, sockPath string) bool {
 }
 
 func (s *SessionExtension) setSessionEnv(chatID string) {
-	if s == nil || !isValidSessionChatID(chatID) {
+	if s == nil || !core.IsValidSessionChatID(chatID) {
 		return
 	}
 	s.mu.Lock()
@@ -376,10 +325,10 @@ func (s *SessionExtension) restoreSessionEnv() {
 }
 
 func (s *SessionExtension) bindSocket(chatID string) (net.Listener, string, error) {
-	if !isValidSessionChatID(chatID) {
+	if !core.IsValidSessionChatID(chatID) {
 		return nil, "", fmt.Errorf("ungültige Chat-ID %q", chatID)
 	}
-	dir := SessionSocketDir()
+	dir := core.SessionSocketDir()
 	if err := ensureSafeSocketDir(dir); err != nil {
 		return nil, "", err
 	}
@@ -433,9 +382,7 @@ func (s *SessionExtension) bindSocket(chatID string) (net.Listener, string, erro
 }
 
 func (s *SessionExtension) startAcceptLoop(ln net.Listener) {
-	s.acceptWG.Add(1)
-	go func() {
-		defer s.acceptWG.Done()
+	s.acceptWG.Go(func() {
 		for {
 			conn, err := ln.Accept()
 			if err != nil {
@@ -447,7 +394,7 @@ func (s *SessionExtension) startAcceptLoop(ln net.Listener) {
 				s.handleConn(c)
 			}(conn)
 		}
-	}()
+	})
 }
 
 // Claim bindet den Session-Socket exklusiv für chatID unter core.Locked(),
@@ -457,7 +404,7 @@ func (s *SessionExtension) Claim(chatID string) error {
 		return nil
 	}
 	trimmed := strings.TrimSpace(chatID)
-	if !isValidSessionChatID(trimmed) {
+	if !core.IsValidSessionChatID(trimmed) {
 		return fmt.Errorf("ungültige Chat-ID %q", chatID)
 	}
 
@@ -521,7 +468,7 @@ func (s *SessionExtension) claimPending(chatID string) error {
 		return nil
 	}
 	trimmed := strings.TrimSpace(chatID)
-	if !isValidSessionChatID(trimmed) {
+	if !core.IsValidSessionChatID(trimmed) {
 		return fmt.Errorf("ungültige Chat-ID %q", chatID)
 	}
 

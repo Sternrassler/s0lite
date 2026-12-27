@@ -99,8 +99,8 @@ func (a *Adapter) hasExplicitAPIKey(prov llm.Provider, cfg *core.Config) bool {
 	if keyExpr == "" {
 		return false
 	}
-	if strings.HasPrefix(keyExpr, "$") {
-		envName := strings.TrimSpace(strings.TrimPrefix(keyExpr, "$"))
+	if after, ok := strings.CutPrefix(keyExpr, "$"); ok {
+		envName := strings.TrimSpace(after)
 		return envName != "" && auth.ReadEnvKey(cfg, envName) != ""
 	}
 	return true

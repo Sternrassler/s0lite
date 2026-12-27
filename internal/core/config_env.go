@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Sternrassler/s0lite/assets"
@@ -12,8 +13,8 @@ import (
 
 func ParseEnv(content string) map[string]string {
 	out := make(map[string]string)
-	lines := strings.Split(content, "\n")
-	for _, rawLine := range lines {
+	lines := strings.SplitSeq(content, "\n")
+	for rawLine := range lines {
 		line := strings.TrimSpace(strings.TrimSuffix(rawLine, "\r"))
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -132,10 +133,10 @@ func isBlockedEnvKey(name string, fromProject bool) bool {
 func (c *Config) Env() map[string]string {
 	merged := make(map[string]string)
 	home := Home()
-	isTrusted := newLazyTrustChecker()
+	isTrusted := NewLazyTrustChecker()
 	roots := Roots(c.Cwd, false)
-	for i := len(roots) - 1; i >= 0; i-- {
-		safeRoot, ok := resolveRootForRead(roots[i], home, isTrusted)
+	for _, root := range slices.Backward(roots) {
+		safeRoot, ok := resolveRootForRead(root, home, isTrusted)
 		if !ok {
 			continue
 		}
@@ -257,7 +258,7 @@ func (c *Config) SetEnv(name, value string) error {
 		}
 
 		out := strings.Join(updated, "\n") + "\n"
-		return atomicWriteFileFixedMode(targetFile, []byte(out), 0o600)
+		return AtomicWriteFileFixedMode(targetFile, []byte(out), 0o600)
 	})
 	if err != nil {
 		return err
@@ -389,7 +390,7 @@ func (c *Config) Prompt(name string) (string, error) {
 	}
 
 	home := Home()
-	isTrusted := newLazyTrustChecker()
+	isTrusted := NewLazyTrustChecker()
 	for _, root := range Roots(c.Cwd, false) {
 		safeRoot, ok := resolveRootForRead(root, home, isTrusted)
 		if !ok {

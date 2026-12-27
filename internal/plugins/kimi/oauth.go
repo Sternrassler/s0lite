@@ -76,45 +76,22 @@ type deviceCodeGrant struct {
 	expiresIn  time.Duration
 }
 
-type chooseProviderStateKey struct{}
-
-type chooseProviderState struct {
-	selectedKimi bool
-}
-
-func (a *Adapter) rememberConfig(cfg *core.Config) {
-	if a == nil || cfg == nil {
-		return
-	}
-	a.cfgMu.Lock()
-	a.observedCfg = cfg
-	a.cfgMu.Unlock()
-}
-
 func (a *Adapter) config() *core.Config {
-	if a != nil {
-		if a.Config != nil {
-			return a.Config
-		}
-		a.cfgMu.RLock()
-		cfg := a.observedCfg
-		a.cfgMu.RUnlock()
-		if cfg != nil {
-			return cfg
-		}
+	if a == nil {
+		return (*auth.ConfigCache)(nil).Resolve(nil)
 	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return a.cfgCache.Resolve(a.Config)
 }
 
 func (a *Adapter) resolveEffectiveConfig(client *llm.Client) *core.Config {
-	if a != nil && a.Config != nil {
-		return a.Config
+	var clientCfg *core.Config
+	if client != nil {
+		clientCfg = client.Config
 	}
-	if client != nil && client.Config != nil {
-		return client.Config
+	if a == nil {
+		return (*auth.ConfigCache)(nil).ResolveWithFallback(nil, clientCfg)
 	}
-	return a.config()
+	return a.cfgCache.ResolveWithFallback(a.Config, clientCfg)
 }
 
 func (a *Adapter) now() time.Time {
@@ -125,20 +102,11 @@ func (a *Adapter) now() time.Time {
 }
 
 func (a *Adapter) sleep(ctx context.Context, d time.Duration) error {
-	if d <= 0 {
-		return nil
+	var custom func(context.Context, time.Duration) error
+	if a != nil {
+		custom = a.Sleep
 	}
-	if a != nil && a.Sleep != nil {
-		return a.Sleep(ctx, d)
-	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-t.C:
-		return nil
-	}
+	return auth.SleepContext(ctx, d, custom)
 }
 
 func (a *Adapter) authHTTPClient() *http.Client {
@@ -168,13 +136,11 @@ func (a *Adapter) tokenURL() string {
 }
 
 func (a *Adapter) clientID(cfg *core.Config) string {
-	if a != nil && strings.TrimSpace(a.ClientID) != "" {
-		return strings.TrimSpace(a.ClientID)
+	var explicit string
+	if a != nil {
+		explicit = a.ClientID
 	}
-	if v := auth.ReadEnvKey(cfg, EnvClientID); v != "" {
-		return v
-	}
-	return DefaultClientID
+	return auth.ResolveClientID(explicit, EnvClientID, DefaultClientID, cfg)
 }
 
 func (a *Adapter) scopes(cfg *core.Config) []string {
@@ -186,22 +152,7 @@ func (a *Adapter) scopes(cfg *core.Config) []string {
 }
 
 func setKimiAuthMode(cfg *core.Config, mode string) error {
-	if cfg == nil {
-		var err error
-		cfg, err = core.DefaultConfig()
-		if err != nil || cfg == nil {
-			return errors.New("keine Konfiguration zum Speichern des Kimi-Auth-Modus verfügbar")
-		}
-	}
-	return cfg.Save(map[string]any{
-		"providers": map[string]any{
-			PresetName: map[string]any{
-				"extras": map[string]any{
-					"auth": mode,
-				},
-			},
-		},
-	}, true)
+	return auth.SaveProviderAuthMode(cfg, PresetName, mode, "Kimi")
 }
 
 func isKimiDomainURL(u *url.URL) bool {
@@ -234,22 +185,14 @@ func validateOAuthTargetURL(u *url.URL) error {
 }
 
 func isSubscriptionAuthActive(prov llm.Provider, cfg *core.Config, req *http.Request, resolvedKey string, toks auth.EnvTokens) bool {
-	switch auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg) {
-	case authModeOAuth:
-		return true
-	case authModeAPIKey, "apikey", "api_key":
-		return false
-	}
-	if strings.TrimSpace(resolvedKey) != "" {
-		return false
-	}
-	if req != nil && strings.TrimSpace(req.Header.Get("Authorization")) != "" {
-		return false
-	}
-	if toks.AccessToken == "" && toks.RefreshToken == "" {
-		return false
-	}
-	return req != nil && isKimiAPIURL(req.URL)
+	return auth.IsSubscriptionAuthActive(
+		auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg),
+		resolvedKey,
+		req,
+		toks,
+		isKimiAPIURL,
+		"Authorization",
+	)
 }
 
 func (a *Adapter) isOAuthMode(prov llm.Provider, cfg *core.Config, targetURL *url.URL, toks auth.EnvTokens) bool {

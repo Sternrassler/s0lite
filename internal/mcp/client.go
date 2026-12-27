@@ -555,8 +555,8 @@ func readSSEResponse(r io.Reader, wantID int64) (JSONRPCResponse, error) {
 			}
 			continue
 		}
-		if strings.HasPrefix(line, "data:") {
-			dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+		if after, ok := strings.CutPrefix(line, "data:"); ok {
+			dataLines = append(dataLines, strings.TrimSpace(after))
 		}
 	}
 	if matched, ok := flush(); ok {

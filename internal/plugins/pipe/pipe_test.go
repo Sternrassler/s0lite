@@ -114,7 +114,7 @@ func newPipeHarness(t *testing.T, stdin io.Reader, stdout, stderr io.Writer, moc
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("S0LITE_SESSION", "")
 	t.Cleanup(func() {
-		_ = os.RemoveAll(extensions.SessionSocketDir())
+		_ = os.RemoveAll(core.SessionSocketDir())
 	})
 
 	if mockURL != "" {
@@ -232,7 +232,7 @@ func newPipeHarness(t *testing.T, stdin io.Reader, stdout, stderr io.Writer, moc
 func parseJSONLines(t *testing.T, raw string) []map[string]any {
 	t.Helper()
 	var out []map[string]any
-	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(raw), "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" {
 			continue

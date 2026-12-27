@@ -246,9 +246,9 @@ func TestVerifyGateStage3UserApprovalBinding(t *testing.T) {
 	rec.Stage = Stage3
 	rec.Trigger = TriggerStage3
 	rec.Signals = &ReviewSignals{
-		ContradictionResolved:   boolPtr(true),
-		ProviderIndependent:     boolPtr(true),
-		CoreAssumptionsVerified: boolPtr(true),
+		ContradictionResolved:   new(true),
+		ProviderIndependent:     new(true),
+		CoreAssumptionsVerified: new(true),
 	}
 
 	pub, err := PublishRun(PublishRunInput{

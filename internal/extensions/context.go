@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Sternrassler/s0lite/assets"
@@ -66,7 +67,7 @@ func (c *ContextExtension) Files(cwd string) []string {
 	dir := absCleanPath(cwd)
 	home := core.Home()
 	personalGlobal := absCleanPath(core.Personal("/"))
-	isTrusted := newLazyTrustChecker()
+	isTrusted := core.NewLazyTrustChecker()
 
 	isolated := isContextIsolated(c.config())
 	seen := make(map[string]struct{})
@@ -129,13 +130,13 @@ func (c *ContextExtension) Text() string {
 		return ""
 	}
 	blocks := make([]string, 0, len(files))
-	for i := len(files) - 1; i >= 0; i-- {
-		raw, err := os.ReadFile(files[i])
+	for _, file := range slices.Backward(files) {
+		raw, err := os.ReadFile(file)
 		if err != nil {
 			continue
 		}
 		content := strings.TrimRight(string(raw), "\r\n")
-		blocks = append(blocks, fmt.Sprintf("<file path=\"%s\">\n%s\n</file>", files[i], content))
+		blocks = append(blocks, fmt.Sprintf("<file path=\"%s\">\n%s\n</file>", file, content))
 	}
 	if len(blocks) == 0 {
 		return ""

@@ -123,7 +123,7 @@ func isSecretMetaKey(key string) bool {
 			return true
 		}
 	}
-	for _, tok := range strings.Split(norm, "_") {
+	for tok := range strings.SplitSeq(norm, "_") {
 		switch tok {
 		case "secret", "token", "password", "passwd", "pwd", "passphrase", "apikey", "accesskey", "auth", "credential", "credentials", "bearer":
 			return true

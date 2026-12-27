@@ -36,7 +36,7 @@ func setupChatTestEnv(t *testing.T) (*core.Config, *core.HookRegistry, *core.Com
 
 func TestGenerateIDFormatAndUniqueness(t *testing.T) {
 	seen := make(map[string]struct{})
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		id, err := GenerateID()
 		if err != nil {
 			t.Fatalf("GenerateID Fehler: %v", err)
@@ -480,7 +480,7 @@ func TestHardeningResumeSanitizeTruncateDirIDPermissionsAndAge(t *testing.T) {
 	if err := os.Chmod(secretFile, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := atomicWriteFile(secretFile, []byte(`{"new":true}`), 0o600); err != nil {
+	if err := core.AtomicWriteFileFixedMode(secretFile, []byte(`{"new":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(secretFile)

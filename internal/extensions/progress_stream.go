@@ -78,42 +78,6 @@ func splitStableMarkdown(buf string) (stable, pending string) {
 	return stable, pending
 }
 
-func countProgressCursorUpLines(text string, cols int) int {
-	if cols <= 0 {
-		cols = 80
-	}
-	cleaned := core.SanitizeTerminalText(text)
-	lines := 0
-	col := 0
-	for _, r := range cleaned {
-		if r == '\n' {
-			lines++
-			col = 0
-			continue
-		}
-		if r == '\t' {
-			nextTab := ((col / 8) + 1) * 8
-			if nextTab > cols {
-				lines++
-				col = 0
-			} else {
-				col = nextTab
-			}
-			continue
-		}
-		rw := core.RuneDisplayWidth(r)
-		if rw == 0 {
-			continue
-		}
-		if col > 0 && col+rw > cols {
-			lines++
-			col = 0
-		}
-		col += rw
-	}
-	return lines
-}
-
 func (p *ProgressExtension) stdoutScreen() *Screen {
 	u := p.ui()
 	if u == nil {
@@ -174,12 +138,12 @@ func (p *ProgressExtension) writeScrollbackTextAndCount(text string, markMD bool
 		if layoutFn := p.screenLayoutFunc(); layoutFn != nil {
 			rendered := layoutFn(text, "md")
 			u.Write(text, core.WriteOptions{Mark: "md", Marked: true})
-			return countProgressCursorUpLines(rendered, cols)
+			return core.CountWrappedLines(rendered, cols)
 		}
 		// Ohne gebundenen Screen mit onLayout keine rohen APC-Marks emittieren;
 		// der bereinigte Klartext stimmt dann 1:1 mit der gezählten Zeilenhöhe überein.
 		u.Write(text, core.WriteOptions{})
-		return countProgressCursorUpLines(text, cols)
+		return core.CountWrappedLines(text, cols)
 	}
 	u.Write(text, core.WriteOptions{})
 	return 0
@@ -580,7 +544,7 @@ func (p *ProgressExtension) onWorkEnd(call *core.Call) error {
 			st.duration = now.Sub(st.startedAt)
 		}
 		if errors.Is(turnErr, context.Canceled) {
-			st.ok = tools.BoolPtr(false)
+			st.ok = new(false)
 		}
 		if tty && (st.verbosity == "default" || st.verbosity == "preview") {
 			unfinishedSnaps = append(unfinishedSnaps, unfinishedSnapshot{

@@ -13,7 +13,7 @@ import (
 func TestGenerateRunIDFormatUniquenessAndValidation(t *testing.T) {
 	now := time.Date(2026, 12, 18, 6, 30, 15, 0, time.UTC)
 	seen := make(map[string]struct{}, 64)
-	for i := 0; i < 64; i++ {
+	for i := range 64 {
 		id, err := GenerateRunID(now)
 		if err != nil {
 			t.Fatalf("GenerateRunID[%d] fehlgeschlagen: %v", i, err)

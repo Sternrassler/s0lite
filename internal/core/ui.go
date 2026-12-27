@@ -78,7 +78,7 @@ func stripControlSequencesWithOptions(s string, allowSGRAndCR bool) string {
 			switch next {
 			case '[':
 				// CSI: ESC [ <params 0x30-0x3f>* <intermediates 0x20-0x2f>* <final 0x40-0x7e>
-				end := skipCSIPayload(s, i+2)
+				end := SkipCSIPayload(s, i+2)
 				if allowSGRAndCR && isSafeSGRSequence(s[i:end]) {
 					b.WriteString(s[i:end])
 				}
@@ -86,15 +86,15 @@ func stripControlSequencesWithOptions(s string, allowSGRAndCR bool) string {
 				continue
 			case ']':
 				// OSC: ESC ] ... (BEL | ST | 8-Bit ST)
-				i = skipStringTerminated(s, i+2, true)
+				i = SkipStringTerminated(s, i+2, true)
 				continue
 			case '_':
 				// APC inkl. verschachtelter/unvollständiger Sequenzen: ESC _ ... ST
-				i = skipNestedAPC(s, i+2)
+				i = SkipNestedAPC(s, i+2)
 				continue
 			case 'P', 'X', '^':
 				// DCS, SOS, PM: ESC <ch> ... (ST | 8-Bit ST)
-				i = skipStringTerminated(s, i+2, false)
+				i = SkipStringTerminated(s, i+2, false)
 				continue
 			default:
 				// nF- oder 2-Byte-ESC-Sequenz (inkl. verwaistem ST ESC \): ESC (0x20-0x2f)* (0x30-0x7e)
@@ -114,13 +114,13 @@ func stripControlSequencesWithOptions(s string, allowSGRAndCR bool) string {
 		if s[i] == 0xc2 && i+1 < len(s) && s[i+1] >= 0x80 && s[i+1] <= 0x9f {
 			switch s[i+1] {
 			case 0x9b:
-				i = skipCSIPayload(s, i+2)
+				i = SkipCSIPayload(s, i+2)
 			case 0x9d:
-				i = skipStringTerminated(s, i+2, true)
+				i = SkipStringTerminated(s, i+2, true)
 			case 0x9f:
-				i = skipNestedAPC(s, i+2)
+				i = SkipNestedAPC(s, i+2)
 			case 0x90, 0x98, 0x9e:
-				i = skipStringTerminated(s, i+2, false)
+				i = SkipStringTerminated(s, i+2, false)
 			default:
 				i += 2
 			}
@@ -136,7 +136,7 @@ func stripControlSequencesWithOptions(s string, allowSGRAndCR bool) string {
 	return b.String()
 }
 
-func skipNestedAPC(s string, start int) int {
+func SkipNestedAPC(s string, start int) int {
 	depth := 1
 	for i := start; i < len(s); {
 		if s[i] == 0x1b && i+1 < len(s) {
@@ -174,7 +174,7 @@ func skipNestedAPC(s string, start int) int {
 	return len(s)
 }
 
-func skipCSIPayload(s string, start int) int {
+func SkipCSIPayload(s string, start int) int {
 	i := start
 	for i < len(s) && s[i] >= 0x30 && s[i] <= 0x3f {
 		i++
@@ -188,7 +188,7 @@ func skipCSIPayload(s string, start int) int {
 	return i
 }
 
-func skipStringTerminated(s string, start int, allowBEL bool) int {
+func SkipStringTerminated(s string, start int, allowBEL bool) int {
 	for i := start; i < len(s); i++ {
 		if allowBEL && s[i] == 0x07 {
 			return i + 1
@@ -726,18 +726,18 @@ func skipEscapeSequence(s string, start int) (end int, isSGR bool, isResetSGR bo
 	}
 	switch s[start+1] {
 	case '[':
-		end = skipCSIPayload(s, start+2)
+		end = SkipCSIPayload(s, start+2)
 		if end > start+2 && s[end-1] == 'm' {
 			seq := s[start:end]
 			return end, true, seq == "\x1b[0m" || seq == "\x1b[m"
 		}
 		return end, false, false
 	case ']':
-		return skipStringTerminated(s, start+2, true), false, false
+		return SkipStringTerminated(s, start+2, true), false, false
 	case '_':
-		return skipNestedAPC(s, start+2), false, false
+		return SkipNestedAPC(s, start+2), false, false
 	case 'P', 'X', '^':
-		return skipStringTerminated(s, start+2, false), false, false
+		return SkipStringTerminated(s, start+2, false), false, false
 	default:
 		j := start + 1
 		for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2f {
@@ -771,53 +771,79 @@ func runeDisplayWidth(r rune) int {
 	return 1
 }
 
+var wideRuneTable = &unicode.RangeTable{
+	R16: []unicode.Range16{
+		{Lo: 0x1100, Hi: 0x115f, Stride: 1},
+		{Lo: 0x231a, Hi: 0x231b, Stride: 1},
+		{Lo: 0x2329, Hi: 0x232a, Stride: 1},
+		{Lo: 0x23e9, Hi: 0x23ec, Stride: 1},
+		{Lo: 0x23f0, Hi: 0x23f0, Stride: 1},
+		{Lo: 0x23f3, Hi: 0x23f3, Stride: 1},
+		{Lo: 0x25fd, Hi: 0x25fe, Stride: 1},
+		{Lo: 0x2614, Hi: 0x2615, Stride: 1},
+		{Lo: 0x2648, Hi: 0x2653, Stride: 1},
+		{Lo: 0x267f, Hi: 0x267f, Stride: 1},
+		{Lo: 0x2693, Hi: 0x2693, Stride: 1},
+		{Lo: 0x26a1, Hi: 0x26a1, Stride: 1},
+		{Lo: 0x26aa, Hi: 0x26ab, Stride: 1},
+		{Lo: 0x26bd, Hi: 0x26be, Stride: 1},
+		{Lo: 0x26c4, Hi: 0x26c5, Stride: 1},
+		{Lo: 0x26ce, Hi: 0x26ce, Stride: 1},
+		{Lo: 0x26d4, Hi: 0x26d4, Stride: 1},
+		{Lo: 0x26ea, Hi: 0x26ea, Stride: 1},
+		{Lo: 0x26f2, Hi: 0x26f3, Stride: 1},
+		{Lo: 0x26f5, Hi: 0x26f5, Stride: 1},
+		{Lo: 0x26fa, Hi: 0x26fa, Stride: 1},
+		{Lo: 0x26fd, Hi: 0x26fd, Stride: 1},
+		{Lo: 0x2705, Hi: 0x2705, Stride: 1},
+		{Lo: 0x270a, Hi: 0x270b, Stride: 1},
+		{Lo: 0x2728, Hi: 0x2728, Stride: 1},
+		{Lo: 0x274c, Hi: 0x274c, Stride: 1},
+		{Lo: 0x274e, Hi: 0x274e, Stride: 1},
+		{Lo: 0x2753, Hi: 0x2755, Stride: 1},
+		{Lo: 0x2757, Hi: 0x2757, Stride: 1},
+		{Lo: 0x2795, Hi: 0x2797, Stride: 1},
+		{Lo: 0x27b0, Hi: 0x27b0, Stride: 1},
+		{Lo: 0x27bf, Hi: 0x27bf, Stride: 1},
+		{Lo: 0x2b1b, Hi: 0x2b1c, Stride: 1},
+		{Lo: 0x2b50, Hi: 0x2b50, Stride: 1},
+		{Lo: 0x2b55, Hi: 0x2b55, Stride: 1},
+		{Lo: 0x2e80, Hi: 0x303e, Stride: 1},
+		{Lo: 0x3040, Hi: 0xa4cf, Stride: 1},
+		{Lo: 0xa960, Hi: 0xa97c, Stride: 1},
+		{Lo: 0xac00, Hi: 0xd7a3, Stride: 1},
+		{Lo: 0xf900, Hi: 0xfaff, Stride: 1},
+		{Lo: 0xfe10, Hi: 0xfe19, Stride: 1},
+		{Lo: 0xfe30, Hi: 0xfe6f, Stride: 1},
+		{Lo: 0xff00, Hi: 0xff60, Stride: 1},
+		{Lo: 0xffe0, Hi: 0xffe6, Stride: 1},
+	},
+	R32: []unicode.Range32{
+		{Lo: 0x16fe0, Hi: 0x16fe4, Stride: 1},
+		{Lo: 0x17000, Hi: 0x187f7, Stride: 1},
+		{Lo: 0x18800, Hi: 0x18cd5, Stride: 1},
+		{Lo: 0x18d00, Hi: 0x18d08, Stride: 1},
+		{Lo: 0x1aff0, Hi: 0x1aff3, Stride: 1},
+		{Lo: 0x1aff5, Hi: 0x1affb, Stride: 1},
+		{Lo: 0x1affd, Hi: 0x1affe, Stride: 1},
+		{Lo: 0x1b000, Hi: 0x1b122, Stride: 1},
+		{Lo: 0x1b132, Hi: 0x1b167, Stride: 1},
+		{Lo: 0x1b170, Hi: 0x1b2fb, Stride: 1},
+		{Lo: 0x1f004, Hi: 0x1f004, Stride: 1},
+		{Lo: 0x1f0cf, Hi: 0x1f0cf, Stride: 1},
+		{Lo: 0x1f18e, Hi: 0x1f18e, Stride: 1},
+		{Lo: 0x1f191, Hi: 0x1f19a, Stride: 1},
+		{Lo: 0x1f200, Hi: 0x1f251, Stride: 1},
+		{Lo: 0x1f300, Hi: 0x1f64f, Stride: 1},
+		{Lo: 0x1f680, Hi: 0x1f6ff, Stride: 1},
+		{Lo: 0x1f7e0, Hi: 0x1f7eb, Stride: 1},
+		{Lo: 0x1f900, Hi: 0x1f9ff, Stride: 1},
+		{Lo: 0x1fa70, Hi: 0x1faff, Stride: 1},
+		{Lo: 0x20000, Hi: 0x2fffd, Stride: 1},
+		{Lo: 0x30000, Hi: 0x3fffd, Stride: 1},
+	},
+}
+
 func isWideRune(r rune) bool {
-	return (r >= 0x1100 && r <= 0x115f) ||
-		r == 0x2329 || r == 0x232a ||
-		(r >= 0x231a && r <= 0x231b) ||
-		(r >= 0x23e9 && r <= 0x23ec) ||
-		r == 0x23f0 || r == 0x23f3 ||
-		(r >= 0x25fd && r <= 0x25fe) ||
-		(r >= 0x2614 && r <= 0x2615) ||
-		(r >= 0x2648 && r <= 0x2653) ||
-		r == 0x267f || r == 0x2693 || r == 0x26a1 ||
-		(r >= 0x26aa && r <= 0x26ab) ||
-		(r >= 0x26bd && r <= 0x26be) ||
-		(r >= 0x26c4 && r <= 0x26c5) ||
-		r == 0x26ce || r == 0x26d4 || r == 0x26ea ||
-		(r >= 0x26f2 && r <= 0x26f3) ||
-		r == 0x26f5 || r == 0x26fa || r == 0x26fd ||
-		r == 0x2705 || (r >= 0x270a && r <= 0x270b) ||
-		r == 0x2728 || r == 0x274c || r == 0x274e ||
-		(r >= 0x2753 && r <= 0x2755) || r == 0x2757 ||
-		(r >= 0x2795 && r <= 0x2797) || r == 0x27b0 || r == 0x27bf ||
-		(r >= 0x2b1b && r <= 0x2b1c) || r == 0x2b50 || r == 0x2b55 ||
-		(r >= 0x2e80 && r <= 0xa4cf && r != 0x303f) ||
-		(r >= 0xa960 && r <= 0xa97c) ||
-		(r >= 0xac00 && r <= 0xd7a3) ||
-		(r >= 0xf900 && r <= 0xfaff) ||
-		(r >= 0xfe10 && r <= 0xfe19) ||
-		(r >= 0xfe30 && r <= 0xfe6f) ||
-		(r >= 0xff00 && r <= 0xff60) ||
-		(r >= 0xffe0 && r <= 0xffe6) ||
-		(r >= 0x16fe0 && r <= 0x16fe4) ||
-		(r >= 0x17000 && r <= 0x187f7) ||
-		(r >= 0x18800 && r <= 0x18cd5) ||
-		(r >= 0x18d00 && r <= 0x18d08) ||
-		(r >= 0x1aff0 && r <= 0x1aff3) ||
-		(r >= 0x1aff5 && r <= 0x1affb) ||
-		(r >= 0x1affd && r <= 0x1affe) ||
-		(r >= 0x1b000 && r <= 0x1b122) ||
-		(r >= 0x1b132 && r <= 0x1b167) ||
-		(r >= 0x1b170 && r <= 0x1b2fb) ||
-		r == 0x1f004 || r == 0x1f0cf || r == 0x1f18e ||
-		(r >= 0x1f191 && r <= 0x1f19a) ||
-		(r >= 0x1f200 && r <= 0x1f251) ||
-		(r >= 0x1f300 && r <= 0x1f64f) ||
-		(r >= 0x1f680 && r <= 0x1f6ff) ||
-		(r >= 0x1f7e0 && r <= 0x1f7eb) ||
-		(r >= 0x1f900 && r <= 0x1f9ff) ||
-		(r >= 0x1fa70 && r <= 0x1faff) ||
-		(r >= 0x20000 && r <= 0x2fffd) ||
-		(r >= 0x30000 && r <= 0x3fffd)
+	return unicode.Is(wideRuneTable, r)
 }

@@ -65,8 +65,7 @@ type Adapter struct {
 	mu             sync.RWMutex
 	maxTokensCache map[string]int
 	authMu         sync.Mutex
-	cfgMu          sync.RWMutex
-	observedCfg    *core.Config
+	cfgCache       auth.ConfigCache
 	loginTimeout   time.Duration
 	rateLimitsMu   sync.RWMutex
 	rateLimits     map[string]*llm.RateLimits
@@ -106,17 +105,7 @@ func (a *Adapter) Plugin() core.Plugin {
 }
 
 func (a *Adapter) onConfigLoad(call *core.Call) error {
-	if call == nil {
-		return nil
-	}
-	if len(call.Args) > 0 {
-		if cfg, ok := call.Args[0].(*core.Config); ok && cfg != nil {
-			a.rememberConfig(cfg)
-		}
-	}
-	m, _ := call.Result.(map[string]any)
-	call.Result = llm.MergeProviderPreset(m, Preset())
-	return nil
+	return llm.MergePresetOnConfigLoad(call, a.cfgCache.Remember, Preset())
 }
 
 func (a *Adapter) onLLMAuth(call *core.Call) error {
@@ -366,45 +355,6 @@ func (a *Adapter) resolveMaxTokens(ctx context.Context, client *llm.Client, req 
 	return info.MaxTokens
 }
 
-func extractSavedBlocks(raw any) []map[string]any {
-	if raw == nil {
-		return nil
-	}
-	cloned := llm.CloneAnyValue(raw)
-	switch items := cloned.(type) {
-	case []map[string]any:
-		if len(items) == 0 {
-			return nil
-		}
-		return items
-	case []any:
-		out := make([]map[string]any, 0, len(items))
-		for _, item := range items {
-			if m, ok := item.(map[string]any); ok && len(m) > 0 {
-				out = append(out, m)
-			}
-		}
-		if len(out) == 0 {
-			return nil
-		}
-		return out
-	default:
-		return nil
-	}
-}
-
-func parseJSONObjectArgs(raw string) map[string]any {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return map[string]any{}
-	}
-	var parsed map[string]any
-	if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil && parsed != nil {
-		return parsed
-	}
-	return map[string]any{}
-}
-
 func convertPartsToAnthropicBlocks(parts []llm.ContentPart) []map[string]any {
 	blocks := make([]map[string]any, 0, len(parts))
 	for _, p := range parts {
@@ -514,7 +464,7 @@ func buildAnthropicPayload(req llm.Request, maxTokens int, useSavedBlocks bool) 
 			turns = appendTurnBlocks(turns, "user", []map[string]any{block})
 		case "assistant":
 			if useSavedBlocks && msg.Extras != nil {
-				if saved := extractSavedBlocks(msg.Extras["anthropic.content"]); len(saved) > 0 {
+				if saved := llm.ExtractSavedMaps(msg.Extras["anthropic.content"]); len(saved) > 0 {
 					usedSavedBlocks = true
 					turns = appendTurnBlocks(turns, "assistant", saved)
 					continue
@@ -536,7 +486,7 @@ func buildAnthropicPayload(req llm.Request, maxTokens int, useSavedBlocks bool) 
 					"type":  "tool_use",
 					"id":    id,
 					"name":  tc.Function.Name,
-					"input": parseJSONObjectArgs(tc.Function.Arguments),
+					"input": llm.ParseJSONObjectArgs(tc.Function.Arguments),
 				})
 			}
 			turns = appendTurnBlocks(turns, "assistant", blocks)

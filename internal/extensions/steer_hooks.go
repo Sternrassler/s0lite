@@ -85,16 +85,14 @@ func (s *SteerExtension) sendNow(combined string) {
 	}
 
 	bgCtx := s.ensureBgCtx()
-	s.bgWG.Add(1)
-	go func() {
-		defer s.bgWG.Done()
+	s.bgWG.Go(func() {
 		s.cancelCurrentTurn()
 		if err := s.waitTurnFinished(bgCtx); err != nil {
 			return
 		}
 		err := s.runTurnSync(bgCtx, combined)
 		s.reportBackgroundTurnErr(bgCtx, err)
-	}()
+	})
 }
 
 func (s *SteerExtension) handleF3(_ context.Context, box *Box, _ KeyEvent) bool {

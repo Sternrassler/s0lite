@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -315,10 +316,8 @@ func validateTarEntryPath(rawName string) (string, error) {
 	if strings.HasPrefix(rawName, "/") || filepath.IsAbs(rawName) {
 		return "", fmt.Errorf("absoluter Pfad in Tarball blockiert: %q", rawName)
 	}
-	for _, seg := range strings.Split(rawName, "/") {
-		if seg == ".." {
-			return "", fmt.Errorf("Path-Traversal in Tarball blockiert: %q", rawName)
-		}
+	if slices.Contains(strings.Split(rawName, "/"), "..") {
+		return "", fmt.Errorf("Path-Traversal in Tarball blockiert: %q", rawName)
 	}
 	cleaned := path.Clean(rawName)
 	if cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
@@ -386,7 +385,7 @@ func extractGitHubTarball(body io.Reader, destDir string) (string, error) {
 			return "", fmt.Errorf("Symlink in Tarball blockiert: %q", hdr.Name)
 		case tar.TypeLink:
 			return "", fmt.Errorf("Hardlink in Tarball blockiert: %q", hdr.Name)
-		case tar.TypeDir, tar.TypeReg, tar.TypeRegA:
+		case tar.TypeDir, tar.TypeReg:
 		default:
 			return "", fmt.Errorf("nicht unterstützter Tar-Eintragstyp %q für %q", hdr.Typeflag, hdr.Name)
 		}

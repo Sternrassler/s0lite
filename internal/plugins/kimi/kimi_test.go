@@ -700,15 +700,13 @@ func TestKimiTokenRefreshThresholdsConcurrencyAndProductionConfig(t *testing.T) 
 	const workers = 10
 	var wg sync.WaitGroup
 	errCh := make(chan error, workers)
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range workers {
+		wg.Go(func() {
 			_, callErr := client.Models(context.Background(), prov)
 			if callErr != nil {
 				errCh <- callErr
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	close(errCh)
@@ -1507,7 +1505,7 @@ func TestKimiUsagesFailureBackoffPreventsRequestStorm(t *testing.T) {
 	t.Setenv(EnvExpiresAt, "2999999999")
 
 	oauthProv := llm.Provider{Name: "kimi", Extras: map[string]any{"auth": "oauth"}}
-	for i := 0; i < 5; i++ {
+	for range 5 {
 		_, _ = hooks.Invoke("llm.rate_limits", nil, oauthProv, "kimi-k2")
 		time.Sleep(15 * time.Millisecond)
 	}

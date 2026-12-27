@@ -285,7 +285,7 @@ func TestPluginsListCutMissingAndSessionStartHint(t *testing.T) {
 			t.Errorf("/plugins list Ausgabe fehlt %q:\n%s", want, out)
 		}
 	}
-	for _, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSuffix(out, "\n"), "\n") {
 		if Cells(line) > 65 {
 			t.Errorf("Zeile überschreitet ui.Cut-Breite 65 (%d): %q", Cells(line), line)
 		}

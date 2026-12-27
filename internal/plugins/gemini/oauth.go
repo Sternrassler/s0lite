@@ -56,39 +56,22 @@ var tokenSpec = auth.EnvTokenSpec{
 	ExpiresAtKey:  EnvExpiresAt,
 }
 
-func (a *Adapter) rememberConfig(cfg *core.Config) {
-	if a == nil || cfg == nil {
-		return
-	}
-	a.cfgMu.Lock()
-	a.observedCfg = cfg
-	a.cfgMu.Unlock()
-}
-
 func (a *Adapter) config() *core.Config {
-	if a != nil {
-		if a.Config != nil {
-			return a.Config
-		}
-		a.cfgMu.RLock()
-		cfg := a.observedCfg
-		a.cfgMu.RUnlock()
-		if cfg != nil {
-			return cfg
-		}
+	if a == nil {
+		return (*auth.ConfigCache)(nil).Resolve(nil)
 	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return a.cfgCache.Resolve(a.Config)
 }
 
 func (a *Adapter) resolveEffectiveConfig(client *llm.Client) *core.Config {
-	if a != nil && a.Config != nil {
-		return a.Config
+	var clientCfg *core.Config
+	if client != nil {
+		clientCfg = client.Config
 	}
-	if client != nil && client.Config != nil {
-		return client.Config
+	if a == nil {
+		return (*auth.ConfigCache)(nil).ResolveWithFallback(nil, clientCfg)
 	}
-	return a.config()
+	return a.cfgCache.ResolveWithFallback(a.Config, clientCfg)
 }
 
 func (a *Adapter) now() time.Time {
@@ -120,13 +103,11 @@ func (a *Adapter) tokenURL() string {
 }
 
 func (a *Adapter) clientID(cfg *core.Config) string {
-	if a != nil && strings.TrimSpace(a.ClientID) != "" {
-		return strings.TrimSpace(a.ClientID)
+	var explicit string
+	if a != nil {
+		explicit = a.ClientID
 	}
-	if v := auth.ReadEnvKey(cfg, EnvClientID); v != "" {
-		return v
-	}
-	return DefaultClientID
+	return auth.ResolveClientID(explicit, EnvClientID, DefaultClientID, cfg)
 }
 
 func (a *Adapter) clientSecret(cfg *core.Config) string {
@@ -169,22 +150,14 @@ func isGoogleAPIURL(u *url.URL) bool {
 }
 
 func isOAuthActive(prov llm.Provider, cfg *core.Config, req *http.Request, resolvedKey string, toks auth.EnvTokens) bool {
-	switch explicitGeminiAuthMode(prov, cfg) {
-	case "oauth":
-		return true
-	case "api-key":
-		return false
-	}
-	if strings.TrimSpace(resolvedKey) != "" {
-		return false
-	}
-	if req != nil && (strings.TrimSpace(req.Header.Get("x-goog-api-key")) != "" || strings.TrimSpace(req.Header.Get("Authorization")) != "") {
-		return false
-	}
-	if toks.AccessToken == "" && toks.RefreshToken == "" {
-		return false
-	}
-	return req != nil && isGoogleAPIURL(req.URL)
+	return auth.IsSubscriptionAuthActive(
+		explicitGeminiAuthMode(prov, cfg),
+		resolvedKey,
+		req,
+		toks,
+		isGoogleAPIURL,
+		"x-goog-api-key", "Authorization",
+	)
 }
 
 func validateGeminiOAuthURL(rawURL string) error {

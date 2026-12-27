@@ -617,7 +617,7 @@ func readRegularFileNoFollow(fullPath string, expectedLstat os.FileInfo, maxByte
 
 // isReservedSnapshotDir schließt .git und .s0lite auf jeder Pfadtiefe (inkl. Submodule/Sub-Repos) aus.
 func isReservedSnapshotDir(relSlash string) bool {
-	for _, seg := range strings.Split(relSlash, "/") {
+	for seg := range strings.SplitSeq(relSlash, "/") {
 		if seg == ".git" || seg == ".s0lite" {
 			return true
 		}

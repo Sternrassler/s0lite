@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -269,12 +270,7 @@ func priceFail(format string, args ...any) error {
 }
 
 func inList(list []string, s string) bool {
-	for _, item := range list {
-		if item == s {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, s)
 }
 
 func rejectUnknown(raw map[string]any, allowed []string, where string) error {

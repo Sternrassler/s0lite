@@ -183,10 +183,7 @@ func (s *Store) runResumeCommand(ctx context.Context, args string) (int, error) 
 		}
 
 		now := s.now()
-		maxLabelWidth := ui.Columns() - 26
-		if maxLabelWidth < 20 {
-			maxLabelWidth = 20
-		}
+		maxLabelWidth := max(ui.Columns()-26, 20)
 		ui.Write(fmt.Sprintf("%-12s %-12s %s\n", "ID", "Alter", "Titel"), core.WriteOptions{Color: "muted"})
 		for _, c := range chats {
 			ageStr := Age(now.Sub(c.Updated))
@@ -336,7 +333,7 @@ func writeJSONLMessages(path string, msgs []llm.Message) error {
 	if err != nil {
 		return err
 	}
-	return atomicWriteFile(path, data, 0o600)
+	return core.AtomicWriteFileFixedMode(path, data, 0o600)
 }
 
 func writeJSONLScrollback(path string, events []ScrollbackEvent) error {
@@ -349,7 +346,7 @@ func writeJSONLScrollback(path string, events []ScrollbackEvent) error {
 		buf.Write(line)
 		buf.WriteByte('\n')
 	}
-	return atomicWriteFile(path, buf.Bytes(), 0o600)
+	return core.AtomicWriteFileFixedMode(path, buf.Bytes(), 0o600)
 }
 
 func appendJSONLMessages(path string, msgs []llm.Message) error {
@@ -474,7 +471,7 @@ func readInputsFile(path string) ([]string, error) {
 }
 
 func stripEscapeSequences(s string) string {
-	if !strings.ContainsAny(s, "\x1b\xc2") {
+	if strings.IndexByte(s, 0x1b) < 0 && strings.IndexByte(s, 0xc2) < 0 {
 		return s
 	}
 	var b strings.Builder
@@ -486,37 +483,10 @@ func stripEscapeSequences(s string) string {
 			}
 			switch s[i+1] {
 			case '[':
-				j := i + 2
-				for j < len(s) && s[j] >= 0x30 && s[j] <= 0x3f {
-					j++
-				}
-				for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2f {
-					j++
-				}
-				if j < len(s) && s[j] >= 0x40 && s[j] <= 0x7e {
-					j++
-				}
-				i = j
+				i = core.SkipCSIPayload(s, i+2)
 				continue
 			case ']', '_', 'P', 'X', '^':
-				allowBEL := s[i+1] == ']'
-				j := i + 2
-				for j < len(s) {
-					if allowBEL && s[j] == 0x07 {
-						j++
-						break
-					}
-					if s[j] == 0x1b && j+1 < len(s) && s[j+1] == '\\' {
-						j += 2
-						break
-					}
-					if s[j] == 0xc2 && j+1 < len(s) && s[j+1] == 0x9c {
-						j += 2
-						break
-					}
-					j++
-				}
-				i = j
+				i = core.SkipStringTerminated(s, i+2, s[i+1] == ']')
 				continue
 			default:
 				j := i + 1
@@ -620,50 +590,6 @@ func copyFileExclusive(src, dst string, perm os.FileMode) error {
 		return err
 	}
 	if err := out.Close(); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
-}
-
-func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
-	if perm == 0 {
-		perm = 0o600
-	}
-
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
 		return err
 	}
 	cleanup = false

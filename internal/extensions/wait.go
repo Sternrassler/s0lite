@@ -342,10 +342,7 @@ func (w *WaitExtension) StatusItem() string {
 	if rem <= 0 {
 		return ""
 	}
-	mins := int(math.Ceil(float64(rem) / float64(w.unit())))
-	if mins < 1 {
-		mins = 1
-	}
+	mins := max(int(math.Ceil(float64(rem)/float64(w.unit()))), 1)
 	return fmt.Sprintf("⏳ %dm", mins)
 }
 

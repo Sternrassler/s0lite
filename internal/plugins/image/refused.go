@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Sternrassler/s0lite/internal/core"
@@ -27,23 +28,6 @@ func isRefusedGuarded(ctx context.Context) bool {
 	}
 	v, _ := ctx.Value(refusedGuardKey{}).(bool)
 	return v
-}
-
-func extractRequestFromCall(call *core.Call) (llm.Request, bool) {
-	if call == nil {
-		return llm.Request{}, false
-	}
-	for _, arg := range call.Args {
-		switch v := arg.(type) {
-		case llm.Request:
-			return v, true
-		case *llm.Request:
-			if v != nil {
-				return *v, true
-			}
-		}
-	}
-	return llm.Request{}, false
 }
 
 func (e *Extension) clientFromCall(call *core.Call) *llm.Client {
@@ -112,8 +96,8 @@ func stripImagesFrom(msgs []llm.Message, startIdx int) ([]llm.Message, int) {
 }
 
 func lastAssistantIndex(msgs []llm.Message) int {
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == "assistant" {
+	for i, msg := range slices.Backward(msgs) {
+		if msg.Role == "assistant" {
 			return i
 		}
 	}
@@ -201,7 +185,7 @@ func (e *Extension) onLLMComplete(call *core.Call) error {
 		return nil
 	}
 
-	req, ok := extractRequestFromCall(call)
+	req, ok := llm.ExtractRequestFromCall(call)
 	if !ok || len(req.Messages) == 0 {
 		return nil
 	}

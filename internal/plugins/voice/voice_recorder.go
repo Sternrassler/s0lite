@@ -60,10 +60,7 @@ func truncateDisplayWidth(s string, maxCols int) string {
 	out.Grow(len(s))
 	used := 0
 	for _, r := range s {
-		w := core.RuneDisplayWidth(r)
-		if w < 0 {
-			w = 0
-		}
+		w := max(core.RuneDisplayWidth(r), 0)
 		if w > 0 && used+w > limit {
 			break
 		}
@@ -132,15 +129,13 @@ func formatTranscribeError(err error) string {
 	if err == nil {
 		return ""
 	}
-	var statusErr httpStatusError
-	if errors.As(err, &statusErr) {
+	if statusErr, ok := errors.AsType[httpStatusError](err); ok {
 		return statusErr.Error()
 	}
 	if errors.Is(err, errInvalidTranscribeResponse) {
 		return "Ungültige Antwort vom Transkriptionsdienst (voice.url prüfen)"
 	}
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) {
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
 		if errors.Is(err, context.DeadlineExceeded) || urlErr.Timeout() {
 			return "Transkriptionsdienst antwortet nicht rechtzeitig (voice.url prüfen)"
 		}
@@ -194,7 +189,7 @@ func (e *Extension) transcribe(ctx context.Context, cfg Config, pcm []byte, beam
 		Text string `json:"text"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return "", fmt.Errorf("%w: %v", errInvalidTranscribeResponse, err)
+		return "", fmt.Errorf("%w: %w", errInvalidTranscribeResponse, err)
 	}
 	return payload.Text, nil
 }
@@ -486,11 +481,9 @@ func (e *Extension) runRecordingSession(
 	defer liveCancel()
 
 	var liveWG sync.WaitGroup
-	liveWG.Add(1)
-	go func() {
-		defer liveWG.Done()
+	liveWG.Go(func() {
 		e.runLivePollLoop(liveCtx, sid, rec, box, prefix, cfg)
-	}()
+	})
 
 	maxCh, stopMax := e.newTimer(time.Duration(cfg.MaxSeconds) * time.Second)
 	defer stopMax()

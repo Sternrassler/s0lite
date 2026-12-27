@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -324,7 +325,7 @@ func readTrustMapUnlocked(path string) (map[string]*bool, error) {
 	return parseTrustMap(data)
 }
 
-func canonicalTrustPath(path string) string {
+func CanonicalPath(path string) string {
 	clean := absClean(path)
 	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
 		return filepath.Clean(resolved)
@@ -341,8 +342,8 @@ func canonicalTrustPath(path string) string {
 		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
 			parts := make([]string, 0, 1+len(tail))
 			parts = append(parts, filepath.Clean(resolved))
-			for i := len(tail) - 1; i >= 0; i-- {
-				parts = append(parts, tail[i])
+			for _, t := range slices.Backward(tail) {
+				parts = append(parts, t)
 			}
 			return filepath.Join(parts...)
 		}
@@ -353,7 +354,7 @@ func lookupTrustInMap(trustMap map[string]*bool, dir string) (*bool, bool) {
 	if trustMap == nil {
 		return nil, false
 	}
-	canon := canonicalTrustPath(dir)
+	canon := CanonicalPath(dir)
 	if v, ok := trustMap[canon]; ok && v != nil {
 		return v, true
 	}
@@ -382,7 +383,7 @@ func Trust(project string) (*bool, error) {
 // auf den kanonischen Schlüssel migriert.
 func SetTrust(project string, trusted bool) error {
 	clean := absClean(project)
-	key := canonicalTrustPath(project)
+	key := CanonicalPath(project)
 	home := Home()
 
 	return withTrustWriteLock(home, func() error {
@@ -410,7 +411,7 @@ func isTrustedInMap(trustMap map[string]*bool, dir string) bool {
 	return ok && *v
 }
 
-func newLazyTrustChecker() func(dir string) bool {
+func NewLazyTrustChecker() func(dir string) bool {
 	loaded := false
 	var trustMap map[string]*bool
 	return func(dir string) bool {
@@ -445,7 +446,7 @@ func Roots(cwd string, includeSkills bool) []string {
 		}
 	}
 
-	isTrusted := newLazyTrustChecker()
+	isTrusted := NewLazyTrustChecker()
 	for {
 		addIfDir(Personal(dir))
 
@@ -565,7 +566,7 @@ func atomicWriteFile(path string, data []byte, defaultPerm os.FileMode) error {
 	return atomicWriteFileWithMode(path, data, defaultPerm, true)
 }
 
-func atomicWriteFileFixedMode(path string, data []byte, perm os.FileMode) error {
+func AtomicWriteFileFixedMode(path string, data []byte, perm os.FileMode) error {
 	return atomicWriteFileWithMode(path, data, perm, false)
 }
 

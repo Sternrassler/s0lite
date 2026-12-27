@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/redact"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -49,7 +50,7 @@ func TestSanitizeAndScanRedactsAllKnownSecretPatterns(t *testing.T) {
 		"-----BEGIN RSA PRIVATE KEY-----\n" + secrets[12] + "\n-----END RSA PRIVATE KEY-----",
 	}, "\n")
 
-	res := SanitizeAndScan(input)
+	res := redact.Scan(input)
 	if !res.Redacted {
 		t.Fatal("SanitizeAndScan hätte Secrets redigieren müssen")
 	}
@@ -66,7 +67,7 @@ func TestSanitizeAndScanRedactsAllKnownSecretPatterns(t *testing.T) {
 	}
 
 	// Idempotenz: Zweiter Durchlauf darf keine neuen Treffer melden.
-	res2 := SanitizeAndScan(res.Text)
+	res2 := redact.Scan(res.Text)
 	if res2.Redacted || res2.Text != res.Text {
 		t.Fatalf("SanitizeAndScan ist nicht idempotent: redacted=%v diff=%q", res2.Redacted, res2.Text)
 	}
@@ -175,19 +176,19 @@ func TestSanitizeAndScanIdempotentForKVAndBracketedValues(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			res1 := SanitizeAndScan(tc.input)
+			res1 := redact.Scan(tc.input)
 			if !res1.Redacted {
 				t.Fatalf("erwartete Redaktion für %q", tc.input)
 			}
 			if res1.Text != tc.want {
-				t.Fatalf("SanitizeAndScan(%q) = %q, erwartet %q", tc.input, res1.Text, tc.want)
+				t.Fatalf("redact.Scan(%q) = %q, erwartet %q", tc.input, res1.Text, tc.want)
 			}
 			for _, bad := range tc.forbid {
 				if strings.Contains(res1.Text, bad) {
-					t.Fatalf("SanitizeAndScan(%q) leakt Secret-Rest %q in %q", tc.input, bad, res1.Text)
+					t.Fatalf("redact.Scan(%q) leakt Secret-Rest %q in %q", tc.input, bad, res1.Text)
 				}
 			}
-			res2 := SanitizeAndScan(res1.Text)
+			res2 := redact.Scan(res1.Text)
 			if res2.Redacted || res2.Text != res1.Text {
 				t.Fatalf("SanitizeAndScan ist nicht idempotent für %q: redacted=%v text=%q", tc.name, res2.Redacted, res2.Text)
 			}
@@ -201,12 +202,12 @@ func TestSanitizeAndScanCoversStructuredInputsAndPreviousRecordPrompt(t *testing
 	secretResp := "AIzaSyReviewerResponseSecret1234567890ab"
 	secretPrev := "AKIA1234567890ABCDEF"
 
-	objRes := SanitizeAndScan("Implementiere Login mit " + secretObj)
+	objRes := redact.Scan("Implementiere Login mit " + secretObj)
 	if strings.Contains(objRes.Text, secretObj) || !objRes.Redacted {
 		t.Fatalf("objective nicht bereinigt: %+v", objRes)
 	}
 
-	sanCrit, critRedacted := SanitizeStrings([]string{"Prüfe Token " + secretCrit})
+	sanCrit, critRedacted := redact.Strings([]string{"Prüfe Token " + secretCrit})
 	if !critRedacted || strings.Contains(sanCrit[0], secretCrit) {
 		t.Fatalf("success_criteria nicht bereinigt: %v", sanCrit)
 	}

@@ -2,6 +2,7 @@ package redact
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -108,8 +109,8 @@ func trimUnquotedTrailingDelimiters(linePrefix, val string) (string, string) {
 	}
 
 	trailingOpeners := 0
-	for i := len(openers) - 1; i >= 0; i-- {
-		if openers[i] != '(' && openers[i] != '[' {
+	for _, opener := range slices.Backward(openers) {
+		if opener != '(' && opener != '[' {
 			break
 		}
 		trailingOpeners++
@@ -138,10 +139,7 @@ func trimUnquotedTrailingDelimiters(linePrefix, val string) (string, string) {
 		}
 	}
 
-	maxK := len(activeOpeners)
-	if len(val) < maxK {
-		maxK = len(val)
-	}
+	maxK := min(len(val), len(activeOpeners))
 	for k := maxK; k >= 1; k-- {
 		ok := true
 		for j := 0; j < k; j++ {

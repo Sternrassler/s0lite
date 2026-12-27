@@ -109,21 +109,8 @@ func supportedImageMIME(path string) (string, bool) {
 	}
 }
 
-func expandImagePath(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			if trimmed == "~" {
-				return home
-			}
-			return filepath.Join(home, trimmed[2:])
-		}
-	}
-	return trimmed
-}
-
 func (e *Extension) resolvePath(raw string) (string, error) {
-	expanded := expandImagePath(raw)
+	expanded := core.ExpandHomePath(raw)
 	if expanded == "" {
 		return "", errors.New("Verwendung: /image <pfad>")
 	}

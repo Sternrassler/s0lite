@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/redact"
 )
 
 const (
@@ -423,7 +424,7 @@ func RenderReviewMarkdown(rec *ReviewRecord) string {
 			}
 		}
 	}
-	return SanitizeAndScan(b.String()).Text
+	return redact.Scan(b.String()).Text
 }
 
 // PublishRun schreibt record.json, diff.patch und review-r<N>.md nach Sanitisierung in ein
@@ -491,10 +492,10 @@ func PublishRun(input PublishRunInput) (PublishRunResult, error) {
 	}
 
 	// Alle Inhalte vor Persistierung strikt durch SanitizeAndScan bereinigen.
-	sanRec, _ := sanitizeRecordCopy(&rec)
+	sanRec := sanitizeRecordCopy(&rec)
 	rec = *sanRec
 
-	sanDiff := SanitizeAndScan(input.DiffPatch).Text
+	sanDiff := redact.Scan(input.DiffPatch).Text
 	diffBytes := []byte(sanDiff)
 	diffPatchSHA := sha256HexBytes(diffBytes)
 	rec.DiffPatchSHA256 = diffPatchSHA
@@ -507,7 +508,7 @@ func PublishRun(input PublishRunInput) (PublishRunResult, error) {
 	if strings.TrimSpace(rawReport) == "" {
 		rawReport = RenderReviewMarkdown(&rec)
 	}
-	sanReport := SanitizeAndScan(rawReport).Text
+	sanReport := redact.Scan(rawReport).Text
 	reportBytes := []byte(sanReport)
 	reportSHA := sha256HexBytes(reportBytes)
 
@@ -679,8 +680,8 @@ func AttachUserApproval(cfg Config, repoRoot, repoID, taskID, runID string, appr
 		}
 
 		ua := approval
-		ua.ApprovedBy = SanitizeAndScan(ua.ApprovedBy).Text
-		ua.OverrideReason = SanitizeAndScan(ua.OverrideReason).Text
+		ua.ApprovedBy = redact.Scan(ua.ApprovedBy).Text
+		ua.OverrideReason = redact.Scan(ua.OverrideReason).Text
 		if !ua.ApprovedAt.IsZero() {
 			ua.ApprovedAt = ua.ApprovedAt.UTC()
 		}

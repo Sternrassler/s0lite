@@ -24,10 +24,7 @@ func (e *Extension) StatusItem() string {
 	if g.State != StateActive {
 		suffix = " [" + g.State + "]"
 	}
-	avail := maxStatusWidth - core.Cells(prefix) - core.Cells(suffix)
-	if avail < 1 {
-		avail = 1
-	}
+	avail := max(maxStatusWidth-core.Cells(prefix)-core.Cells(suffix), 1)
 	short := core.Cut(clean, avail)
 	return prefix + short + suffix
 }

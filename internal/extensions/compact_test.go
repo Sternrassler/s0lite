@@ -486,7 +486,7 @@ func TestCompactAutoAgentMoreWithToolCallsAndContinue(t *testing.T) {
 	ag.Tools.Register(tools.Tool{
 		Name: "echo",
 		Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
-			return tools.Result{Text: "tool-result-ok", OK: tools.BoolPtr(true)}, nil
+			return tools.Result{Text: "tool-result-ok", OK: new(true)}, nil
 		},
 	})
 
@@ -747,13 +747,13 @@ func TestCompactAgentMoreCoexistenceAndErrorWrapping(t *testing.T) {
 				return tools.Result{}, err
 			}
 			bgPending.Store(true)
-			return tools.Result{Text: "ok1", OK: tools.BoolPtr(true)}, nil
+			return tools.Result{Text: "ok1", OK: new(true)}, nil
 		},
 	})
 	ag.Tools.Register(tools.Tool{
 		Name: "step2",
 		Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
-			return tools.Result{Text: "ok2", OK: tools.BoolPtr(true)}, nil
+			return tools.Result{Text: "ok2", OK: new(true)}, nil
 		},
 	})
 

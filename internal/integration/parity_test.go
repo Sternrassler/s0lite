@@ -392,7 +392,7 @@ func TestParityBootTrustConfigHierarchyEnvAgentsSkillsAndRenew(t *testing.T) {
 	t.Cleanup(func() {
 		_ = os.Unsetenv("PARITY_GLOBAL_ENV")
 		_ = os.Unsetenv("PARITY_PROJ_ENV")
-		_ = os.RemoveAll(extensions.SessionSocketDir())
+		_ = os.RemoveAll(core.SessionSocketDir())
 	})
 
 	if err := os.Chdir(subDir); err != nil {
@@ -570,7 +570,7 @@ func TestParityParallelTerminalPTYCallsAndBackgroundJob(t *testing.T) {
 	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
 	t.Setenv("NO_COLOR", "1")
 	t.Cleanup(func() {
-		_ = os.RemoveAll(extensions.SessionSocketDir())
+		_ = os.RemoveAll(core.SessionSocketDir())
 	})
 
 	var round atomic.Int32
@@ -700,7 +700,7 @@ func TestParityChatSaveResumeCompactContextTranscriptGoalAndInfo(t *testing.T) {
 	t.Setenv("S0LITE_HOME", home)
 	t.Setenv("NO_COLOR", "1")
 	t.Cleanup(func() {
-		_ = os.RemoveAll(extensions.SessionSocketDir())
+		_ = os.RemoveAll(core.SessionSocketDir())
 	})
 
 	var reqCount atomic.Int32
@@ -840,7 +840,7 @@ func TestParitySessionSocketIPC(t *testing.T) {
 	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
 	t.Setenv("NO_COLOR", "1")
 	t.Cleanup(func() {
-		_ = os.RemoveAll(extensions.SessionSocketDir())
+		_ = os.RemoveAll(core.SessionSocketDir())
 	})
 
 	var recMu sync.Mutex
@@ -908,7 +908,7 @@ func TestParityGoModZeroDepsSingleBinaryBuildACPAndPipeRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, line := range strings.Split(string(goModRaw), "\n") {
+	for line := range strings.SplitSeq(string(goModRaw), "\n") {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "require") {
 			t.Fatalf("go.mod darf keine externen Dependencies enthalten, fand: %q", trimmed)
@@ -972,7 +972,7 @@ func TestParityGoModZeroDepsSingleBinaryBuildACPAndPipeRoundtrip(t *testing.T) {
 	t.Setenv("HOME", userHome)
 	t.Setenv("S0LITE_HOME", home)
 	t.Cleanup(func() {
-		_ = os.RemoveAll(extensions.SessionSocketDir())
+		_ = os.RemoveAll(core.SessionSocketDir())
 	})
 
 	baseEnv := []string{
@@ -1152,7 +1152,7 @@ func TestParityRouterTierSwitchGuardsAndStatusline(t *testing.T) {
 	t.Setenv("S0LITE_HOME", home)
 	t.Setenv("NO_COLOR", "1")
 	t.Cleanup(func() {
-		_ = os.RemoveAll(extensions.SessionSocketDir())
+		_ = os.RemoveAll(core.SessionSocketDir())
 	})
 
 	var mu sync.Mutex

@@ -268,57 +268,7 @@ func commandFieldArgs(ctx context.Context, args string) []string {
 	if raw, ok := core.CommandArgsFromContext(ctx); ok {
 		return raw
 	}
-	return splitCommandTokens(args)
-}
-
-func splitCommandTokens(input string) []string {
-	var tokens []string
-	var cur strings.Builder
-	var quote rune
-	escaped := false
-	inToken := false
-
-	for _, r := range input {
-		if escaped {
-			cur.WriteRune(r)
-			escaped = false
-			inToken = true
-			continue
-		}
-		if r == '\\' && quote != '\'' {
-			escaped = true
-			inToken = true
-			continue
-		}
-		if quote != 0 {
-			if r == quote {
-				quote = 0
-			} else {
-				cur.WriteRune(r)
-			}
-			inToken = true
-			continue
-		}
-		if r == '"' || r == '\'' {
-			quote = r
-			inToken = true
-			continue
-		}
-		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
-			if inToken {
-				tokens = append(tokens, cur.String())
-				cur.Reset()
-				inToken = false
-			}
-			continue
-		}
-		cur.WriteRune(r)
-		inToken = true
-	}
-	if inToken {
-		tokens = append(tokens, cur.String())
-	}
-	return tokens
+	return core.SplitCommandTokens(args)
 }
 
 func (m *ModelExtension) runProviderCommand(ctx context.Context, args string) (int, error) {

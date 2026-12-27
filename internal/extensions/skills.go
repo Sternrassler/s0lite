@@ -331,16 +331,16 @@ func (s *SkillsExtension) Discover() []Skill {
 	cleanCwd := absCleanPath(cwd)
 	cwdDotS0lite := absCleanPath(filepath.Join(cleanCwd, ".s0lite"))
 	cwdDotAgents := absCleanPath(filepath.Join(cleanCwd, ".agents"))
-	isTrusted := newLazyTrustChecker()
+	isTrusted := core.NewLazyTrustChecker()
 	roots := core.Roots(cwd, true)
-	for i := len(roots) - 1; i >= 0; i-- {
+	for _, root := range slices.Backward(roots) {
 		if isolated {
-			cleanRoot := absCleanPath(roots[i])
+			cleanRoot := absCleanPath(root)
 			if !isSamePath(cleanRoot, cwdDotS0lite) && !isSamePath(cleanRoot, cwdDotAgents) {
 				continue
 			}
 		}
-		safeRoot, ok := resolveSkillRootForRead(roots[i], home, userAgents, isTrusted)
+		safeRoot, ok := resolveSkillRootForRead(root, home, userAgents, isTrusted)
 		if !ok {
 			continue
 		}
@@ -436,11 +436,7 @@ func (s *SkillsExtension) ListingConfig() (mode string, maxDesc int, include []s
 	}
 	if raw, ok := cfg.Get("skills", "max_description_chars"); ok {
 		if n, ok := asInt(raw); ok {
-			if n < 0 {
-				maxDesc = 0
-			} else {
-				maxDesc = n
-			}
+			maxDesc = max(n, 0)
 		}
 	}
 	if raw, ok := cfg.Get("skills", "include"); ok {

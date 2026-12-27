@@ -185,10 +185,7 @@ func (p *PluginsExtension) runToggleDialog(ctx context.Context) (int, error) {
 		if len(filtered) == 0 {
 			return true
 		}
-		idx := b.menuIdx
-		if idx < 0 {
-			idx = 0
-		}
+		idx := max(b.menuIdx, 0)
 		if idx >= len(filtered) {
 			idx = len(filtered) - 1
 		}

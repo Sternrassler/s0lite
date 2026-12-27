@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
@@ -51,8 +52,7 @@ type Adapter struct {
 	Config      *core.Config
 
 	authMu       sync.Mutex
-	cfgMu        sync.RWMutex
-	observedCfg  *core.Config
+	cfgCache     auth.ConfigCache
 	sessionID    string
 	rateLimitsMu sync.RWMutex
 	rateLimits   map[string]*llm.RateLimits
@@ -89,17 +89,7 @@ func (a *Adapter) Plugin() core.Plugin {
 }
 
 func (a *Adapter) onConfigLoad(call *core.Call) error {
-	if call == nil {
-		return nil
-	}
-	if len(call.Args) > 0 {
-		if cfg, ok := call.Args[0].(*core.Config); ok && cfg != nil {
-			a.rememberConfig(cfg)
-		}
-	}
-	m, _ := call.Result.(map[string]any)
-	call.Result = llm.MergeProviderPreset(m, Preset())
-	return nil
+	return llm.MergePresetOnConfigLoad(call, a.cfgCache.Remember, Preset())
 }
 
 func (a *Adapter) onLLMFetch(call *core.Call) error {
@@ -283,33 +273,6 @@ func (a *Adapter) Models(ctx context.Context, client *llm.Client, provider llm.P
 	return ids, nil
 }
 
-func extractSavedReasoningItems(raw any) []map[string]any {
-	if raw == nil {
-		return nil
-	}
-	cloned := llm.CloneAnyValue(raw)
-	switch items := cloned.(type) {
-	case []map[string]any:
-		if len(items) == 0 {
-			return nil
-		}
-		return items
-	case []any:
-		out := make([]map[string]any, 0, len(items))
-		for _, item := range items {
-			if m, ok := item.(map[string]any); ok && len(m) > 0 {
-				out = append(out, m)
-			}
-		}
-		if len(out) == 0 {
-			return nil
-		}
-		return out
-	default:
-		return nil
-	}
-}
-
 func ensureStringInclude(existing any, target string) []string {
 	var out []string
 	seen := make(map[string]bool)
@@ -405,7 +368,7 @@ func buildCodexPayload(req llm.Request) map[string]any {
 
 		case "assistant":
 			if msg.Extras != nil {
-				if saved := extractSavedReasoningItems(msg.Extras["codex.reasoning"]); len(saved) > 0 {
+				if saved := llm.ExtractSavedMaps(msg.Extras["codex.reasoning"]); len(saved) > 0 {
 					inputItems = append(inputItems, saved...)
 				}
 			}

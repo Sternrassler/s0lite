@@ -589,13 +589,7 @@ func (u *UI) RefreshBottomBar(extraArgs ...any) bool {
 	if rows < 6 || cols < 10 {
 		return false
 	}
-	n := len(lines)
-	if n > 4 {
-		n = 4
-	}
-	if n > rows-4 {
-		n = rows - 4
-	}
+	n := min(min(len(lines), 4), rows-4)
 
 	u.writeMu.Lock()
 	defer u.writeMu.Unlock()
@@ -614,13 +608,13 @@ func (u *UI) RefreshBottomBar(extraArgs ...any) bool {
 	}
 
 	cutLines := make([]string, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		cutLines[i] = u.Cut(lines[i], cols)
 	}
 	regionChanged := u.bottomBarRows != n || u.bottomBarCols != cols || u.bottomBarTermR != rows
 	linesChanged := regionChanged || len(u.bottomBarLines) != n
 	if !linesChanged {
-		for i := 0; i < n; i++ {
+		for i := range n {
 			if u.bottomBarLines[i] != cutLines[i] {
 				linesChanged = true
 				break
@@ -647,7 +641,7 @@ func (u *UI) RefreshBottomBar(extraArgs ...any) bool {
 			}
 		}
 	}
-	for i := 0; i < n; i++ {
+	for i := range n {
 		if regionChanged || i >= len(u.bottomBarLines) || u.bottomBarLines[i] != cutLines[i] {
 			fmt.Fprintf(&sb, "\x1b[%d;1H\x1b[2K", scrollEnd+1+i)
 			sb.WriteString(cutLines[i])
@@ -686,14 +680,11 @@ func (u *UI) RedrawBottomBar() {
 	if w == nil || u.bottomBarRows <= 0 || len(u.bottomBarLines) == 0 {
 		return
 	}
-	n := u.bottomBarRows
-	if n > len(u.bottomBarLines) {
-		n = len(u.bottomBarLines)
-	}
+	n := min(u.bottomBarRows, len(u.bottomBarLines))
 	scrollEnd := rows - n
 	var sb strings.Builder
 	sb.WriteString("\x1b7")
-	for i := 0; i < n; i++ {
+	for i := range n {
 		fmt.Fprintf(&sb, "\x1b[%d;1H\x1b[2K", scrollEnd+1+i)
 		sb.WriteString(u.bottomBarLines[i])
 	}
@@ -723,10 +714,7 @@ func (u *UI) resetBottomBarLocked(w io.Writer, curRows int) {
 		var sb strings.Builder
 		sb.WriteString("\x1b7\x1b[r")
 		if termRows > 0 {
-			start := termRows - u.bottomBarRows + 1
-			if start < 1 {
-				start = 1
-			}
+			start := max(termRows-u.bottomBarRows+1, 1)
 			for r := start; r <= termRows; r++ {
 				fmt.Fprintf(&sb, "\x1b[%d;1H\x1b[2K", r)
 			}

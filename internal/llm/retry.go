@@ -170,10 +170,7 @@ func isolatedRetryWait(attempt int) time.Duration {
 	if attempt <= 0 {
 		return 0
 	}
-	shift := attempt - 1
-	if shift > 6 {
-		shift = 6
-	}
+	shift := min(attempt-1, 6)
 	wait := 100 * time.Millisecond << uint(shift)
 	if wait > 5*time.Second {
 		return 5 * time.Second

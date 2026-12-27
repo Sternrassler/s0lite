@@ -3,6 +3,7 @@ package terminal
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/core"
 	"regexp"
 	"strconv"
 	"strings"
@@ -87,11 +88,6 @@ type BackgroundCompletion struct {
 	Output   string
 	OK       bool
 	ExitCode int
-}
-
-// BoolPtr liefert einen Zeiger auf b.
-func BoolPtr(b bool) *bool {
-	return &b
 }
 
 func shellQuote(s string) string {
@@ -230,13 +226,13 @@ func stripANSIKeepingCR(s string) string {
 			}
 			switch s[i+1] {
 			case '[':
-				i = skipCSI(s, i+2)
+				i = core.SkipCSIPayload(s, i+2)
 			case ']':
-				i = skipStringTerminatedSeq(s, i+2, true)
+				i = core.SkipStringTerminated(s, i+2, true)
 			case '_':
-				i = skipNestedAPCSeq(s, i+2)
+				i = core.SkipNestedAPC(s, i+2)
 			case 'P', 'X', '^':
-				i = skipStringTerminatedSeq(s, i+2, false)
+				i = core.SkipStringTerminated(s, i+2, false)
 			default:
 				j := i + 1
 				for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2f {
@@ -253,13 +249,13 @@ func stripANSIKeepingCR(s string) string {
 		if s[i] == 0xc2 && i+1 < len(s) && s[i+1] >= 0x80 && s[i+1] <= 0x9f {
 			switch s[i+1] {
 			case 0x9b:
-				i = skipCSI(s, i+2)
+				i = core.SkipCSIPayload(s, i+2)
 			case 0x9d:
-				i = skipStringTerminatedSeq(s, i+2, true)
+				i = core.SkipStringTerminated(s, i+2, true)
 			case 0x9f:
-				i = skipNestedAPCSeq(s, i+2)
+				i = core.SkipNestedAPC(s, i+2)
 			case 0x90, 0x98, 0x9e:
-				i = skipStringTerminatedSeq(s, i+2, false)
+				i = core.SkipStringTerminated(s, i+2, false)
 			default:
 				i += 2
 			}
@@ -273,73 +269,6 @@ func stripANSIKeepingCR(s string) string {
 		i++
 	}
 	return b.String()
-}
-
-func skipCSI(s string, start int) int {
-	i := start
-	for i < len(s) && s[i] >= 0x30 && s[i] <= 0x3f {
-		i++
-	}
-	for i < len(s) && s[i] >= 0x20 && s[i] <= 0x2f {
-		i++
-	}
-	if i < len(s) && s[i] >= 0x40 && s[i] <= 0x7e {
-		return i + 1
-	}
-	return i
-}
-
-func skipStringTerminatedSeq(s string, start int, allowBEL bool) int {
-	for i := start; i < len(s); i++ {
-		if allowBEL && s[i] == 0x07 {
-			return i + 1
-		}
-		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
-			return i + 2
-		}
-		if s[i] == 0xc2 && i+1 < len(s) && s[i+1] == 0x9c {
-			return i + 2
-		}
-	}
-	return len(s)
-}
-
-func skipNestedAPCSeq(s string, start int) int {
-	depth := 1
-	for i := start; i < len(s); {
-		if s[i] == 0x1b && i+1 < len(s) {
-			switch s[i+1] {
-			case '_':
-				depth++
-				i += 2
-				continue
-			case '\\':
-				depth--
-				i += 2
-				if depth == 0 {
-					return i
-				}
-				continue
-			}
-		}
-		if s[i] == 0xc2 && i+1 < len(s) {
-			switch s[i+1] {
-			case 0x9f:
-				depth++
-				i += 2
-				continue
-			case 0x9c:
-				depth--
-				i += 2
-				if depth == 0 {
-					return i
-				}
-				continue
-			}
-		}
-		i++
-	}
-	return len(s)
 }
 
 func limitOutput(s string, maxChars int) string {

@@ -113,10 +113,10 @@ func CommandFieldArgs(ctx context.Context, args string) []string {
 	if raw, ok := CommandArgsFromContext(ctx); ok {
 		return raw
 	}
-	return splitCommandTokens(args)
+	return SplitCommandTokens(args)
 }
 
-func splitCommandTokens(input string) []string {
+func SplitCommandTokens(input string) []string {
 	var tokens []string
 	var cur strings.Builder
 	var quote rune

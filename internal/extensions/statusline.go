@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -347,9 +348,7 @@ func (s *StatuslineExtension) onInputAbove(call *core.Call) error {
 	if inPreview {
 		pOrder = append([]string(nil), s.previewOrder...)
 		pOff = make(map[string]bool, len(s.previewOff))
-		for k, v := range s.previewOff {
-			pOff[k] = v
-		}
+		maps.Copy(pOff, s.previewOff)
 	}
 	s.mu.Unlock()
 

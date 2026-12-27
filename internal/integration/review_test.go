@@ -52,14 +52,6 @@ type reviewE2EHarness struct {
 	reviewExt  *review.Extension
 }
 
-func reviewFloatPtr(v float64) *float64 {
-	return &v
-}
-
-func reviewBoolPtr(v bool) *bool {
-	return &v
-}
-
 func runReviewGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	baseArgs := append([]string{
@@ -473,7 +465,7 @@ func TestReview429FallbackAndRateLimitEvidence(t *testing.T) {
 		AuthContextHash: "hash-primary",
 		Model:           "claude-sonnet-4",
 		ResetAt:         now.Add(60 * time.Second),
-		RemainingPct:    reviewFloatPtr(0),
+		RemainingPct:    new(float64(0)),
 	}
 	target := review.RateLimitTarget{
 		Endpoint:        primaryEndpoint,
@@ -537,7 +529,7 @@ func TestReview429FallbackAndRateLimitEvidence(t *testing.T) {
 		Endpoint:        primaryEndpoint,
 		AuthContextHash: "hash-primary",
 		Model:           "claude-sonnet-4",
-		RemainingPct:    reviewFloatPtr(0),
+		RemainingPct:    new(float64(0)),
 	}
 	if assStillFresh := review.EvaluateRateLimitEvidence(evAgeOnly, target, now.Add(120*time.Second), cfg.RateLimitMaxAgeSeconds); assStillFresh.Status != review.RateLimitStatusLimit || !assStillFresh.Excluded {
 		t.Fatalf("exakt bei MaxAgeSeconds=120s muss Evidenz noch blockieren, bekam %+v", assStillFresh)
@@ -1536,9 +1528,9 @@ func TestReviewStage3SecondReviewerApprovalAndVerdictAggregation(t *testing.T) {
 			DiffSHA256:             cov.DiffSHA256,
 			SecondReviewerVerified: secondVerified,
 			Signals: &review.ReviewSignals{
-				ContradictionResolved:   reviewBoolPtr(true),
-				ProviderIndependent:     reviewBoolPtr(true),
-				CoreAssumptionsVerified: reviewBoolPtr(false), // negatives Signal -> Zweitreviewer Pflicht!
+				ContradictionResolved:   new(true),
+				ProviderIndependent:     new(true),
+				CoreAssumptionsVerified: new(false), // negatives Signal -> Zweitreviewer Pflicht!
 			},
 			Reviewers: reviewers,
 		}

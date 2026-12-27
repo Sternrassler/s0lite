@@ -323,7 +323,7 @@ func TestProgressStepRowGlowTintSlowGroupsAndCancelCleanup(t *testing.T) {
 	}
 
 	// Abgeschlossener Step: success / error / highlight (OK==nil), Dauer ab SLOW=10s
-	stepSlow := &tools.Step{Tool: "terminal", Title: "sleep 12", OK: tools.BoolPtr(true)}
+	stepSlow := &tools.Step{Tool: "terminal", Title: "sleep 12", OK: new(true)}
 	rowSlow := prog.Row(stepSlow, false, 12*time.Second, "", 40)
 	if !strings.Contains(rowSlow, "\x1b["+core.Colors["success"]+"m⬢\x1b[0m") || !strings.Contains(rowSlow, "12s") {
 		t.Fatalf("Langsamer Erfolgs-Step unerwartet: %q", rowSlow)
@@ -402,7 +402,7 @@ func TestProgressVerbosityModesDialogAndImmediateEffect(t *testing.T) {
 			_, _ = hooks.Invoke("tools.start", nil, st, tools.Tool{Name: "terminal"}, nil)
 			curNow = curNow.Add(dur)
 			st.Duration = dur
-			st.OK = tools.BoolPtr(true)
+			st.OK = new(true)
 			_, _ = hooks.Invoke("tools.finish", nil, st, &tools.Result{OK: st.OK}, tools.Tool{Name: "terminal"}, nil)
 		}
 		runStep("fast", 2*time.Second)
@@ -415,9 +415,9 @@ func TestProgressVerbosityModesDialogAndImmediateEffect(t *testing.T) {
 		_, _ = hooks.Invoke("tools.start", nil, g1, tools.Tool{Name: "terminal"}, nil)
 		_, _ = hooks.Invoke("tools.start", nil, g2, tools.Tool{Name: "terminal"}, nil)
 		_, _ = hooks.Invoke("tools.start", nil, g3, tools.Tool{Name: "terminal"}, nil)
-		g1.Duration, g1.OK = 2*time.Second, tools.BoolPtr(true)
-		g2.Duration, g2.OK = 15*time.Second, tools.BoolPtr(true)
-		g3.Duration, g3.OK = 3*time.Second, tools.BoolPtr(true)
+		g1.Duration, g1.OK = 2*time.Second, new(true)
+		g2.Duration, g2.OK = 15*time.Second, new(true)
+		g3.Duration, g3.OK = 3*time.Second, new(true)
 		_, _ = hooks.Invoke("tools.finish", nil, g1, &tools.Result{OK: g1.OK}, tools.Tool{Name: "terminal"}, nil)
 		_, _ = hooks.Invoke("tools.finish", nil, g2, &tools.Result{OK: g2.OK}, tools.Tool{Name: "terminal"}, nil)
 		_, _ = hooks.Invoke("tools.finish", nil, g3, &tools.Result{OK: g3.OK}, tools.Tool{Name: "terminal"}, nil)
@@ -437,7 +437,7 @@ func TestProgressVerbosityModesDialogAndImmediateEffect(t *testing.T) {
 	_, _ = hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
 		st := &tools.Step{Tool: "terminal", Title: "hidden-step"}
 		_, _ = hooks.Invoke("tools.start", nil, st, tools.Tool{Name: "terminal"}, nil)
-		st.OK = tools.BoolPtr(true)
+		st.OK = new(true)
 		_, _ = hooks.Invoke("tools.finish", nil, st, &tools.Result{OK: st.OK}, tools.Tool{Name: "terminal"}, nil)
 		return nil, nil
 	}, "turn")
@@ -459,7 +459,7 @@ func TestProgressVerbosityModesDialogAndImmediateEffect(t *testing.T) {
 	_, _ = hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
 		s1 := &tools.Step{Tool: "terminal", Title: "step-default"}
 		_, _ = hooks.Invoke("tools.start", nil, s1, tools.Tool{Name: "terminal"}, nil)
-		s1.OK = tools.BoolPtr(true)
+		s1.OK = new(true)
 		s1.Output = "soll-nicht-erscheinen"
 		_, _ = hooks.Invoke("tools.finish", nil, s1, &tools.Result{Text: s1.Output, OK: s1.OK}, tools.Tool{Name: "terminal"}, nil)
 
@@ -469,7 +469,7 @@ func TestProgressVerbosityModesDialogAndImmediateEffect(t *testing.T) {
 		}
 		s2 := &tools.Step{Tool: "terminal", Title: "step-preview"}
 		_, _ = hooks.Invoke("tools.start", nil, s2, tools.Tool{Name: "terminal"}, nil)
-		s2.OK = tools.BoolPtr(true)
+		s2.OK = new(true)
 		s2.Output = "L1\nL2\nL3\nL4\nL5\nL6\nL7"
 		_, _ = hooks.Invoke("tools.finish", nil, s2, &tools.Result{Text: s2.Output, OK: s2.OK}, tools.Tool{Name: "terminal"}, nil)
 		return nil, nil
@@ -501,13 +501,13 @@ func TestProgressConcurrentTickerAndToolFinishNoRace(t *testing.T) {
 		Run: func(_ context.Context, args map[string]any) (tools.Result, error) {
 			time.Sleep(5 * time.Millisecond)
 			cmd, _ := args["command"].(string)
-			return tools.Result{Text: "ok:" + cmd, OK: tools.BoolPtr(true)}, nil
+			return tools.Result{Text: "ok:" + cmd, OK: new(true)}, nil
 		},
 	})
 
 	_, err := hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
 		var wg sync.WaitGroup
-		for i := 0; i < 6; i++ {
+		for i := range 6 {
 			wg.Add(1)
 			go func(idx int) {
 				defer wg.Done()

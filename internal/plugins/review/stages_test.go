@@ -7,10 +7,6 @@ import (
 	"time"
 )
 
-func boolPtr(v bool) *bool {
-	return &v
-}
-
 func TestEvaluateStage0NonNormativeDocsOnly(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.CriticalGlobs = []string{"internal/core/**", "SECURITY.md"}
@@ -253,10 +249,10 @@ func TestEvaluateStage3SignalsApprovalAndOverrides(t *testing.T) {
 	// Fehlende/nil Signale gelten als false und erzwingen zweiten unabhängigen Reviewer.
 	partialSignals := []*ReviewSignals{
 		nil,
-		{ContradictionResolved: nil, ProviderIndependent: boolPtr(true), CoreAssumptionsVerified: boolPtr(true)},
-		{ContradictionResolved: boolPtr(true), ProviderIndependent: nil, CoreAssumptionsVerified: boolPtr(true)},
-		{ContradictionResolved: boolPtr(true), ProviderIndependent: boolPtr(true), CoreAssumptionsVerified: nil},
-		{ContradictionResolved: boolPtr(false), ProviderIndependent: boolPtr(true), CoreAssumptionsVerified: boolPtr(true)},
+		{ContradictionResolved: nil, ProviderIndependent: new(true), CoreAssumptionsVerified: new(true)},
+		{ContradictionResolved: new(true), ProviderIndependent: nil, CoreAssumptionsVerified: new(true)},
+		{ContradictionResolved: new(true), ProviderIndependent: new(true), CoreAssumptionsVerified: nil},
+		{ContradictionResolved: new(false), ProviderIndependent: new(true), CoreAssumptionsVerified: new(true)},
 	}
 	for i, sig := range partialSignals {
 		dec, err := EvaluateStage(cfg, StageInput{
@@ -296,9 +292,9 @@ func TestEvaluateStage3SignalsApprovalAndOverrides(t *testing.T) {
 		Files:        []string{"internal/llm/client.go"},
 		UserApproval: &UserApproval{Approved: true},
 		Signals: &ReviewSignals{
-			ContradictionResolved:   boolPtr(true),
-			ProviderIndependent:     boolPtr(true),
-			CoreAssumptionsVerified: boolPtr(true),
+			ContradictionResolved:   new(true),
+			ProviderIndependent:     new(true),
+			CoreAssumptionsVerified: new(true),
 		},
 	})
 	if err != nil {
@@ -317,9 +313,9 @@ func TestEvaluateStage3SignalsApprovalAndOverrides(t *testing.T) {
 		UserApproval:                  &UserApproval{Approved: true, OverrideReason: "   "},
 		AllowSameVendorDifferentModel: true,
 		Signals: &ReviewSignals{
-			ContradictionResolved:   boolPtr(true),
-			ProviderIndependent:     boolPtr(false),
-			CoreAssumptionsVerified: boolPtr(true),
+			ContradictionResolved:   new(true),
+			ProviderIndependent:     new(false),
+			CoreAssumptionsVerified: new(true),
 		},
 	})
 	if err != nil {
@@ -341,9 +337,9 @@ func TestEvaluateStage3SignalsApprovalAndOverrides(t *testing.T) {
 		},
 		AllowSameVendorDifferentModel: true,
 		Signals: &ReviewSignals{
-			ContradictionResolved:   boolPtr(true),
-			ProviderIndependent:     boolPtr(false),
-			CoreAssumptionsVerified: boolPtr(true),
+			ContradictionResolved:   new(true),
+			ProviderIndependent:     new(false),
+			CoreAssumptionsVerified: new(true),
 		},
 	})
 	if err != nil {
@@ -365,9 +361,9 @@ func TestEvaluateStage3SignalsApprovalAndOverrides(t *testing.T) {
 		},
 		AllowSameVendorDifferentModel: true,
 		Signals: &ReviewSignals{
-			ContradictionResolved:   boolPtr(false),
-			ProviderIndependent:     boolPtr(false),
-			CoreAssumptionsVerified: boolPtr(true),
+			ContradictionResolved:   new(false),
+			ProviderIndependent:     new(false),
+			CoreAssumptionsVerified: new(true),
 		},
 	})
 	if err != nil {

@@ -1594,7 +1594,7 @@ func TestVoiceLivePollCancelRacePreservesDraft(t *testing.T) {
 		}),
 	}
 
-	for i := 0; i < 25; i++ {
+	for i := range 25 {
 		timers.reset()
 		select {
 		case <-pollStarted:

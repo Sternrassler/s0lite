@@ -267,7 +267,7 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 	if err := os.MkdirAll(curlHome, 0o700); err != nil {
 		t.Fatalf("MkdirAll curl-home: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(curlHome, ".curlrc"), []byte(fmt.Sprintf("cacert = %q\n", caPath)), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(curlHome, ".curlrc"), fmt.Appendf(nil, "cacert = %q\n", caPath), 0o600); err != nil {
 		t.Fatalf("WriteFile .curlrc: %v", err)
 	}
 
@@ -313,42 +313,42 @@ func TestInstallScriptAllPlatformsAndGuards(t *testing.T) {
 		}
 		escapedSignedURL := strings.Replace(string(signedRawURL), "/signed/", `\/signed\/`, 1)
 		escapedSignedURL = strings.Replace(escapedSignedURL, "exp=", `exp\u003D`, 1)
-		signedManifestBytes = []byte(fmt.Sprintf(
+		signedManifestBytes = fmt.Appendf(nil,
 			`{"version":"0.3.1\u002Brc1","extra\u0000key":"val\u0000ok","meta":{"\u0000":"line1\nline2\t\"quoted\"\\slash\uD83D\uDE80"},"platforms":{"\u0000ignored":{"url":"https://example.invalid/bin","sha256":"00"},"darwin\/arm64":{"\u0000meta":"ok","url":%s,"sha256":%q}}}`,
 			escapedSignedURL,
 			strings.ToUpper(hashes["darwin/arm64"]),
-		))
+		)
 
 		// Valid root object followed by an unterminated string on a new line -> must be rejected as malformed JSON.
 		trailingGarbageManifest = append(append([]byte{}, compactManifestBytes...), []byte("\n\"unterminated")...)
 
 		// Trailing comma before closing root brace -> invalid RFC 8259 JSON, must be rejected.
-		trailingCommaManifest = []byte(fmt.Sprintf(
+		trailingCommaManifest = fmt.Appendf(nil,
 			`{"version":"0.3.1","platforms":{"darwin/arm64":{"url":%q,"sha256":%q}},}`,
 			tlsSrv.URL+"/dist/s0lite_darwin_arm64",
 			hashes["darwin/arm64"],
-		))
+		)
 
 		// NUL escape inside required asset URL -> must fail closed.
-		nulURLManifest = []byte(fmt.Sprintf(
+		nulURLManifest = fmt.Appendf(nil,
 			`{"version":"0.3.1","platforms":{"darwin/arm64":{"url":"%s/dist/s0lite_darwin_arm64\u0000","sha256":%q}}}`,
 			tlsSrv.URL,
 			hashes["darwin/arm64"],
-		))
+		)
 
 		// Invalid UTF-8 byte (0xFF) inside an optional metadata string -> RFC 8259 §8.1 violation, must fail closed.
-		invalidUTF8Manifest = []byte(fmt.Sprintf(
+		invalidUTF8Manifest = fmt.Appendf(nil,
 			"{\"version\":\"0.3.1\",\"note\":\"bad\xffbyte\",\"platforms\":{\"darwin/arm64\":{\"url\":%q,\"sha256\":%q}}}",
 			tlsSrv.URL+"/dist/s0lite_darwin_arm64",
 			hashes["darwin/arm64"],
-		))
+		)
 
 		// Raw NUL byte (0x00) inside manifest -> must fail closed.
-		rawNulManifest = []byte(fmt.Sprintf(
+		rawNulManifest = fmt.Appendf(nil,
 			"{\"version\":\"0.3.1\",\"note\":\"bad\x00nul\",\"platforms\":{\"darwin/arm64\":{\"url\":%q,\"sha256\":%q}}}",
 			tlsSrv.URL+"/dist/s0lite_darwin_arm64",
 			hashes["darwin/arm64"],
-		))
+		)
 
 		badSHAManifestBytes, err = json.Marshal(map[string]any{
 			"version": "0.3.1",

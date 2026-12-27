@@ -207,7 +207,7 @@ func TestSpillOutput_ResetSessionDetachesOldDirBeforeCleanup(t *testing.T) {
 	defer mgr.CloseAll()
 
 	large := "HEAD\n" + strings.Repeat("line-0123456789\n", 400) + "TAIL"
-	for iter := 0; iter < 50; iter++ {
+	for iter := range 50 {
 		_ = mgr.maybeSpillOutput(large)
 		mgr.mu.Lock()
 		oldDir := mgr.spillDir

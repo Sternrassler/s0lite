@@ -385,7 +385,7 @@ func TestModelExtensionCommandsAndHooksAndCompleteIntegration(t *testing.T) {
 		t.Fatalf("/reasoning Fehler (%d, %v)", code, err)
 	}
 
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		if _, err := client.Complete(context.Background(), llm.Request{
 			Messages: []llm.Message{{Role: "user", Content: "ping"}},
 		}); err != nil {

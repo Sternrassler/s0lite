@@ -2,6 +2,7 @@ package codex
 
 import (
 	"encoding/json"
+	"github.com/Sternrassler/s0lite/internal/core"
 	"net/http"
 	"slices"
 	"strconv"
@@ -95,20 +96,8 @@ func buildCodexRateLimits(providerName, model string, primary, secondary codexRa
 	}
 }
 
-func isAllASCIIDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 func isValidSnapshotDate(year, month, day string) bool {
-	if !isAllASCIIDigits(year) || !isAllASCIIDigits(month) || !isAllASCIIDigits(day) {
+	if !core.IsASCIIDigits(year) || !core.IsASCIIDigits(month) || !core.IsASCIIDigits(day) {
 		return false
 	}
 	y, err1 := strconv.Atoi(year)

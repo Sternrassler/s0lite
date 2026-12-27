@@ -78,6 +78,12 @@ func (e *Extension) setWorkerCtx(ctx context.Context) {
 	e.workerCtxMu.Unlock()
 }
 
+func (e *Extension) clearWorkerCtx() {
+	e.workerCtxMu.Lock()
+	e.workerCtx = nil
+	e.workerCtxMu.Unlock()
+}
+
 func (e *Extension) setActiveNotify(lw *lineWriter) {
 	e.notifyMu.Lock()
 	e.activeNotify = lw
@@ -436,31 +442,6 @@ func (e *Extension) onAgentStream(call *core.Call) error {
 	return nil
 }
 
-func resolveToolTitle(call *core.Call) (title string, rawInput map[string]any) {
-	if call == nil || len(call.Args) == 0 {
-		return "", nil
-	}
-	step, ok := call.Args[0].(*tools.Step)
-	if !ok || step == nil {
-		return "", nil
-	}
-	title = strings.TrimSpace(step.Title)
-	if len(call.Args) > 2 {
-		if args, ok := call.Args[2].(map[string]any); ok {
-			rawInput = args
-			if step.Tool == "terminal" && (title == "" || title == step.Tool) {
-				if cmd, ok := args["command"].(string); ok && strings.TrimSpace(cmd) != "" {
-					title = strings.Join(strings.Fields(cmd), " ")
-				}
-			}
-		}
-	}
-	if title == "" {
-		title = step.Tool
-	}
-	return title, rawInput
-}
-
 func (e *Extension) onToolsStart(call *core.Call) error {
 	if !e.workerActive.Load() || call == nil || len(call.Args) == 0 {
 		return nil
@@ -470,7 +451,7 @@ func (e *Extension) onToolsStart(call *core.Call) error {
 		return nil
 	}
 	callID := e.assignStepCallID(step)
-	title, rawInput := resolveToolTitle(call)
+	title, rawInput := tools.ResolveStepTitle(call)
 	kind := "other"
 	if step.Tool == "terminal" {
 		kind = "execute"
@@ -635,7 +616,7 @@ func (e *Extension) runWorker(ctx context.Context) (int, error) {
 	}
 
 	u := e.ui()
-	protoOut, restoreFD := isolateProtocolStdout(u)
+	protoOut, restoreFD := core.IsolateProtocolStdout(u)
 	defer restoreFD()
 
 	if e.Session != nil {
@@ -647,7 +628,7 @@ func (e *Extension) runWorker(ctx context.Context) (int, error) {
 	workerCtx, workerCancel := context.WithCancel(ctx)
 	defer workerCancel()
 	e.setWorkerCtx(workerCtx)
-	defer e.setWorkerCtx(nil)
+	defer e.clearWorkerCtx()
 
 	e.workerActive.Store(true)
 	defer e.workerActive.Store(false)

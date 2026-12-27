@@ -7,11 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
@@ -178,66 +176,6 @@ func commandArgs(ctx context.Context, args string) []string {
 		return raw
 	}
 	return strings.Fields(args)
-}
-
-func unwrapWriterFile(w io.Writer) (*os.File, bool) {
-	for w != nil {
-		if f, ok := w.(*os.File); ok {
-			return f, true
-		}
-		unwrapper, ok := w.(interface{ Unwrap() io.Writer })
-		if !ok {
-			return nil, false
-		}
-		next := unwrapper.Unwrap()
-		if next == w {
-			return nil, false
-		}
-		w = next
-	}
-	return nil, false
-}
-
-// isolateProtocolStdout leitet ui.Stdout sowie FD 1 auf stderr um und liefert
-// einen exklusiven Protokoll-Writer für das ursprüngliche stdout.
-// ui.Stdout verbleibt bewusst auf stderr, damit nachgelagerte Ausgaben
-// (z. B. Store.Farewell) den JSON-RPC-Strom auf stdout niemals verunreinigen.
-func isolateProtocolStdout(u *core.UI) (protoOut io.Writer, restoreFD func()) {
-	origOut, origErr := u.Writers()
-	if origOut == nil {
-		origOut = os.Stdout
-	}
-	if origErr == nil {
-		origErr = os.Stderr
-	}
-	protoOut = origOut
-	restoreFD = func() {}
-
-	if outFile, ok := u.StdoutFile(); ok && outFile == os.Stdout {
-		outFD := int(outFile.Fd())
-		errFD := int(os.Stderr.Fd())
-		if errFile, errOk := unwrapWriterFile(origErr); errOk {
-			errFD = int(errFile.Fd())
-		}
-		if errFD != outFD {
-			if dupFD, err := syscall.Dup(outFD); err == nil {
-				syscall.CloseOnExec(dupFD)
-				protoFile := os.NewFile(uintptr(dupFD), "protocol-stdout")
-				if dupErr := core.DupFD(errFD, outFD); dupErr == nil {
-					protoOut = protoFile
-					restoreFD = func() {
-						_ = core.DupFD(dupFD, outFD)
-						_ = protoFile.Close()
-					}
-				} else {
-					_ = protoFile.Close()
-				}
-			}
-		}
-	}
-
-	u.SwapWriters(origErr, nil)
-	return protoOut, restoreFD
 }
 
 func (e *Extension) runACPCommand(ctx context.Context, args string) (int, error) {

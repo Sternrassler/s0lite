@@ -3,6 +3,7 @@ package extensions
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Sternrassler/s0lite/internal/core"
@@ -81,7 +82,7 @@ func cwdHasOwnRoot(cwd string) bool {
 	}
 	dotS0lite := filepath.Join(cleanCwd, ".s0lite")
 	if !isSamePath(dotS0lite, core.Home()) && isExistingDir(dotS0lite) {
-		isTrusted := newLazyTrustChecker()
+		isTrusted := core.NewLazyTrustChecker()
 		if isTrusted(cleanCwd) {
 			return true
 		}
@@ -163,7 +164,7 @@ func (h *HeaderExtension) onKernelStart(_ *core.Call) error {
 	ui.Write(fmt.Sprintf("s0lite %s\n", core.SanitizeTerminalText(core.Version)), core.WriteOptions{Bold: true})
 	ui.Write(fmt.Sprintf("CWD: %s\n", core.SanitizeTerminalText(shortenHome(cwd))), core.WriteOptions{Color: "muted"})
 
-	if untrusted, err := untrustedProjectDirs(cwd); err == nil && len(untrusted) > 0 {
+	if untrusted := untrustedProjectDirs(cwd); len(untrusted) > 0 {
 		shortDirs := make([]string, len(untrusted))
 		for i, dir := range untrusted {
 			shortDirs[i] = core.SanitizeTerminalText(shortenHome(dir))
@@ -191,8 +192,8 @@ func (h *HeaderExtension) onKernelStart(_ *core.Call) error {
 	ctxFiles := h.contextExtension().Files(cwd)
 	if len(ctxFiles) > 0 {
 		ui.Write("Context:\n", core.WriteOptions{Color: "muted"})
-		for i := len(ctxFiles) - 1; i >= 0; i-- {
-			ui.Write("  "+core.SanitizeTerminalText(shortenHome(ctxFiles[i]))+"\n", core.WriteOptions{Color: "muted"})
+		for _, ctxFile := range slices.Backward(ctxFiles) {
+			ui.Write("  "+core.SanitizeTerminalText(shortenHome(ctxFile))+"\n", core.WriteOptions{Color: "muted"})
 		}
 	}
 

@@ -17,7 +17,7 @@
 | Path | Responsibility |
 |---|---|
 | `cmd/s0lite/` | CLI entrypoint, bootstrap, kernel initialization, wiring of all extensions and plugins |
-| `internal/core/` | `HookRegistry` & generic typed hooks (`hooks_typed.go`), `PluginRegistry`/`PluginRegistrar`, `Config`, `Trust`, UI/dialog/info/TUI/session/model ports, portable `DupFD` (`fd_linux.go`, `fd_darwin.go`) |
+| `internal/core/` | `HookRegistry` & `CallArg[T]` (`hooks_typed.go`), `PluginRegistry`/`PluginRegistrar`, `Config`, `Trust`, UI/dialog/info/TUI/session/model ports, portable `DupFD` (`fd_linux.go`, `fd_darwin.go`) |
 | `internal/agent/` | Conversation loop (`loop.go`, `loop_turn.go`), turn-local doom-loop breaker (`loop_breaker.go`), compaction control, `agent.Renew` |
 | `internal/llm/` | Provider-agnostic LLM client, streaming, `llm.current`/`llm.complete`, `CompleteIsolated` |
 | `internal/chat/` | JSONL-based chat persistence, transcript store, secret redaction |
@@ -47,7 +47,6 @@
 All extensions communicate via `core.HookRegistry` (`Before`, `After`, `Wrap`) and `core.CommandRegistry`:
 
 - **Priorities (`order`):** Smaller numbers run earlier; for example, `router` hooks `llm.current` before and after `params` to resolve model and reasoning settings.
-- **Typed hook adapters (`internal/core/hooks_typed.go`):** Generic helpers (`CallArg[T]`, `BeforeTyped`/`AfterTyped`/`WrapTyped`, and `RegistrarBeforeTyped`/`RegistrarAfterTyped`/`RegistrarWrapTyped`) provide compile-time payload safety over `Call.Args` without breaking untyped hook compatibility.
 - **Two registration paths:** Extensions support both `RegisterHooks` (directly in tests/bootstrap) and `Plugin().InitWith(*core.PluginRegistrar)` (unified plugin lifecycle).
 - **Bundled vs. disk plugins:** Bundled plugins register via `RegisterBundled` and can be overridden by trusted disk plugins.
 

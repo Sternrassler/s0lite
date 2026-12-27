@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/redact"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
@@ -242,20 +243,20 @@ func (e *Extension) guardToolActive() (tools.Result, bool) {
 	if e == nil || !e.isPluginActive() {
 		return tools.Result{
 			Text: "Error: s0lite/review plugin is disabled.",
-			OK:   tools.BoolPtr(false),
+			OK:   new(false),
 		}, false
 	}
 	rc, _, err := e.effectiveConfig()
 	if err != nil {
 		return tools.Result{
-			Text: "Error: " + SanitizeAndScan(err.Error()).Text,
-			OK:   tools.BoolPtr(false),
+			Text: "Error: " + redact.Scan(err.Error()).Text,
+			OK:   new(false),
 		}, false
 	}
 	if rc.Mode == ModeOff {
 		return tools.Result{
 			Text: "Error: review mode is off.",
-			OK:   tools.BoolPtr(false),
+			OK:   new(false),
 		}, false
 	}
 	return tools.Result{}, true
@@ -264,11 +265,11 @@ func (e *Extension) guardToolActive() (tools.Result, bool) {
 func failToolResult(err error) tools.Result {
 	msg := "Error: unknown error"
 	if err != nil {
-		msg = "Error: " + SanitizeAndScan(err.Error()).Text
+		msg = "Error: " + redact.Scan(err.Error()).Text
 	}
 	return tools.Result{
 		Text: msg,
-		OK:   tools.BoolPtr(false),
+		OK:   new(false),
 	}
 }
 
@@ -277,7 +278,7 @@ func marshalToolJSON(v any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return SanitizeAndScan(string(raw)).Text, nil
+	return redact.Scan(string(raw)).Text, nil
 }
 
 func extractCommitRefsFromArgs(args map[string]any) (baseRef, headRef string, err error) {
@@ -350,7 +351,7 @@ func (e *Extension) runReviewScopeTool(ctx context.Context, args map[string]any)
 	}
 	return tools.Result{
 		Text: encoded,
-		OK:   tools.BoolPtr(true),
+		OK:   new(true),
 	}, nil
 }
 
@@ -398,7 +399,7 @@ func (e *Extension) runReviewRunTool(ctx context.Context, args map[string]any) (
 	}
 	return tools.Result{
 		Text: encoded,
-		OK:   tools.BoolPtr(true),
+		OK:   new(true),
 	}, nil
 }
 
@@ -421,7 +422,7 @@ func (e *Extension) runReviewVerifyTool(ctx context.Context, args map[string]any
 	}
 	return tools.Result{
 		Text: encoded,
-		OK:   tools.BoolPtr(rep.Passed),
+		OK:   new(rep.Passed),
 	}, nil
 }
 

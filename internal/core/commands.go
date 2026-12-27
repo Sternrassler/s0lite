@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,12 +50,7 @@ func NewCommandRegistry() *CommandRegistry {
 var Commands = NewCommandRegistry()
 
 func (r *CommandRegistry) setDisabledPlugins(disabled map[string]bool) {
-	cp := make(map[string]bool, len(disabled))
-	for k, v := range disabled {
-		if v {
-			cp[k] = true
-		}
-	}
+	cp := cloneTrueKeys(disabled)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.disabledPlugins = cp
@@ -107,15 +103,11 @@ func (r *CommandRegistry) registerForPlugin(cmd Command, pluginName string) {
 	}
 	if len(cmd.Options) > 0 {
 		cp.Options = make(map[string]string, len(cmd.Options))
-		for k, v := range cmd.Options {
-			cp.Options[k] = v
-		}
+		maps.Copy(cp.Options, cmd.Options)
 	}
 	if len(cmd.Extras) > 0 {
 		cp.Extras = make(map[string]any, len(cmd.Extras))
-		for k, v := range cmd.Extras {
-			cp.Extras[k] = v
-		}
+		maps.Copy(cp.Extras, cmd.Extras)
 	}
 
 	r.mu.Lock()
@@ -192,10 +184,10 @@ func parseCommandToken(token string) string {
 	if head == "" {
 		return ""
 	}
-	if strings.HasPrefix(head, "/") {
-		head = strings.TrimPrefix(head, "/")
-	} else if strings.HasPrefix(head, "--") {
-		head = strings.TrimPrefix(head, "--")
+	if after, ok := strings.CutPrefix(head, "/"); ok {
+		head = after
+	} else if after, ok := strings.CutPrefix(head, "--"); ok {
+		head = after
 	} else if strings.HasPrefix(head, "-") && len(head) > 1 {
 		head = strings.TrimPrefix(head, "-")
 	}
@@ -321,7 +313,7 @@ func (r *CommandRegistry) suggestCommands(name string) []string {
 	})
 	limit := min(len(ranked), 3)
 	out := make([]string, limit)
-	for i := 0; i < limit; i++ {
+	for i := range limit {
 		out[i] = ranked[i].name
 	}
 	return out

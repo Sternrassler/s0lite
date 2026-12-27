@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -505,13 +506,9 @@ func (p *PasteExtension) Expand(ctx context.Context, text string) (string, error
 	p.mu.Lock()
 	p.ensureMapsLocked()
 	texts := make(map[string]string, len(p.texts))
-	for k, v := range p.texts {
-		texts[k] = v
-	}
+	maps.Copy(texts, p.texts)
 	images := make(map[string]string, len(p.images))
-	for k, v := range p.images {
-		images[k] = v
-	}
+	maps.Copy(images, p.images)
 	p.mu.Unlock()
 
 	if len(texts) == 0 && len(images) == 0 {

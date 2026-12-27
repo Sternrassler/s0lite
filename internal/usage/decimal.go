@@ -297,7 +297,7 @@ func parseDecimalText(s string) *big.Rat {
 	if s[i] == '+' || s[i] == '-' {
 		i++
 	}
-	digitRun := func() (string, bool) {
+	digitRun := func() bool {
 		start := i
 		prevDigit := false
 		for i < len(s) {
@@ -307,17 +307,17 @@ func parseDecimalText(s string) *big.Rat {
 			case s[i] == '_' && prevDigit && i+1 < len(s) && s[i+1] >= '0' && s[i+1] <= '9':
 				prevDigit = false
 			default:
-				return s[start:i], start != i
+				return start != i
 			}
 			i++
 		}
-		return s[start:i], start != i
+		return start != i
 	}
-	_, intOK := digitRun()
+	intOK := digitRun()
 	fracOK := false
 	if i < len(s) && s[i] == '.' {
 		i++
-		_, fracOK = digitRun()
+		fracOK = digitRun()
 	}
 	if !intOK && !fracOK {
 		return nil
@@ -327,7 +327,7 @@ func parseDecimalText(s string) *big.Rat {
 		if i < len(s) && (s[i] == '+' || s[i] == '-') {
 			i++
 		}
-		if _, ok := digitRun(); !ok {
+		if ok := digitRun(); !ok {
 			return nil
 		}
 	}

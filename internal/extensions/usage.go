@@ -279,10 +279,7 @@ func (u *UsageExtension) onLLMComplete(call *core.Call) error {
 		tbl := u.ensurePriceTable()
 		now := u.now()
 		onDate, _ := usage.NewDate(now.Year(), int(now.Month()), now.Day())
-		uncached := resp.Usage.PromptTokens - resp.Usage.CachedTokens - resp.Usage.CacheWriteTokens - resp.Usage.CacheWriteLongTokens
-		if uncached < 0 {
-			uncached = 0
-		}
+		uncached := max(resp.Usage.PromptTokens-resp.Usage.CachedTokens-resp.Usage.CacheWriteTokens-resp.Usage.CacheWriteLongTokens, 0)
 		costRes, costErr = usage.ComputeCost(usage.TokenUsage{
 			Model:           model,
 			InputUncached:   uncached,
@@ -449,20 +446,8 @@ func formatCostText(hasCost bool, costUSD usage.Decimal, uncostedCalls int) stri
 	return usage.FormatCostTotal(costUSD.Rat(), uncostedCalls)
 }
 
-func isASCIIDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 func isDatedSnapshotTuple(year, month, day string) bool {
-	if !isASCIIDigits(year) || !isASCIIDigits(month) || !isASCIIDigits(day) {
+	if !core.IsASCIIDigits(year) || !core.IsASCIIDigits(month) || !core.IsASCIIDigits(day) {
 		return false
 	}
 	y, err1 := strconv.Atoi(year)
@@ -522,17 +507,11 @@ func formatRateLimitsItem(rl *llm.RateLimits) string {
 	}
 	var parts []string
 	if rl.FiveHour != nil {
-		pct := int(math.Round(rl.FiveHour.UsedPercent))
-		if pct < 0 {
-			pct = 0
-		}
+		pct := max(int(math.Round(rl.FiveHour.UsedPercent)), 0)
 		parts = append(parts, fmt.Sprintf("5h:%d%%", pct))
 	}
 	if rl.Secondary != nil {
-		pct := int(math.Round(rl.Secondary.UsedPercent))
-		if pct < 0 {
-			pct = 0
-		}
+		pct := max(int(math.Round(rl.Secondary.UsedPercent)), 0)
 		label := strings.TrimSpace(rl.SecondaryLabel)
 		if label == "" {
 			label = strings.TrimSpace(rl.Secondary.Label)
@@ -644,10 +623,7 @@ func (u *UsageExtension) onReviewUsage(call *core.Call) error {
 	tbl := u.ensurePriceTable()
 	now := u.now()
 	onDate, _ := usage.NewDate(now.Year(), int(now.Month()), now.Day())
-	uncached := tok.PromptTokens - tok.CachedTokens - tok.CacheWriteTokens - tok.CacheWriteLongTokens
-	if uncached < 0 {
-		uncached = 0
-	}
+	uncached := max(tok.PromptTokens-tok.CachedTokens-tok.CacheWriteTokens-tok.CacheWriteLongTokens, 0)
 	costRes, costErr := usage.ComputeCost(usage.TokenUsage{
 		Model:           strings.TrimSpace(model),
 		InputUncached:   uncached,

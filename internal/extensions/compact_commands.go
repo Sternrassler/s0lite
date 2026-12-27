@@ -562,12 +562,13 @@ func (c *CompactExtension) runContextCommand(ctx context.Context, args string) (
 
 	used := c.Size()
 	compact, limit := c.Limits()
-	hdr := fmt.Sprintf("%s used · compacts at %s · limit %s", core.Number(used), core.Number(compact), core.Number(limit))
+	var hdr strings.Builder
+	hdr.WriteString(fmt.Sprintf("%s used · compacts at %s · limit %s", core.Number(used), core.Number(compact), core.Number(limit)))
 	if skillsExt := c.skillsExt(); skillsExt != nil {
 		sMode, _, _, _ := skillsExt.ListingConfig()
-		hdr += fmt.Sprintf(" · skills %s (%d)", sMode, len(skillsExt.Skills()))
+		hdr.WriteString(fmt.Sprintf(" · skills %s (%d)", sMode, len(skillsExt.Skills())))
 	}
-	hdr += fmt.Sprintf(" · tool-warn %d", c.ToolWarnThreshold())
+	hdr.WriteString(fmt.Sprintf(" · tool-warn %d", c.ToolWarnThreshold()))
 	if ctxExt := c.contextExt(); ctxExt != nil {
 		cwd := ""
 		if cfg := c.config(); cfg != nil {
@@ -580,12 +581,12 @@ func (c *CompactExtension) runContextCommand(ctx context.Context, args string) (
 					lines++
 				}
 				if lines > 150 {
-					hdr += fmt.Sprintf(" · warn: %s (%d lines >150)", core.SanitizeTerminalText(shortenHome(p)), lines)
+					hdr.WriteString(fmt.Sprintf(" · warn: %s (%d lines >150)", core.SanitizeTerminalText(shortenHome(p)), lines))
 				}
 			}
 		}
 	}
-	ui.Write(hdr+"\n", core.WriteOptions{})
+	ui.Write(hdr.String()+"\n", core.WriteOptions{})
 
 	items := c.Breakdown(ctx)
 	ui.Write("Estimated context window breakdown:\n", core.WriteOptions{})

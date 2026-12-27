@@ -369,10 +369,6 @@ type recordedReviewUsage struct {
 	usage    llm.Usage
 }
 
-func float64Ptr(v float64) *float64 {
-	return &v
-}
-
 func TestPlanReviewUsageOrderDeterministic(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "plan.md"), []byte("# Plan\nSchritt 1\n"), 0o600); err != nil {
@@ -400,7 +396,7 @@ func TestPlanReviewUsageOrderDeterministic(t *testing.T) {
 				Model:    "resp-model-c",
 				Usage: llm.Usage{
 					PromptTokens:    300,
-					ReportedCostUSD: float64Ptr(0.03),
+					ReportedCostUSD: new(0.03),
 				},
 			})
 		case strings.Contains(prompt, "(lens-b)"):
@@ -616,7 +612,7 @@ func TestPlanReviewUsageSkipsEmptyUsage(t *testing.T) {
 		case strings.Contains(prompt, "(nonzero)"):
 			call.SetResult(llm.Response{
 				Message: llm.Message{Role: "assistant", Content: "ok\nUrteil: pass"},
-				Usage:   llm.Usage{ReportedCostUSD: float64Ptr(0)},
+				Usage:   llm.Usage{ReportedCostUSD: new(0.0)},
 			})
 		}
 		return nil
@@ -716,7 +712,7 @@ func TestPlanReviewUsageViaRunReviewPlanToolE2E(t *testing.T) {
 				Message:  llm.Message{Role: "assistant", Content: "Readiness ok.\nUrteil: pass"},
 				Provider: "anthropic-rev",
 				Model:    "claude-custom-review",
-				Usage:    llm.Usage{PromptTokens: 300, ReportedCostUSD: float64Ptr(0.03)},
+				Usage:    llm.Usage{PromptTokens: 300, ReportedCostUSD: new(0.03)},
 			})
 		case strings.Contains(prompt, "(facts_risk)"):
 			select {
@@ -727,7 +723,7 @@ func TestPlanReviewUsageViaRunReviewPlanToolE2E(t *testing.T) {
 			defer close(factsDone)
 			call.SetResult(llm.Response{
 				Message: llm.Message{Role: "assistant", Content: "Fakten ok.\nUrteil: pass"},
-				Usage:   llm.Usage{PromptTokens: 200, ReportedCostUSD: float64Ptr(0.02)},
+				Usage:   llm.Usage{PromptTokens: 200, ReportedCostUSD: new(0.02)},
 			})
 		case strings.Contains(prompt, "(comprehension)"):
 			select {
@@ -737,7 +733,7 @@ func TestPlanReviewUsageViaRunReviewPlanToolE2E(t *testing.T) {
 			}
 			call.SetResult(llm.Response{
 				Message: llm.Message{Role: "assistant", Content: "Verstanden.\nUrteil: pass"},
-				Usage:   llm.Usage{PromptTokens: 100, ReportedCostUSD: float64Ptr(0.01)},
+				Usage:   llm.Usage{PromptTokens: 100, ReportedCostUSD: new(0.01)},
 			})
 		}
 		return nil

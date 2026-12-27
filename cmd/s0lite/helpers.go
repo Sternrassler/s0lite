@@ -111,45 +111,6 @@ func isResumeWithID(argv []string) bool {
 	return strings.TrimSpace(argv[1]) != ""
 }
 
-// streamedCursorUpLines berechnet anhand des bereinigten Anzeigetexts und der
-// Terminal-Spaltenbreite (inkl. Doppelbreiten- und Kombinationszeichen), wie viele
-// Zeilen der Cursor vor einem Retry im TTY-Modus nach oben bewegt werden muss.
-func streamedCursorUpLines(text string, cols int) int {
-	if cols <= 0 {
-		cols = 80
-	}
-	cleaned := core.SanitizeTerminalText(text)
-	lines := 0
-	col := 0
-	for _, r := range cleaned {
-		if r == '\n' {
-			lines++
-			col = 0
-			continue
-		}
-		if r == '\t' {
-			nextTab := ((col / 8) + 1) * 8
-			if nextTab > cols {
-				lines++
-				col = 0
-			} else {
-				col = nextTab
-			}
-			continue
-		}
-		rw := core.RuneDisplayWidth(r)
-		if rw == 0 {
-			continue
-		}
-		if col > 0 && col+rw > cols {
-			lines++
-			col = 0
-		}
-		col += rw
-	}
-	return lines
-}
-
 // resetStreamedOnRetry verwirft eine nach ErrStreamLost abgebrochene Teilantwort.
 // Im TTY-Modus werden die gestreamten Zeilen per EraseLines gelöscht (konstruktionsbedingt
 // maximal bis zum oberen Rand des sichtbaren Viewports).
@@ -165,7 +126,7 @@ func resetStreamedOnRetry(ui *core.UI, partial string, wasStreamed, endedNL bool
 	if cleaned == "" {
 		return
 	}
-	if ui.EraseLines(streamedCursorUpLines(cleaned, ui.Columns())) {
+	if ui.EraseLines(core.CountWrappedLines(cleaned, ui.Columns())) {
 		return
 	}
 	if !endedNL && !strings.HasSuffix(cleaned, "\n") {

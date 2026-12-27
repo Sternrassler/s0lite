@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -24,11 +25,6 @@ const MaxOutputChars = 20000
 
 // InterruptedMessage wird bei Abbruch (ctx.Cancel) an bisherige Tool-Ausgaben angehängt.
 const InterruptedMessage = "[Interrupted by the user]"
-
-// BoolPtr liefert einen Zeiger auf b.
-func BoolPtr(b bool) *bool {
-	return &b
-}
 
 // Tool beschreibt ein ausführbares Agent-Werkzeug.
 type Tool struct {
@@ -259,7 +255,7 @@ func formatInterruptedResult(res Result) Result {
 		res.Text = strings.TrimRight(res.Text, "\n") + "\n" + InterruptedMessage
 	}
 	if res.OK == nil {
-		res.OK = BoolPtr(false)
+		res.OK = new(false)
 	}
 	res.Text = Shorten(res.Text, MaxOutputChars)
 	return res
@@ -272,7 +268,7 @@ func formatErrorResult(res Result, err error) Result {
 	} else {
 		res.Text = strings.TrimRight(res.Text, "\n") + "\n" + errLine
 	}
-	res.OK = BoolPtr(false)
+	res.OK = new(false)
 	res.Text = Shorten(res.Text, MaxOutputChars)
 	return res
 }
@@ -386,7 +382,7 @@ func (r *Registry) Run(ctx context.Context, call llm.ToolCall) (out Result) {
 			}
 			return Result{
 				Text: Shorten(msg, MaxOutputChars),
-				OK:   BoolPtr(false),
+				OK:   new(false),
 			}, nil
 		}
 
@@ -394,19 +390,19 @@ func (r *Registry) Run(ctx context.Context, call llm.ToolCall) (out Result) {
 		if err != nil {
 			return Result{
 				Text: Shorten(fmt.Sprintf("Error: invalid JSON arguments for tool %q: %v", matched.Name, err), MaxOutputChars),
-				OK:   BoolPtr(false),
+				OK:   new(false),
 			}, nil
 		}
 		if err := ValidateArgs(matched.Parameters, args); err != nil {
 			return Result{
 				Text: Shorten(fmt.Sprintf("Error: invalid arguments for tool %q: %v", matched.Name, err), MaxOutputChars),
-				OK:   BoolPtr(false),
+				OK:   new(false),
 			}, nil
 		}
 		if _, err := normalizeJSONNumbers(args); err != nil {
 			return Result{
 				Text: Shorten(fmt.Sprintf("Error: invalid JSON arguments for tool %q: %v", matched.Name, err), MaxOutputChars),
-				OK:   BoolPtr(false),
+				OK:   new(false),
 			}, nil
 		}
 
@@ -433,9 +429,7 @@ func (r *Registry) Run(ctx context.Context, call llm.ToolCall) (out Result) {
 			step.Output = res.Text
 			step.OK = res.OK
 			if len(res.Extras) > 0 {
-				for k, v := range res.Extras {
-					step.Extras[k] = v
-				}
+				maps.Copy(step.Extras, res.Extras)
 			}
 			_, _ = hooks.InvokeContext(runCtx, "tools.finish", func(_ context.Context, _ *core.Call) (any, error) {
 				return step, nil
@@ -480,7 +474,7 @@ func (r *Registry) Run(ctx context.Context, call llm.ToolCall) (out Result) {
 			if matched.Run == nil {
 				return Result{
 					Text: fmt.Sprintf("Error: tool %q has no handler", matched.Name),
-					OK:   BoolPtr(false),
+					OK:   new(false),
 				}, nil
 			}
 			defer func() {
@@ -521,4 +515,31 @@ func (r *Registry) Run(ctx context.Context, call llm.ToolCall) (out Result) {
 		return formatErrorResult(out, hookErr)
 	}
 	return out
+}
+
+// ResolveStepTitle ermittelt den Anzeigetitel eines laufenden Tool-Schritts aus einem Hook-Call
+// und liefert optional die übergebenen Tool-Argumente mit zurück.
+func ResolveStepTitle(call *core.Call) (title string, rawInput map[string]any) {
+	if call == nil || len(call.Args) == 0 {
+		return "", nil
+	}
+	step, ok := call.Args[0].(*Step)
+	if !ok || step == nil {
+		return "", nil
+	}
+	title = strings.TrimSpace(step.Title)
+	if len(call.Args) > 2 {
+		if args, ok := call.Args[2].(map[string]any); ok {
+			rawInput = args
+			if step.Tool == "terminal" && (title == "" || title == step.Tool) {
+				if cmd, ok := args["command"].(string); ok && strings.TrimSpace(cmd) != "" {
+					title = strings.Join(strings.Fields(cmd), " ")
+				}
+			}
+		}
+	}
+	if title == "" {
+		title = step.Tool
+	}
+	return title, rawInput
 }

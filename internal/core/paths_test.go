@@ -121,7 +121,7 @@ func TestTrustAndSetTrustConcurrentFlock(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
-	for i := 0; i < 8; i++ {
+	for i := range 8 {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
@@ -433,7 +433,7 @@ func TestTrustLegacySymlinkKeyFailClosedAndMigration(t *testing.T) {
 	}
 
 	legacyKey := absClean(link)
-	canonKeyA := canonicalTrustPath(targetA)
+	canonKeyA := CanonicalPath(targetA)
 	if legacyKey == canonKeyA {
 		t.Fatalf("Symlink-Pfad %q und kanonischer Pfad %q müssen sich unterscheiden", legacyKey, canonKeyA)
 	}
@@ -552,7 +552,7 @@ func TestResolveRootForReadBlocksSymlinkedDotS0lite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	isTrusted := newLazyTrustChecker()
+	isTrusted := NewLazyTrustChecker()
 	if got, ok := resolveRootForRead(filepath.Join(proj, ".s0lite"), s0Home, isTrusted); ok {
 		t.Fatalf("resolveRootForRead hätte Symlink-Umleitung auf unvertrautes Ziel ablehnen müssen, lieferte %q", got)
 	}
@@ -605,7 +605,7 @@ func TestResolveRootForReadRequiresProjectTrustAndWarnsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	isTrusted := newLazyTrustChecker()
+	isTrusted := NewLazyTrustChecker()
 	untrustedRoot := filepath.Join(untrustedProj, ".s0lite")
 	if got, ok := resolveRootForRead(untrustedRoot, s0Home, isTrusted); ok {
 		t.Fatalf("resolveRootForRead hätte unvertrautes Projekt mit vertrautem Symlink-Ziel ablehnen müssen, lieferte %q", got)
@@ -633,7 +633,7 @@ func TestResolveRootForReadRequiresProjectTrustAndWarnsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	isTrusted = newLazyTrustChecker()
+	isTrusted = NewLazyTrustChecker()
 	if got, ok := resolveRootForRead(renamedRoot, s0Home, isTrusted); ok {
 		t.Fatalf("resolveRootForRead hätte Ziel ungleich .s0lite ablehnen müssen, lieferte %q", got)
 	}
@@ -661,10 +661,8 @@ func TestLockedSerializesGoroutinesAndHoldsFlock(t *testing.T) {
 	var wg sync.WaitGroup
 	errCh := make(chan error, workers)
 
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range workers {
+		wg.Go(func() {
 			err := Locked(lockFile, func() error {
 				cur := active.Add(1)
 				for {
@@ -693,7 +691,7 @@ func TestLockedSerializesGoroutinesAndHoldsFlock(t *testing.T) {
 			if err != nil {
 				errCh <- err
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	close(errCh)

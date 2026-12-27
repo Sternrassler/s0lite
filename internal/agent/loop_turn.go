@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -150,12 +151,12 @@ func (a *Agent) repairDanglingToolCalls(ctx context.Context, msgs []llm.Message)
 		return nil
 	}
 	lastAssistantIdx := -1
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == "assistant" {
+	for i, msg := range slices.Backward(msgs) {
+		if msg.Role == "assistant" {
 			lastAssistantIdx = i
 			break
 		}
-		if msgs[i].Role == "user" || msgs[i].Role == "system" {
+		if msg.Role == "user" || msg.Role == "system" {
 			break
 		}
 	}

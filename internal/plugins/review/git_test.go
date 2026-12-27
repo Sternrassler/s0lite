@@ -813,7 +813,7 @@ func TestWorkingTreeSnapshotBudgetIgnoresUnmodifiedFiles(t *testing.T) {
 	// >500 unveränderte Dateien mit insgesamt >512 KiB Inhalt committen.
 	payload := bytes.Repeat([]byte("U"), 1200)
 	const totalUnmodified = 520
-	for i := 0; i < totalUnmodified; i++ {
+	for i := range totalUnmodified {
 		rel := filepath.Join(fmt.Sprintf("dir_%02d", i/50), fmt.Sprintf("file_%04d.txt", i))
 		writeTestFile(t, filepath.Join(repoDir, rel), payload, 0o644)
 	}

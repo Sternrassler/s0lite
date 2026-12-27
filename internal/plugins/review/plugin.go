@@ -258,12 +258,6 @@ func NewExtension(
 	return ext
 }
 
-// Plugin liefert das gebündelte Plugin s0lite/review für die globale PluginRegistry.
-func Plugin() core.Plugin {
-	ext := NewExtension(nil, core.Hooks, nil, nil, nil, llm.DefaultClient, tools.DefaultRegistry, nil, core.DefaultUI)
-	return ext.Plugin()
-}
-
 func (e *Extension) hooks() *core.HookRegistry {
 	if e != nil && e.Hooks != nil {
 		return e.Hooks

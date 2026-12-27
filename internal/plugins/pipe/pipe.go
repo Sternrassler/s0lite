@@ -6,11 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
@@ -196,33 +194,11 @@ func (e *Extension) onAgentSay(call *core.Call) error {
 	return nil
 }
 
-func resolveToolTitle(call *core.Call) string {
-	if call == nil || len(call.Args) == 0 {
-		return ""
-	}
-	step, ok := call.Args[0].(*tools.Step)
-	if !ok || step == nil {
-		return ""
-	}
-	title := strings.TrimSpace(step.Title)
-	if step.Tool == "terminal" && (title == "" || title == step.Tool) && len(call.Args) > 2 {
-		if args, ok := call.Args[2].(map[string]any); ok {
-			if cmd, ok := args["command"].(string); ok && strings.TrimSpace(cmd) != "" {
-				title = strings.Join(strings.Fields(cmd), " ")
-			}
-		}
-	}
-	if title == "" {
-		title = step.Tool
-	}
-	return title
-}
-
 func (e *Extension) onToolsStart(call *core.Call) error {
 	if !e.active.Load() {
 		return nil
 	}
-	title := resolveToolTitle(call)
+	title, _ := tools.ResolveStepTitle(call)
 	if title == "" {
 		return nil
 	}
@@ -230,66 +206,6 @@ func (e *Extension) onToolsStart(call *core.Call) error {
 		Tool string `json:"tool"`
 	}{Tool: title})
 	return nil
-}
-
-func unwrapWriterFile(w io.Writer) (*os.File, bool) {
-	for w != nil {
-		if f, ok := w.(*os.File); ok {
-			return f, true
-		}
-		unwrapper, ok := w.(interface{ Unwrap() io.Writer })
-		if !ok {
-			return nil, false
-		}
-		next := unwrapper.Unwrap()
-		if next == w {
-			return nil, false
-		}
-		w = next
-	}
-	return nil, false
-}
-
-// isolateProtocolStdout leitet ui.Stdout sowie FD 1 auf stderr um und liefert
-// einen exklusiven Protokoll-Writer für das ursprüngliche stdout.
-// ui.Stdout verbleibt bewusst auf stderr, damit auch nachgelagerte Ausgaben
-// (z. B. Store.Farewell) den Protokollstrom nicht verschmutzen.
-func isolateProtocolStdout(u *core.UI) (protoOut io.Writer, restoreFD func()) {
-	origOut, origErr := u.Writers()
-	if origOut == nil {
-		origOut = os.Stdout
-	}
-	if origErr == nil {
-		origErr = os.Stderr
-	}
-	protoOut = origOut
-	restoreFD = func() {}
-
-	if outFile, ok := u.StdoutFile(); ok && outFile == os.Stdout {
-		outFD := int(outFile.Fd())
-		errFD := int(os.Stderr.Fd())
-		if errFile, errOk := unwrapWriterFile(origErr); errOk {
-			errFD = int(errFile.Fd())
-		}
-		if errFD != outFD {
-			if dupFD, err := syscall.Dup(outFD); err == nil {
-				syscall.CloseOnExec(dupFD)
-				protoFile := os.NewFile(uintptr(dupFD), "protocol-stdout")
-				if dupErr := core.DupFD(errFD, outFD); dupErr == nil {
-					protoOut = protoFile
-					restoreFD = func() {
-						_ = core.DupFD(dupFD, outFD)
-						_ = protoFile.Close()
-					}
-				} else {
-					_ = protoFile.Close()
-				}
-			}
-		}
-	}
-
-	u.SwapWriters(origErr, nil)
-	return protoOut, restoreFD
 }
 
 func commandArgs(ctx context.Context, args string) []string {
@@ -380,7 +296,7 @@ func (e *Extension) runPipeCommand(ctx context.Context, args string) (int, error
 		}
 	}
 
-	protoOut, restoreFD := isolateProtocolStdout(u)
+	protoOut, restoreFD := core.IsolateProtocolStdout(u)
 	defer restoreFD()
 
 	jw := &jsonlWriter{w: protoOut}

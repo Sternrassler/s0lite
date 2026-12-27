@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/redact"
 	"slices"
 	"strings"
 
@@ -58,7 +59,7 @@ type ReviewerResult struct {
 	CoverageDeficitReasons []string        `json:"coverageDeficitReasons,omitempty"`
 	BudgetUsage            BudgetUsage     `json:"budgetUsage"`
 	ErrorCode              string          `json:"errorCode,omitempty"`
-	Usage                  llm.Usage       `json:"usage,omitempty"`
+	Usage                  llm.Usage       `json:"usage"`
 	RateLimits             *llm.RateLimits `json:"rateLimits,omitempty"`
 	RedactedInputs         bool            `json:"redactedInputs,omitempty"`
 	RedactedOutput         bool            `json:"redactedOutput,omitempty"`
@@ -297,11 +298,11 @@ func (t *NativeTransport) RunReview(ctx context.Context, req ReviewerRequest) (R
 		return result, err
 	}
 
-	sanObj := SanitizeAndScan(req.Objective)
+	sanObj := redact.Scan(req.Objective)
 	if sanObj.Redacted {
 		result.RedactedInputs = true
 	}
-	sanCriteria, criteriaRedacted := SanitizeStrings(req.SuccessCriteria)
+	sanCriteria, criteriaRedacted := redact.Strings(req.SuccessCriteria)
 	if criteriaRedacted {
 		result.RedactedInputs = true
 	}
@@ -310,7 +311,7 @@ func (t *NativeTransport) RunReview(ctx context.Context, req ReviewerRequest) (R
 	if sysPrompt == "" {
 		sysPrompt = defaultReviewSystemPrompt()
 	}
-	sysPrompt = SanitizeAndScan(sysPrompt).Text
+	sysPrompt = redact.Scan(sysPrompt).Text
 
 	var deltaBaseSHA string
 	var deltaDiff *PreparedDiff
@@ -341,7 +342,7 @@ func (t *NativeTransport) RunReview(ctx context.Context, req ReviewerRequest) (R
 	}
 
 	userPrompt := buildReviewUserPrompt(req, mode, sanObj.Text, sanCriteria, preparedDiff, deltaBaseSHA, deltaDiff, prevRecordText, budget.Limits())
-	sanUserPrompt := SanitizeAndScan(userPrompt)
+	sanUserPrompt := redact.Scan(userPrompt)
 	if sanUserPrompt.Redacted {
 		result.RedactedInputs = true
 	}
@@ -435,7 +436,7 @@ func (t *NativeTransport) RunReview(ctx context.Context, req ReviewerRequest) (R
 			}
 			assistantMsg := resp.Message
 			if txt := assistantMsg.Text(); txt != "" {
-				sanTxt := SanitizeAndScan(txt)
+				sanTxt := redact.Scan(txt)
 				assistantMsg.Content = sanTxt.Text
 				if sanTxt.Redacted {
 					result.RedactedOutput = true
@@ -472,7 +473,7 @@ func (t *NativeTransport) RunReview(ctx context.Context, req ReviewerRequest) (R
 						budgetExhausted = true
 						break
 					}
-					errMsg := "FEHLER: " + SanitizeAndScan(toolErr.Error()).Text
+					errMsg := "FEHLER: " + redact.Scan(toolErr.Error()).Text
 					toolOut, _ = budget.ClampToolOutput(errMsg)
 				}
 
@@ -492,7 +493,7 @@ func (t *NativeTransport) RunReview(ctx context.Context, req ReviewerRequest) (R
 		}
 
 		// Finale Antwort ohne Tool-Aufrufe auswerten (fail-closed).
-		sanResp := SanitizeAndScan(resp.Message.Text())
+		sanResp := redact.Scan(resp.Message.Text())
 		if sanResp.Redacted {
 			result.RedactedOutput = true
 		}

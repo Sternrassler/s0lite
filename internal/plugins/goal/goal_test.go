@@ -402,7 +402,7 @@ func TestGoalPauseDuringRunningRoundDoesNotCancelActiveTurn(t *testing.T) {
 			if ctx.Err() != nil {
 				return tools.Result{}, ctx.Err()
 			}
-			return tools.Result{Text: "paused", OK: tools.BoolPtr(true)}, nil
+			return tools.Result{Text: "paused", OK: new(true)}, nil
 		},
 	})
 

@@ -42,7 +42,7 @@ func TestSkillsListingModesMaxDescAndFilters(t *testing.T) {
 		t.Fatalf("cfg.Save: %v", err)
 	}
 	out = ext.Listing()
-	if got := strings.Split(out, "\n")[0]; got != "/skills/alpha/SKILL.md | alpha" {
+	if got, _, _ := strings.Cut(out, "\n"); got != "/skills/alpha/SKILL.md | alpha" {
 		t.Fatalf("expected names-like output for max_description_chars=0, got %q", got)
 	}
 

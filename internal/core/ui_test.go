@@ -902,13 +902,13 @@ func TestUIConcurrentWriteAndSwapWritersRaceFree(t *testing.T) {
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		for i := 0; i < 100; i++ {
+		for range 100 {
 			ui.Write("line\n", WriteOptions{Mark: "m"})
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		for i := 0; i < 100; i++ {
+		for i := range 100 {
 			ui.SetMarked(i%2 == 0)
 			_, _ = ui.StdoutFile()
 			_, _ = ui.Writers()
@@ -916,7 +916,7 @@ func TestUIConcurrentWriteAndSwapWritersRaceFree(t *testing.T) {
 	}()
 	go func() {
 		defer wg.Done()
-		for i := 0; i < 100; i++ {
+		for range 100 {
 			var prevOut, prevErr io.Writer
 			ui.WrapWriters(func(stdout, stderr io.Writer) (io.Writer, io.Writer) {
 				prevOut, prevErr = stdout, stderr

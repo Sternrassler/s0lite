@@ -2,10 +2,7 @@ package auth
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,7 +37,7 @@ type TokenSet struct {
 	AccessToken  string    `json:"access_token"`
 	RefreshToken string    `json:"refresh_token,omitempty"`
 	TokenType    string    `json:"token_type,omitempty"`
-	ExpiresAt    time.Time `json:"expires_at,omitempty"`
+	ExpiresAt    time.Time `json:"expires_at"`
 	Scopes       []string  `json:"scopes,omitempty"`
 }
 
@@ -369,7 +366,7 @@ func (m *Manager) StartLoopbackLogin(ctx context.Context, cfg OAuthConfig, openB
 	if err != nil {
 		return TokenSet{}, err
 	}
-	state, err := randomURLSafe(24)
+	state, err := GenerateRandomURLSafe(24)
 	if err != nil {
 		return TokenSet{}, err
 	}
@@ -582,19 +579,9 @@ func (m *Manager) exchangeTokenForm(ctx context.Context, tokenURL string, form u
 }
 
 func generatePKCE() (verifier string, challenge string, err error) {
-	verifier, err = randomURLSafe(32)
+	verifier, err = GenerateRandomURLSafe(32)
 	if err != nil {
 		return "", "", err
 	}
-	sum := sha256.Sum256([]byte(verifier))
-	challenge = base64.RawURLEncoding.EncodeToString(sum[:])
-	return verifier, challenge, nil
-}
-
-func randomURLSafe(numBytes int) (string, error) {
-	buf := make([]byte, numBytes)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(buf), nil
+	return verifier, CodeChallengeS256(verifier), nil
 }

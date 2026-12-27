@@ -103,14 +103,14 @@ func parseFrontmatter(raw string) (kind, source string, tags []string, body stri
 		return "", "", nil, raw
 	}
 	rest := raw[4:]
-	idx := strings.Index(rest, "\n---\n")
-	if idx < 0 {
+	before, after, ok := strings.Cut(rest, "\n---\n")
+	if !ok {
 		return "", "", nil, raw
 	}
-	header := rest[:idx]
-	body = rest[idx+5:]
+	header := before
+	body = after
 	valid := false
-	for _, line := range strings.Split(header, "\n") {
+	for line := range strings.SplitSeq(header, "\n") {
 		k, v, ok := strings.Cut(line, ":")
 		if !ok {
 			continue
@@ -125,7 +125,7 @@ func parseFrontmatter(raw string) (kind, source string, tags []string, body stri
 			source = v
 			valid = true
 		case "tags":
-			for _, part := range strings.Split(v, ",") {
+			for part := range strings.SplitSeq(v, ",") {
 				if tt := strings.TrimSpace(part); tt != "" {
 					tags = append(tags, tt)
 				}
@@ -310,10 +310,7 @@ func (s *Store) List(scope, projectID, kind string, limit, offset int) map[strin
 	if offset >= total {
 		return map[string]any{"items": []MemoryItem{}, "total": total, "offset": offset}
 	}
-	end := offset + limit
-	if end > total {
-		end = total
-	}
+	end := min(offset+limit, total)
 	res := map[string]any{"items": all[offset:end], "total": total, "offset": offset}
 	if end < total {
 		res["next_offset"] = end

@@ -585,7 +585,7 @@ func (r *Router) Run(ctx context.Context, protoOut io.Writer) error {
 
 func (e *Extension) runRouter(ctx context.Context) (int, error) {
 	u := e.ui()
-	protoOut, restoreFD := isolateProtocolStdout(u)
+	protoOut, restoreFD := core.IsolateProtocolStdout(u)
 	defer restoreFD()
 
 	router := NewRouter(e.config(), u)

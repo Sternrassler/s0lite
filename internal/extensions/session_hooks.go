@@ -30,7 +30,7 @@ func (s *SessionExtension) handleConn(conn net.Conn) {
 	defer conn.Close()
 
 	_ = conn.SetReadDeadline(time.Now().Add(sessionIPCReadTimeout))
-	line, err := readLimitedLine(conn, MaxIPCMessageBytes)
+	line, err := readLimitedLine(conn)
 	if err != nil {
 		if errors.Is(err, io.EOF) {
 			return
@@ -59,7 +59,7 @@ func (s *SessionExtension) handleConn(conn net.Conn) {
 		return
 	}
 
-	reqCtx := WithAskingSuppressed(WithRemoteSession(context.Background()))
+	reqCtx := WithAskingSuppressed(core.WithRemoteSession(context.Background()))
 	res, hookErr := s.hooks().InvokeContext(reqCtx, "session.receive", func(callCtx context.Context, _ *core.Call) (any, error) {
 		return s.handleReceiveDefault(callCtx, raw), nil
 	}, raw, conn)
@@ -145,7 +145,7 @@ func (s *SessionExtension) handleReceiveDefault(ctx context.Context, raw map[str
 		defer restoreAsking()
 	}
 
-	cmdCtx := WithAskingSuppressed(WithRemoteSession(ctx))
+	cmdCtx := WithAskingSuppressed(core.WithRemoteSession(ctx))
 
 	var outBuf, errBuf bytes.Buffer
 	u := s.ui()
@@ -188,14 +188,14 @@ func ForwardSessionCommand(ctx context.Context, sessionID string, argv []string,
 		ctx = context.Background()
 	}
 	trimmed := strings.TrimSpace(sessionID)
-	if !isValidSessionChatID(trimmed) {
+	if !core.IsValidSessionChatID(trimmed) {
 		return 1, fmt.Errorf("ungültige Session-ID %q", sessionID)
 	}
 	if len(argv) == 0 {
 		return 1, errors.New("--session=<id> erfordert einen Befehl")
 	}
 
-	dir := SessionSocketDir()
+	dir := core.SessionSocketDir()
 	if err := verifySafeSocketDir(dir); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return 1, fmt.Errorf("Session %q nicht gefunden", trimmed)
@@ -239,7 +239,7 @@ func ForwardSessionCommand(ctx context.Context, sessionID string, argv []string,
 		return 1, fmt.Errorf("Befehl an Session %q senden fehlgeschlagen: %w", trimmed, err)
 	}
 
-	respLine, err := readLimitedLine(conn, MaxIPCMessageBytes)
+	respLine, err := readLimitedLine(conn)
 	if err != nil {
 		if ctx.Err() != nil {
 			return 130, ctx.Err()
@@ -272,7 +272,7 @@ func (s *SessionExtension) Forward(ctx context.Context, sessionID string, argv [
 // ActiveSessions liefert alle aktuell erreichbaren laufenden Session-IDs sortiert zurück
 // und bereinigt sicher verwaiste Sockets.
 func (s *SessionExtension) ActiveSessions() ([]string, error) {
-	dir := SessionSocketDir()
+	dir := core.SessionSocketDir()
 	if _, err := os.Lstat(dir); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
@@ -296,7 +296,7 @@ func (s *SessionExtension) ActiveSessions() ([]string, error) {
 			continue
 		}
 		id := strings.TrimSuffix(name, ".sock")
-		if !isValidSessionChatID(id) {
+		if !core.IsValidSessionChatID(id) {
 			continue
 		}
 		sockPath := filepath.Join(dir, name)

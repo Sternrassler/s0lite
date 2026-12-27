@@ -179,7 +179,7 @@ func TestImageAttachedDuringActiveToolTurnDrainedIntoLoop(t *testing.T) {
 			if code, err := cmds.Run(ctx, "/image shot.png"); err != nil || code != 0 {
 				return tools.Result{}, err
 			}
-			return tools.Result{Text: "attached", OK: tools.BoolPtr(true)}, nil
+			return tools.Result{Text: "attached", OK: new(true)}, nil
 		},
 	})
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -324,9 +325,7 @@ func (e *Extension) runReviewProviderToggle(action, rawProvider string) (int, er
 			existing = make(map[string]bool)
 			e.providerExtrasFallback[normProv] = existing
 		}
-		for k, v := range fallbackFlags {
-			existing[k] = v
-		}
+		maps.Copy(existing, fallbackFlags)
 	}
 	e.mu.Unlock()
 

@@ -151,21 +151,20 @@ func ParseBase64DataURI(uri string) (mediaType, data string, ok bool) {
 		return "", "", false
 	}
 	rest := trimmed[5:]
-	comma := strings.IndexByte(rest, ',')
-	if comma < 0 {
+	meta, after, found := strings.Cut(rest, ",")
+	if !found {
 		return "", "", false
 	}
-	meta := rest[:comma]
-	payload := strings.TrimSpace(rest[comma+1:])
+	payload := strings.TrimSpace(after)
 	if payload == "" {
 		return "", "", false
 	}
-	semi := strings.IndexByte(meta, ';')
-	if semi < 0 {
+	mimeRaw, encRaw, found := strings.Cut(meta, ";")
+	if !found {
 		return "", "", false
 	}
-	mime := strings.TrimSpace(meta[:semi])
-	encoding := strings.TrimSpace(meta[semi+1:])
+	mime := strings.TrimSpace(mimeRaw)
+	encoding := strings.TrimSpace(encRaw)
 	if mime == "" || !strings.EqualFold(encoding, "base64") {
 		return "", "", false
 	}
@@ -210,10 +209,7 @@ func parseRetryAfterHeader(header string, now time.Time) (capped, raw time.Durat
 	}
 
 	overflowCap := int64(math.MaxInt64 / time.Second)
-	rawSecs := secs
-	if rawSecs > overflowCap {
-		rawSecs = overflowCap
-	}
+	rawSecs := min(secs, overflowCap)
 	raw = time.Duration(rawSecs) * time.Second
 
 	maxSecs := overflowCap
@@ -222,10 +218,7 @@ func parseRetryAfterHeader(header string, now time.Time) (capped, raw time.Durat
 			maxSecs = capSecs
 		}
 	}
-	cappedSecs := rawSecs
-	if cappedSecs > maxSecs {
-		cappedSecs = maxSecs
-	}
+	cappedSecs := min(rawSecs, maxSecs)
 	capped = time.Duration(cappedSecs) * time.Second
 	return capped, raw
 }
@@ -718,7 +711,7 @@ func StreamSSEWithIdleTimeout(ctx context.Context, body io.Reader, idleTimeout t
 				}
 				return err
 			}
-			if readErr == io.EOF {
+			if errors.Is(readErr, io.EOF) {
 				return nil
 			}
 			if ctx.Err() != nil {
@@ -730,3 +723,50 @@ func StreamSSEWithIdleTimeout(ctx context.Context, body io.Reader, idleTimeout t
 }
 
 // ChatAPI implementiert die Standard-API "chat" (POST <url>/chat/completions mit SSE-Streaming).
+
+// RunSSEStream führt StreamSSE mit DefaultClient-Fallback aus und klassifiziert
+// Transport-, Timeout- und Abbruchfehler einheitlich für alle Provider-Adapter.
+func RunSSEStream(ctx context.Context, client *Client, body io.Reader, receivedToken *bool, onEvent func(eventType, data string) error) error {
+	if client == nil {
+		client = DefaultClient
+	}
+	err := client.StreamSSE(ctx, body, onEvent)
+	if err == nil {
+		return nil
+	}
+	hasToken := receivedToken != nil && *receivedToken
+	return ClassifyStreamError(ctx, err, hasToken)
+}
+
+// ClassifyStreamError ordnet einen SSE-Stream-Fehler anhand von Kontextstatus und
+// Token-Fortschritt (vor vs. nach erstem Inhaltstoken) einheitlich ein.
+func ClassifyStreamError(ctx context.Context, err error, receivedToken bool) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrLocalTimeout) {
+		if receivedToken {
+			if errors.Is(err, ErrStreamLost) {
+				return err
+			}
+			return fmt.Errorf("%w: %v", ErrStreamLost, err)
+		}
+		if errors.Is(err, ErrUnavailable) && !errors.Is(err, ErrStreamLost) {
+			return err
+		}
+		return fmt.Errorf("%w (%w): %v", ErrUnavailable, ErrLocalTimeout, err)
+	}
+	if errors.Is(err, ErrResponseTooLarge) || errors.Is(err, ErrStreamLost) || errors.Is(err, context.Canceled) || (ctx != nil && ctx.Err() != nil) {
+		return err
+	}
+	if _, ok := errors.AsType[*HTTPError](err); ok {
+		return err
+	}
+	if receivedToken {
+		return fmt.Errorf("%w: %v", ErrStreamLost, err)
+	}
+	if errors.Is(err, ErrUnavailable) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrUnavailable, err)
+}

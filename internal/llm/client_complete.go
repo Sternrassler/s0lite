@@ -12,6 +12,260 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 )
 
+type chatStreamAccumulator struct {
+	req                   Request
+	role                  string
+	model                 string
+	contentBuf            strings.Builder
+	reasoningBuf          strings.Builder
+	pendingLeadingSpace   strings.Builder
+	leadingWhitespaceDone bool
+	toolCalls             []ToolCall
+	hasToolCall           []bool
+	usage                 Usage
+	receivedToken         bool
+	sawFinish             bool
+	sawDone               bool
+	bufferedBytes         int
+}
+
+func (a *chatStreamAccumulator) addBuffered(n int) error {
+	a.bufferedBytes += n
+	return CheckBufferLimit(a.bufferedBytes)
+}
+
+func (a *chatStreamAccumulator) flushText(s string) {
+	if s == "" {
+		return
+	}
+	a.contentBuf.WriteString(s)
+	if a.req.OnText != nil {
+		a.req.OnText(s)
+	}
+}
+
+func (a *chatStreamAccumulator) applyUsage(u *sseUsage) {
+	if u == nil {
+		return
+	}
+	a.usage.PromptTokens = u.PromptTokens
+	a.usage.CompletionTokens = u.CompletionTokens
+	a.usage.TotalTokens = u.TotalTokens
+	if u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens > 0 {
+		a.usage.CachedTokens = u.PromptTokensDetails.CachedTokens
+	} else if u.PromptCacheHitTokens > 0 {
+		a.usage.CachedTokens = u.PromptCacheHitTokens
+	}
+	if u.PromptTokensDetails != nil && u.PromptTokensDetails.CacheWriteTokens > 0 {
+		a.usage.CacheWriteTokens = u.PromptTokensDetails.CacheWriteTokens
+	} else if u.CacheCreationInputTokens > 0 {
+		a.usage.CacheWriteTokens = u.CacheCreationInputTokens
+	}
+	if u.Cost != nil {
+		v := *u.Cost
+		a.usage.ReportedCostUSD = &v
+	}
+}
+
+func (a *chatStreamAccumulator) applyToolCalls(ctx context.Context, client *Client, deltas []sseToolCallDelta) error {
+	a.receivedToken = true
+	if !a.leadingWhitespaceDone {
+		a.pendingLeadingSpace.Reset()
+		a.leadingWhitespaceDone = true
+	}
+	for _, tcDelta := range deltas {
+		client.Calling(ctx, tcDelta.Function.Name)
+		idx := 0
+		if tcDelta.Index != nil && *tcDelta.Index >= 0 {
+			idx = *tcDelta.Index
+		} else if len(a.toolCalls) > 0 {
+			idx = len(a.toolCalls) - 1
+		}
+		if maxToolCallIndex > 0 && idx >= maxToolCallIndex {
+			return fmt.Errorf("%w: Tool-Call-Index %d überschreitet Limit", ErrResponseTooLarge, idx)
+		}
+		if err := a.addBuffered(len(tcDelta.ID) + len(tcDelta.Type) + len(tcDelta.Function.Name) + len(tcDelta.Function.Arguments)); err != nil {
+			return err
+		}
+		for len(a.toolCalls) <= idx {
+			a.toolCalls = append(a.toolCalls, ToolCall{})
+			a.hasToolCall = append(a.hasToolCall, false)
+		}
+		a.hasToolCall[idx] = true
+		if tcDelta.ID != "" {
+			a.toolCalls[idx].ID = tcDelta.ID
+		}
+		if tcDelta.Type != "" {
+			a.toolCalls[idx].Type = tcDelta.Type
+		}
+		if tcDelta.Function.Name != "" {
+			a.toolCalls[idx].Function.Name += tcDelta.Function.Name
+		}
+		if tcDelta.Function.Arguments != "" {
+			a.toolCalls[idx].Function.Arguments += tcDelta.Function.Arguments
+		}
+	}
+	return nil
+}
+
+func (a *chatStreamAccumulator) applyContent(content string) error {
+	if err := a.addBuffered(len(content)); err != nil {
+		return err
+	}
+	if a.leadingWhitespaceDone {
+		a.receivedToken = true
+		a.flushText(content)
+		return nil
+	}
+	combined := a.pendingLeadingSpace.String() + content
+	if hasNonSpaceRune(combined) {
+		a.pendingLeadingSpace.Reset()
+		a.leadingWhitespaceDone = true
+		a.receivedToken = true
+		a.flushText(combined)
+		return nil
+	}
+	a.pendingLeadingSpace.WriteString(content)
+	return nil
+}
+
+func (a *chatStreamAccumulator) applyChoice(ctx context.Context, client *Client, choice sseChoice) error {
+	if choice.FinishReason != nil && *choice.FinishReason != "" {
+		a.sawFinish = true
+	}
+	delta := choice.Delta
+	if choice.Message != nil && delta.Content == "" && len(delta.ToolCalls) == 0 && delta.ReasoningContent == "" && delta.Reasoning == "" && delta.Role == "" {
+		delta = *choice.Message
+	}
+	if delta.Role != "" {
+		a.role = delta.Role
+	}
+
+	reasoning := delta.ReasoningContent
+	if reasoning == "" {
+		reasoning = delta.Reasoning
+	}
+	if reasoning != "" {
+		if err := a.addBuffered(len(reasoning)); err != nil {
+			return err
+		}
+		a.receivedToken = true
+		a.reasoningBuf.WriteString(reasoning)
+		if a.req.OnThink != nil {
+			a.req.OnThink(reasoning)
+		}
+	}
+	if len(delta.ToolCalls) > 0 {
+		if err := a.applyToolCalls(ctx, client, delta.ToolCalls); err != nil {
+			return err
+		}
+	}
+	if delta.Content != "" {
+		if err := a.applyContent(delta.Content); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *chatStreamAccumulator) processPayload(ctx context.Context, client *Client, rawPayload string) error {
+	trimmed := strings.TrimSpace(rawPayload)
+	if trimmed == "" {
+		return nil
+	}
+	if trimmed == "[DONE]" {
+		a.sawDone = true
+		return ErrStopSSE
+	}
+
+	var chunk sseChunk
+	if err := json.Unmarshal([]byte(trimmed), &chunk); err != nil {
+		return fmt.Errorf("ungültiger SSE-Chunk: %w", err)
+	}
+	if chunk.Error != nil && (chunk.Error.Message != "" || chunk.Error.Type != "" || chunk.Error.Code != nil || chunk.Error.Status != 0) {
+		httpErr := sseErrorToHTTPError(chunk.Error)
+		if a.receivedToken {
+			return fmt.Errorf("%w: %w", ErrStreamLost, httpErr)
+		}
+		return httpErr
+	}
+
+	if chunk.Model != "" {
+		a.model = chunk.Model
+	}
+	a.applyUsage(chunk.Usage)
+
+	for _, choice := range chunk.Choices {
+		if err := a.applyChoice(ctx, client, choice); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *chatStreamAccumulator) buildResponse() (Response, error) {
+	if !a.sawDone {
+		if !a.receivedToken && !a.sawFinish {
+			return Response{}, fmt.Errorf("%w: leerer SSE-Stream ohne Antwort", ErrUnavailable)
+		}
+		if !a.sawFinish {
+			return Response{}, fmt.Errorf("%w: Stream ohne [DONE] beendet", ErrStreamLost)
+		}
+	}
+	role := a.role
+	if role == "" {
+		role = "assistant"
+	}
+
+	finalCalls := make([]ToolCall, 0, len(a.toolCalls))
+	for i, tc := range a.toolCalls {
+		if !a.hasToolCall[i] {
+			continue
+		}
+		if tc.ID == "" {
+			tc.ID = generateToolCallID()
+		}
+		if tc.Type == "" {
+			tc.Type = "function"
+		}
+		finalCalls = append(finalCalls, tc)
+	}
+
+	if !a.leadingWhitespaceDone && a.pendingLeadingSpace.Len() > 0 && len(finalCalls) == 0 {
+		a.flushText(a.pendingLeadingSpace.String())
+		a.pendingLeadingSpace.Reset()
+	}
+
+	content := a.contentBuf.String()
+	if len(finalCalls) > 0 {
+		content = strings.TrimLeftFunc(content, unicode.IsSpace)
+	}
+
+	msg := Message{
+		Role:      role,
+		Content:   content,
+		ToolCalls: finalCalls,
+	}
+	if a.reasoningBuf.Len() > 0 {
+		msg.Extras = map[string]any{
+			"llm.reasoning": a.reasoningBuf.String(),
+		}
+	}
+
+	if a.req.OnCall != nil {
+		for _, tc := range finalCalls {
+			a.req.OnCall(tc)
+		}
+	}
+
+	return Response{
+		Message:  msg,
+		Usage:    a.usage,
+		Model:    a.model,
+		Provider: a.req.Provider.Name,
+	}, nil
+}
+
 func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error) {
 	if client == nil {
 		client = DefaultClient
@@ -27,265 +281,16 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 		return Response{}, readHTTPError(resp)
 	}
 
-	var (
-		role                  string
-		model                 = req.Model
-		contentBuf            strings.Builder
-		reasoningBuf          strings.Builder
-		pendingLeadingSpace   strings.Builder
-		leadingWhitespaceDone bool
-		toolCalls             []ToolCall
-		hasToolCall           []bool
-		usage                 Usage
-		receivedToken         bool
-		sawFinish             bool
-		sawDone               bool
-		bufferedBytes         int
-	)
-	addBuffered := func(n int) error {
-		bufferedBytes += n
-		return CheckBufferLimit(bufferedBytes)
+	acc := &chatStreamAccumulator{
+		req:   req,
+		model: req.Model,
 	}
-
-	flushText := func(s string) {
-		if s == "" {
-			return
-		}
-		contentBuf.WriteString(s)
-		if req.OnText != nil {
-			req.OnText(s)
-		}
-	}
-
-	processPayload := func(rawPayload string) error {
-		trimmed := strings.TrimSpace(rawPayload)
-		if trimmed == "" {
-			return nil
-		}
-		if trimmed == "[DONE]" {
-			sawDone = true
-			return ErrStopSSE
-		}
-
-		var chunk sseChunk
-		if err := json.Unmarshal([]byte(trimmed), &chunk); err != nil {
-			return fmt.Errorf("ungültiger SSE-Chunk: %w", err)
-		}
-		if chunk.Error != nil && (chunk.Error.Message != "" || chunk.Error.Type != "" || chunk.Error.Code != nil || chunk.Error.Status != 0) {
-			httpErr := sseErrorToHTTPError(chunk.Error)
-			if receivedToken {
-				return fmt.Errorf("%w: %w", ErrStreamLost, httpErr)
-			}
-			return httpErr
-		}
-
-		if chunk.Model != "" {
-			model = chunk.Model
-		}
-		if chunk.Usage != nil {
-			usage.PromptTokens = chunk.Usage.PromptTokens
-			usage.CompletionTokens = chunk.Usage.CompletionTokens
-			usage.TotalTokens = chunk.Usage.TotalTokens
-			if chunk.Usage.PromptTokensDetails != nil && chunk.Usage.PromptTokensDetails.CachedTokens > 0 {
-				usage.CachedTokens = chunk.Usage.PromptTokensDetails.CachedTokens
-			} else if chunk.Usage.PromptCacheHitTokens > 0 {
-				usage.CachedTokens = chunk.Usage.PromptCacheHitTokens
-			}
-			if chunk.Usage.PromptTokensDetails != nil && chunk.Usage.PromptTokensDetails.CacheWriteTokens > 0 {
-				usage.CacheWriteTokens = chunk.Usage.PromptTokensDetails.CacheWriteTokens
-			} else if chunk.Usage.CacheCreationInputTokens > 0 {
-				usage.CacheWriteTokens = chunk.Usage.CacheCreationInputTokens
-			}
-			if chunk.Usage.Cost != nil {
-				v := *chunk.Usage.Cost
-				usage.ReportedCostUSD = &v
-			}
-		}
-
-		for _, choice := range chunk.Choices {
-			if choice.FinishReason != nil && *choice.FinishReason != "" {
-				sawFinish = true
-			}
-			delta := choice.Delta
-			if choice.Message != nil && delta.Content == "" && len(delta.ToolCalls) == 0 && delta.ReasoningContent == "" && delta.Reasoning == "" && delta.Role == "" {
-				delta = *choice.Message
-			}
-			if delta.Role != "" {
-				role = delta.Role
-			}
-
-			reasoning := delta.ReasoningContent
-			if reasoning == "" {
-				reasoning = delta.Reasoning
-			}
-			if reasoning != "" {
-				if err := addBuffered(len(reasoning)); err != nil {
-					return err
-				}
-				receivedToken = true
-				reasoningBuf.WriteString(reasoning)
-				if req.OnThink != nil {
-					req.OnThink(reasoning)
-				}
-			}
-
-			if len(delta.ToolCalls) > 0 {
-				receivedToken = true
-				if !leadingWhitespaceDone {
-					pendingLeadingSpace.Reset()
-					leadingWhitespaceDone = true
-				}
-				for _, tcDelta := range delta.ToolCalls {
-					client.Calling(ctx, tcDelta.Function.Name)
-					idx := 0
-					if tcDelta.Index != nil && *tcDelta.Index >= 0 {
-						idx = *tcDelta.Index
-					} else if len(toolCalls) > 0 {
-						idx = len(toolCalls) - 1
-					}
-					if maxToolCallIndex > 0 && idx >= maxToolCallIndex {
-						return fmt.Errorf("%w: Tool-Call-Index %d überschreitet Limit", ErrResponseTooLarge, idx)
-					}
-					if err := addBuffered(len(tcDelta.ID) + len(tcDelta.Type) + len(tcDelta.Function.Name) + len(tcDelta.Function.Arguments)); err != nil {
-						return err
-					}
-					for len(toolCalls) <= idx {
-						toolCalls = append(toolCalls, ToolCall{})
-						hasToolCall = append(hasToolCall, false)
-					}
-					hasToolCall[idx] = true
-					if tcDelta.ID != "" {
-						toolCalls[idx].ID = tcDelta.ID
-					}
-					if tcDelta.Type != "" {
-						toolCalls[idx].Type = tcDelta.Type
-					}
-					if tcDelta.Function.Name != "" {
-						toolCalls[idx].Function.Name += tcDelta.Function.Name
-					}
-					if tcDelta.Function.Arguments != "" {
-						toolCalls[idx].Function.Arguments += tcDelta.Function.Arguments
-					}
-				}
-			}
-
-			if delta.Content != "" {
-				if err := addBuffered(len(delta.Content)); err != nil {
-					return err
-				}
-				if leadingWhitespaceDone {
-					receivedToken = true
-					flushText(delta.Content)
-				} else {
-					combined := pendingLeadingSpace.String() + delta.Content
-					if hasNonSpaceRune(combined) {
-						pendingLeadingSpace.Reset()
-						leadingWhitespaceDone = true
-						receivedToken = true
-						flushText(combined)
-					} else {
-						pendingLeadingSpace.WriteString(delta.Content)
-					}
-				}
-			}
-		}
-		return nil
-	}
-
-	sseClient := client
-	if sseClient == nil {
-		sseClient = DefaultClient
-	}
-	if err := sseClient.StreamSSE(ctx, resp.Body, func(_, data string) error {
-		return processPayload(data)
+	if err := RunSSEStream(ctx, client, resp.Body, &acc.receivedToken, func(_, data string) error {
+		return acc.processPayload(ctx, client, data)
 	}); err != nil {
-		if errors.Is(err, ErrLocalTimeout) {
-			if receivedToken {
-				if errors.Is(err, ErrStreamLost) {
-					return Response{}, err
-				}
-				return Response{}, fmt.Errorf("%w: %v", ErrStreamLost, err)
-			}
-			if errors.Is(err, ErrUnavailable) && !errors.Is(err, ErrStreamLost) {
-				return Response{}, err
-			}
-			return Response{}, fmt.Errorf("%w (%w): %v", ErrUnavailable, ErrLocalTimeout, err)
-		}
-		if errors.Is(err, ErrResponseTooLarge) || errors.Is(err, ErrStreamLost) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
-			return Response{}, err
-		}
-		var httpErr *HTTPError
-		if errors.As(err, &httpErr) {
-			return Response{}, err
-		}
-		if receivedToken {
-			return Response{}, fmt.Errorf("%w: %v", ErrStreamLost, err)
-		}
-		if errors.Is(err, ErrUnavailable) {
-			return Response{}, err
-		}
-		return Response{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
+		return Response{}, err
 	}
-
-	if !sawDone {
-		if !receivedToken && !sawFinish {
-			return Response{}, fmt.Errorf("%w: leerer SSE-Stream ohne Antwort", ErrUnavailable)
-		}
-		if !sawFinish {
-			return Response{}, fmt.Errorf("%w: Stream ohne [DONE] beendet", ErrStreamLost)
-		}
-	}
-	if role == "" {
-		role = "assistant"
-	}
-
-	finalCalls := make([]ToolCall, 0, len(toolCalls))
-	for i, tc := range toolCalls {
-		if !hasToolCall[i] {
-			continue
-		}
-		if tc.ID == "" {
-			tc.ID = generateToolCallID()
-		}
-		if tc.Type == "" {
-			tc.Type = "function"
-		}
-		finalCalls = append(finalCalls, tc)
-	}
-
-	if !leadingWhitespaceDone && pendingLeadingSpace.Len() > 0 && len(finalCalls) == 0 {
-		flushText(pendingLeadingSpace.String())
-		pendingLeadingSpace.Reset()
-	}
-
-	content := contentBuf.String()
-	if len(finalCalls) > 0 {
-		content = strings.TrimLeftFunc(content, unicode.IsSpace)
-	}
-
-	msg := Message{
-		Role:      role,
-		Content:   content,
-		ToolCalls: finalCalls,
-	}
-	if reasoningBuf.Len() > 0 {
-		msg.Extras = map[string]any{
-			"llm.reasoning": reasoningBuf.String(),
-		}
-	}
-
-	if req.OnCall != nil {
-		for _, tc := range finalCalls {
-			req.OnCall(tc)
-		}
-	}
-
-	return Response{
-		Message:  msg,
-		Usage:    usage,
-		Model:    model,
-		Provider: req.Provider.Name,
-	}, nil
+	return acc.buildResponse()
 }
 
 func isToolUnsupportedError(err error) bool {

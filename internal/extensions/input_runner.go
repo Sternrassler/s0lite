@@ -116,14 +116,7 @@ func (i *InputExtension) getPump(r io.Reader) *stdinPump {
 	return i.pump
 }
 
-// Run führt einen universellen interaktiven Dialog für box aus.
-func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if box == nil {
-		return "", nil
-	}
+func initBoxSelection(box *Box) {
 	box.ensureInit()
 	box.syncPendingChoices()
 	if choices, _ := box.Snapshot(); len(choices) > 0 && box.menuIdx == 0 {
@@ -134,6 +127,228 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 			}
 		}
 	}
+}
+
+func (i *InputExtension) acquireRawMode(u *core.UI, scr *Screen) func() {
+	f, ok := u.StdinFile()
+	if !ok || !u.StdinIsTTY() {
+		return nil
+	}
+	enableFn := enableRawMode
+	if i.rawModeEnable != nil {
+		enableFn = i.rawModeEnable
+	}
+	restoreTermFn := restoreTermios
+	if i.rawModeRestore != nil {
+		restoreTermFn = i.rawModeRestore
+	}
+	i.mu.Lock()
+	if i.rawModeDepth > 0 {
+		i.rawModeDepth++
+		i.mu.Unlock()
+		return func() {
+			i.mu.Lock()
+			if i.rawModeDepth > 0 {
+				i.rawModeDepth--
+			}
+			i.mu.Unlock()
+		}
+	}
+	i.mu.Unlock()
+	st, err := enableFn(f.Fd())
+	if err != nil {
+		return nil
+	}
+	i.mu.Lock()
+	i.rawModeDepth++
+	i.mu.Unlock()
+	if !isDumbTerm() {
+		scr.WriteRaw(termRawEnableSeq)
+	}
+	return func() {
+		i.mu.Lock()
+		shouldRestore := false
+		if i.rawModeDepth > 0 {
+			i.rawModeDepth--
+			shouldRestore = i.rawModeDepth == 0
+		}
+		i.mu.Unlock()
+		if shouldRestore {
+			if !isDumbTerm() {
+				scr.WriteRaw(termRawDisableSeq)
+			}
+			_ = restoreTermFn(f.Fd(), st)
+		}
+	}
+}
+
+func (i *InputExtension) activateBox(box *Box, cols, rows int) func() {
+	i.mu.Lock()
+	prevActiveBox := i.activeBox
+	i.activeBox = box
+	i.lastCols = cols
+	i.lastRows = rows
+	i.mu.Unlock()
+	return func() {
+		i.mu.Lock()
+		if i.activeBox == box {
+			i.activeBox = prevActiveBox
+		}
+		i.mu.Unlock()
+	}
+}
+
+type inputRunSession struct {
+	ext      *InputExtension
+	ctx      context.Context
+	box      *Box
+	u        *core.UI
+	scr      *Screen
+	pump     *stdinPump
+	pending  []byte
+	escTimer *time.Timer
+	escC     <-chan time.Time
+}
+
+func (s *inputRunSession) drawCurrent() {
+	if s.u != nil && s.u.RefreshBottomBar(s.box) && s.scr.DrawnLines() > 0 {
+		s.scr.Clear()
+	}
+	c, r := s.u.Size()
+	s.scr.Draw(s.ext.renderAllLines(s.box, c, r), false)
+	if s.u != nil {
+		s.u.RedrawBottomBar()
+	}
+}
+
+func (s *inputRunSession) stopEscTimer() {
+	if s.escTimer != nil {
+		s.escTimer.Stop()
+		s.escTimer = nil
+		s.escC = nil
+	}
+}
+
+func (s *inputRunSession) armEscTimer() {
+	s.escTimer = time.NewTimer(30 * time.Millisecond)
+	s.escC = s.escTimer.C
+}
+
+func (s *inputRunSession) finishKeyResult(res string, err error, cols int) (string, error) {
+	if err != nil {
+		s.scr.Clear()
+		if s.u != nil {
+			s.u.InvalidateBottomBar()
+			s.u.RefreshBottomBar(s.box)
+		}
+		if !s.box.Session && errors.Is(err, ErrDialogCancelled) {
+			s.scr.DiscardTrace()
+		}
+		return "", err
+	}
+	if s.box.Session {
+		finalLines := s.ext.renderBoxLines(s.box, cols, true)
+		if strings.HasPrefix(strings.TrimSpace(res), "/") {
+			s.scr.Clear()
+			s.scr.SetTrace(finalLines)
+		} else {
+			s.scr.Draw(finalLines, true)
+		}
+	} else {
+		s.scr.Clear()
+	}
+	if s.u != nil {
+		s.u.InvalidateBottomBar()
+		s.u.RefreshBottomBar(s.box)
+	}
+	return res, nil
+}
+
+func (s *inputRunSession) handleEvents(events []KeyEvent) (bool, string, error) {
+	c, _ := s.u.Size()
+	queue := events
+	for len(queue) > 0 {
+		ev := queue[0]
+		var remBytes []byte
+		for _, remEv := range queue[1:] {
+			remBytes = append(remBytes, remEv.Raw...)
+		}
+		remBytes = append(remBytes, s.pending...)
+		s.pending = nil
+		queue = nil
+		s.pump.putLeftover(remBytes)
+
+		done, res, err := s.ext.ProcessKey(s.ctx, s.box, ev, c)
+		if done {
+			finalRes, finalErr := s.finishKeyResult(res, err, c)
+			return true, finalRes, finalErr
+		}
+
+		if leftover := s.pump.takeLeftover(); len(leftover) > 0 {
+			nextEvents, n := ParseKeys(leftover, false)
+			s.pending = leftover[n:]
+			queue = nextEvents
+		}
+	}
+	s.drawCurrent()
+	return false, "", nil
+}
+
+func (s *inputRunSession) consumePending(flush bool) (bool, string, error) {
+	events, n := ParseKeys(s.pending, flush)
+	s.pending = s.pending[n:]
+	if len(events) > 0 {
+		if done, res, err := s.handleEvents(events); done {
+			return true, res, err
+		}
+	}
+	if len(s.pending) > 0 {
+		s.armEscTimer()
+	}
+	return false, "", nil
+}
+
+func (s *inputRunSession) flushAndExit(exitErr error) (bool, string, error) {
+	if len(s.pending) > 0 {
+		events, _ := ParseKeys(s.pending, true)
+		s.pending = nil
+		if done, res, err := s.handleEvents(events); done {
+			return true, res, err
+		}
+	}
+	s.scr.Clear()
+	return true, "", exitErr
+}
+
+func (s *inputRunSession) handleReadChunk(chunk readChunk, ok bool) (bool, string, error) {
+	s.stopEscTimer()
+	if !ok {
+		s.pump.markReceived(io.EOF)
+		return s.flushAndExit(io.EOF)
+	}
+	s.pump.markReceived(chunk.err)
+	if len(chunk.data) > 0 {
+		s.pending = append(s.pending, chunk.data...)
+		if done, res, err := s.consumePending(false); done {
+			return true, res, err
+		}
+	}
+	if chunk.err != nil {
+		return s.flushAndExit(chunk.err)
+	}
+	s.pump.requestRead()
+	return false, "", nil
+}
+
+// Run führt einen universellen interaktiven Dialog für box aus.
+func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if box == nil {
+		return "", nil
+	}
+	initBoxSelection(box)
 
 	u := i.ui()
 	scr := i.Screen()
@@ -141,171 +356,36 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 		scr.DiscardTrace()
 	}
 
-	var restoreFn func()
-	if f, ok := u.StdinFile(); ok && u.StdinIsTTY() {
-		enableFn := enableRawMode
-		if i.rawModeEnable != nil {
-			enableFn = i.rawModeEnable
-		}
-		restoreTermFn := restoreTermios
-		if i.rawModeRestore != nil {
-			restoreTermFn = i.rawModeRestore
-		}
-		i.mu.Lock()
-		if i.rawModeDepth > 0 {
-			i.rawModeDepth++
-			i.mu.Unlock()
-			restoreFn = func() {
-				i.mu.Lock()
-				if i.rawModeDepth > 0 {
-					i.rawModeDepth--
-				}
-				i.mu.Unlock()
-			}
-		} else {
-			i.mu.Unlock()
-			if st, err := enableFn(f.Fd()); err == nil {
-				i.mu.Lock()
-				i.rawModeDepth++
-				i.mu.Unlock()
-				if !isDumbTerm() {
-					scr.WriteRaw(termRawEnableSeq)
-				}
-				restoreFn = func() {
-					i.mu.Lock()
-					shouldRestore := false
-					if i.rawModeDepth > 0 {
-						i.rawModeDepth--
-						shouldRestore = i.rawModeDepth == 0
-					}
-					i.mu.Unlock()
-					if shouldRestore {
-						if !isDumbTerm() {
-							scr.WriteRaw(termRawDisableSeq)
-						}
-						_ = restoreTermFn(f.Fd(), st)
-					}
-				}
-			}
-		}
-	}
-	if restoreFn != nil {
+	if restoreFn := i.acquireRawMode(u, scr); restoreFn != nil {
 		defer restoreFn()
 	}
 
 	cols, rows := u.Size()
-	i.mu.Lock()
-	prevActiveBox := i.activeBox
-	i.activeBox = box
-	i.lastCols = cols
-	i.lastRows = rows
-	i.mu.Unlock()
-	defer func() {
-		i.mu.Lock()
-		if i.activeBox == box {
-			i.activeBox = prevActiveBox
-		}
-		i.mu.Unlock()
-	}()
+	defer i.activateBox(box, cols, rows)()
 
-	stopWinch := i.startResizeWatcher(ctx, func() int {
-		return scr.DrawnLines()
-	})
+	stopWinch := i.startResizeWatcher(ctx, scr.DrawnLines)
 	defer stopWinch()
 
 	if u != nil {
 		u.RefreshBottomBar(box)
 	}
-	drawCurrent := func() {
-		if u != nil && u.RefreshBottomBar(box) && scr.DrawnLines() > 0 {
-			scr.Clear()
-		}
-		c, r := u.Size()
-		scr.Draw(i.renderAllLines(box, c, r), false)
-		if u != nil {
-			u.RedrawBottomBar()
-		}
+
+	sess := &inputRunSession{
+		ext:  i,
+		ctx:  ctx,
+		box:  box,
+		u:    u,
+		scr:  scr,
+		pump: i.getPump(u.Stdin),
 	}
-	drawCurrent()
+	defer sess.stopEscTimer()
 
-	pump := i.getPump(u.Stdin)
+	sess.drawCurrent()
 
-	var pending []byte
-	var escTimer *time.Timer
-	var escC <-chan time.Time
-	defer func() {
-		if escTimer != nil {
-			escTimer.Stop()
-		}
-	}()
-
-	handleEvents := func(events []KeyEvent) (bool, string, error) {
-		c, _ := u.Size()
-		queue := events
-		for len(queue) > 0 {
-			ev := queue[0]
-			var remBytes []byte
-			for _, remEv := range queue[1:] {
-				remBytes = append(remBytes, remEv.Raw...)
-			}
-			remBytes = append(remBytes, pending...)
-			pending = nil
-			queue = nil
-			pump.putLeftover(remBytes)
-
-			done, res, err := i.ProcessKey(ctx, box, ev, c)
-			if done {
-				if err != nil {
-					scr.Clear()
-					if u != nil {
-						u.InvalidateBottomBar()
-						u.RefreshBottomBar(box)
-					}
-					if !box.Session && errors.Is(err, ErrDialogCancelled) {
-						scr.DiscardTrace()
-					}
-					return true, "", err
-				}
-				if box.Session {
-					finalLines := i.renderBoxLines(box, c, true)
-					if strings.HasPrefix(strings.TrimSpace(res), "/") {
-						scr.Clear()
-						scr.SetTrace(finalLines)
-					} else {
-						scr.Draw(finalLines, true)
-					}
-				} else {
-					scr.Clear()
-				}
-				if u != nil {
-					u.InvalidateBottomBar()
-					u.RefreshBottomBar(box)
-				}
-				return true, res, nil
-			}
-
-			if leftover := pump.takeLeftover(); len(leftover) > 0 {
-				nextEvents, n := ParseKeys(leftover, false)
-				pending = leftover[n:]
-				queue = nextEvents
-			}
-		}
-		drawCurrent()
-		return false, "", nil
-	}
-
-	if leftover := pump.takeLeftover(); len(leftover) > 0 {
-		pending = append(pending, leftover...)
-		events, n := ParseKeys(pending, false)
-		pending = pending[n:]
-		if len(events) > 0 {
-			if done, res, err := handleEvents(events); done {
-				return res, err
-			}
-		}
-		if len(pending) > 0 {
-			escTimer = time.NewTimer(30 * time.Millisecond)
-			escC = escTimer.C
+	if leftover := sess.pump.takeLeftover(); len(leftover) > 0 {
+		sess.pending = append(sess.pending, leftover...)
+		if done, res, err := sess.consumePending(false); done {
+			return res, err
 		}
 	}
 
@@ -315,12 +395,12 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 		box.syncCoreBox()
 	}
 
-	pump.requestRead()
+	sess.pump.requestRead()
 
 	for {
 		select {
 		case <-ctx.Done():
-			pump.putLeftover(pending)
+			sess.pump.putLeftover(sess.pending)
 			scr.Clear()
 			if !box.Session {
 				scr.DiscardTrace()
@@ -328,78 +408,29 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 			return "", ctx.Err()
 
 		case <-i.refreshCh:
-			drawCurrent()
+			sess.drawCurrent()
 
 		case <-box.refreshCh:
-			drawCurrent()
+			sess.drawCurrent()
 
 		case <-coreRefreshCh:
 			box.syncCoreBox()
-			drawCurrent()
+			sess.drawCurrent()
 
-		case <-escC:
-			escTimer = nil
-			escC = nil
-			if len(pending) > 0 {
-				events, n := ParseKeys(pending, true)
-				pending = pending[n:]
-				if len(events) > 0 {
-					if done, res, err := handleEvents(events); done {
-						return res, err
-					}
+		case <-sess.escC:
+			sess.escTimer = nil
+			sess.escC = nil
+			if len(sess.pending) > 0 {
+				if done, res, err := sess.consumePending(true); done {
+					return res, err
 				}
-				if len(pending) > 0 {
-					escTimer = time.NewTimer(30 * time.Millisecond)
-					escC = escTimer.C
-				}
-				pump.requestRead()
+				sess.pump.requestRead()
 			}
 
-		case chunk, ok := <-pump.resCh:
-			if escTimer != nil {
-				escTimer.Stop()
-				escTimer = nil
-				escC = nil
+		case chunk, ok := <-sess.pump.resCh:
+			if done, res, err := sess.handleReadChunk(chunk, ok); done {
+				return res, err
 			}
-			if !ok {
-				pump.markReceived(io.EOF)
-				if len(pending) > 0 {
-					events, _ := ParseKeys(pending, true)
-					pending = nil
-					if done, res, err := handleEvents(events); done {
-						return res, err
-					}
-				}
-				scr.Clear()
-				return "", io.EOF
-			}
-			pump.markReceived(chunk.err)
-			if len(chunk.data) > 0 {
-				pending = append(pending, chunk.data...)
-				events, n := ParseKeys(pending, false)
-				pending = pending[n:]
-				if len(events) > 0 {
-					if done, res, err := handleEvents(events); done {
-						return res, err
-					}
-				}
-				if len(pending) > 0 {
-					escTimer = time.NewTimer(30 * time.Millisecond)
-					escC = escTimer.C
-				}
-			}
-			if chunk.err != nil {
-				if len(pending) > 0 {
-					events, _ := ParseKeys(pending, true)
-					pending = nil
-					if done, res, err := handleEvents(events); done {
-						return res, err
-					}
-				}
-				scr.Clear()
-				return "", chunk.err
-			}
-			pump.requestRead()
 		}
 	}
 }

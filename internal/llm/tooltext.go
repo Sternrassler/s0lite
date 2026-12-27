@@ -3,6 +3,7 @@ package llm
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"sync/atomic"
 
@@ -272,12 +273,8 @@ func parseToolCallBlock(inner string) ToolCall {
 		switch v := rawArgs.(type) {
 		case map[string]any:
 			merged := make(map[string]any, len(v)+len(extraTop))
-			for k, val := range extraTop {
-				merged[k] = val
-			}
-			for k, val := range v {
-				merged[k] = val
-			}
+			maps.Copy(merged, extraTop)
+			maps.Copy(merged, v)
 			enc, err := json.Marshal(merged)
 			if err != nil {
 				return failCall
@@ -420,10 +417,7 @@ func (f *StreamFilter) emitCall(tc ToolCall) {
 }
 
 func longestToolTagPrefixSuffix(s string) int {
-	maxLen := len(toolCallOpenTag) - 1
-	if len(s) < maxLen {
-		maxLen = len(s)
-	}
+	maxLen := min(len(s), len(toolCallOpenTag)-1)
 	for k := maxLen; k >= 1; k-- {
 		if strings.HasSuffix(s, toolCallOpenTag[:k]) {
 			return k
@@ -495,8 +489,8 @@ func (f *StreamFilter) Flush() {
 	}
 	f.drainCompletedCalls()
 	buf := f.callBuf.String()
-	if start := strings.Index(buf, toolCallOpenTag); start >= 0 {
-		inner := buf[start+len(toolCallOpenTag):]
+	if _, after, ok := strings.Cut(buf, toolCallOpenTag); ok {
+		inner := after
 		f.callBuf.Reset()
 		f.emitCall(ToolCall{
 			ID:   generateToolCallID(),

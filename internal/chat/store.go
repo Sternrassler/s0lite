@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -352,13 +354,13 @@ func (s *Store) ensureIsolatedFiles() error {
 		return err
 	}
 	encoded = append(encoded, '\n')
-	if err := atomicWriteFile(cfgPath, encoded, 0o600); err != nil {
+	if err := core.AtomicWriteFileFixedMode(cfgPath, encoded, 0o600); err != nil {
 		return err
 	}
 
 	envPath := filepath.Join(dir, ".env")
 	if info, err := os.Stat(envPath); errors.Is(err, os.ErrNotExist) {
-		if err := atomicWriteFile(envPath, nil, 0o600); err != nil {
+		if err := core.AtomicWriteFileFixedMode(envPath, nil, 0o600); err != nil {
 			return err
 		}
 	} else if err != nil {
@@ -381,9 +383,7 @@ func cloneAny(v any) any {
 		return out
 	case map[string]string:
 		out := make(map[string]string, len(val))
-		for k, item := range val {
-			out[k] = item
-		}
+		maps.Copy(out, val)
 		return out
 	case []any:
 		out := make([]any, len(val))
@@ -436,9 +436,7 @@ func extractSectionsMap(raw any) map[string]string {
 	out := make(map[string]string)
 	switch v := raw.(type) {
 	case map[string]string:
-		for k, val := range v {
-			out[k] = val
-		}
+		maps.Copy(out, v)
 	case map[string]any:
 		for k, val := range v {
 			if str, ok := val.(string); ok {
@@ -493,7 +491,7 @@ func writeMetaFile(path string, meta map[string]any) error {
 		return err
 	}
 	encoded = append(encoded, '\n')
-	return atomicWriteFile(path, encoded, 0o600)
+	return core.AtomicWriteFileFixedMode(path, encoded, 0o600)
 }
 
 func isValidMessage(msg llm.Message) bool {
@@ -588,13 +586,7 @@ func (s *Store) AppendMessage(msgs ...llm.Message) error {
 	s.mu.RUnlock()
 
 	if !wasPersisted {
-		hasValid := false
-		for _, m := range cloned {
-			if isValidMessage(m) {
-				hasValid = true
-				break
-			}
-		}
+		hasValid := slices.ContainsFunc(cloned, isValidMessage)
 		s.mu.Lock()
 		s.messages = append(s.messages, cloned...)
 		s.mu.Unlock()

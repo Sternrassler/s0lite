@@ -256,9 +256,9 @@ func (p *ProgressExtension) onLLMWaiting(call *core.Call) error {
 		return nil
 	}
 	if attempt > 0 {
-		p.ui().Write(fmt.Sprintf("Warte %s vor Retry #%d (%s)...\n", formatProgressDuration(wait), attempt, reason), core.WriteOptions{Color: "warning"})
+		p.ui().Write(fmt.Sprintf("Warte %s vor Retry #%d (%s)...\n", core.FormatElapsed(wait), attempt, reason), core.WriteOptions{Color: "warning"})
 	} else {
-		p.ui().Write(fmt.Sprintf("Warte %s vor Retry (%s)...\n", formatProgressDuration(wait), reason), core.WriteOptions{Color: "warning"})
+		p.ui().Write(fmt.Sprintf("Warte %s vor Retry (%s)...\n", core.FormatElapsed(wait), reason), core.WriteOptions{Color: "warning"})
 	}
 	return nil
 }

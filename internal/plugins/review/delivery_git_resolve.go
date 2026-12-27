@@ -9,16 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
 func pathHasDotDotSegment(p string) bool {
-	for _, seg := range strings.Split(p, "/") {
-		if seg == ".." {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(strings.Split(p, "/"), "..")
 }
 
 func resolvePhysicalDirStep(baseDir, target string) (string, error) {
@@ -29,7 +25,7 @@ func resolvePhysicalDirStep(baseDir, target string) (string, error) {
 	if filepath.IsAbs(target) {
 		cur = string(filepath.Separator)
 	}
-	for _, seg := range strings.Split(target, "/") {
+	for seg := range strings.SplitSeq(target, "/") {
 		switch seg {
 		case "", ".":
 			continue
@@ -234,7 +230,7 @@ func pathHasRelativeEntries() bool {
 	if !hasPath {
 		return false
 	}
-	for _, entry := range strings.Split(pathEnv, string(os.PathListSeparator)) {
+	for entry := range strings.SplitSeq(pathEnv, string(os.PathListSeparator)) {
 		if entry == "" || !filepath.IsAbs(entry) {
 			return true
 		}
@@ -247,7 +243,7 @@ func gitSubcommandSearchDependsOnDir(ctx context.Context) bool {
 		return true
 	}
 	if execPath := queryGitExecPath(ctx, ""); execPath != "" {
-		for _, execDir := range strings.Split(execPath, string(os.PathListSeparator)) {
+		for execDir := range strings.SplitSeq(execPath, string(os.PathListSeparator)) {
 			if execDir != "" && !filepath.IsAbs(execDir) {
 				return true
 			}
@@ -263,7 +259,7 @@ func findGitSubcommandBinary(ctx context.Context, dir, sub string) (string, bool
 	binName := "git-" + sub
 	cleanDir := strings.TrimSpace(dir)
 	if execPath := queryGitExecPath(ctx, cleanDir); execPath != "" {
-		for _, execDir := range strings.Split(execPath, string(os.PathListSeparator)) {
+		for execDir := range strings.SplitSeq(execPath, string(os.PathListSeparator)) {
 			if execDir == "" {
 				continue
 			}
@@ -281,7 +277,7 @@ func findGitSubcommandBinary(ctx context.Context, dir, sub string) (string, bool
 		}
 	}
 	if pathEnv, hasPath := os.LookupEnv("PATH"); hasPath {
-		for _, entry := range strings.Split(pathEnv, string(os.PathListSeparator)) {
+		for entry := range strings.SplitSeq(pathEnv, string(os.PathListSeparator)) {
 			searchDir := entry
 			if searchDir == "" {
 				searchDir = "."
@@ -324,7 +320,7 @@ func isGitBuiltinSubcommand(ctx context.Context, dir, sub string) bool {
 	if err != nil {
 		return false
 	}
-	for _, line := range strings.Split(string(out), "\n") {
+	for line := range strings.SplitSeq(string(out), "\n") {
 		if strings.TrimSpace(line) == sub {
 			return true
 		}

@@ -463,7 +463,7 @@ func (e *Extension) installRelease(ctx context.Context, rel Release) error {
 	if err != nil || strings.TrimSpace(exePath) == "" {
 		return fmt.Errorf("Ziel-Binary ermitteln fehlgeschlagen: %w", err)
 	}
-	targetPath := resolveExistingAncestors(exePath)
+	targetPath := core.CanonicalPath(exePath)
 	if info, statErr := os.Stat(targetPath); statErr == nil && info.IsDir() {
 		return fmt.Errorf("Zielpfad %q ist ein Verzeichnis", targetPath)
 	}

@@ -156,7 +156,7 @@ func TestTranscriptTextFormatsAllRolesAndEscapesControlChars(t *testing.T) {
 
 	// Remote-Session gibt Text() direkt aus.
 	out.Reset()
-	remoteCtx := extensions.WithRemoteSession(context.Background())
+	remoteCtx := core.WithRemoteSession(context.Background())
 	if code, err := cmds.Run(remoteCtx, "/transcript"); err != nil || code != 0 {
 		t.Fatalf("Remote /transcript Fehler (%d, %v)", code, err)
 	}

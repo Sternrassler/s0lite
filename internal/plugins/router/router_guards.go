@@ -166,33 +166,6 @@ func extractPathCandidates(rawStrings []string) []string {
 	return cands
 }
 
-func matchGlobSegments(patSegs, valSegs []string) bool {
-	for len(patSegs) > 0 {
-		p := patSegs[0]
-		if p == "**" {
-			if len(patSegs) == 1 {
-				return true
-			}
-			for i := 0; i <= len(valSegs); i++ {
-				if matchGlobSegments(patSegs[1:], valSegs[i:]) {
-					return true
-				}
-			}
-			return false
-		}
-		if len(valSegs) == 0 {
-			return false
-		}
-		ok, err := path.Match(p, valSegs[0])
-		if err != nil || !ok {
-			return false
-		}
-		patSegs = patSegs[1:]
-		valSegs = valSegs[1:]
-	}
-	return len(valSegs) == 0
-}
-
 func matchGlob(pattern, value string) bool {
 	pat := filepath.ToSlash(strings.TrimSpace(pattern))
 	val := filepath.ToSlash(strings.TrimSpace(value))
@@ -210,7 +183,7 @@ func matchGlob(pattern, value string) bool {
 	}
 	patSegs := strings.Split(strings.Trim(pat, "/"), "/")
 	valSegs := strings.Split(strings.Trim(val, "/"), "/")
-	return matchGlobSegments(patSegs, valSegs)
+	return core.MatchGlobSegments(patSegs, valSegs)
 }
 
 func guardMatchesArgs(guard GuardSpec, args map[string]any) bool {
@@ -233,10 +206,8 @@ func guardMatchesArgs(guard GuardSpec, args map[string]any) bool {
 
 	if len(guard.argRegexps) > 0 {
 		for _, re := range guard.argRegexps {
-			for _, s := range rawStrings {
-				if re.MatchString(s) {
-					return true
-				}
+			if slices.ContainsFunc(rawStrings, re.MatchString) {
+				return true
 			}
 		}
 		if len(args) > 0 {
@@ -403,7 +374,7 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 
 		call.SetResult(tools.Result{
 			Text: blockMsg,
-			OK:   tools.BoolPtr(false),
+			OK:   new(false),
 		})
 		return nil
 	}

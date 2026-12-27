@@ -211,10 +211,8 @@ func TestWriterTrackerConcurrentSafety(t *testing.T) {
 	})
 
 	var wg sync.WaitGroup
-	for i := 0; i < 16; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range 16 {
+		wg.Go(func() {
 			ctx := WithTaskID(context.Background(), "concurrent-task")
 			_, _ = hooks.InvokeContext(ctx, "llm.complete", func(_ context.Context, _ *core.Call) (any, error) {
 				return llm.Response{Provider: "codex", Model: "gpt-5.4"}, nil
@@ -224,7 +222,7 @@ func TestWriterTrackerConcurrentSafety(t *testing.T) {
 			}, client)
 			_ = tracker.Snapshot("concurrent-task")
 			_ = tracker.Calls("concurrent-task")
-		}()
+		})
 	}
 	wg.Wait()
 

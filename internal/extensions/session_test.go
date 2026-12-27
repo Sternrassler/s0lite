@@ -31,11 +31,15 @@ func TestSessionSocketPathSecurityAndPermissions(t *testing.T) {
 	t.Setenv("S0LITE", "")
 
 	// 1. Socket-Pfad entspricht /tmp/s0lite-<euid>-<sha256(resolvedHome)[:12]>/<id>.sock.
-	resolved := resolveHomePath(s0Home)
+	resolved, err := filepath.EvalSymlinks(filepath.Dir(s0Home))
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	resolved = filepath.Join(resolved, filepath.Base(s0Home))
 	sum := sha256.Sum256([]byte(resolved))
 	wantDir := filepath.Join("/tmp", fmt.Sprintf("s0lite-%d-%s", os.Geteuid(), hex.EncodeToString(sum[:])[:12]))
-	if got := SessionSocketDir(); got != wantDir {
-		t.Fatalf("SessionSocketDir() = %q, erwartet %q", got, wantDir)
+	if got := core.SessionSocketDir(); got != wantDir {
+		t.Fatalf("core.SessionSocketDir() = %q, erwartet %q", got, wantDir)
 	}
 	t.Cleanup(func() {
 		_ = os.RemoveAll(wantDir)
@@ -43,8 +47,8 @@ func TestSessionSocketPathSecurityAndPermissions(t *testing.T) {
 
 	// 2. Ungültige Chat-IDs werden strikt abgelehnt.
 	for _, badID := range []string{"", ".", "..", "../evil", "a/b", "a\\b", "a:b", "bad id", "bad\x00id", strings.Repeat("a", 65)} {
-		if _, err := SessionSocketPath(badID); err == nil {
-			t.Fatalf("SessionSocketPath(%q) hätte fehlschlagen müssen", badID)
+		if _, err := core.SessionSocketPath(badID); err == nil {
+			t.Fatalf("core.SessionSocketPath(%q) hätte fehlschlagen müssen", badID)
 		}
 		sess := NewSessionExtension(nil, core.NewHookRegistry(), core.NewCommandRegistry(), nil, nil, nil, nil)
 		if err := sess.Claim(badID); err == nil {
@@ -171,7 +175,7 @@ func TestSessionJSONLineIPCReceiveHookAskingFalseAndLocalFalse(t *testing.T) {
 	sess.Register(hooks, cmds)
 	t.Cleanup(func() {
 		sess.Close()
-		_ = os.RemoveAll(SessionSocketDir())
+		_ = os.RemoveAll(core.SessionSocketDir())
 	})
 
 	var sawLocal, sawAskingDirect, sawAskingHook bool
@@ -246,7 +250,7 @@ func TestSessionJSONLineIPCReceiveHookAskingFalseAndLocalFalse(t *testing.T) {
 		t.Fatalf("Dial für acp.ping Fehler: %v", err)
 	}
 	_, _ = conn.Write([]byte(`{"type":"acp.ping"}` + "\n"))
-	line, err := readLimitedLine(conn, MaxIPCMessageBytes)
+	line, err := readLimitedLine(conn)
 	_ = conn.Close()
 	if err != nil {
 		t.Fatalf("Antwort lesen fehlgeschlagen: %v", err)
@@ -270,7 +274,7 @@ func TestSessionJSONLineIPCReceiveHookAskingFalseAndLocalFalse(t *testing.T) {
 	oversize := bytes.Repeat([]byte("a"), MaxIPCMessageBytes+64)
 	oversize = append(oversize, '\n')
 	_, _ = conn2.Write(oversize)
-	errLine, readErr := readLimitedLine(conn2, MaxIPCMessageBytes)
+	errLine, readErr := readLimitedLine(conn2)
 	_ = conn2.Close()
 	if readErr != nil {
 		t.Fatalf("Fehlerantwort bei Übergröße nicht erhalten: %v", readErr)
@@ -290,7 +294,7 @@ func TestSessionConcurrentResumeClaimStaleCleanupAndChatOldProtection(t *testing
 	t.Setenv("S0LITE", "")
 	t.Setenv("NO_COLOR", "1")
 	t.Cleanup(func() {
-		_ = os.RemoveAll(SessionSocketDir())
+		_ = os.RemoveAll(core.SessionSocketDir())
 	})
 
 	// Ziel-Chat auf Disk persistieren.
@@ -307,7 +311,7 @@ func TestSessionConcurrentResumeClaimStaleCleanupAndChatOldProtection(t *testing
 	targetID := seedStore.ID()
 
 	// Verwaisten Socket für targetID anlegen (Bind + Close ohne Unlink).
-	sockDir := SessionSocketDir()
+	sockDir := core.SessionSocketDir()
 	if err := ensureSafeSocketDir(sockDir); err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +341,7 @@ func TestSessionConcurrentResumeClaimStaleCleanupAndChatOldProtection(t *testing
 	startGate := make(chan struct{})
 	var wg sync.WaitGroup
 
-	for i := 0; i < workers; i++ {
+	for i := range workers {
 		h := core.NewHookRegistry()
 		c := core.NewCommandRegistry()
 		cfg, err := core.NewConfigWithHooks(base, "", h)
@@ -366,7 +370,7 @@ func TestSessionConcurrentResumeClaimStaleCleanupAndChatOldProtection(t *testing
 		}
 	})
 
-	for i := 0; i < workers; i++ {
+	for i := range workers {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()

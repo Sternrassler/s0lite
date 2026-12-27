@@ -72,12 +72,7 @@ func NewHookRegistry() *HookRegistry {
 var Hooks = NewHookRegistry()
 
 func (r *HookRegistry) setDisabledPlugins(disabled map[string]bool) {
-	cp := make(map[string]bool, len(disabled))
-	for k, v := range disabled {
-		if v {
-			cp[k] = true
-		}
-	}
+	cp := cloneTrueKeys(disabled)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.disabledPlugins = cp
@@ -265,8 +260,8 @@ func (r *HookRegistry) InvokeContext(ctx context.Context, name string, fn func(c
 	}
 
 	chain := inner
-	for i := len(wraps) - 1; i >= 0; i-- {
-		w := wraps[i]
+	for _, w := range slices.Backward(wraps) {
+
 		next := chain
 		chain = func() error {
 			err := w.fn(call, next)

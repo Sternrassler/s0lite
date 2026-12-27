@@ -18,20 +18,6 @@ const TerminalsHeader = "#   BG  Time      Command"
 
 const plainWidthLimit = 100
 
-func formatElapsed(d time.Duration) string {
-	if d < 0 {
-		d = 0
-	}
-	secs := int(d.Seconds())
-	if secs < 60 {
-		return fmt.Sprintf("%ds", secs)
-	}
-	if secs < 3600 {
-		return fmt.Sprintf("%dm%02ds", secs/60, secs%60)
-	}
-	return fmt.Sprintf("%dh%02dm", secs/3600, (secs%3600)/60)
-}
-
 func flattenSingleLine(s string) string {
 	fields := strings.Fields(s)
 	return strings.Join(fields, " ")
@@ -96,7 +82,7 @@ func listRunningTerminals(mgr *Manager, ui *core.UI) (int, error) {
 		if s.Background {
 			bg = "*"
 		}
-		elapsed := formatElapsed(now.Sub(s.StartedAt))
+		elapsed := core.FormatElapsed(now.Sub(s.StartedAt))
 		cmdFlat := flattenSingleLine(Clean(s.Command))
 		prefix := fmt.Sprintf("%-3d %-3s %-9s ", s.Session, bg, elapsed)
 		if isScreen {
@@ -173,7 +159,7 @@ func onCompactSummary(mgr *Manager) core.AfterFunc {
 		var b strings.Builder
 		b.WriteString("Running terminals:")
 		for _, s := range sessions {
-			elapsed := formatElapsed(now.Sub(s.StartedAt))
+			elapsed := core.FormatElapsed(now.Sub(s.StartedAt))
 			cmdFlat := flattenSingleLine(Clean(s.Command))
 			if s.Background {
 				fmt.Fprintf(&b, "\n- session %d (background, %s): %s", s.Session, elapsed, cmdFlat)

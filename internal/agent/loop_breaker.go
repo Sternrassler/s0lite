@@ -147,7 +147,7 @@ func (b *toolLoopBreaker) shortCircuitResult() tools.Result {
 			"Error: identical failing tool call repeated %d times in a row; do not retry the exact same arguments — inspect the error, adjust parameters, or report the blocker.",
 			b.limit,
 		),
-		OK: tools.BoolPtr(false),
+		OK: new(false),
 	}
 }
 

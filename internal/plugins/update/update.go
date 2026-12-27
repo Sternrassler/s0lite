@@ -76,7 +76,7 @@ func ParseSemVer(raw string) (SemVer, error) {
 		if buildRaw == "" {
 			return SemVer{}, fmt.Errorf("ungültige Build-Metadaten in %q", raw)
 		}
-		for _, id := range strings.Split(buildRaw, ".") {
+		for id := range strings.SplitSeq(buildRaw, ".") {
 			if !isSemVerIdent(id) {
 				return SemVer{}, fmt.Errorf("ungültige Build-Metadaten in %q", raw)
 			}
@@ -98,7 +98,7 @@ func ParseSemVer(raw string) (SemVer, error) {
 	parts := strings.Split(s, ".")
 	coreNums := make([]int, len(parts))
 	for i, part := range parts {
-		if part == "" || !isASCIIDigits(part) {
+		if part == "" || !core.IsASCIIDigits(part) {
 			return SemVer{}, fmt.Errorf("ungültige Version %q", raw)
 		}
 		n, err := strconv.Atoi(part)
@@ -139,21 +139,9 @@ func isSemVerIdent(s string) bool {
 	return true
 }
 
-func isASCIIDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 func compareSemVerStruct(a, b SemVer) int {
 	n := max(len(a.Core), len(b.Core))
-	for i := 0; i < n; i++ {
+	for i := range n {
 		var va, vb int
 		if i < len(a.Core) {
 			va = a.Core[i]
@@ -179,14 +167,14 @@ func compareSemVerStruct(a, b SemVer) int {
 	}
 
 	m := min(len(a.PreRelease), len(b.PreRelease))
-	for i := 0; i < m; i++ {
+	for i := range m {
 		pa := a.PreRelease[i]
 		pb := b.PreRelease[i]
 		if pa == pb {
 			continue
 		}
-		aNum := isASCIIDigits(pa)
-		bNum := isASCIIDigits(pb)
+		aNum := core.IsASCIIDigits(pa)
+		bNum := core.IsASCIIDigits(pb)
 		switch {
 		case aNum && bNum:
 			na, errA := strconv.Atoi(pa)
@@ -467,31 +455,6 @@ func absClean(path string) string {
 	return cleaned
 }
 
-func resolveExistingAncestors(path string) string {
-	clean := absClean(path)
-	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-		return filepath.Clean(resolved)
-	}
-	cur := clean
-	var tail []string
-	for {
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return clean
-		}
-		tail = append(tail, filepath.Base(cur))
-		cur = parent
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			parts := make([]string, 0, 1+len(tail))
-			parts = append(parts, filepath.Clean(resolved))
-			for i := len(tail) - 1; i >= 0; i-- {
-				parts = append(parts, tail[i])
-			}
-			return filepath.Join(parts...)
-		}
-	}
-}
-
 func isUnderDir(path, dir string) bool {
 	rel, err := filepath.Rel(absClean(dir), absClean(path))
 	if err != nil {
@@ -522,7 +485,7 @@ func isEphemeralGoBuildBinary(path string) bool {
 	if strings.TrimSpace(tmpDir) == "" {
 		return false
 	}
-	resolvedTmp := resolveExistingAncestors(tmpDir)
+	resolvedTmp := core.CanonicalPath(tmpDir)
 	cleanPath := absClean(path)
 	var rel string
 	var matched bool
@@ -577,10 +540,10 @@ func (e *Extension) detectKind(home string) string {
 	}
 
 	absExe := absClean(exe)
-	resolvedExe := resolveExistingAncestors(absExe)
+	resolvedExe := core.CanonicalPath(absExe)
 
 	binDir := filepath.Join(home, "bin")
-	resolvedBinDir := resolveExistingAncestors(binDir)
+	resolvedBinDir := core.CanonicalPath(binDir)
 	if isUnderDir(absExe, binDir) || isUnderDir(resolvedExe, binDir) || isUnderDir(resolvedExe, resolvedBinDir) {
 		return KindBinary
 	}

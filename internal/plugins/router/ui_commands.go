@@ -56,7 +56,7 @@ func (e *Extension) statusLineWithConfig(rc RouterConfig) string {
 	tierDisplay := "base"
 	var prov llm.Provider
 	if baseProv != "" {
-		if _, loaded, ok := resolveProviderFromConfig(cfg, baseProv); ok {
+		if loaded, ok := resolveProviderFromConfig(cfg, baseProv); ok {
 			prov = loaded
 		} else {
 			prov = llm.Provider{Name: baseProv}

@@ -712,7 +712,7 @@ func TestRouterGuardsToolsInvokeAndNoBrainPaths(t *testing.T) {
 		Name: "bash_sim",
 		Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
 			executed.Add(1)
-			return tools.Result{Text: "ok", OK: tools.BoolPtr(true)}, nil
+			return tools.Result{Text: "ok", OK: new(true)}, nil
 		},
 	})
 
@@ -940,7 +940,7 @@ func TestRouterGuardsNoProviderTiersInvalidPatternsMessagesAndSanitization(t *te
 		Name: "shell_sim",
 		Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
 			ranNoTiers.Add(1)
-			return tools.Result{Text: "ok", OK: tools.BoolPtr(true)}, nil
+			return tools.Result{Text: "ok", OK: new(true)}, nil
 		},
 	})
 	resNoTiers := hNoTiers.toolsReg.Run(context.Background(), llm.ToolCall{
@@ -1008,7 +1008,7 @@ func TestRouterGuardsNoProviderTiersInvalidPatternsMessagesAndSanitization(t *te
 			Name: toolName,
 			Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
 				ranBroken.Add(1)
-				return tools.Result{Text: "ok", OK: tools.BoolPtr(true)}, nil
+				return tools.Result{Text: "ok", OK: new(true)}, nil
 			},
 		})
 	}
@@ -1086,7 +1086,7 @@ func TestRouterGuardsNoProviderTiersInvalidPatternsMessagesAndSanitization(t *te
 	hEsc.toolsReg.Register(tools.Tool{
 		Name: "guarded_tool",
 		Run: func(_ context.Context, _ map[string]any) (tools.Result, error) {
-			return tools.Result{Text: "ok", OK: tools.BoolPtr(true)}, nil
+			return tools.Result{Text: "ok", OK: new(true)}, nil
 		},
 	})
 	if code, err := hEsc.cmds.Run(context.Background(), "/router set fast\x1b[31m"); err != nil || code != 0 {

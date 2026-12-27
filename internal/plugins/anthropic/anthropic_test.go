@@ -116,7 +116,7 @@ func TestAnthropicPresetAuthModelsAndMaxTokensCaching(t *testing.T) {
 	}
 
 	// Zwei Requests für dasselbe Modell: GET /models/<id> darf nur 1x aufgerufen werden.
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		if _, err := client.Complete(context.Background(), llm.Request{
 			Provider: testProv,
 			Model:    "claude-sonnet-4-5",

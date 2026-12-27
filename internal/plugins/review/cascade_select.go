@@ -382,8 +382,7 @@ func classifyCandidateFailure(err, candCtxErr, totalCtxErr error) (CandidateOutc
 		return CandidateTimeout, "timeout"
 	}
 
-	var netErr net.Error
-	if errors.As(err, &netErr) {
+	if netErr, ok := errors.AsType[net.Error](err); ok {
 		if netErr.Timeout() {
 			return CandidateTimeout, "timeout"
 		}

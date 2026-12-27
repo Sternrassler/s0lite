@@ -106,19 +106,6 @@ func (c *CwdExtension) onAgentSections(call *core.Call) error {
 	return nil
 }
 
-func expandCwdPath(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			if trimmed == "~" {
-				return home
-			}
-			return filepath.Join(home, trimmed[2:])
-		}
-	}
-	return trimmed
-}
-
 func (c *CwdExtension) runCwdCommand(ctx context.Context, args string) (int, error) {
 	ui := c.ui()
 	fields := commandFieldArgs(ctx, args)
@@ -131,7 +118,7 @@ func (c *CwdExtension) runCwdCommand(ctx context.Context, args string) (int, err
 	if len(fields) == 1 {
 		rawTarget = fields[0]
 	}
-	expanded := expandCwdPath(rawTarget)
+	expanded := core.ExpandHomePath(rawTarget)
 	if !filepath.IsAbs(expanded) {
 		expanded = filepath.Join(c.currentCwd(), expanded)
 	}

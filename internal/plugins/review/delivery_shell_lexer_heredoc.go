@@ -38,50 +38,10 @@ func scanBraceExpansion(src string, start int, w *shellWord) (int, error) {
 					closed = true
 					break
 				}
-				if src[i] == '$' && i+1 < n {
-					if src[i+1] == '(' {
-						if i+2 < n && src[i+2] == '(' {
-							exprStart := i + 3
-							endPos, err := scanArithExpansion(src, exprStart)
-							if err != nil {
-								return 0, err
-							}
-							exprEnd := endPos - 2
-							if exprEnd < exprStart {
-								exprEnd = exprStart
-							}
-							w.arithExprs = append(w.arithExprs, shellArithExpr{expr: src[exprStart:exprEnd], label: "$((...))"})
-							i = endPos
-							continue
-						}
-						inner, endPos, err := scanCmdSubParen(src, i+2)
-						if err != nil {
-							return 0, err
-						}
-						w.hasCmdSub = true
-						w.cmdSubs = append(w.cmdSubs, inner)
-						i = endPos
-						continue
-					}
-					if src[i+1] == '[' {
-						exprStart := i + 2
-						endPos, err := scanLegacyArithExpansion(src, exprStart)
-						if err != nil {
-							return 0, err
-						}
-						exprEnd := endPos - 1
-						if exprEnd < exprStart {
-							exprEnd = exprStart
-						}
-						w.arithExprs = append(w.arithExprs, shellArithExpr{expr: src[exprStart:exprEnd], label: "$[...]"})
-						i = endPos
-						continue
-					}
-					if src[i+1] == '{' {
-						endPos, err := scanBraceExpansion(src, i+2, w)
-						if err != nil {
-							return 0, err
-						}
+				if src[i] == '$' {
+					if endPos, handled, err := scanDollarExpansion(src, i, w); err != nil {
+						return 0, err
+					} else if handled {
 						i = endPos
 						continue
 					}
@@ -102,53 +62,11 @@ func scanBraceExpansion(src string, start int, w *shellWord) (int, error) {
 				return 0, errors.New("ungeschlossenes Zitat in ${...}")
 			}
 		case '$':
-			if i+1 < n {
-				if src[i+1] == '(' {
-					if i+2 < n && src[i+2] == '(' {
-						exprStart := i + 3
-						endPos, err := scanArithExpansion(src, exprStart)
-						if err != nil {
-							return 0, err
-						}
-						exprEnd := endPos - 2
-						if exprEnd < exprStart {
-							exprEnd = exprStart
-						}
-						w.arithExprs = append(w.arithExprs, shellArithExpr{expr: src[exprStart:exprEnd], label: "$((...))"})
-						i = endPos
-						continue
-					}
-					inner, endPos, err := scanCmdSubParen(src, i+2)
-					if err != nil {
-						return 0, err
-					}
-					w.hasCmdSub = true
-					w.cmdSubs = append(w.cmdSubs, inner)
-					i = endPos
-					continue
-				}
-				if src[i+1] == '[' {
-					exprStart := i + 2
-					endPos, err := scanLegacyArithExpansion(src, exprStart)
-					if err != nil {
-						return 0, err
-					}
-					exprEnd := endPos - 1
-					if exprEnd < exprStart {
-						exprEnd = exprStart
-					}
-					w.arithExprs = append(w.arithExprs, shellArithExpr{expr: src[exprStart:exprEnd], label: "$[...]"})
-					i = endPos
-					continue
-				}
-				if src[i+1] == '{' {
-					endPos, err := scanBraceExpansion(src, i+2, w)
-					if err != nil {
-						return 0, err
-					}
-					i = endPos
-					continue
-				}
+			if endPos, handled, err := scanDollarExpansion(src, i, w); err != nil {
+				return 0, err
+			} else if handled {
+				i = endPos
+				continue
 			}
 			i++
 		case '`':
@@ -400,5 +318,49 @@ func isSpecialShellParam(b byte) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+func scanDollarExpansion(src string, i int, w *shellWord) (int, bool, error) {
+	n := len(src)
+	if i+1 >= n {
+		return i, false, nil
+	}
+	switch src[i+1] {
+	case '(':
+		if i+2 < n && src[i+2] == '(' {
+			exprStart := i + 3
+			endPos, err := scanArithExpansion(src, exprStart)
+			if err != nil {
+				return 0, false, err
+			}
+			exprEnd := max(endPos-2, exprStart)
+			w.arithExprs = append(w.arithExprs, shellArithExpr{expr: src[exprStart:exprEnd], label: "$((...))"})
+			return endPos, true, nil
+		}
+		inner, endPos, err := scanCmdSubParen(src, i+2)
+		if err != nil {
+			return 0, false, err
+		}
+		w.hasCmdSub = true
+		w.cmdSubs = append(w.cmdSubs, inner)
+		return endPos, true, nil
+	case '[':
+		exprStart := i + 2
+		endPos, err := scanLegacyArithExpansion(src, exprStart)
+		if err != nil {
+			return 0, false, err
+		}
+		exprEnd := max(endPos-1, exprStart)
+		w.arithExprs = append(w.arithExprs, shellArithExpr{expr: src[exprStart:exprEnd], label: "$[...]"})
+		return endPos, true, nil
+	case '{':
+		endPos, err := scanBraceExpansion(src, i+2, w)
+		if err != nil {
+			return 0, false, err
+		}
+		return endPos, true, nil
+	default:
+		return i, false, nil
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/redact"
 )
 
@@ -105,7 +106,7 @@ func writeInputsFile(path string, inputs []string) error {
 		return err
 	}
 	encoded = append(encoded, '\n')
-	return atomicWriteFile(path, encoded, 0o600)
+	return core.AtomicWriteFileFixedMode(path, encoded, 0o600)
 }
 
 // Start startet einen chat-lebenslangen Hintergrund-Task, der bei End() abgebrochen und abgewartet wird.
@@ -478,6 +479,225 @@ func readChatSummary(id, dir string) (ChatSummary, bool) {
 	return sum, true
 }
 
+type loadedResumeData struct {
+	meta       map[string]any
+	messages   []llm.Message
+	scrollback []ScrollbackEvent
+	inputs     []string
+	isolated   bool
+}
+
+func hasStoredChatData(targetDir string) bool {
+	_, metaErr := os.Stat(filepath.Join(targetDir, "meta.json"))
+	_, msgErr := os.Stat(filepath.Join(targetDir, "messages.jsonl"))
+	return metaErr == nil || msgErr == nil
+}
+
+func activeLockIntact(targetLock *os.File, targetDir string) bool {
+	lockStat, lockStatErr := targetLock.Stat()
+	pathStat, pathStatErr := os.Stat(filepath.Join(targetDir, ".active.lock"))
+	return lockStatErr == nil && pathStatErr == nil && os.SameFile(lockStat, pathStat)
+}
+
+func validateResumeTarget(id, targetDir string) error {
+	if _, err := os.Stat(targetDir); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("Chat %q nicht gefunden", id)
+		}
+		return fmt.Errorf("Chat %q nicht lesbar: %w", id, err)
+	}
+	if !hasStoredChatData(targetDir) {
+		return fmt.Errorf("Chat %q enthält keine gespeicherten Daten", id)
+	}
+	return nil
+}
+
+func readResumeMeta(id, metaPath string) (map[string]any, error) {
+	meta := map[string]any{"id": id}
+	if _, err := os.Stat(metaPath); err != nil {
+		return meta, nil
+	}
+	raw, err := os.ReadFile(metaPath)
+	if err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(raw)) > 0 {
+		var parsed map[string]any
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return nil, fmt.Errorf("meta.json von Chat %q ungültig: %w", id, err)
+		}
+		if parsed != nil {
+			meta = parsed
+		}
+	}
+	meta["id"] = id
+	return meta, nil
+}
+
+func readResumeIsolated(targetDir string) bool {
+	rawCfg, err := os.ReadFile(filepath.Join(targetDir, "config.json"))
+	if err != nil || len(bytes.TrimSpace(rawCfg)) == 0 {
+		return false
+	}
+	var cfgMap map[string]any
+	if err := json.Unmarshal(rawCfg, &cfgMap); err != nil {
+		return false
+	}
+	iso, ok := cfgMap["isolated"].(bool)
+	return ok && iso
+}
+
+func loadResumeData(targetLock *os.File, id, targetDir string) (loadedResumeData, error) {
+	if _, err := os.Stat(targetDir); err != nil {
+		return loadedResumeData{}, fmt.Errorf("Chat %q nicht gefunden", id)
+	}
+	if !hasStoredChatData(targetDir) {
+		return loadedResumeData{}, fmt.Errorf("Chat %q enthält keine gespeicherten Daten", id)
+	}
+	meta, err := readResumeMeta(id, filepath.Join(targetDir, "meta.json"))
+	if err != nil {
+		return loadedResumeData{}, err
+	}
+	msgs, err := readJSONLMessages(filepath.Join(targetDir, "messages.jsonl"))
+	if err != nil {
+		return loadedResumeData{}, err
+	}
+	sb, err := readJSONLScrollback(filepath.Join(targetDir, "scrollback.jsonl"))
+	if err != nil {
+		return loadedResumeData{}, err
+	}
+	inputs, err := readInputsFile(filepath.Join(targetDir, "inputs.json"))
+	if err != nil {
+		return loadedResumeData{}, err
+	}
+	if !activeLockIntact(targetLock, targetDir) {
+		return loadedResumeData{}, fmt.Errorf("Chat %q wird gerade bereinigt", id)
+	}
+	if !hasStoredChatData(targetDir) {
+		return loadedResumeData{}, fmt.Errorf("Chat %q wurde während des Ladens gelöscht", id)
+	}
+	return loadedResumeData{
+		meta:       meta,
+		messages:   msgs,
+		scrollback: sb,
+		inputs:     inputs,
+		isolated:   readResumeIsolated(targetDir),
+	}, nil
+}
+
+func (s *Store) commitResumedState(targetLock *os.File, id, targetDir string, data loadedResumeData, shouldEmitEnd bool) (adopted bool, err error) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	if !activeLockIntact(targetLock, targetDir) || !hasStoredChatData(targetDir) {
+		if shouldEmitEnd {
+			s.restoreChatLifecycle()
+		}
+		return false, fmt.Errorf("Chat %q wurde während des Ladens gelöscht", id)
+	}
+
+	s.mu.Lock()
+	chatCtx, chatCancel := context.WithCancel(context.Background())
+	s.lockMu.Lock()
+	prevLock := s.lockFile
+	s.lockFile = targetLock
+	s.lockMu.Unlock()
+	if prevLock != nil {
+		_ = syscall.Flock(int(prevLock.Fd()), syscall.LOCK_UN)
+		_ = prevLock.Close()
+	}
+	s.id = id
+	s.isolated = data.isolated
+	s.persisted = true
+	s.meta = data.meta
+	s.messages = data.messages
+	s.scrollback = data.scrollback
+	s.inputs = data.inputs
+	s.chatCtx = chatCtx
+	s.chatCancel = chatCancel
+	s.ended = false
+	s.lifecycleGen++
+	s.mu.Unlock()
+
+	if s.Config != nil {
+		if data.isolated {
+			s.Config.LocalDir = targetDir
+		} else {
+			s.Config.LocalDir = ""
+		}
+		if err := s.Config.Reload(); err != nil {
+			return true, err
+		}
+		if err := s.Config.ApplyEnv(); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
+}
+
+func (s *Store) loadAndSwitchResume(switchCtx context.Context, id, targetDir string) error {
+	targetLock, ok := acquireActiveLockFile(targetDir)
+	if !ok {
+		return fmt.Errorf("chat %q ist gesperrt", id)
+	}
+	defer func() {
+		if targetLock != nil {
+			_ = syscall.Flock(int(targetLock.Fd()), syscall.LOCK_UN)
+			_ = targetLock.Close()
+		}
+	}()
+
+	data, err := loadResumeData(targetLock, id, targetDir)
+	if err != nil {
+		return err
+	}
+
+	shouldEmitEnd := s.stopWorkers(false)
+
+	release, err := s.acquireReady(switchCtx)
+	if err != nil {
+		if shouldEmitEnd {
+			s.restoreChatLifecycle()
+		}
+		return err
+	}
+	defer release()
+
+	if shouldEmitEnd {
+		s.emitEndHook()
+	}
+
+	adopted, err := s.commitResumedState(targetLock, id, targetDir, data, shouldEmitEnd)
+	if adopted {
+		targetLock = nil
+	}
+	if err != nil {
+		return err
+	}
+
+	if hooks := s.hooks(); hooks != nil {
+		_, _ = hooks.InvokeContext(switchCtx, "chat.start", nil, s)
+	}
+	return nil
+}
+
+func (s *Store) resumeChatBody(callCtx context.Context, id string) error {
+	if err := s.checkReady(callCtx); err != nil {
+		return err
+	}
+	targetDir := filepath.Join(ChatsDir(), id)
+	if err := validateResumeTarget(id, targetDir); err != nil {
+		return err
+	}
+	if hooks := s.hooks(); hooks != nil {
+		_, err := hooks.InvokeContext(callCtx, "chat.resume", func(switchCtx context.Context, _ *core.Call) (any, error) {
+			return nil, s.loadAndSwitchResume(switchCtx, id, targetDir)
+		}, id, s)
+		return err
+	}
+	return s.loadAndSwitchResume(callCtx, id, targetDir)
+}
+
 // Resume lädt einen gespeicherten Chat anhand seiner ID und ersetzt den aktuellen Zustand.
 func (s *Store) Resume(ctx context.Context, id string) error {
 	if ctx == nil {
@@ -490,190 +710,13 @@ func (s *Store) Resume(ctx context.Context, id string) error {
 	s.switchMu.Lock()
 	defer s.switchMu.Unlock()
 
-	resumeBody := func(callCtx context.Context) error {
-		if err := s.checkReady(callCtx); err != nil {
-			return err
-		}
-
-		targetDir := filepath.Join(ChatsDir(), trimmed)
-		metaPath := filepath.Join(targetDir, "meta.json")
-		msgPath := filepath.Join(targetDir, "messages.jsonl")
-		if _, err := os.Stat(targetDir); err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return fmt.Errorf("Chat %q nicht gefunden", trimmed)
-			}
-			return fmt.Errorf("Chat %q nicht lesbar: %w", trimmed, err)
-		}
-		_, metaErr := os.Stat(metaPath)
-		_, msgErr := os.Stat(msgPath)
-		if metaErr != nil && msgErr != nil {
-			return fmt.Errorf("Chat %q enthält keine gespeicherten Daten", trimmed)
-		}
-
-		loadAndSwitch := func(switchCtx context.Context) error {
-			targetLock, ok := acquireActiveLockFile(targetDir)
-			if !ok {
-				return fmt.Errorf("chat %q ist gesperrt", trimmed)
-			}
-			defer func() {
-				if targetLock != nil {
-					_ = syscall.Flock(int(targetLock.Fd()), syscall.LOCK_UN)
-					_ = targetLock.Close()
-				}
-			}()
-
-			if _, err := os.Stat(targetDir); err != nil {
-				return fmt.Errorf("Chat %q nicht gefunden", trimmed)
-			}
-			_, metaErr = os.Stat(metaPath)
-			_, msgErr = os.Stat(msgPath)
-			if metaErr != nil && msgErr != nil {
-				return fmt.Errorf("Chat %q enthält keine gespeicherten Daten", trimmed)
-			}
-
-			meta := map[string]any{
-				"id": trimmed,
-			}
-			if metaErr == nil {
-				raw, err := os.ReadFile(metaPath)
-				if err != nil {
-					return err
-				}
-				if len(bytes.TrimSpace(raw)) > 0 {
-					var parsed map[string]any
-					if err := json.Unmarshal(raw, &parsed); err != nil {
-						return fmt.Errorf("meta.json von Chat %q ungültig: %w", trimmed, err)
-					}
-					if parsed != nil {
-						meta = parsed
-					}
-				}
-			}
-			meta["id"] = trimmed
-
-			msgs, err := readJSONLMessages(msgPath)
-			if err != nil {
-				return err
-			}
-			sb, err := readJSONLScrollback(filepath.Join(targetDir, "scrollback.jsonl"))
-			if err != nil {
-				return err
-			}
-			inputs, err := readInputsFile(filepath.Join(targetDir, "inputs.json"))
-			if err != nil {
-				return err
-			}
-			lockStat, lockStatErr := targetLock.Stat()
-			pathStat, pathStatErr := os.Stat(filepath.Join(targetDir, ".active.lock"))
-			if lockStatErr != nil || pathStatErr != nil || !os.SameFile(lockStat, pathStat) {
-				return fmt.Errorf("Chat %q wird gerade bereinigt", trimmed)
-			}
-			_, metaAfterErr := os.Stat(metaPath)
-			_, msgAfterErr := os.Stat(msgPath)
-			if metaAfterErr != nil && msgAfterErr != nil {
-				return fmt.Errorf("Chat %q wurde während des Ladens gelöscht", trimmed)
-			}
-
-			isolated := false
-			if rawCfg, err := os.ReadFile(filepath.Join(targetDir, "config.json")); err == nil && len(bytes.TrimSpace(rawCfg)) > 0 {
-				var cfgMap map[string]any
-				if err := json.Unmarshal(rawCfg, &cfgMap); err == nil {
-					if iso, ok := cfgMap["isolated"].(bool); ok && iso {
-						isolated = true
-					}
-				}
-			}
-
-			shouldEmitEnd := s.stopWorkers(false)
-
-			release, err := s.acquireReady(switchCtx)
-			if err != nil {
-				if shouldEmitEnd {
-					s.restoreChatLifecycle()
-				}
-				return err
-			}
-			defer release()
-
-			if shouldEmitEnd {
-				s.emitEndHook()
-			}
-
-			s.opMu.Lock()
-			lockStatAfter, lockStatAfterErr := targetLock.Stat()
-			pathStatAfter, pathStatAfterErr := os.Stat(filepath.Join(targetDir, ".active.lock"))
-			_, metaPostErr := os.Stat(metaPath)
-			_, msgPostErr := os.Stat(msgPath)
-			if lockStatAfterErr != nil || pathStatAfterErr != nil || !os.SameFile(lockStatAfter, pathStatAfter) || (metaPostErr != nil && msgPostErr != nil) {
-				s.opMu.Unlock()
-				if shouldEmitEnd {
-					s.restoreChatLifecycle()
-				}
-				return fmt.Errorf("Chat %q wurde während des Ladens gelöscht", trimmed)
-			}
-			s.mu.Lock()
-			chatCtx, chatCancel := context.WithCancel(context.Background())
-			s.lockMu.Lock()
-			prevLock := s.lockFile
-			s.lockFile = targetLock
-			targetLock = nil
-			s.lockMu.Unlock()
-			if prevLock != nil {
-				_ = syscall.Flock(int(prevLock.Fd()), syscall.LOCK_UN)
-				_ = prevLock.Close()
-			}
-			s.id = trimmed
-			s.isolated = isolated
-			s.persisted = true
-			s.meta = meta
-			s.messages = msgs
-			s.scrollback = sb
-			s.inputs = inputs
-			s.chatCtx = chatCtx
-			s.chatCancel = chatCancel
-			s.ended = false
-			s.lifecycleGen++
-			s.mu.Unlock()
-
-			if s.Config != nil {
-				if isolated {
-					s.Config.LocalDir = targetDir
-				} else {
-					s.Config.LocalDir = ""
-				}
-				if err := s.Config.Reload(); err != nil {
-					s.opMu.Unlock()
-					return err
-				}
-				if err := s.Config.ApplyEnv(); err != nil {
-					s.opMu.Unlock()
-					return err
-				}
-			}
-			s.opMu.Unlock()
-
-			if hooks := s.hooks(); hooks != nil {
-				_, _ = hooks.InvokeContext(switchCtx, "chat.start", nil, s)
-			}
-			return nil
-		}
-
-		if hooks := s.hooks(); hooks != nil {
-			_, err := hooks.InvokeContext(callCtx, "chat.resume", func(switchCtx context.Context, _ *core.Call) (any, error) {
-				return nil, loadAndSwitch(switchCtx)
-			}, trimmed, s)
-			return err
-		}
-		return loadAndSwitch(callCtx)
-	}
-
 	if hooks := s.hooks(); hooks != nil {
 		_, err := hooks.InvokeContext(ctx, "chat.change", func(callCtx context.Context, _ *core.Call) (any, error) {
-			return nil, resumeBody(callCtx)
+			return nil, s.resumeChatBody(callCtx, trimmed)
 		}, "resume", trimmed, s)
 		return err
 	}
-	return resumeBody(ctx)
+	return s.resumeChatBody(ctx, trimmed)
 }
 
 // Old ermittelt alle gespeicherten inaktiven Chat-IDs älter als days Tage über den Hook "chat.old".

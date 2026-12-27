@@ -70,7 +70,7 @@ func TestMarkdownBlocksHeadingsListsCodeQuotesRulesAndWrap(t *testing.T) {
 	if !strings.Contains(quoteOut, "\x1b["+core.Colors["muted"]+"m"+strings.Repeat("─", 20)+"\x1b[0m") {
 		t.Fatalf("Horizontale Regel fehlt muted '─': %q", quoteOut)
 	}
-	for _, l := range strings.Split(strings.TrimSuffix(quoteOut, "\n"), "\n") {
+	for l := range strings.SplitSeq(strings.TrimSuffix(quoteOut, "\n"), "\n") {
 		if Cells(l) > 20 {
 			t.Fatalf("Zitat/Regel überschreitet Breite 20 (%d): %q", Cells(l), l)
 		}
@@ -81,7 +81,7 @@ func TestMarkdownBlocksHeadingsListsCodeQuotesRulesAndWrap(t *testing.T) {
 	if strings.Contains(paraOut, "\x1b]52") || strings.Contains(paraOut, "\x1b[31m") {
 		t.Fatalf("Unsichere Escape-Sequenzen wurden nicht bereinigt: %q", paraOut)
 	}
-	for _, l := range strings.Split(strings.TrimSuffix(paraOut, "\n"), "\n") {
+	for l := range strings.SplitSeq(strings.TrimSuffix(paraOut, "\n"), "\n") {
 		if Cells(l) > 14 {
 			t.Fatalf("Absatz überschreitet Breite 14 (%d): %q", Cells(l), l)
 		}
@@ -162,7 +162,7 @@ func TestMarkdownTablesNarrowReflowAndRecordFallback(t *testing.T) {
 	if !strings.Contains(reflowOut, "━") || !strings.Contains(reflowOut, "─") {
 		t.Fatalf("Reflow-Tabelle erwartet ━ Header- und ─ Zeilentrenner:\n%s", reflowOut)
 	}
-	for _, l := range strings.Split(strings.TrimSuffix(reflowOut, "\n"), "\n") {
+	for l := range strings.SplitSeq(strings.TrimSuffix(reflowOut, "\n"), "\n") {
 		if Cells(l) > 28 {
 			t.Fatalf("Reflow-Tabellenzeile überschreitet 28 (%d): %q", Cells(l), l)
 		}
@@ -177,7 +177,7 @@ func TestMarkdownTablesNarrowReflowAndRecordFallback(t *testing.T) {
 	if !strings.Contains(recOut, "─") || strings.Contains(recOut, "━") {
 		t.Fatalf("Record-Fallback erwartet ─ zwischen Records statt ━ Tabellenlinie:\n%s", recOut)
 	}
-	for _, l := range strings.Split(strings.TrimSuffix(recOut, "\n"), "\n") {
+	for l := range strings.SplitSeq(strings.TrimSuffix(recOut, "\n"), "\n") {
 		if Cells(l) > 24 {
 			t.Fatalf("Record-Zeile überschreitet 24 (%d): %q", Cells(l), l)
 		}
