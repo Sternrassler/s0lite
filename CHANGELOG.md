@@ -3,6 +3,17 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.3] - 2026-12-27
+
+### Added
+- **Configurable agent step limit (`internal/agent/`, `cmd/s0lite/`, `internal/extensions/`, `docs/`, #191):** Made the per-turn agent loop step limit (`DefaultMaxSteps = 200`) configurable with explicit precedence: CLI launch flag `--max-steps=<n>` (`-max-steps=<n>`) > environment variable `S0LITE_MAX_STEPS` > `config.json` `agent.maxSteps` > default `200`, with values `<= 0` disabling the limit (unlimited). Integrated launch-option validation, `--help` documentation, and configuration/user-guide references.
+
+### Changed
+- **Code-slop cleanup, Go 1.26 modernization & complexity reduction (`cmd/s0lite/`, `internal/*`, #189, #190, #191):**
+  - Removed dead code, legacy `Register` / 1-line forwarding wrappers, and duplicate provider OAuth/token helpers (`internal/auth/provider_flow.go`, `internal/extensions/helpers.go`, `cmd/s0lite/runtime.go`).
+  - Consolidated Unix PTY implementation (`pty_unix.go`), modernized loops/string formatting to Go 1.26 (`intrange`, `perfsprint`, `gocritic`), and split high-complexity functions across `cmd/s0lite`, `internal/extensions`, and `internal/plugins/*`.
+- **Mandatory `golangci-lint` in quality gates (`.golangci.yml`, `.dswf/checks.sh`, `scripts/quality-gate.sh`, `.github/workflows/ci.yml`, #191):** Enabled and enforced `golangci-lint` across local checks, CI merge/macOS gates, and `--release` gates.
+
 ## [0.3.2] - 2026-12-25
 
 ### Fixed
