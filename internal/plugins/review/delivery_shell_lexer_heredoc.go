@@ -113,7 +113,7 @@ func analyzeBraceExpansionBody(body string, w *shellWord) {
 		}
 	}
 
-	varName := ""
+	var varName string
 	switch {
 	case i < n && isShellVarStart(body[i]):
 		nameStart := i

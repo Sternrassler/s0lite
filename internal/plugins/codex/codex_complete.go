@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
@@ -469,8 +470,8 @@ func (a *Adapter) populateAndCacheRateLimits(rateLimits *llm.RateLimits, evidenc
 	if resp != nil && resp.Request != nil && resp.Request.URL != nil {
 		endpointURL = resp.Request.URL.String()
 	}
-	authHash := a.checkAuthReady(req.Provider, a.resolveEffectiveConfig(client)).AuthContextHash
-	observedAt := a.now()
+	authHash := a.checkAuthReady(req.Provider, a.cfgCache.ResolveWithFallback(a.Config, client.EffectiveConfig())).AuthContextHash
+	observedAt := core.Now(a.Now)
 	if (a == nil || a.Now == nil) && client != nil && client.Now != nil {
 		observedAt = client.Now()
 	}

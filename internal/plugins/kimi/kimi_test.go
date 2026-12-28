@@ -20,10 +20,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -298,7 +300,7 @@ func TestKimiDeviceCodeLoginKeepNewEscSanitizeAndAPIKey(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
 	modelExt := extensions.NewModelExtension(cfg, hooks, llm.NewClient(cfg, hooks, authSrv.Client()), ui)
-	core.InitPlugin(modelExt.Plugin(), hooks, cmds)
+	testutil.InitPlugin(modelExt.Plugin(), hooks, cmds)
 
 	// 1. Nicht-interaktives CLI `/provider kimi` startet keinen OAuth-Flow.
 	if code, err := cmds.Run(context.Background(), "/provider kimi"); err != nil || code != 0 {
@@ -543,7 +545,7 @@ func TestKimiDeviceCodeLoginKeepNewEscSanitizeAndAPIKey(t *testing.T) {
 
 	// 8. Race-Schutz: Selbst wenn Polling vor dem Esc-Abbruch abschließt, darf Esc
 	// bestehende Tokens, Auth-Modus und Provider nicht überschreiben.
-	if err := setKimiAuthMode(cfg, authModeAPIKey); err != nil {
+	if err := auth.SaveProviderAuthMode(cfg, PresetName, authModeAPIKey, "Kimi"); err != nil {
 		t.Fatal(err)
 	}
 	instantToken.Store(true)
@@ -853,7 +855,7 @@ func TestKimiAuthHeaderOAuthVsAPIKeyFallbackAndHostGuard(t *testing.T) {
 
 	// 3. Expliziter API-Key-Modus nutzt $KIMI_API_KEY trotz gespeicherter OAuth-Tokens.
 	t.Setenv("KIMI_API_KEY", "sk-kimi-api-2")
-	if err := setKimiAuthMode(cfg, authModeAPIKey); err != nil {
+	if err := auth.SaveProviderAuthMode(cfg, PresetName, authModeAPIKey, "Kimi"); err != nil {
 		t.Fatal(err)
 	}
 	reloadedAPIProv, _ := llm.ProviderFromConfig(cfg, PresetName)
@@ -863,7 +865,7 @@ func TestKimiAuthHeaderOAuthVsAPIKeyFallbackAndHostGuard(t *testing.T) {
 	}
 
 	// 4. Expliziter OAuth-Modus schlägt $KIMI_API_KEY auf zulässigem HTTPS-Ziel.
-	if err := setKimiAuthMode(cfg, authModeOAuth); err != nil {
+	if err := auth.SaveProviderAuthMode(cfg, PresetName, authModeOAuth, "Kimi"); err != nil {
 		t.Fatal(err)
 	}
 	reloadedOAuthProv, _ := llm.ProviderFromConfig(cfg, PresetName)
@@ -1395,9 +1397,9 @@ func TestKimiStatuslineLimitsClearedOnAPIKeySwitchAndLogout(t *testing.T) {
 	t.Cleanup(store.End)
 
 	usageExt := extensions.NewUsageExtension(cfg, hooks, store)
-	core.InitPlugin(usageExt.Plugin(), hooks, nil)
+	testutil.InitPlugin(usageExt.Plugin(), hooks, nil)
 	statuslineExt := extensions.NewStatuslineExtension(cfg, hooks, ui)
-	core.InitPlugin(statuslineExt.Plugin(), hooks, nil)
+	testutil.InitPlugin(statuslineExt.Plugin(), hooks, nil)
 
 	t.Setenv(EnvAccessToken, "kimi-tok-sl")
 	t.Setenv(EnvRefreshToken, "kimi-rt-sl")

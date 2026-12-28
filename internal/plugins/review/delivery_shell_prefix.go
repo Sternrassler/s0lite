@@ -131,7 +131,7 @@ func (u *prefixUnwrapper) unwrapAllowlistFlags(cmd string, allowed ...string) {
 	}
 }
 
-func (u *prefixUnwrapper) unwrapEnv() {
+func (u *prefixUnwrapper) unwrapFlaggedPrefix(name string, handleFlag func(string) bool) {
 	u.i++
 	for u.i < len(u.words) {
 		cur := u.words[u.i]
@@ -140,14 +140,15 @@ func (u *prefixUnwrapper) unwrapEnv() {
 			u.i++
 			continue
 		}
-		val, ok := u.nextFlag("env")
-		if !ok {
-			return
-		}
-		if !u.handleEnvFlag(val) {
+		val, ok := u.nextFlag(name)
+		if !ok || !handleFlag(val) {
 			return
 		}
 	}
+}
+
+func (u *prefixUnwrapper) unwrapEnv() {
+	u.unwrapFlaggedPrefix("env", u.handleEnvFlag)
 }
 
 func (u *prefixUnwrapper) handleEnvFlag(val string) bool {
@@ -502,22 +503,7 @@ func (u *prefixUnwrapper) unwrapStdbuf() {
 }
 
 func (u *prefixUnwrapper) unwrapSudo() {
-	u.i++
-	for u.i < len(u.words) {
-		cur := u.words[u.i]
-		if cur.isEnvAssign {
-			u.assigns = append(u.assigns, envAssignFromWord(cur))
-			u.i++
-			continue
-		}
-		val, ok := u.nextFlag("sudo")
-		if !ok {
-			return
-		}
-		if !u.handleSudoFlag(val) {
-			return
-		}
-	}
+	u.unwrapFlaggedPrefix("sudo", u.handleSudoFlag)
 }
 
 func (u *prefixUnwrapper) handleSudoFlag(val string) bool {

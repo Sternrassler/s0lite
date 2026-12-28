@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 func canonicalTempDir(t *testing.T) string {
@@ -142,7 +143,7 @@ func TestBranchExtensionReadsBranchDetachedWorktreeAndGuardsSymlinks(t *testing.
 		t.Fatal(err)
 	}
 	ext := NewBranchExtension(cfg, hooks)
-	core.InitPlugin(ext.Plugin(), hooks, nil)
+	testutil.InitPlugin(ext.Plugin(), hooks, nil)
 
 	var items []Item
 	if _, err := hooks.Invoke("statusline.items", nil, &items); err != nil {

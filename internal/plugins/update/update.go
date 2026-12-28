@@ -333,14 +333,10 @@ func (e *Extension) ui() *core.UI {
 }
 
 func (e *Extension) config() *core.Config {
-	if e != nil && e.Config != nil {
-		return e.Config
+	if e == nil {
+		return core.ResolveConfig(nil, nil)
 	}
-	if e != nil && e.Kernel != nil && e.Kernel.Config != nil {
-		return e.Kernel.Config
-	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(e.Config, e.Kernel)
 }
 
 func (e *Extension) httpClient() *http.Client {
@@ -414,21 +410,7 @@ func (e *Extension) turnActive() bool {
 }
 
 func (e *Extension) isPluginActive() bool {
-	if e == nil {
-		return false
-	}
-	if !e.registeredAsPlugin.Load() {
-		return true
-	}
-	if e.Kernel == nil || e.Kernel.Plugins == nil {
-		return true
-	}
-	for _, p := range e.Kernel.Plugins.Loaded() {
-		if p.Name == PluginName {
-			return true
-		}
-	}
-	return false
+	return e != nil && core.IsPluginActive(e.registeredAsPlugin.Load(), e.Kernel.PluginRegistry(), PluginName)
 }
 
 func (e *Extension) refresh() {
@@ -447,16 +429,8 @@ func (e *Extension) asking(ctx context.Context) bool {
 	return core.Asking(ctx, e.hooks(), e.ui())
 }
 
-func absClean(path string) string {
-	cleaned := filepath.Clean(path)
-	if abs, err := filepath.Abs(cleaned); err == nil {
-		return filepath.Clean(abs)
-	}
-	return cleaned
-}
-
 func isUnderDir(path, dir string) bool {
-	rel, err := filepath.Rel(absClean(dir), absClean(path))
+	rel, err := filepath.Rel(core.AbsClean(dir), core.AbsClean(path))
 	if err != nil {
 		return false
 	}
@@ -464,7 +438,7 @@ func isUnderDir(path, dir string) bool {
 }
 
 func hasDevCheckoutMarker(startDir string) bool {
-	dir := absClean(startDir)
+	dir := core.AbsClean(startDir)
 	for {
 		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
 			return true
@@ -486,10 +460,10 @@ func isEphemeralGoBuildBinary(path string) bool {
 		return false
 	}
 	resolvedTmp := core.CanonicalPath(tmpDir)
-	cleanPath := absClean(path)
+	cleanPath := core.AbsClean(path)
 	var rel string
 	var matched bool
-	for _, base := range []string{absClean(tmpDir), resolvedTmp} {
+	for _, base := range []string{core.AbsClean(tmpDir), resolvedTmp} {
 		r, err := filepath.Rel(base, cleanPath)
 		if err == nil && r != "." && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) {
 			rel = r
@@ -539,7 +513,7 @@ func (e *Extension) detectKind(home string) string {
 		return ""
 	}
 
-	absExe := absClean(exe)
+	absExe := core.AbsClean(exe)
 	resolvedExe := core.CanonicalPath(absExe)
 
 	binDir := filepath.Join(home, "bin")

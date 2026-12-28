@@ -82,37 +82,12 @@ func (a *Adapter) config() *core.Config {
 	return a.cfgCache.Resolve(a.Config)
 }
 
-func (a *Adapter) resolveEffectiveConfig(client *llm.Client) *core.Config {
-	var clientCfg *core.Config
-	if client != nil {
-		clientCfg = client.Config
-	}
-	if a == nil {
-		return (*auth.ConfigCache)(nil).ResolveWithFallback(nil, clientCfg)
-	}
-	return a.cfgCache.ResolveWithFallback(a.Config, clientCfg)
-}
-
-func (a *Adapter) now() time.Time {
-	if a != nil && a.Now != nil {
-		return a.Now()
-	}
-	return time.Now()
-}
-
 func (a *Adapter) sleep(ctx context.Context, d time.Duration) error {
 	var custom func(context.Context, time.Duration) error
 	if a != nil {
 		custom = a.Sleep
 	}
 	return auth.SleepContext(ctx, d, custom)
-}
-
-func (a *Adapter) authHTTPClient() *http.Client {
-	if a != nil && a.HTTPClient != nil {
-		return a.HTTPClient
-	}
-	return &http.Client{Timeout: 30 * time.Second}
 }
 
 func (a *Adapter) authBaseURL() string {
@@ -150,37 +125,12 @@ func (a *Adapter) scopes(cfg *core.Config) []string {
 	return auth.ParseScopes(override, cfg, EnvScopes, nil)
 }
 
-func setKimiAuthMode(cfg *core.Config, mode string) error {
-	return auth.SaveProviderAuthMode(cfg, PresetName, mode, "Kimi")
-}
-
 func isKimiDomainURL(u *url.URL) bool {
-	if u == nil || !strings.EqualFold(u.Scheme, "https") {
-		return false
-	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if host == "" || strings.HasPrefix(host, ".") {
-		return false
-	}
-	return host == "kimi.com" || strings.HasSuffix(host, ".kimi.com") ||
-		host == "kimi.ai" || strings.HasSuffix(host, ".kimi.ai")
+	return auth.IsHTTPSHost(u, "kimi.com", "kimi.ai")
 }
 
 func isKimiAPIURL(u *url.URL) bool {
-	if u == nil || !strings.EqualFold(u.Scheme, "https") {
-		return false
-	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if host == "" || strings.HasPrefix(host, ".") {
-		return false
-	}
-	return host == "kimi.com" || strings.HasSuffix(host, ".kimi.com") ||
-		host == "moonshot.ai" || strings.HasSuffix(host, ".moonshot.ai") ||
-		host == "moonshot.cn" || strings.HasSuffix(host, ".moonshot.cn")
-}
-
-func validateOAuthTargetURL(u *url.URL) error {
-	return auth.ValidateOAuthTargetURL(u, isKimiAPIURL, "Kimi", "*.kimi.com, *.moonshot.ai oder *.moonshot.cn")
+	return auth.IsHTTPSHost(u, "kimi.com", "moonshot.ai", "moonshot.cn")
 }
 
 func isSubscriptionAuthActive(prov llm.Provider, cfg *core.Config, req *http.Request, resolvedKey string, toks auth.EnvTokens) bool {
@@ -206,7 +156,7 @@ func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthRe
 	parsedURL, _ := url.Parse(strings.TrimSpace(prov.URL))
 	if a.isOAuthMode(prov, cfg, parsedURL, toks) {
 		expTime, hasExp := auth.ResolveTokenExpiry(toks, true)
-		return llm.EvaluateProviderEnvOAuthReadiness(prov, toks.AccessToken, toks.RefreshToken, expTime, hasExp, a.now(), RefreshSkew, validateOAuthTargetURL(parsedURL))
+		return llm.EvaluateProviderEnvOAuthReadiness(prov, toks.AccessToken, toks.RefreshToken, expTime, hasExp, core.Now(a.Now), RefreshSkew, auth.ValidateOAuthTargetURL(parsedURL, isKimiAPIURL, "Kimi", "*.kimi.com, *.moonshot.ai oder *.moonshot.cn"))
 	}
 	return llm.EvaluateAPIKeyReadiness(cfg, prov, "authorization")
 }

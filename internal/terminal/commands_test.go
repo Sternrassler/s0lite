@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 func TestTerminalsCommandPlainScreenAndKill(t *testing.T) {
@@ -27,7 +28,7 @@ func TestTerminalsCommandPlainScreenAndKill(t *testing.T) {
 	times.Grace = 50 * time.Millisecond
 	mgr.SetTimes(times)
 
-	core.InitPlugin(Plugin(mgr, ui), hooks, cmds)
+	testutil.InitPlugin(Plugin(mgr, ui), hooks, cmds)
 
 	// Alias /terminal ohne laufende Sessions.
 	code, err := cmds.Run(context.Background(), "/terminal")

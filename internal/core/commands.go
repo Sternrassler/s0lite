@@ -171,6 +171,14 @@ func CommandArgsFromContext(ctx context.Context) ([]string, bool) {
 	return append([]string(nil), args...), true
 }
 
+// CommandArgs liefert die ursprünglichen CLI-Argumente aus ctx oder fällt auf strings.Fields(args) zurück.
+func CommandArgs(ctx context.Context, args string) []string {
+	if raw, ok := CommandArgsFromContext(ctx); ok {
+		return raw
+	}
+	return strings.Fields(args)
+}
+
 func commandSlashFromContext(ctx context.Context) bool {
 	if ctx == nil {
 		return false

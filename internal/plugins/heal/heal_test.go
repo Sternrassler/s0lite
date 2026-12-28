@@ -15,6 +15,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 func setupHealTest(t *testing.T, handler http.HandlerFunc) (*core.Config, *core.HookRegistry, *llm.Client, *chat.Store, *httptest.Server) {
@@ -55,7 +56,7 @@ func setupHealTest(t *testing.T, handler http.HandlerFunc) (*core.Config, *core.
 	})
 	store := chat.NewStore(cfg, hooks, cmds, nil)
 	ext := NewExtension(cfg, hooks, client)
-	core.InitPlugin(ext.Plugin(), hooks, nil)
+	testutil.InitPlugin(ext.Plugin(), hooks, nil)
 	return cfg, hooks, client, store, srv
 }
 

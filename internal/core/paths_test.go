@@ -432,7 +432,7 @@ func TestTrustLegacySymlinkKeyFailClosedAndMigration(t *testing.T) {
 		t.Fatalf("Symlink fehlgeschlagen: %v", err)
 	}
 
-	legacyKey := absClean(link)
+	legacyKey := AbsClean(link)
 	canonKeyA := CanonicalPath(targetA)
 	if legacyKey == canonKeyA {
 		t.Fatalf("Symlink-Pfad %q und kanonischer Pfad %q müssen sich unterscheiden", legacyKey, canonKeyA)
@@ -642,10 +642,10 @@ func TestResolveRootForReadRequiresProjectTrustAndWarnsOnce(t *testing.T) {
 	}
 
 	warnings := warnBuf.String()
-	if count := strings.Count(warnings, absClean(untrustedRoot)); count != 1 {
+	if count := strings.Count(warnings, AbsClean(untrustedRoot)); count != 1 {
 		t.Fatalf("erwartet genau 1 Warnung für %q, erhielt %d:\n%s", untrustedRoot, count, warnings)
 	}
-	if count := strings.Count(warnings, absClean(renamedRoot)); count != 1 {
+	if count := strings.Count(warnings, AbsClean(renamedRoot)); count != 1 {
 		t.Fatalf("erwartet genau 1 Warnung für %q, erhielt %d:\n%s", renamedRoot, count, warnings)
 	}
 }
@@ -724,5 +724,13 @@ func TestLockedSerializesGoroutinesAndHoldsFlock(t *testing.T) {
 	}
 	if err := Locked(linkPath, func() error { return nil }); err == nil {
 		t.Fatal("Locked hätte Symlink-Ziel ablehnen müssen")
+	}
+}
+
+func TestAbsCleanPreservesEdgeSpaces(t *testing.T) {
+	base := t.TempDir()
+	spaced := filepath.Join(base, "projekt ")
+	if got := AbsClean(spaced); got != spaced {
+		t.Fatalf("AbsClean(%q) = %q, erwartet unveränderten Pfad mit Rand-Leerzeichen", spaced, got)
 	}
 }

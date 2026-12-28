@@ -113,10 +113,10 @@ func (a *Adapter) handleOAuthLogin(ctx context.Context, call *core.Call, cfg *co
 		return nil
 	}
 	if loginOK {
-		if err := auth.SaveEnvTokens(cfg, tokenSpec, loginTok.AccessToken, loginTok.RefreshToken, auth.ComputeExpiresAt(a.now(), loginTok.ExpiresIn)); err != nil {
+		if err := auth.SaveEnvTokens(cfg, tokenSpec, loginTok.AccessToken, loginTok.RefreshToken, auth.ComputeExpiresAt(core.Now(a.Now), loginTok.ExpiresIn)); err != nil {
 			return err
 		}
-		return setAnthropicAuthMode(cfg, authModeOAuth)
+		return auth.SaveProviderAuthMode(cfg, PresetName, authModeOAuth, "Anthropic")
 	}
 	if dlgErr != nil && !errors.Is(dlgErr, context.Canceled) && !errors.Is(dlgErr, context.DeadlineExceeded) {
 		return dlgErr

@@ -180,7 +180,7 @@ func (a *Adapter) onLLMAuthReady(call *core.Call) error {
 		client, _ = call.Args[3].(*llm.Client)
 	}
 
-	res := a.checkAuthReady(prov, a.resolveEffectiveConfig(client))
+	res := a.checkAuthReady(prov, a.cfgCache.ResolveWithFallback(a.Config, client.EffectiveConfig()))
 	if handled != nil {
 		*handled = true
 	}

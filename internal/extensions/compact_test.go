@@ -17,6 +17,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
@@ -65,7 +66,7 @@ func setupCompactTestEnv(
 	ctxExt := NewContextExtension(cfg, hooks)
 	skillsExt := NewSkillsExtension(cfg, hooks, nil)
 	compactExt := NewCompactExtension(cfg, hooks, store, client, ag, ui, ctxExt, skillsExt)
-	core.InitPlugin(compactExt.Plugin(), hooks, cmds)
+	testutil.InitPlugin(compactExt.Plugin(), hooks, cmds)
 
 	return compactExt, ag, store, cfg, hooks, cmds, ui, &stdout
 }
@@ -835,7 +836,7 @@ func TestContextCommandBreakdownCacheReportAndLimitSaving(t *testing.T) {
 
 	// CacheExtension registrieren und mit 2 Requests befüllen (1. Request wird ignoriert).
 	cacheExt := NewCacheExtension(cfg, hooks)
-	core.InitPlugin(cacheExt.Plugin(), hooks, nil)
+	testutil.InitPlugin(cacheExt.Plugin(), hooks, nil)
 	_, _ = hooks.Invoke("llm.complete", nil, llm.Response{
 		Usage: llm.Usage{PromptTokens: 10000, CachedTokens: 0},
 	})

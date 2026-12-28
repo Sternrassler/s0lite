@@ -175,18 +175,6 @@ func resetStreamedOnRetry(ui *core.UI, partial string, wasStreamed, endedNL bool
 	}
 }
 
-func isPluginLoaded(plugins *core.PluginRegistry, name string) bool {
-	if plugins == nil {
-		return false
-	}
-	for _, p := range plugins.Loaded() {
-		if p.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
 func loadTerminalToolDescription(cfg *core.Config) string {
 	if cfg != nil {
 		if content, err := cfg.Prompt("terminal"); err == nil && strings.TrimSpace(content) != "" {

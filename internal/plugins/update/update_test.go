@@ -22,6 +22,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 func sha256HexBytes(data []byte) string {
@@ -414,7 +415,7 @@ func TestUpdateCommandsModesDialogChecksumAndAtomicReload(t *testing.T) {
 	ext.ReleaseBaseURL = srv.URL
 	ext.Version = "0.1.0"
 	ext.ExecutableFunc = func() (string, error) { return binPath, nil }
-	core.InitPlugin(ext.Plugin(), hooks, cmds)
+	testutil.InitPlugin(ext.Plugin(), hooks, cmds)
 
 	var reloadCalls atomic.Int32
 	ext.ReloadFunc = func(_ context.Context) error {
@@ -729,7 +730,7 @@ func TestBackgroundCheckNotesSanitizationAndF8Passthrough(t *testing.T) {
 	badExt.ReleaseBaseURL = srv.URL + "/ansi-version"
 	badExt.Version = "0.1.0"
 	badExt.ExecutableFunc = func() (string, error) { return binPath, nil }
-	core.InitPlugin(badExt.Plugin(), badHooks, badCmds)
+	testutil.InitPlugin(badExt.Plugin(), badHooks, badCmds)
 	defer badExt.Stop()
 
 	if err := badKernel.Start(context.Background()); err != nil {
@@ -756,7 +757,7 @@ func TestBackgroundCheckNotesSanitizationAndF8Passthrough(t *testing.T) {
 	ext.ReleaseBaseURL = srv.URL
 	ext.Version = "0.1.0"
 	ext.ExecutableFunc = func() (string, error) { return binPath, nil }
-	core.InitPlugin(ext.Plugin(), hooks, cmds)
+	testutil.InitPlugin(ext.Plugin(), hooks, cmds)
 	defer ext.Stop()
 
 	// Erster kernel.start löst Hintergrundprüfung nicht-blockierend aus.

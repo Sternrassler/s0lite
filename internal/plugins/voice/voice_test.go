@@ -25,6 +25,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
@@ -318,7 +319,7 @@ func setupVoiceHarness(t *testing.T, withPlugin bool) *voiceTestHarness {
 		kernel.Plugins = nil
 		steer.Plugins = nil
 		steer.Register(hooks, cmds)
-		core.InitPlugin(ext.Plugin(), hooks, nil)
+		testutil.InitPlugin(ext.Plugin(), hooks, nil)
 	}
 
 	t.Cleanup(func() {

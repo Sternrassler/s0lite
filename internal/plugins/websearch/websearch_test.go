@@ -11,6 +11,7 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
@@ -125,7 +126,7 @@ func TestToolAndCommandIntegration(t *testing.T) {
 	ext.BaseURL = srv.URL
 	ext.APIKeyFunc = func() string { return "test-key" }
 	ext.RegisterTools(reg)
-	core.InitPlugin(ext.Plugin(), nil, cmds)
+	testutil.InitPlugin(ext.Plugin(), nil, cmds)
 
 	toolRes := reg.Run(context.Background(), llm.ToolCall{Function: llm.ToolCallFunction{Name: "web_search", Arguments: `{"query":"hello"}`}})
 	if toolRes.OK != nil && !*toolRes.OK {

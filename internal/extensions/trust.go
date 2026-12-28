@@ -16,26 +16,13 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 )
 
-func absCleanPath(path string) string {
-	if strings.TrimSpace(path) == "" {
-		if wd, err := os.Getwd(); err == nil {
-			return filepath.Clean(wd)
-		}
-		return "."
-	}
-	if abs, err := filepath.Abs(path); err == nil {
-		return filepath.Clean(abs)
-	}
-	return filepath.Clean(path)
-}
-
 func shortenHome(path string) string {
-	clean := absCleanPath(path)
+	clean := core.AbsClean(path)
 	home := core.UserHomeDir()
 	if home == "" || home == "." {
 		return clean
 	}
-	cleanHome := absCleanPath(home)
+	cleanHome := core.AbsClean(home)
 	candidates := []string{cleanHome}
 	if realHome, err := filepath.EvalSymlinks(cleanHome); err == nil {
 		realHome = filepath.Clean(realHome)
@@ -70,18 +57,18 @@ func isExistingFile(path string) bool {
 
 func resolveExtensionCwd(cfg *core.Config, kernel *core.Kernel) string {
 	if cfg != nil && strings.TrimSpace(cfg.Cwd) != "" {
-		return absCleanPath(cfg.Cwd)
+		return core.AbsClean(cfg.Cwd)
 	}
 	if kernel != nil && kernel.Config != nil && strings.TrimSpace(kernel.Config.Cwd) != "" {
-		return absCleanPath(kernel.Config.Cwd)
+		return core.AbsClean(kernel.Config.Cwd)
 	}
 	if wd, err := os.Getwd(); err == nil && strings.TrimSpace(wd) != "" {
-		return absCleanPath(wd)
+		return core.AbsClean(wd)
 	}
 	if def, err := core.DefaultConfig(); err == nil && def != nil && strings.TrimSpace(def.Cwd) != "" {
-		return absCleanPath(def.Cwd)
+		return core.AbsClean(def.Cwd)
 	}
-	return absCleanPath(".")
+	return core.AbsClean(".")
 }
 
 func unaskedProjectDirs(cwd string) ([]string, error) {
@@ -116,7 +103,7 @@ func untrustedProjectDirs(cwd string) []string {
 }
 
 func isTrustedProjectSubdir(subDir, expectedBase string, isTrusted func(string) bool) bool {
-	cleanSub := absCleanPath(subDir)
+	cleanSub := core.AbsClean(subDir)
 	if !isExistingDir(cleanSub) {
 		return false
 	}
@@ -137,13 +124,7 @@ func isTrustedProjectSubdir(subDir, expectedBase string, isTrusted func(string) 
 // TrustExtension prüft über den Before-Hook auf "kernel.run" (Order 1) unvertraute
 // Projektordner aus core.Projects(cwd) und stellt den Befehl /trust [off] bereit.
 type TrustExtension struct {
-	Config   *core.Config
-	Hooks    *core.HookRegistry
-	Commands *core.CommandRegistry
-	Kernel   *core.Kernel
-	Store    *chat.Store
-	Agent    *agent.Agent
-	UI       *core.UI
+	sessionExtensionDeps
 
 	OrigArgs        []string
 	ChooseFunc      func(ctx context.Context, dirs []string) (string, error)
@@ -166,51 +147,9 @@ func NewTrustExtension(
 	ag *agent.Agent,
 	ui *core.UI,
 ) *TrustExtension {
-	hooks, cmds, ui = defaultExtensionDeps(hooks, cmds, ui)
 	return &TrustExtension{
-		Config:   cfg,
-		Hooks:    hooks,
-		Commands: cmds,
-		Kernel:   kernel,
-		Store:    store,
-		Agent:    ag,
-		UI:       ui,
+		sessionExtensionDeps: newSessionExtensionDeps(cfg, hooks, cmds, kernel, store, ag, ui),
 	}
-}
-
-func (t *TrustExtension) hooks() *core.HookRegistry {
-	if t != nil && t.Hooks != nil {
-		return t.Hooks
-	}
-	return core.Hooks
-}
-
-func (t *TrustExtension) commands() *core.CommandRegistry {
-	if t != nil && t.Commands != nil {
-		return t.Commands
-	}
-	if t != nil && t.Kernel != nil && t.Kernel.Commands != nil {
-		return t.Kernel.Commands
-	}
-	return core.Commands
-}
-
-func (t *TrustExtension) ui() *core.UI {
-	if t != nil && t.UI != nil {
-		return t.UI
-	}
-	return core.DefaultUI
-}
-
-func (t *TrustExtension) config() *core.Config {
-	if t != nil && t.Config != nil {
-		return t.Config
-	}
-	if t != nil && t.Kernel != nil && t.Kernel.Config != nil {
-		return t.Kernel.Config
-	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
 }
 
 func (t *TrustExtension) currentCwd() string {

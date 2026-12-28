@@ -597,3 +597,34 @@ func WrapChooseProvider(
 
 	return onChosen(origCtx, call, cfg, hooks, ui)
 }
+
+// IsHTTPSHost prüft, ob u eine HTTPS-URL auf einer der angegebenen Domains oder deren Subdomains ist.
+func IsHTTPSHost(u *url.URL, domains ...string) bool {
+	if u == nil || !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" || strings.HasPrefix(host, ".") {
+		return false
+	}
+	for _, domain := range domains {
+		d := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(domain), "."))
+		if d == "" {
+			continue
+		}
+		if host == d || strings.HasSuffix(host, "."+d) {
+			return true
+		}
+	}
+	return false
+}
+
+// DefaultHTTPClient liefert den ersten nicht-nil Client oder einen neuen Client mit timeout.
+func DefaultHTTPClient(timeout time.Duration, clients ...*http.Client) *http.Client {
+	for _, c := range clients {
+		if c != nil {
+			return c
+		}
+	}
+	return &http.Client{Timeout: timeout}
+}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
@@ -73,7 +74,7 @@ func setupProgressTestEnv(t *testing.T, tty bool) (*core.Config, *core.HookRegis
 func TestProgressBeginSkippable(t *testing.T) {
 	cfg, hooks, cmds, ui, inp, stdout := setupProgressTestEnv(t, true)
 	prog := NewProgressExtension(cfg, hooks, nil, nil, inp, ui)
-	core.InitPlugin(prog.Plugin(), hooks, cmds)
+	testutil.InitPlugin(prog.Plugin(), hooks, cmds)
 
 	var beginCalled atomic.Bool
 	hooks.Before("progress.begin", 0, func(c *core.Call) error {
@@ -103,7 +104,7 @@ func TestProgressBeginSkippable(t *testing.T) {
 func TestProgressStreaming100msFlushLiveHoldRetryAndSay(t *testing.T) {
 	cfg, hooks, cmds, ui, inp, stdout := setupProgressTestEnv(t, true)
 	md := NewMarkdownExtension(hooks, ui)
-	core.InitPlugin(md.Plugin(), hooks, nil)
+	testutil.InitPlugin(md.Plugin(), hooks, nil)
 
 	// Screen + Layout verdrahten ohne stdin-Pipe-Leser
 	ui.WrapWriters(func(out, err io.Writer) (io.Writer, io.Writer) {
@@ -116,7 +117,7 @@ func TestProgressStreaming100msFlushLiveHoldRetryAndSay(t *testing.T) {
 
 	prog := NewProgressExtension(cfg, hooks, nil, nil, inp, ui)
 	prog.TickInterval = 20 * time.Millisecond
-	core.InitPlugin(prog.Plugin(), hooks, cmds)
+	testutil.InitPlugin(prog.Plugin(), hooks, cmds)
 
 	// 1. splitStableMarkdown hält angebrochene Zeile, offene Tabelle und offenen Code-Fence zurück
 	s1, p1 := splitStableMarkdown("# Titel\nAngebro")
@@ -224,7 +225,7 @@ func TestProgressTurnLineShineAndFinishOutcomes(t *testing.T) {
 	prog := NewProgressExtension(cfg, hooks, nil, nil, inp, ui)
 	prog.Now = func() time.Time { return curNow }
 	prog.TickInterval = time.Hour // manueller Flush für deterministische Zeitpunkte
-	core.InitPlugin(prog.Plugin(), hooks, cmds)
+	testutil.InitPlugin(prog.Plugin(), hooks, cmds)
 
 	// 1. Während Ausführung: Thinking.../Writing.../Working..., Shine (bold highlight), Modell, Laufzeit, ↻, ↓/↑
 	_, _ = hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
@@ -302,7 +303,7 @@ func TestProgressStepRowGlowTintSlowGroupsAndCancelCleanup(t *testing.T) {
 	prog := NewProgressExtension(cfg, hooks, nil, nil, inp, ui)
 	prog.Now = func() time.Time { return curNow }
 	prog.TickInterval = time.Hour
-	core.InitPlugin(prog.Plugin(), hooks, cmds)
+	testutil.InitPlugin(prog.Plugin(), hooks, cmds)
 
 	// 1. Glow im 1.6s-Takt und Endfarben
 	g0 := prog.GlowHex(0)
@@ -372,7 +373,7 @@ func TestProgressVerbosityModesDialogAndImmediateEffect(t *testing.T) {
 	prog := NewProgressExtension(cfg, hooks, nil, nil, inp, ui)
 	prog.Now = func() time.Time { return curNow }
 	prog.TickInterval = time.Hour
-	core.InitPlugin(prog.Plugin(), hooks, cmds)
+	testutil.InitPlugin(prog.Plugin(), hooks, cmds)
 
 	// 1. /verbosity ohne Args im TTY öffnet Dialog und speichert Auswahl
 	hooks.After("input.asking", 0, func(c *core.Call) error {
@@ -493,7 +494,7 @@ func TestProgressConcurrentTickerAndToolFinishNoRace(t *testing.T) {
 	cfg, hooks, cmds, ui, inp, _ := setupProgressTestEnv(t, true)
 	prog := NewProgressExtension(cfg, hooks, nil, nil, inp, ui)
 	prog.TickInterval = 2 * time.Millisecond
-	core.InitPlugin(prog.Plugin(), hooks, cmds)
+	testutil.InitPlugin(prog.Plugin(), hooks, cmds)
 
 	toolsReg := tools.NewRegistry(hooks)
 	toolsReg.Register(tools.Tool{
@@ -632,7 +633,7 @@ func (s *progressRetryOrderSpy) Write(p []byte) (int, error) {
 func TestProgressRetryClearsLiveBoxBeforeEraseLinesAndPreservesCursorPosition(t *testing.T) {
 	cfg, hooks, cmds, ui, inp, stdout := setupProgressTestEnv(t, true)
 	md := NewMarkdownExtension(hooks, ui)
-	core.InitPlugin(md.Plugin(), hooks, nil)
+	testutil.InitPlugin(md.Plugin(), hooks, nil)
 
 	spy := &progressRetryOrderSpy{dst: stdout, inp: inp}
 	var scr *Screen
@@ -648,7 +649,7 @@ func TestProgressRetryClearsLiveBoxBeforeEraseLinesAndPreservesCursorPosition(t 
 	prog := NewProgressExtension(cfg, hooks, nil, nil, inp, ui)
 	prog.Now = func() time.Time { return curNow }
 	prog.TickInterval = time.Hour
-	core.InitPlugin(prog.Plugin(), hooks, cmds)
+	testutil.InitPlugin(prog.Plugin(), hooks, cmds)
 
 	// Vorherige Scrollback-Zeile darf beim Retry nicht überschrieben werden.
 	ui.Write("Vorherige Zeile\n", core.WriteOptions{})
@@ -732,7 +733,7 @@ func TestProgressWriteScrollbackWithoutScreenDoesNotEmitAPCMarks(t *testing.T) {
 
 	prog := NewProgressExtension(cfg, hooks, nil, nil, inp, ui)
 	prog.TickInterval = time.Hour
-	core.InitPlugin(prog.Plugin(), hooks, cmds)
+	testutil.InitPlugin(prog.Plugin(), hooks, cmds)
 
 	_, err := hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
 		_, _ = hooks.Invoke("agent.stream", nil, "Zeile 1\nZeile 2\n")
@@ -758,7 +759,7 @@ func TestProgressPanicInBeforeHookDoesNotLeakWorkDepth(t *testing.T) {
 	cfg, hooks, cmds, ui, inp, stdout := setupProgressTestEnv(t, true)
 	prog := NewProgressExtension(cfg, hooks, nil, nil, inp, ui)
 	prog.TickInterval = 5 * time.Millisecond
-	core.InitPlugin(prog.Plugin(), hooks, cmds)
+	testutil.InitPlugin(prog.Plugin(), hooks, cmds)
 
 	// 1. Panic in einem Before("progress.begin")-Hook innerhalb von onWorkBegin
 	panicBegin := true
@@ -834,7 +835,7 @@ func TestProgressRowsHookInvokedAndSanitized(t *testing.T) {
 	prog := NewProgressExtension(cfg, hooks, nil, nil, inp, ui)
 	prog.Now = func() time.Time { return curNow }
 	prog.TickInterval = time.Hour
-	core.InitPlugin(prog.Plugin(), hooks, cmds)
+	testutil.InitPlugin(prog.Plugin(), hooks, cmds)
 
 	var seenWidth int
 	var seenNow time.Time
@@ -885,7 +886,7 @@ func TestProgressLLMWaitingDisplaysCountdownAndClears(t *testing.T) {
 	curNow := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
 	prog.Now = func() time.Time { return curNow }
 	prog.TickInterval = time.Hour
-	core.InitPlugin(prog.Plugin(), hooks, cmds)
+	testutil.InitPlugin(prog.Plugin(), hooks, cmds)
 
 	if _, err := hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
 		if _, err := hooks.Invoke("llm.waiting", nil, 60*time.Second, &llm.HTTPError{StatusCode: 429}, 2); err != nil {
@@ -915,7 +916,7 @@ func TestProgressLLMWaitingDisplaysCountdownAndClears(t *testing.T) {
 	cfg2, hooks2, _, nonTTYUI, _, nonTTYOut := setupProgressTestEnv(t, false)
 	prog2 := NewProgressExtension(cfg2, hooks2, nil, nil, nil, nonTTYUI)
 	prog2.Now = func() time.Time { return curNow }
-	core.InitPlugin(prog2.Plugin(), hooks2, nil)
+	testutil.InitPlugin(prog2.Plugin(), hooks2, nil)
 	if _, err := hooks2.Invoke("llm.waiting", nil, 30*time.Second, llm.ErrLocalTimeout, 1); err != nil {
 		t.Fatal(err)
 	}

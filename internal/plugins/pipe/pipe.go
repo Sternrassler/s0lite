@@ -82,13 +82,6 @@ func (e *Extension) commands() *core.CommandRegistry {
 	return core.Commands
 }
 
-func (e *Extension) ui() *core.UI {
-	if e != nil && e.UI != nil {
-		return e.UI
-	}
-	return core.DefaultUI
-}
-
 type jsonlWriter struct {
 	mu sync.Mutex
 	w  io.Writer
@@ -166,21 +159,7 @@ func (e *Extension) onBeforeKernelMessage(_ *core.Call) error {
 	return nil
 }
 
-func (e *Extension) onAgentStream(call *core.Call) error {
-	if !e.active.Load() || call == nil || len(call.Args) == 0 {
-		return nil
-	}
-	chunk, _ := call.Args[0].(string)
-	if chunk == "" {
-		return nil
-	}
-	e.emit(struct {
-		Delta string `json:"delta"`
-	}{Delta: chunk})
-	return nil
-}
-
-func (e *Extension) onAgentSay(call *core.Call) error {
+func (e *Extension) emitStringArg(call *core.Call, build func(string) any) error {
 	if !e.active.Load() || call == nil || len(call.Args) == 0 {
 		return nil
 	}
@@ -188,10 +167,24 @@ func (e *Extension) onAgentSay(call *core.Call) error {
 	if text == "" {
 		return nil
 	}
-	e.emit(struct {
-		Assistant string `json:"assistant"`
-	}{Assistant: text})
+	e.emit(build(text))
 	return nil
+}
+
+func (e *Extension) onAgentStream(call *core.Call) error {
+	return e.emitStringArg(call, func(chunk string) any {
+		return struct {
+			Delta string `json:"delta"`
+		}{Delta: chunk}
+	})
+}
+
+func (e *Extension) onAgentSay(call *core.Call) error {
+	return e.emitStringArg(call, func(text string) any {
+		return struct {
+			Assistant string `json:"assistant"`
+		}{Assistant: text}
+	})
 }
 
 func (e *Extension) onToolsStart(call *core.Call) error {
@@ -206,13 +199,6 @@ func (e *Extension) onToolsStart(call *core.Call) error {
 		Tool string `json:"tool"`
 	}{Tool: title})
 	return nil
-}
-
-func commandArgs(ctx context.Context, args string) []string {
-	if raw, ok := core.CommandArgsFromContext(ctx); ok {
-		return raw
-	}
-	return strings.Fields(args)
 }
 
 type pipeInput struct {
@@ -272,8 +258,8 @@ func (e *Extension) runSessionCommand(ctx context.Context, cmdText string) pipeR
 }
 
 func (e *Extension) runPipeCommand(ctx context.Context, args string) (int, error) {
-	fields := commandArgs(ctx, args)
-	u := e.ui()
+	fields := core.CommandArgs(ctx, args)
+	u := core.ResolveUI(e.UI)
 
 	if len(fields) == 1 && fields[0] == "--check" {
 		u.Write(CheckBanner+"\n", core.WriteOptions{})

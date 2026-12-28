@@ -25,7 +25,7 @@ func (e *Extension) StatusItem() string {
 		suffix = " [" + g.State + "]"
 	}
 	avail := max(maxStatusWidth-core.Cells(prefix)-core.Cells(suffix), 1)
-	short := core.Cut(clean, avail)
+	short := e.ui().Cut(clean, avail)
 	return prefix + short + suffix
 }
 
@@ -88,7 +88,7 @@ func (e *Extension) updateStateCommandLocked(newState, msg string) (int, error) 
 }
 
 func (e *Extension) runGoalCommand(ctx context.Context, args string) (int, error) {
-	if h := e.hooks(); h != nil {
+	if h := core.ResolveHooks(e.Hooks, nil); h != nil {
 		_, _ = h.Invoke("stats.record", nil, "plugin", PluginName, true, 0)
 	}
 	if e == nil || e.Store == nil {

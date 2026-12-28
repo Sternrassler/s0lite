@@ -23,6 +23,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/extensions"
 	mcpclient "github.com/Sternrassler/s0lite/internal/mcp"
 	"github.com/Sternrassler/s0lite/internal/terminal"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 func TestBridgeServerAuthAndStitchCall(t *testing.T) {
@@ -768,7 +769,7 @@ func TestTrustCommandAndMCPCommandRefresh(t *testing.T) {
 
 	trustExt := extensions.NewTrustExtension(cfg, hooks, cmds, nil, nil, nil, ui)
 	trustExt.ReloadFunc = func(context.Context) error { return nil }
-	core.InitPlugin(trustExt.Plugin(), nil, cmds)
+	testutil.InitPlugin(trustExt.Plugin(), nil, cmds)
 
 	ext := NewExtension(cfg, hooks, cmds, ui)
 	if err := ext.Start(); err != nil {
@@ -860,7 +861,7 @@ func TestTrustCommandProductiveConfigureReloadAndFailClosed(t *testing.T) {
 	kernel := core.NewKernel(cfg, hooks, cmds, core.NewPluginRegistry(), ui)
 	trustExt := extensions.NewTrustExtension(cfg, hooks, cmds, kernel, nil, nil, ui)
 	trustExt.ReloadFunc = func(context.Context) error { return kernel.Configure(nil) }
-	core.InitPlugin(trustExt.Plugin(), nil, cmds)
+	testutil.InitPlugin(trustExt.Plugin(), nil, cmds)
 
 	ext := NewExtension(cfg, hooks, cmds, ui)
 	if err := ext.Start(); err != nil {

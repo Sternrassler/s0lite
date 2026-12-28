@@ -13,6 +13,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 func setupPasteTestEnv(t *testing.T) (*core.HookRegistry, *chat.Store, *agent.Agent, *PasteExtension, *InputExtension) {
@@ -32,7 +33,7 @@ func setupPasteTestEnv(t *testing.T) (*core.HookRegistry, *chat.Store, *agent.Ag
 	store := chat.NewStore(cfg, hooks, cmds, ui)
 	ag := agent.NewAgent(store, nil, nil, hooks, cmds, cfg)
 	pasteExt := NewPasteExtension(cfg, hooks, store, ag, ui)
-	core.InitPlugin(pasteExt.Plugin(), hooks, cmds)
+	testutil.InitPlugin(pasteExt.Plugin(), hooks, cmds)
 	inpExt := NewInputExtension(cfg, hooks, cmds, nil, store, ui)
 	inpExt.Register(hooks, cmds)
 	return hooks, store, ag, pasteExt, inpExt

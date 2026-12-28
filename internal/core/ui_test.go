@@ -733,10 +733,6 @@ func TestUICutPreservesANSIAndHandlesWidth(t *testing.T) {
 		t.Fatalf("Cut mehrzeilig = %q, erwartet \"abc…\\n123\"", got)
 	}
 
-	// Paketfunktion Cut delegiert an DefaultUI
-	if got := Cut("abcdef", 4); got != "abc…" {
-		t.Fatalf("Cut() = %q, erwartet \"abc…\"", got)
-	}
 }
 
 func TestUICutUnicodeDisplayWidth(t *testing.T) {

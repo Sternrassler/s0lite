@@ -56,24 +56,6 @@ func (a *Adapter) clientID() string {
 	return DefaultClientID
 }
 
-func (a *Adapter) now() time.Time {
-	if a != nil && a.Now != nil {
-		return a.Now()
-	}
-	return time.Now()
-}
-
-func (a *Adapter) resolveEffectiveConfig(client *llm.Client) *core.Config {
-	var clientCfg *core.Config
-	if client != nil {
-		clientCfg = client.Config
-	}
-	if a == nil {
-		return (*auth.ConfigCache)(nil).ResolveWithFallback(nil, clientCfg)
-	}
-	return a.cfgCache.ResolveWithFallback(a.Config, clientCfg)
-}
-
 func (a *Adapter) isCodexAPIKeyMode(prov llm.Provider, cfg *core.Config, req *http.Request) bool {
 	switch auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg) {
 	case "api-key", "apikey", "api_key":
@@ -144,7 +126,7 @@ func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthRe
 		RefreshToken: refreshToken,
 		ExpiresAt:    expTime,
 		HasExpiresAt: hasExp,
-		Now:          a.now(),
+		Now:          core.Now(a.Now),
 		RefreshSkew:  RefreshSkew,
 		URLValid:     urlErr == nil,
 		URLReason:    urlReason,
@@ -157,16 +139,6 @@ func (a *Adapter) sleep(ctx context.Context, d time.Duration) error {
 		custom = a.Sleep
 	}
 	return auth.SleepContext(ctx, d, custom)
-}
-
-func (a *Adapter) authHTTPClient(fallback *http.Client) *http.Client {
-	if a != nil && a.HTTPClient != nil {
-		return a.HTTPClient
-	}
-	if fallback != nil {
-		return fallback
-	}
-	return &http.Client{Timeout: 30 * time.Second}
 }
 
 func (a *Adapter) getSessionID() string {
@@ -182,7 +154,7 @@ func (a *Adapter) getSessionID() string {
 	if _, err := rand.Read(buf[:]); err == nil {
 		a.sessionID = hex.EncodeToString(buf[:])
 	} else {
-		a.sessionID = strconv.FormatInt(a.now().UnixNano(), 16)
+		a.sessionID = strconv.FormatInt(core.Now(a.Now).UnixNano(), 16)
 	}
 	return a.sessionID
 }
@@ -231,7 +203,7 @@ func (a *Adapter) ensureFreshToken(ctx context.Context, cfg *core.Config, httpCl
 	toks := auth.ReadEnvTokens(cfg, tokenSpec)
 	accessToken, refreshToken := toks.AccessToken, toks.RefreshToken
 	needsRefresh := (accessToken == "" && refreshToken != "") ||
-		(accessToken != "" && TokenExpiringSoon(accessToken, a.now(), RefreshSkew))
+		(accessToken != "" && TokenExpiringSoon(accessToken, core.Now(a.Now), RefreshSkew))
 	if !needsRefresh || refreshToken == "" {
 		return accessToken, nil
 	}
@@ -242,12 +214,12 @@ func (a *Adapter) ensureFreshToken(ctx context.Context, cfg *core.Config, httpCl
 	toks = auth.ReadEnvTokens(cfg, tokenSpec)
 	accessToken, refreshToken = toks.AccessToken, toks.RefreshToken
 	needsRefresh = (accessToken == "" && refreshToken != "") ||
-		(accessToken != "" && TokenExpiringSoon(accessToken, a.now(), RefreshSkew))
+		(accessToken != "" && TokenExpiringSoon(accessToken, core.Now(a.Now), RefreshSkew))
 	if !needsRefresh || refreshToken == "" {
 		return accessToken, nil
 	}
 
-	tok, err := a.refreshAccessToken(ctx, a.authHTTPClient(httpClient), refreshToken)
+	tok, err := a.refreshAccessToken(ctx, auth.DefaultHTTPClient(30*time.Second, a.HTTPClient, httpClient), refreshToken)
 	if err != nil {
 		return "", err
 	}
@@ -487,7 +459,7 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 		}
 	}
 
-	httpClient := a.authHTTPClient(nil)
+	httpClient := auth.DefaultHTTPClient(30*time.Second, a.HTTPClient)
 	deviceAuthID, userCode, verifyURL, interval, err := a.requestDeviceCode(ctx, httpClient)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {

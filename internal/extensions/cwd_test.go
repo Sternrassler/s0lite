@@ -13,6 +13,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 func TestCwdSectionAndCommand(t *testing.T) {
@@ -60,7 +61,7 @@ func TestCwdSectionAndCommand(t *testing.T) {
 		reloadCalls.Add(1)
 		return nil
 	}
-	core.InitPlugin(cwdExt.Plugin(), hooks, cmds)
+	testutil.InitPlugin(cwdExt.Plugin(), hooks, cmds)
 
 	// Section "cwd" mit Order -1 und prompts/cwd.md prüfen.
 	secs := ag.Sections(context.Background())

@@ -9,6 +9,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 func TestTodaySectionFormatsYYYYMMDD(t *testing.T) {
@@ -29,7 +30,7 @@ func TestTodaySectionFormatsYYYYMMDD(t *testing.T) {
 	todayExt.Now = func() time.Time {
 		return time.Date(2026, 12, 16, 14, 30, 0, 0, time.UTC)
 	}
-	core.InitPlugin(todayExt.Plugin(), hooks, cmds)
+	testutil.InitPlugin(todayExt.Plugin(), hooks, cmds)
 
 	secs := ag.Sections(context.Background())
 	if len(secs) != 1 || secs[0].Name != "date" {

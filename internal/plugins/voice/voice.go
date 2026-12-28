@@ -159,36 +159,11 @@ func NewExtension(
 	}
 }
 
-func (e *Extension) hooks() *core.HookRegistry {
-	if e != nil && e.Hooks != nil {
-		return e.Hooks
-	}
-	return core.Hooks
-}
-
-func (e *Extension) ui() *core.UI {
-	if e != nil && e.UI != nil {
-		return e.UI
-	}
-	return core.DefaultUI
-}
-
 func (e *Extension) config() *core.Config {
-	if e != nil && e.Config != nil {
-		return e.Config
+	if e == nil {
+		return core.ResolveConfig(nil, nil)
 	}
-	if e != nil && e.Kernel != nil && e.Kernel.Config != nil {
-		return e.Kernel.Config
-	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
-}
-
-func (e *Extension) now() time.Time {
-	if e != nil && e.Now != nil {
-		return e.Now()
-	}
-	return time.Now()
+	return core.ResolveConfig(e.Config, e.Kernel)
 }
 
 func (e *Extension) newTimer(d time.Duration) (<-chan time.Time, func() bool) {
@@ -271,7 +246,7 @@ func (e *Extension) setErrorNoteLocked(note string, isConfig bool) {
 	ttl := e.errorNoteTTL()
 	e.errorNote = clean
 	e.errorNoteIsConfig = isConfig
-	e.errorNoteUntil = e.now().Add(ttl)
+	e.errorNoteUntil = core.Now(e.Now).Add(ttl)
 	if e.errorNoteTimer != nil {
 		e.errorNoteTimer.Stop()
 		e.errorNoteTimer = nil
@@ -289,7 +264,7 @@ func (e *Extension) expireErrorNote(gen uint64) {
 		e.mu.Unlock()
 		return
 	}
-	if !e.errorNoteUntil.IsZero() && e.now().Before(e.errorNoteUntil) {
+	if !e.errorNoteUntil.IsZero() && core.Now(e.Now).Before(e.errorNoteUntil) {
 		e.mu.Unlock()
 		return
 	}
@@ -299,21 +274,7 @@ func (e *Extension) expireErrorNote(gen uint64) {
 }
 
 func (e *Extension) isPluginActive() bool {
-	if e == nil {
-		return false
-	}
-	if !e.registeredAsPlugin.Load() {
-		return true
-	}
-	if e.Kernel == nil || e.Kernel.Plugins == nil {
-		return true
-	}
-	for _, p := range e.Kernel.Plugins.Loaded() {
-		if p.Name == PluginName {
-			return true
-		}
-	}
-	return false
+	return e != nil && core.IsPluginActive(e.registeredAsPlugin.Load(), e.Kernel.PluginRegistry(), PluginName)
 }
 
 func (e *Extension) turnActive() bool {
@@ -354,6 +315,44 @@ func parseVoiceBool(val any) (bool, error) {
 	default:
 		return false, fmt.Errorf("ungültiger voice.enabled-Wert (%T)", val)
 	}
+}
+
+func applyVoiceStringOption(cfg *core.Config, envKey, field string, dst *string) error {
+	if envKey != "" {
+		if envVal := strings.TrimSpace(os.Getenv(envKey)); envVal != "" {
+			v, err := parseNonEmptyString(envVal, field)
+			if err != nil {
+				return err
+			}
+			*dst = v
+			return nil
+		}
+	}
+	if cfg == nil {
+		return nil
+	}
+	if val, ok := cfg.Get("voice", field); ok && val != nil {
+		v, err := parseNonEmptyString(val, field)
+		if err != nil {
+			return err
+		}
+		*dst = v
+	}
+	return nil
+}
+
+func applyVoicePositiveIntOption(cfg *core.Config, field string, dst *int) error {
+	if cfg == nil {
+		return nil
+	}
+	if val, ok := cfg.Get("voice", field); ok && val != nil {
+		n, err := parsePositiveInt(val, field)
+		if err != nil {
+			return err
+		}
+		*dst = n
+	}
+	return nil
 }
 
 func parsePositiveInt(val any, field string) (int, error) {
@@ -463,70 +462,23 @@ func (e *Extension) LoadConfig() (Config, error) {
 		}
 	}
 
-	if envLang := strings.TrimSpace(os.Getenv("S0LITE_VOICE_LANGUAGE")); envLang != "" {
-		lang, err := parseNonEmptyString(envLang, "language")
-		if err != nil {
-			return out, err
-		}
-		out.Language = lang
-	} else if cfg != nil {
-		if val, ok := cfg.Get("voice", "language"); ok && val != nil {
-			lang, err := parseNonEmptyString(val, "language")
-			if err != nil {
-				return out, err
-			}
-			out.Language = lang
-		}
+	if err := applyVoiceStringOption(cfg, "S0LITE_VOICE_LANGUAGE", "language", &out.Language); err != nil {
+		return out, err
 	}
-
-	if cfg != nil {
-		if val, ok := cfg.Get("voice", "ffmpeg"); ok && val != nil {
-			ff, err := parseNonEmptyString(val, "ffmpeg")
-			if err != nil {
-				return out, err
-			}
-			out.FFmpeg = ff
-		}
-		if val, ok := cfg.Get("voice", "inputFormat"); ok && val != nil {
-			inf, err := parseNonEmptyString(val, "inputFormat")
-			if err != nil {
-				return out, err
-			}
-			out.InputFormat = inf
-		}
+	if err := applyVoiceStringOption(cfg, "", "ffmpeg", &out.FFmpeg); err != nil {
+		return out, err
 	}
-
-	if envDev := strings.TrimSpace(os.Getenv("S0LITE_VOICE_DEVICE")); envDev != "" {
-		dev, err := parseNonEmptyString(envDev, "device")
-		if err != nil {
-			return out, err
-		}
-		out.Device = dev
-	} else if cfg != nil {
-		if val, ok := cfg.Get("voice", "device"); ok && val != nil {
-			dev, err := parseNonEmptyString(val, "device")
-			if err != nil {
-				return out, err
-			}
-			out.Device = dev
-		}
+	if err := applyVoiceStringOption(cfg, "", "inputFormat", &out.InputFormat); err != nil {
+		return out, err
 	}
-
-	if cfg != nil {
-		if val, ok := cfg.Get("voice", "maxSeconds"); ok && val != nil {
-			n, err := parsePositiveInt(val, "maxSeconds")
-			if err != nil {
-				return out, err
-			}
-			out.MaxSeconds = n
-		}
-		if val, ok := cfg.Get("voice", "pollMs"); ok && val != nil {
-			n, err := parsePositiveInt(val, "pollMs")
-			if err != nil {
-				return out, err
-			}
-			out.PollMs = n
-		}
+	if err := applyVoiceStringOption(cfg, "S0LITE_VOICE_DEVICE", "device", &out.Device); err != nil {
+		return out, err
+	}
+	if err := applyVoicePositiveIntOption(cfg, "maxSeconds", &out.MaxSeconds); err != nil {
+		return out, err
+	}
+	if err := applyVoicePositiveIntOption(cfg, "pollMs", &out.PollMs); err != nil {
+		return out, err
 	}
 
 	return out, nil

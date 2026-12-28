@@ -24,6 +24,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -570,7 +571,7 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 	var stdout, stderr bytes.Buffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
 	modelExt := extensions.NewModelExtension(cfg, hooks, llm.NewClient(cfg, hooks, tokenSrv.Client()), ui)
-	core.InitPlugin(modelExt.Plugin(), hooks, cmds)
+	testutil.InitPlugin(modelExt.Plugin(), hooks, cmds)
 
 	// 1. CLI `/provider gemini-oauth` startet KEINEN OAuth-Login.
 	if code, err := cmds.Run(context.Background(), "/provider gemini-oauth"); err != nil || code != 0 {

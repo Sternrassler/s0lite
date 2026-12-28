@@ -295,14 +295,11 @@ func TestExecuteNonGlobalHooksRunConfigLoadAndPresetsMerge(t *testing.T) {
 	t.Setenv("S0LITE_HOME", home)
 
 	const presetName = "isolated-preset-test"
-	llm.Presets.Register(llm.Provider{
+	t.Cleanup(llm.Presets.Register(llm.Provider{
 		Name:  presetName,
 		Title: "Isolated Preset",
 		URL:   "https://isolated.example/v1",
-	})
-	t.Cleanup(func() {
-		llm.Presets.Delete(presetName)
-	})
+	}))
 
 	hooks := core.NewHookRegistry()
 	cmds := core.NewCommandRegistry()
@@ -2728,7 +2725,7 @@ func TestExecuteDisabledInputPluginBlocksAskingAndDialogs(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("--provider mit plugins.input=false Exit-Code = %d, stderr=%q", code, stderr.String())
 	}
-	if isPluginLoaded(plugins, "input") {
+	if plugins.IsLoaded("input") {
 		t.Fatal("input-Plugin hätte deaktiviert bleiben müssen")
 	}
 	if capturedUI == nil {

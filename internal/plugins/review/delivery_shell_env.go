@@ -152,18 +152,16 @@ func splitShellAssignText(raw string) (name string, subscript string, hasSubscri
 	if n == 0 {
 		return "", "", false, "", false, ""
 	}
-	i := 0
-	if isShellVarStart(s[0]) {
-		i = 1
-		for i < n && isShellVarCont(s[i]) {
-			i++
-		}
-		name = s[:i]
-	} else {
+	if !isShellVarStart(s[0]) {
 		left, right, eq := strings.Cut(s, "=")
 		left = strings.TrimSuffix(strings.TrimSpace(left), "+")
 		return extractShellVarName(left), "", false, right, eq, ""
 	}
+	i := 1
+	for i < n && isShellVarCont(s[i]) {
+		i++
+	}
+	name = s[:i]
 	if i < n && s[i] == '[' {
 		sub, nextIdx, ok := scanBalancedBracketSubscript(s, i)
 		if !ok {

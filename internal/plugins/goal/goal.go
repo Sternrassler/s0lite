@@ -111,13 +111,6 @@ func NewExtension(
 	}
 }
 
-func (e *Extension) hooks() *core.HookRegistry {
-	if e != nil && e.Hooks != nil {
-		return e.Hooks
-	}
-	return core.Hooks
-}
-
 func (e *Extension) ui() *core.UI {
 	if e != nil && e.UI != nil {
 		return e.UI
@@ -126,11 +119,10 @@ func (e *Extension) ui() *core.UI {
 }
 
 func (e *Extension) config() *core.Config {
-	if e != nil && e.Config != nil {
-		return e.Config
+	if e == nil {
+		return core.ResolveConfig(nil, nil)
 	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(e.Config, nil)
 }
 
 // Stop bricht alle ausstehenden oder laufenden Hintergrund-Runden ab und wartet auf deren Ende.

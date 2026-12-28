@@ -2,7 +2,6 @@ package codex
 
 import (
 	"encoding/json"
-	"github.com/Sternrassler/s0lite/internal/core"
 	"net/http"
 	"slices"
 	"strconv"
@@ -96,55 +95,21 @@ func buildCodexRateLimits(providerName, model string, primary, secondary codexRa
 	}
 }
 
-func isValidSnapshotDate(year, month, day string) bool {
-	if !core.IsASCIIDigits(year) || !core.IsASCIIDigits(month) || !core.IsASCIIDigits(day) {
-		return false
-	}
-	y, err1 := strconv.Atoi(year)
-	m, err2 := strconv.Atoi(month)
-	d, err3 := strconv.Atoi(day)
-	return err1 == nil && err2 == nil && err3 == nil && y >= 1900 && y <= 2999 && m >= 1 && m <= 12 && d >= 1 && d <= 31
-}
-
-func normalizeCodexModelName(s string) string {
-	n := strings.ToLower(strings.TrimSpace(s))
-	if n == "" {
-		return ""
-	}
-	if idx := strings.LastIndex(n, "/"); idx >= 0 {
-		n = n[idx+1:]
-	}
-	// Eindeutige datierte Snapshot-Suffixe (-YYYY-MM-DD oder -YYYYMMDD) entfernen.
-	if len(n) > 11 && n[len(n)-11] == '-' && n[len(n)-6] == '-' && n[len(n)-3] == '-' {
-		tail := n[len(n)-10:]
-		if isValidSnapshotDate(tail[:4], tail[5:7], tail[8:10]) {
-			return n[:len(n)-11]
-		}
-	}
-	if len(n) > 9 && n[len(n)-9] == '-' {
-		tail := n[len(n)-8:]
-		if isValidSnapshotDate(tail[:4], tail[4:6], tail[6:8]) {
-			return n[:len(n)-9]
-		}
-	}
-	return n
-}
-
 func codexFamilyMatchesModel(fam *codexRawFamily, model string) bool {
-	m := normalizeCodexModelName(model)
+	m := llm.NormalizeModelID(model)
 	if m == "" || fam == nil {
 		return false
 	}
-	if limitName := normalizeCodexModelName(fam.limitName); limitName != "" && limitName == m {
+	if limitName := llm.NormalizeModelID(fam.limitName); limitName != "" && limitName == m {
 		return true
 	}
 	fName := strings.ToLower(strings.TrimSpace(fam.name))
 	if fName != "" && fName != "codex" {
-		if normalizeCodexModelName(fName) == m {
+		if llm.NormalizeModelID(fName) == m {
 			return true
 		}
 		if suffix, ok := strings.CutPrefix(fName, "codex-"); ok && suffix != "" {
-			if normalizeCodexModelName(suffix) == m {
+			if llm.NormalizeModelID(suffix) == m {
 				return true
 			}
 		}

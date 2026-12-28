@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 func TestTipsLoadingOrderDeduplicationAndCommand(t *testing.T) {
@@ -75,7 +76,7 @@ func TestTipsLoadingOrderDeduplicationAndCommand(t *testing.T) {
 	var out, errOut bytes.Buffer
 	ui := core.NewUI(strings.NewReader(""), &out, &errOut, func() bool { return false })
 	ext := NewExtension(cfg, hooks, plugins, ui)
-	core.InitPlugin(ext.Plugin(), hooks, cmds)
+	testutil.InitPlugin(ext.Plugin(), hooks, cmds)
 
 	// Vor Trust darf projekt-tipp nicht auftauchen.
 	before := ext.Tips()
@@ -134,7 +135,7 @@ func TestTipsRotationMaxTwoLinesAndMutedPaint(t *testing.T) {
 	var out, errOut bytes.Buffer
 	ui := core.NewUI(strings.NewReader(""), &out, &errOut, func() bool { return true })
 	ext := NewExtension(cfg, hooks, plugins, ui)
-	core.InitPlugin(ext.Plugin(), hooks, cmds)
+	testutil.InitPlugin(ext.Plugin(), hooks, cmds)
 
 	// 10s-Rotation testen.
 	t0 := time.Unix(1000, 0)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 func TestInfoCommandFullDiagnosticsAndHook(t *testing.T) {
@@ -71,14 +72,14 @@ func TestInfoCommandFullDiagnosticsAndHook(t *testing.T) {
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
 	store := chat.NewStore(cfg, hooks, cmds, ui)
 	modelExt := NewModelExtension(cfg, hooks, nil, ui)
-	core.InitPlugin(modelExt.Plugin(), hooks, cmds)
+	testutil.InitPlugin(modelExt.Plugin(), hooks, cmds)
 	ctxExt := NewContextExtension(cfg, hooks)
 	skillsExt := NewSkillsExtension(cfg, hooks, plugins)
 	headerExt := NewHeaderExtension(cfg, hooks, plugins, ui, ctxExt, skillsExt)
 	infoExt := NewInfoExtension(cfg, hooks, plugins, store, nil, ui, headerExt, ctxExt, skillsExt, modelExt)
 	infoExt.ExecutableFunc = func() (string, error) { return "/usr/local/bin/s0lite", nil }
 	infoExt.CommandPathFunc = func() string { return "s0" }
-	core.InitPlugin(infoExt.Plugin(), hooks, cmds)
+	testutil.InitPlugin(infoExt.Plugin(), hooks, cmds)
 
 	hooks.After("extensions.info.info", 0, func(c *core.Call) error {
 		if len(c.Args) > 1 {
@@ -166,7 +167,7 @@ func TestInfoCommandOmitsEmptySections(t *testing.T) {
 	skillsExt := NewSkillsExtension(cfg, hooks, plugins)
 	headerExt := NewHeaderExtension(cfg, hooks, plugins, ui, ctxExt, skillsExt)
 	infoExt := NewInfoExtension(cfg, hooks, plugins, nil, nil, ui, headerExt, ctxExt, skillsExt, nil)
-	core.InitPlugin(infoExt.Plugin(), hooks, cmds)
+	testutil.InitPlugin(infoExt.Plugin(), hooks, cmds)
 
 	code, err := cmds.Run(context.Background(), "/info")
 	if err != nil || code != 0 {
@@ -226,7 +227,7 @@ func TestInfoCollectAndCommandSanitizeTerminalSequences(t *testing.T) {
 	skillsExt := NewSkillsExtension(cfg, hooks, plugins)
 	headerExt := NewHeaderExtension(cfg, hooks, plugins, ui, ctxExt, skillsExt)
 	infoExt := NewInfoExtension(cfg, hooks, plugins, nil, nil, ui, headerExt, ctxExt, skillsExt, nil)
-	core.InitPlugin(infoExt.Plugin(), hooks, cmds)
+	testutil.InitPlugin(infoExt.Plugin(), hooks, cmds)
 
 	hooks.After("extensions.info.info", 0, func(c *core.Call) error {
 		if len(c.Args) > 0 {

@@ -223,11 +223,7 @@ func (e *Extension) persistentConfig() *core.Config {
 }
 
 func (e *Extension) config() *core.Config {
-	if cfg := e.persistentConfig(); cfg != nil {
-		return cfg
-	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(e.persistentConfig(), nil)
 }
 
 func (e *Extension) toolsRegistry() *tools.Registry {
@@ -247,21 +243,7 @@ func (e *Extension) refresh() {
 }
 
 func (e *Extension) isPluginActive() bool {
-	if e == nil {
-		return false
-	}
-	if !e.registeredAsPlugin.Load() {
-		return true
-	}
-	if e.Kernel == nil || e.Kernel.Plugins == nil {
-		return true
-	}
-	for _, p := range e.Kernel.Plugins.Loaded() {
-		if p.Name == PluginName {
-			return true
-		}
-	}
-	return false
+	return e != nil && core.IsPluginActive(e.registeredAsPlugin.Load(), e.Kernel.PluginRegistry(), PluginName)
 }
 
 // Sync synchronisiert die registrierten Tools mit der aktuellen Konfiguration und dem Plugin-Status

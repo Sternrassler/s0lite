@@ -11,6 +11,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 func writeSkillMD(t *testing.T, root, dirName, content string) string {
@@ -183,7 +184,7 @@ func TestSkillsFrontmatterParserListingAndSection(t *testing.T) {
 	ag := agent.NewAgent(store, nil, nil, hooks, cmds, cfg)
 
 	skillsExt := NewSkillsExtension(cfg, hooks, plugins)
-	core.InitPlugin(skillsExt.Plugin(), hooks, cmds)
+	testutil.InitPlugin(skillsExt.Plugin(), hooks, cmds)
 
 	if listing := skillsExt.Listing(); listing != "" {
 		t.Fatalf("Listing() ohne Skills = %q, erwartet leer", listing)

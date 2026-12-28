@@ -230,3 +230,41 @@ func TestPKCELoginSecurityAndExchange(t *testing.T) {
 		t.Fatalf("Exchange-Ergebnis unerwartet: tok=%+v code=%q state=%q", tok, gotCode, gotState)
 	}
 }
+
+func TestIsHTTPSHostAndDefaultHTTPClient(t *testing.T) {
+	cases := []struct {
+		raw     string
+		domains []string
+		want    bool
+	}{
+		{"https://api.anthropic.com/v1/messages", []string{"anthropic.com"}, true},
+		{"https://anthropic.com/v1", []string{"anthropic.com"}, true},
+		{"https://api.googleapis.com./v1", []string{"googleapis.com"}, true},
+		{"https://api.moonshot.cn/v1", []string{"kimi.com", "moonshot.ai", "moonshot.cn"}, true},
+		{"http://api.anthropic.com/v1", []string{"anthropic.com"}, false},
+		{"https://evil-anthropic.com/v1", []string{"anthropic.com"}, false},
+		{"https://.googleapis.com/v1", []string{"googleapis.com"}, false},
+		{"https:///v1", []string{"googleapis.com"}, false},
+	}
+	for _, tc := range cases {
+		u, err := url.Parse(tc.raw)
+		if err != nil {
+			t.Fatalf("url.Parse(%q): %v", tc.raw, err)
+		}
+		if got := IsHTTPSHost(u, tc.domains...); got != tc.want {
+			t.Fatalf("IsHTTPSHost(%q, %v) = %v, erwartet %v", tc.raw, tc.domains, got, tc.want)
+		}
+	}
+	if IsHTTPSHost(nil, "anthropic.com") {
+		t.Fatal("IsHTTPSHost(nil) muss false liefern")
+	}
+
+	custom := &http.Client{Timeout: 5 * time.Second}
+	if got := DefaultHTTPClient(30*time.Second, nil, custom); got != custom {
+		t.Fatalf("DefaultHTTPClient hat nicht den ersten nicht-nil Client geliefert")
+	}
+	def := DefaultHTTPClient(12*time.Second, nil)
+	if def == nil || def.Timeout != 12*time.Second {
+		t.Fatalf("DefaultHTTPClient Fallback-Timeout = %v, erwartet 12s", def)
+	}
+}

@@ -405,7 +405,7 @@ func killRecorder(rec Recorder) {
 }
 
 func (e *Extension) startRecording(box core.InputBoxPort, cfg Config) {
-	if h := e.hooks(); h != nil {
+	if h := core.ResolveHooks(e.Hooks, nil); h != nil {
 		_, _ = h.Invoke("stats.record", nil, "plugin", PluginName, true, time.Duration(0))
 	}
 	draft := box.CurrentText()

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 type tarTestEntry struct {
@@ -119,7 +120,7 @@ func TestGitHubManifestDownloadAndRevisionExtraction(t *testing.T) {
 	gh.RawBaseURL = srv.URL
 	gh.APIBaseURL = srv.URL
 	gh.HTTPClient = srv.Client()
-	core.InitPlugin(gh.Plugin(), hooks, nil)
+	testutil.InitPlugin(gh.Plugin(), hooks, nil)
 
 	// Default ref -> HEAD
 	resHead, err := hooks.InvokeContext(context.Background(), "plugins.manifest", nil, PluginSource{

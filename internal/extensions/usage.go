@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math"
 	"math/big"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -442,47 +441,13 @@ func formatCostText(hasCost bool, costUSD usage.Decimal, uncostedCalls int) stri
 	return usage.FormatCostTotal(costUSD.Rat(), uncostedCalls)
 }
 
-func isDatedSnapshotTuple(year, month, day string) bool {
-	if !core.IsASCIIDigits(year) || !core.IsASCIIDigits(month) || !core.IsASCIIDigits(day) {
-		return false
-	}
-	y, err1 := strconv.Atoi(year)
-	m, err2 := strconv.Atoi(month)
-	d, err3 := strconv.Atoi(day)
-	return err1 == nil && err2 == nil && err3 == nil && y >= 1900 && y <= 2999 && m >= 1 && m <= 12 && d >= 1 && d <= 31
-}
-
-func normalizeLimitModelID(model string) string {
-	s := strings.ToLower(strings.TrimSpace(model))
-	if s == "" {
-		return ""
-	}
-	if idx := strings.LastIndex(s, "/"); idx >= 0 {
-		s = s[idx+1:]
-	}
-	// Nur eindeutig erkannte datierte Snapshot-Suffixe (-YYYY-MM-DD oder -YYYYMMDD) abstreifen.
-	if len(s) > 11 && s[len(s)-11] == '-' && s[len(s)-6] == '-' && s[len(s)-3] == '-' {
-		tail := s[len(s)-10:]
-		if isDatedSnapshotTuple(tail[:4], tail[5:7], tail[8:10]) {
-			return s[:len(s)-11]
-		}
-	}
-	if len(s) > 9 && s[len(s)-9] == '-' {
-		tail := s[len(s)-8:]
-		if isDatedSnapshotTuple(tail[:4], tail[4:6], tail[6:8]) {
-			return s[:len(s)-9]
-		}
-	}
-	return s
-}
-
 func modelsCompatibleForLimits(activeModel, limitModel string) bool {
 	a := strings.ToLower(strings.TrimSpace(activeModel))
 	b := strings.ToLower(strings.TrimSpace(limitModel))
 	if a == "" || b == "" || a == b {
 		return true
 	}
-	return normalizeLimitModelID(a) == normalizeLimitModelID(b)
+	return llm.NormalizeModelID(a) == llm.NormalizeModelID(b)
 }
 
 func limitsMatchSelection(rl *llm.RateLimits, activeProv, activeModel string) bool {

@@ -165,7 +165,7 @@ func (e *Extension) persistAndWarn(ctx context.Context, origReqMsgs, cleanedReqM
 			}
 		}
 	}
-	e.ui().Write(
+	core.ResolveUI(e.UI).Write(
 		fmt.Sprintf("Warnung: Bilder aus %d Nachricht(en) entfernt, da das Modell die Anfrage abgelehnt hat.\n", removedCount),
 		core.WriteOptions{Color: "warning"},
 	)

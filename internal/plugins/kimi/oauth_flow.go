@@ -25,13 +25,13 @@ func (a *Adapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refr
 	form.Set("grant_type", "refresh_token")
 	form.Set("refresh_token", refreshToken)
 	form.Set("client_id", clientID)
-	return auth.ExchangeFormToken(ctx, a.authHTTPClient(), a.tokenURL(), form, "Kimi-OAuth")
+	return auth.ExchangeFormToken(ctx, auth.DefaultHTTPClient(30*time.Second, a.HTTPClient), a.tokenURL(), form, "Kimi-OAuth")
 }
 
 func (a *Adapter) ensureFreshToken(ctx context.Context, cfg *core.Config) (string, error) {
 	return auth.EnsureFreshEnvToken(ctx, cfg, &a.authMu, auth.RefreshTokenSpec{
 		TokenSpec:      tokenSpec,
-		Now:            a.now,
+		Now:            a.Now,
 		RefreshSkew:    RefreshSkew,
 		FallbackJWTExp: true,
 		MissingMsg:     "nicht bei Kimi angemeldet (keine Kimi-OAuth-Tokens gefunden) – wähle kimi im interaktiven /provider-Dialog zur Anmeldung",
@@ -50,7 +50,7 @@ func (a *Adapter) requestDeviceCodeWithBase(ctx context.Context, cfg *core.Confi
 		ctx = context.Background()
 	}
 	if httpClient == nil {
-		httpClient = a.authHTTPClient()
+		httpClient = auth.DefaultHTTPClient(30*time.Second, a.HTTPClient)
 	}
 	clientID := a.clientID(cfg)
 	if clientID == "" {
@@ -130,7 +130,7 @@ func (a *Adapter) pollDeviceTokenWithBase(ctx context.Context, cfg *core.Config,
 		ctx = context.Background()
 	}
 	if httpClient == nil {
-		httpClient = a.authHTTPClient()
+		httpClient = auth.DefaultHTTPClient(30*time.Second, a.HTTPClient)
 	}
 	if interval <= 0 {
 		interval = defaultPollInterval
@@ -268,7 +268,7 @@ func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *c
 		return err
 	}
 
-	httpClient := a.authHTTPClient()
+	httpClient := auth.DefaultHTTPClient(30*time.Second, a.HTTPClient)
 	baseURL := strings.TrimSpace(targetAuthBaseURL)
 	if a != nil && strings.TrimSpace(a.AuthBaseURL) != "" {
 		baseURL = strings.TrimRight(strings.TrimSpace(a.AuthBaseURL), "/")
@@ -329,7 +329,7 @@ func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *c
 		return nil
 	}
 	if loginOK {
-		if err := auth.SaveEnvTokens(cfg, tokenSpec, loginTok.AccessToken, loginTok.RefreshToken, auth.ComputeExpiresAt(a.now(), loginTok.ExpiresIn)); err != nil {
+		if err := auth.SaveEnvTokens(cfg, tokenSpec, loginTok.AccessToken, loginTok.RefreshToken, auth.ComputeExpiresAt(core.Now(a.Now), loginTok.ExpiresIn)); err != nil {
 			return err
 		}
 		if strings.TrimSpace(targetAuthBaseURL) != "" {
@@ -337,7 +337,7 @@ func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *c
 				return err
 			}
 		}
-		return setKimiAuthMode(cfg, authModeOAuth)
+		return auth.SaveProviderAuthMode(cfg, PresetName, authModeOAuth, "Kimi")
 	}
 	if dlgErr != nil && !errors.Is(dlgErr, context.Canceled) && !errors.Is(dlgErr, context.DeadlineExceeded) {
 		return dlgErr

@@ -33,7 +33,7 @@ func (a *Adapter) startPKCELogin(cfg *core.Config) (*auth.PKCELoginSession, erro
 			if err != nil {
 				return auth.TokenResponse{}, err
 			}
-			if err := auth.SaveEnvTokens(cfg, tokenSpec, tok.AccessToken, tok.RefreshToken, auth.ComputeExpiresAt(a.now(), tok.ExpiresIn)); err != nil {
+			if err := auth.SaveEnvTokens(cfg, tokenSpec, tok.AccessToken, tok.RefreshToken, auth.ComputeExpiresAt(core.Now(a.Now), tok.ExpiresIn)); err != nil {
 				return auth.TokenResponse{}, err
 			}
 			return tok, nil

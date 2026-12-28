@@ -20,6 +20,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/terminal"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
@@ -2879,7 +2880,7 @@ func TestDeliveryGuardRound5ReviewFindings(t *testing.T) {
 		mgr := terminal.NewManager(h.hooks, h.ui)
 		mgr.SetDir(h.repoDir)
 		defer mgr.CloseAll()
-		core.InitPlugin(terminal.Plugin(mgr, nil), h.hooks, nil)
+		testutil.InitPlugin(terminal.Plugin(mgr, nil), h.hooks, nil)
 
 		otherRepo := setupTempGitRepo(t)
 		cdRes := mgr.Execute(context.Background(), terminal.Request{Session: 0, Command: "cd " + otherRepo})
