@@ -364,7 +364,11 @@ func (a *Adapter) triggerUsageRefresh(prov llm.Provider, model string) {
 }
 
 func (a *Adapter) usageHTTPClient(initialURL *url.URL) *http.Client {
-	base := auth.DefaultHTTPClient(30*time.Second, a.HTTPClient)
+	var customHTTP *http.Client
+	if a != nil {
+		customHTTP = a.HTTPClient
+	}
+	base := auth.DefaultHTTPClient(30*time.Second, customHTTP)
 	cloned := *base
 	prevCheck := base.CheckRedirect
 	enforceOAuthHosts := a == nil || strings.TrimSpace(a.UsagesURL) == ""

@@ -39,6 +39,29 @@ case "$MODE" in
     else
       echo "Hinweis: golangci-lint nicht installiert (übersprungen im --merge-Lauf)."
     fi
+    if command -v deadcode >/dev/null 2>&1; then
+      echo "==> [Gate: --merge] deadcode ./cmd/s0lite"
+      DEAD_OUT="$(deadcode ./cmd/s0lite)"
+      if [[ -n "$DEAD_OUT" ]]; then
+        echo "Nicht erreichbarer Produktionscode gefunden:" >&2
+        echo "$DEAD_OUT" >&2
+        exit 1
+      fi
+    elif [[ "${CI:-}" == "true" ]]; then
+      echo "FEHLER: deadcode ist für --merge in CI erforderlich." >&2
+      exit 1
+    else
+      echo "Hinweis: deadcode nicht installiert (übersprungen im lokalen --merge-Lauf)."
+    fi
+    if command -v staticcheck >/dev/null 2>&1; then
+      echo "==> [Gate: --merge] staticcheck ./..."
+      staticcheck -checks='all,-QF*,-ST1000,-ST1003,-ST1005,-ST1016,-ST1020,-ST1021,-ST1022,-ST1023' ./...
+    elif [[ "${CI:-}" == "true" ]]; then
+      echo "FEHLER: staticcheck ist für --merge in CI erforderlich." >&2
+      exit 1
+    else
+      echo "Hinweis: staticcheck nicht installiert (übersprungen im lokalen --merge-Lauf)."
+    fi
     if command -v govulncheck >/dev/null 2>&1; then
       echo "==> [Gate: --merge] govulncheck ./..."
       govulncheck ./...
@@ -57,6 +80,25 @@ case "$MODE" in
       golangci-lint run ./...
     else
       echo "FEHLER: golangci-lint ist für --release erforderlich." >&2
+      exit 1
+    fi
+    if command -v deadcode >/dev/null 2>&1; then
+      echo "==> [Gate: --release] deadcode ./cmd/s0lite"
+      DEAD_OUT="$(deadcode ./cmd/s0lite)"
+      if [[ -n "$DEAD_OUT" ]]; then
+        echo "Nicht erreichbarer Produktionscode gefunden:" >&2
+        echo "$DEAD_OUT" >&2
+        exit 1
+      fi
+    else
+      echo "FEHLER: deadcode ist für --release erforderlich." >&2
+      exit 1
+    fi
+    if command -v staticcheck >/dev/null 2>&1; then
+      echo "==> [Gate: --release] staticcheck ./..."
+      staticcheck -checks='all,-QF*,-ST1000,-ST1003,-ST1005,-ST1016,-ST1020,-ST1021,-ST1022,-ST1023' ./...
+    else
+      echo "FEHLER: staticcheck ist für --release erforderlich." >&2
       exit 1
     fi
     echo "==> [Gate: --release] Build-Check"

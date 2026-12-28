@@ -23,12 +23,6 @@ func effectiveReasoningDisplay(cfg *core.Config, prov llm.Provider, modelID stri
 	return core.CurrentReasoningLevel(cfg, prov.Name, modelID, fieldPath)
 }
 
-func singleLineSanitized(s string) string {
-	cleaned := core.SanitizeTerminalText(s)
-	cleaned = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ", "\t", " ").Replace(cleaned)
-	return strings.TrimSpace(cleaned)
-}
-
 func (e *Extension) statusLineWithConfig(rc RouterConfig) string {
 	cfg := e.config()
 	baseProv, baseModel := core.ActiveProviderAndModel(cfg)
@@ -81,24 +75,24 @@ func (e *Extension) statusLineWithConfig(rc RouterConfig) string {
 	}
 
 	line := fmt.Sprintf("router: %s · tier: %s -> %s/%s [%s]",
-		singleLineSanitized(rc.Mode),
-		singleLineSanitized(tierDisplay),
-		singleLineSanitized(provName),
-		singleLineSanitized(targetModel),
-		singleLineSanitized(targetReasoning),
+		core.SanitizeSingleLineTrimmed(rc.Mode),
+		core.SanitizeSingleLineTrimmed(tierDisplay),
+		core.SanitizeSingleLineTrimmed(provName),
+		core.SanitizeSingleLineTrimmed(targetModel),
+		core.SanitizeSingleLineTrimmed(targetReasoning),
 	)
 
 	if rc.Mode == ModeHint && hintTier != "" {
-		hintPart := "hint -> " + singleLineSanitized(hintTier)
+		hintPart := "hint -> " + core.SanitizeSingleLineTrimmed(hintTier)
 		if hintReason != "" {
-			hintPart += " (" + singleLineSanitized(hintReason) + ")"
+			hintPart += " (" + core.SanitizeSingleLineTrimmed(hintReason) + ")"
 		}
 		line += " · " + hintPart
 	} else if tierApplies && activeReason != "" && activeName != "" {
-		line += " · " + singleLineSanitized(activeReason)
+		line += " · " + core.SanitizeSingleLineTrimmed(activeReason)
 	}
 
-	return singleLineSanitized(line)
+	return core.SanitizeSingleLineTrimmed(line)
 }
 
 func (e *Extension) compactStatuslineText(rc RouterConfig) string {
@@ -136,21 +130,21 @@ func (e *Extension) compactStatuslineText(rc RouterConfig) string {
 			}
 			targetLabel := formatTierModel(spec, targetModel)
 			if baseModel != "" && targetModel != "" && (baseModel != targetModel || baseLabel != targetLabel) {
-				return singleLineSanitized("⇄ " + baseLabel + " -> " + targetLabel)
+				return core.SanitizeSingleLineTrimmed("⇄ " + baseLabel + " -> " + targetLabel)
 			}
 			if targetModel != "" {
-				return singleLineSanitized("⇄ " + activeName + ":" + targetLabel)
+				return core.SanitizeSingleLineTrimmed("⇄ " + activeName + ":" + targetLabel)
 			}
 		}
 	}
 	if mode == ModeHint && hintTier != "" {
 		if spec, ok := tierMap[hintTier]; ok && strings.TrimSpace(spec.Model) != "" && baseModel != "" {
 			targetLabel := formatTierModel(spec, strings.TrimSpace(spec.Model))
-			return singleLineSanitized("⇄ " + baseLabel + " ~> " + targetLabel)
+			return core.SanitizeSingleLineTrimmed("⇄ " + baseLabel + " ~> " + targetLabel)
 		}
-		return singleLineSanitized("⇄ hint:" + hintTier)
+		return core.SanitizeSingleLineTrimmed("⇄ hint:" + hintTier)
 	}
-	return singleLineSanitized("⇄ " + mode)
+	return core.SanitizeSingleLineTrimmed("⇄ " + mode)
 }
 
 func (e *Extension) onStatuslineItems(call *core.Call) error {
@@ -185,11 +179,11 @@ func (e *Extension) onInputNotes(call *core.Call) error {
 	var notes []string
 	u := e.ui()
 	if rc.Mode == ModeHint && hintTier != "" {
-		msg := fmt.Sprintf("Router-Hinweis: empfiehlt Tier %q", singleLineSanitized(hintTier))
+		msg := fmt.Sprintf("Router-Hinweis: empfiehlt Tier %q", core.SanitizeSingleLineTrimmed(hintTier))
 		if hintReason != "" {
-			msg += " (" + singleLineSanitized(hintReason) + ")"
+			msg += " (" + core.SanitizeSingleLineTrimmed(hintReason) + ")"
 		}
-		msg += " — /router set " + singleLineSanitized(hintTier)
+		msg += " — /router set " + core.SanitizeSingleLineTrimmed(hintTier)
 		notes = append(notes, u.Paint(core.SanitizeTerminalText(msg), "warning", false))
 	}
 	if len(rc.Errors) > 0 {
@@ -312,17 +306,17 @@ func (e *Extension) runRouterStatus() (int, error) {
 	}
 
 	u := e.ui()
-	modeNote := singleLineSanitized(rc.Mode)
+	modeNote := core.SanitizeSingleLineTrimmed(rc.Mode)
 	if rc.ModeFromRuntime {
 		modeNote += " (Laufzeit-Override)"
 	} else if rc.ModeFromEnv {
 		modeNote += fmt.Sprintf(" (via %s)", EnvRouterMode)
 	}
 	u.Write(fmt.Sprintf("Router mode: %s\n", modeNote), core.WriteOptions{})
-	u.Write(fmt.Sprintf("Auto-Reset: %v (resetTier: %s)\n", rc.AutoReset, singleLineSanitized(emptyDash(rc.ResetTier))), core.WriteOptions{})
+	u.Write(fmt.Sprintf("Auto-Reset: %v (resetTier: %s)\n", rc.AutoReset, core.SanitizeSingleLineTrimmed(emptyDash(rc.ResetTier))), core.WriteOptions{})
 	u.Write(fmt.Sprintf("Statusline: %s\n", boolOnOff(rc.Statusline)), core.WriteOptions{})
-	u.Write(fmt.Sprintf("Base: %s/%s\n", singleLineSanitized(emptyDash(baseProv)), singleLineSanitized(emptyDash(baseModel))), core.WriteOptions{})
-	activeLine := fmt.Sprintf("Active tier: %s (source: %s)", singleLineSanitized(activeTier), singleLineSanitized(emptyDash(activeSource)))
+	u.Write(fmt.Sprintf("Base: %s/%s\n", core.SanitizeSingleLineTrimmed(emptyDash(baseProv)), core.SanitizeSingleLineTrimmed(emptyDash(baseModel))), core.WriteOptions{})
+	activeLine := fmt.Sprintf("Active tier: %s (source: %s)", core.SanitizeSingleLineTrimmed(activeTier), core.SanitizeSingleLineTrimmed(emptyDash(activeSource)))
 	if activeSource == "manual" {
 		switch {
 		case rc.Mode == ModeOff:
@@ -335,26 +329,26 @@ func (e *Extension) runRouterStatus() (int, error) {
 	}
 	u.Write(activeLine+"\n", core.WriteOptions{})
 	if activeReason != "" {
-		u.Write(fmt.Sprintf("Reason: %s\n", singleLineSanitized(activeReason)), core.WriteOptions{})
+		u.Write(fmt.Sprintf("Reason: %s\n", core.SanitizeSingleLineTrimmed(activeReason)), core.WriteOptions{})
 	}
 	if line := e.statusLineWithConfig(rc); line != "" {
 		u.Write(fmt.Sprintf("Effective: %s\n", line), core.WriteOptions{})
 	}
 	if hintTier != "" {
-		u.Write(fmt.Sprintf("Hint: %s (%s)\n", singleLineSanitized(hintTier), singleLineSanitized(hintReason)), core.WriteOptions{})
+		u.Write(fmt.Sprintf("Hint: %s (%s)\n", core.SanitizeSingleLineTrimmed(hintTier), core.SanitizeSingleLineTrimmed(hintReason)), core.WriteOptions{})
 	}
 	if lastDec.Tier != "" {
 		u.Write(fmt.Sprintf("Last decision: %s [%s] -> %s/%s (%s)\n",
-			singleLineSanitized(lastDec.Tier),
-			singleLineSanitized(lastDec.Source),
-			singleLineSanitized(emptyDash(lastDec.Provider)),
-			singleLineSanitized(emptyDash(lastDec.Model)),
-			singleLineSanitized(emptyDash(lastDec.Reason)),
+			core.SanitizeSingleLineTrimmed(lastDec.Tier),
+			core.SanitizeSingleLineTrimmed(lastDec.Source),
+			core.SanitizeSingleLineTrimmed(emptyDash(lastDec.Provider)),
+			core.SanitizeSingleLineTrimmed(emptyDash(lastDec.Model)),
+			core.SanitizeSingleLineTrimmed(emptyDash(lastDec.Reason)),
 		), core.WriteOptions{})
 	}
 
 	if len(tierMap) > 0 {
-		u.Write(fmt.Sprintf("Tiers (%s):\n", singleLineSanitized(matchedProv)), core.WriteOptions{})
+		u.Write(fmt.Sprintf("Tiers (%s):\n", core.SanitizeSingleLineTrimmed(matchedProv)), core.WriteOptions{})
 		for _, name := range sortedTierNames(tierMap) {
 			t := tierMap[name]
 			targetProv := effectiveProviderForTier(cfg, llm.Provider{Name: baseProv}, baseProv, t)
@@ -364,7 +358,7 @@ func (e *Extension) runRouterStatus() (int, error) {
 			if t.Description != "" {
 				line += " — " + t.Description
 			}
-			u.Write(singleLineSanitized(line)+"\n", core.WriteOptions{})
+			u.Write(core.SanitizeSingleLineTrimmed(line)+"\n", core.WriteOptions{})
 		}
 	} else {
 		u.Write("Tiers: (keine für aktiven Provider konfiguriert)\n", core.WriteOptions{})
@@ -374,12 +368,12 @@ func (e *Extension) runRouterStatus() (int, error) {
 	tel := e.TelemetrySnapshot()
 	u.Write(fmt.Sprintf("Telemetry: matched=%d · unmatched=%d · multi_match=%d\n", tel.Matched, tel.Unmatched, tel.MultiMatch), core.WriteOptions{})
 	for _, errMsg := range rc.Errors {
-		u.Write("Warnung: "+singleLineSanitized(errMsg)+"\n", core.WriteOptions{Color: "warning"})
+		u.Write("Warnung: "+core.SanitizeSingleLineTrimmed(errMsg)+"\n", core.WriteOptions{Color: "warning"})
 	}
 	if len(rc.Warnings) > 0 {
 		u.Write("Hinweis: Regel-Warnungen (valide Regeln bleiben aktiv):\n", core.WriteOptions{Color: "warning"})
 		for _, warnMsg := range rc.Warnings {
-			u.Write("  - "+singleLineSanitized(warnMsg)+"\n", core.WriteOptions{Color: "warning"})
+			u.Write("  - "+core.SanitizeSingleLineTrimmed(warnMsg)+"\n", core.WriteOptions{Color: "warning"})
 		}
 	}
 	return 0, nil
@@ -463,10 +457,10 @@ func (e *Extension) runRouterSet(tierName string) (int, error) {
 
 	if rc.Mode == ModeOff {
 		e.ui().Write(fmt.Sprintf("Warnung: Router ist aus (Modus off) — Tier %s -> %s/%s [%s] wurde nur vorgemerkt und ist inaktiv; zuerst /router auto oder /router hint ausführen.\n",
-			singleLineSanitized(tier.Name),
-			singleLineSanitized(emptyDash(targetProv.Name)),
-			singleLineSanitized(emptyDash(targetModel)),
-			singleLineSanitized(targetReasoning),
+			core.SanitizeSingleLineTrimmed(tier.Name),
+			core.SanitizeSingleLineTrimmed(emptyDash(targetProv.Name)),
+			core.SanitizeSingleLineTrimmed(emptyDash(targetModel)),
+			core.SanitizeSingleLineTrimmed(targetReasoning),
 		), core.WriteOptions{Color: "warning"})
 		return 0, nil
 	}
@@ -474,17 +468,17 @@ func (e *Extension) runRouterSet(tierName string) (int, error) {
 	lifecycleNote := " (Regel-Routing pausiert bis /router reset)"
 	if rc.AutoReset {
 		if rc.ResetTier != "" {
-			lifecycleNote = fmt.Sprintf(" (Regel-Routing pausiert; wird nach dem Turn auf %s zurückgesetzt)", singleLineSanitized(rc.ResetTier))
+			lifecycleNote = fmt.Sprintf(" (Regel-Routing pausiert; wird nach dem Turn auf %s zurückgesetzt)", core.SanitizeSingleLineTrimmed(rc.ResetTier))
 		} else {
 			lifecycleNote = " (Regel-Routing pausiert; wird nach dem Turn auf Benutzer-Basis zurückgesetzt)"
 		}
 	}
 
 	e.ui().Write(fmt.Sprintf("Router tier: %s -> %s/%s [%s]%s\n",
-		singleLineSanitized(tier.Name),
-		singleLineSanitized(emptyDash(targetProv.Name)),
-		singleLineSanitized(emptyDash(targetModel)),
-		singleLineSanitized(targetReasoning),
+		core.SanitizeSingleLineTrimmed(tier.Name),
+		core.SanitizeSingleLineTrimmed(emptyDash(targetProv.Name)),
+		core.SanitizeSingleLineTrimmed(emptyDash(targetModel)),
+		core.SanitizeSingleLineTrimmed(targetReasoning),
 		lifecycleNote,
 	), core.WriteOptions{})
 	return 0, nil
@@ -501,7 +495,7 @@ func (e *Extension) runRouterReset() (int, error) {
 	if tier == "" {
 		tier = "base"
 	}
-	e.ui().Write(fmt.Sprintf("Router reset: %s\n", singleLineSanitized(tier)), core.WriteOptions{})
+	e.ui().Write(fmt.Sprintf("Router reset: %s\n", core.SanitizeSingleLineTrimmed(tier)), core.WriteOptions{})
 	return 0, nil
 }
 

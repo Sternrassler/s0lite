@@ -168,11 +168,11 @@ func (e *Extension) runImageCommand(ctx context.Context, args string) (int, erro
 
 	dataURL := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(data)
 	textPart := llm.ContentPart{
-		Type: "text",
+		Type: llm.ContentTypeText,
 		Text: fmt.Sprintf("[Image %s]", absPath),
 	}
 	imgPart := llm.ContentPart{
-		Type:     "image_url",
+		Type:     llm.ContentTypeImageURL,
 		ImageURL: &llm.ImageURL{URL: dataURL},
 	}
 

@@ -179,7 +179,7 @@ func appendTextToMessage(msg *Message, extra string) {
 	case []ContentPart:
 		cp := make([]ContentPart, len(v), len(v)+1)
 		copy(cp, v)
-		cp = append(cp, ContentPart{Type: "text", Text: "\n\n" + extra})
+		cp = append(cp, ContentPart{Type: ContentTypeText, Text: "\n\n" + extra})
 		msg.Content = cp
 	default:
 		msg.Content = extra
@@ -193,14 +193,14 @@ func WriteWithConfig(cfg *core.Config, messages []Message, tools []ToolDef) []Me
 
 	for _, msg := range copied {
 		switch {
-		case msg.Role == "tool":
+		case msg.Role == RoleTool:
 			text := escapeToolResponseText(msg.Text())
 			out = append(out, Message{
-				Role:    "user",
+				Role:    RoleUser,
 				Content: toolResponseOpenTag + "\n" + text + "\n" + toolResponseCloseTag,
 				Extras:  msg.Extras,
 			})
-		case msg.Role == "assistant" && len(msg.ToolCalls) > 0:
+		case msg.Role == RoleAssistant && len(msg.ToolCalls) > 0:
 			var blocks []string
 			if txt := msg.Text(); txt != "" {
 				blocks = append(blocks, txt)
@@ -218,10 +218,10 @@ func WriteWithConfig(cfg *core.Config, messages []Message, tools []ToolDef) []Me
 
 	if len(tools) > 0 {
 		toolsSection := formatToolsSection(cfg, tools)
-		if len(out) > 0 && out[0].Role == "system" {
+		if len(out) > 0 && out[0].Role == RoleSystem {
 			appendTextToMessage(&out[0], toolsSection)
 		} else {
-			out = append([]Message{{Role: "system", Content: toolsSection}}, out...)
+			out = append([]Message{{Role: RoleSystem, Content: toolsSection}}, out...)
 		}
 	}
 	return out

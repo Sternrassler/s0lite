@@ -53,18 +53,17 @@ func (h *HeaderExtension) hooks() *core.HookRegistry {
 }
 
 func (h *HeaderExtension) ui() *core.UI {
-	if h != nil && h.UI != nil {
-		return h.UI
+	if h == nil {
+		return core.DefaultUI
 	}
-	return core.DefaultUI
+	return core.ResolveUI(h.UI)
 }
 
 func (h *HeaderExtension) config() *core.Config {
-	if h != nil && h.Config != nil {
-		return h.Config
+	if h == nil {
+		return core.ResolveConfig(nil, nil)
 	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(h.Config, nil)
 }
 
 func (h *HeaderExtension) currentCwd() string {

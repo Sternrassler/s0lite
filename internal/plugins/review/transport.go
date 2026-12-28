@@ -83,7 +83,7 @@ func (r ReviewerResult) Clone() ReviewerResult {
 	return cp
 }
 
-// ReviewerRequest bündelt alle Eingaben für einen einzelnen ReviewerTransport-Aufruf.
+// ReviewerRequest bündelt alle Eingaben für einen einzelnen NativeTransport-Aufruf.
 type ReviewerRequest struct {
 	Config               Config
 	ReviewerID           string
@@ -110,13 +110,7 @@ type ReviewerRequest struct {
 	SystemPrompt         string
 }
 
-// ReviewerTransport ist das erweiterbare Ausführungs-Interface für Reviewer-Transports
-// (v1: NativeTransport; perspektivisch erweiterbar um transport: "cli").
-type ReviewerTransport interface {
-	RunReview(ctx context.Context, req ReviewerRequest) (ReviewerResult, error)
-}
-
-// NativeTransport implementiert ReviewerTransport (transport: "native") über
+// NativeTransport implementiert NativeTransport (transport: "native") über
 // llm.NewReviewRequestBuilder und (*llm.Client).CompleteIsolated samt lokalem Read-only-Tool-Loop.
 type NativeTransport struct {
 	Client *llm.Client
@@ -401,8 +395,8 @@ func buildInitialReviewMessages(
 
 	redacted := sanObj.Redacted || criteriaRedacted || sanUserPrompt.Redacted
 	return []llm.Message{
-		{Role: "system", Content: sysPrompt},
-		{Role: "user", Content: sanUserPrompt.Text},
+		{Role: llm.RoleSystem, Content: sysPrompt},
+		{Role: llm.RoleUser, Content: sanUserPrompt.Text},
 	}, redacted
 }
 
@@ -462,7 +456,7 @@ func (l *nativeReviewLoop) buildStepRequest() (llm.Request, error) {
 	reqMessages := l.messages
 	if finalStep && len(l.messages) > 2 {
 		reqMessages = append(slices.Clone(l.messages), llm.Message{
-			Role: "user",
+			Role: llm.RoleUser,
 			Content: "Hinweis: Das Schritt- oder Tool-Call-Budget ist erreicht. " +
 				"Es stehen keine weiteren Tool-Aufrufe mehr zur Verfügung. " +
 				"Gib jetzt abschließend ausschließlich das geforderte JSON-Urteil auf Basis des Diffs und deiner bisherigen Erkenntnisse aus.",
@@ -540,7 +534,7 @@ func (l *nativeReviewLoop) handleToolCalls(ctx context.Context, msg llm.Message)
 		}
 
 		l.messages = append(l.messages, llm.Message{
-			Role:       "tool",
+			Role:       llm.RoleTool,
 			ToolCallID: tc.ID,
 			Name:       toolName,
 			Content:    toolOut,
@@ -562,9 +556,9 @@ func (l *nativeReviewLoop) finalizeResponse(rawText string) bool {
 		if !l.formatRetried && l.budget.RemainingSteps() > 0 {
 			l.formatRetried = true
 			l.messages = append(l.messages,
-				llm.Message{Role: "assistant", Content: sanResp.Text},
+				llm.Message{Role: llm.RoleAssistant, Content: sanResp.Text},
 				llm.Message{
-					Role: "user",
+					Role: llm.RoleUser,
 					Content: "Hinweis: Deine letzte Antwort enthielt kein gültiges JSON-Urteil (" + parseErr.Error() + "). " +
 						"Gib jetzt ausschließlich das strukturierte JSON-Urteil im geforderten Schema (`{\"verdict\":\"erfuellt|offen|gestoppt\",\"summary\":\"...\",\"findings\":[],\"gaps\":[],\"signals\":{...}}`) ohne weiteren Fließtext aus.",
 				},

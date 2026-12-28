@@ -27,9 +27,6 @@ const (
 	MaxPreviousRecordBytes = 64 * 1024
 )
 
-// SanitizeFinding dokumentiert eine ausgelöste Secret-Redaktionsregel ohne Klartext-Leak.
-type SanitizeFinding = redact.Finding
-
 // SanitizeHTTPError bildet beliebige Transport-/HTTP-Fehler auf einen geheimnisfreien,
 // strukturierten Fehlercode ab (für *llm.HTTPError ausschließlich via SanitizedCode()).
 func SanitizeHTTPError(err error) string {

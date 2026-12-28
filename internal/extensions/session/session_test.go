@@ -559,3 +559,13 @@ func TestSessionBeforeKernelRunHandlesMaxStepsLaunchOption(t *testing.T) {
 		}
 	})
 }
+
+// SocketPath liefert den Pfad des aktuell gebundenen Session-Sockets.
+func (s *SessionExtension) SocketPath() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sockPath
+}

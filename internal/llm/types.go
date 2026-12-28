@@ -11,6 +11,21 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 )
 
+// Kanonische Nachrichtenrollen für Message.Role.
+const (
+	RoleSystem    = "system"
+	RoleDeveloper = "developer"
+	RoleUser      = "user"
+	RoleAssistant = "assistant"
+	RoleTool      = "tool"
+)
+
+// Kanonische multimodale Teil-Typen für ContentPart.Type.
+const (
+	ContentTypeText     = "text"
+	ContentTypeImageURL = "image_url"
+)
+
 // ImageURL beschreibt eine Bild-URL (inklusive optionalem Detailgrad) in einem ContentPart.
 type ImageURL struct {
 	URL    string `json:"url"`
@@ -105,7 +120,7 @@ func (m Message) Text() string {
 	case []ContentPart:
 		var b strings.Builder
 		for _, p := range v {
-			if p.Type == "text" || p.Text != "" {
+			if p.Type == ContentTypeText || p.Text != "" {
 				b.WriteString(p.Text)
 			}
 		}
@@ -134,7 +149,7 @@ func (m Message) Parts() []ContentPart {
 		if v == "" {
 			return nil
 		}
-		return []ContentPart{{Type: "text", Text: v}}
+		return []ContentPart{{Type: ContentTypeText, Text: v}}
 	case []ContentPart:
 		out := make([]ContentPart, len(v))
 		for i, p := range v {
@@ -329,14 +344,6 @@ func (e *RateLimitEvidence) Clone() *RateLimitEvidence {
 		cp.RemainingPct = &v
 	}
 	return &cp
-}
-
-// EffectiveMaxAgeSeconds liefert MaxAgeSeconds oder den Standardwert 120.
-func (e *RateLimitEvidence) EffectiveMaxAgeSeconds() int {
-	if e == nil || e.MaxAgeSeconds <= 0 {
-		return DefaultRateLimitMaxAgeSeconds
-	}
-	return e.MaxAgeSeconds
 }
 
 // RateLimits bündelt das 5-Stunden-Fenster und ein sekundäres Fenster (z. B. Woche oder Monat).

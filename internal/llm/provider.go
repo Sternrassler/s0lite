@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/Sternrassler/s0lite/internal/core"
 )
@@ -378,75 +377,6 @@ func providerToMap(p Provider) map[string]any {
 	return out
 }
 
-// PresetRegistry verwaltet von Plugins registrierte Provider-Presets und mergt sie
-// beim Konfigurationsladen über core.config.load mit config.json.
-type PresetRegistry struct {
-	mu      sync.RWMutex
-	presets map[string]Provider
-}
-
-// NewPresetRegistry erzeugt eine isolierte Preset-Registry.
-func NewPresetRegistry() *PresetRegistry {
-	return &PresetRegistry{
-		presets: make(map[string]Provider),
-	}
-}
-
-// Register registriert oder ersetzt ein Provider-Preset in der Registry und
-// liefert eine Aufräumfunktion, die den vorherigen Zustand wiederherstellt.
-func (r *PresetRegistry) Register(p Provider) func() {
-	name := strings.TrimSpace(p.Name)
-	if r == nil || name == "" {
-		return func() {}
-	}
-	cp := p.Clone()
-	cp.Name = name
-	r.mu.Lock()
-	if r.presets == nil {
-		r.presets = make(map[string]Provider)
-	}
-	prev, hadPrev := r.presets[name]
-	r.presets[name] = cp
-	r.mu.Unlock()
-	return func() {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		if hadPrev {
-			r.presets[name] = prev
-		} else {
-			delete(r.presets, name)
-		}
-	}
-}
-
-// Get liefert ein registriertes Preset als Kopie.
-func (r *PresetRegistry) Get(name string) (Provider, bool) {
-	if r == nil {
-		return Provider{}, false
-	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	p, ok := r.presets[strings.TrimSpace(name)]
-	if !ok {
-		return Provider{}, false
-	}
-	return p.Clone(), true
-}
-
-// All gibt eine Kopie aller registrierten Presets zurück.
-func (r *PresetRegistry) All() map[string]Provider {
-	if r == nil {
-		return nil
-	}
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	out := make(map[string]Provider, len(r.presets))
-	for k, v := range r.presets {
-		out[k] = v.Clone()
-	}
-	return out
-}
-
 // MergeProviderPreset führt ein einzelnes Provider-Preset als Basis unter die in data
 // geladenen Provider-Einstellungen aus config.json zusammen (config.json hat Vorrang).
 func MergeProviderPreset(data map[string]any, preset Provider) map[string]any {
@@ -469,38 +399,6 @@ func MergeProviderPreset(data map[string]any, preset Provider) map[string]any {
 	}
 	data["providers"] = providers
 	return data
-}
-
-// MergeInto führt registrierte Presets als Basis unter die in data geladenen
-// Provider-Einstellungen aus config.json zusammen (config.json hat Vorrang).
-func (r *PresetRegistry) MergeInto(data map[string]any) map[string]any {
-	if data == nil {
-		data = make(map[string]any)
-	}
-	all := r.All()
-	if len(all) == 0 {
-		return data
-	}
-	for _, preset := range all {
-		data = MergeProviderPreset(data, preset)
-	}
-	return data
-}
-
-// RegisterHooks registriert den After-Hook auf core.config.load, um Presets
-// mit der geladenen config.json zusammenzuführen.
-func (r *PresetRegistry) RegisterHooks(hooks *core.HookRegistry) {
-	if r == nil || hooks == nil {
-		return
-	}
-	hooks.After(core.HookCoreConfigLoad, 0, func(call *core.Call) error {
-		if call == nil {
-			return nil
-		}
-		m, _ := call.Result.(map[string]any)
-		call.Result = r.MergeInto(m)
-		return nil
-	})
 }
 
 // Current beschreibt den aktuell aktiven Provider, das Modell und den Request-Body.

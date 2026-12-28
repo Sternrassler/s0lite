@@ -88,10 +88,10 @@ func NewRouter(cfg *core.Config, ui *core.UI) *Router {
 }
 
 func (r *Router) ui() *core.UI {
-	if r != nil && r.UI != nil {
-		return r.UI
+	if r == nil {
+		return core.DefaultUI
 	}
-	return core.DefaultUI
+	return core.ResolveUI(r.UI)
 }
 
 func (r *Router) startupTimeout() time.Duration {

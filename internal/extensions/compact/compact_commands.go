@@ -82,7 +82,7 @@ func (c *CompactExtension) Compact(ctx context.Context, instructions string) err
 		reqMsgs := make([]llm.Message, 0, len(origMsgs)+1)
 		reqMsgs = append(reqMsgs, origMsgs...)
 		reqMsgs = append(reqMsgs, llm.Message{
-			Role:    "user",
+			Role:    llm.RoleUser,
 			Content: promptText,
 		})
 
@@ -120,7 +120,7 @@ func (c *CompactExtension) Compact(ctx context.Context, instructions string) err
 		}
 
 		hasSystem := slices.ContainsFunc(origMsgs, func(m llm.Message) bool {
-			return m.Role == "system"
+			return m.Role == llm.RoleSystem
 		})
 
 		newMsgs := make([]llm.Message, 0, 2)
@@ -132,7 +132,7 @@ func (c *CompactExtension) Compact(ctx context.Context, instructions string) err
 			}
 			checksums = cs
 			newMsgs = append(newMsgs, llm.Message{
-				Role:    "system",
+				Role:    llm.RoleSystem,
 				Content: sysText,
 			})
 		}
@@ -146,7 +146,7 @@ func (c *CompactExtension) Compact(ctx context.Context, instructions string) err
 			summaryMsg = escapeAnchorTags(summaryMsg) + "\n\n" + anchorBlock
 		}
 		newMsgs = append(newMsgs, llm.Message{
-			Role:    "user",
+			Role:    llm.RoleUser,
 			Content: summaryMsg,
 		})
 
@@ -316,7 +316,7 @@ func (c *CompactExtension) onKernelMessage(call *core.Call) error {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
-	msgTokens := c.Estimate([]llm.Message{{Role: "user", Content: text}})
+	msgTokens := c.Estimate([]llm.Message{{Role: llm.RoleUser, Content: text}})
 	_, limit := c.Limits()
 	if c.Size()+msgTokens < limit {
 		return nil
@@ -400,7 +400,7 @@ func (c *CompactExtension) Breakdown(ctx context.Context) []ContextBreakdownItem
 		}
 		content := strings.TrimRight(string(raw), "\r\n")
 		block := fmt.Sprintf("<file path=\"%s\">\n%s\n</file>", path, content)
-		tok := c.Estimate([]llm.Message{{Role: "system", Content: block}})
+		tok := c.Estimate([]llm.Message{{Role: llm.RoleSystem, Content: block}})
 		agentsTokens += tok
 		items = append(items, ContextBreakdownItem{
 			Label:  extensions.ShortenHome(path),
@@ -413,7 +413,7 @@ func (c *CompactExtension) Breakdown(ctx context.Context) []ContextBreakdownItem
 	if listing := skillsExt.Listing(); strings.TrimSpace(listing) != "" {
 		tmpl := strings.TrimRight(skillsExt.LoadPromptTemplate(), "\r\n")
 		rendered := strings.ReplaceAll(tmpl, "{skills}", listing)
-		skillsTokens = c.Estimate([]llm.Message{{Role: "system", Content: agent.FormatSection("skills", rendered)}})
+		skillsTokens = c.Estimate([]llm.Message{{Role: llm.RoleSystem, Content: agent.FormatSection("skills", rendered)}})
 		items = append(items, ContextBreakdownItem{
 			Label:  "Skills",
 			Tokens: skillsTokens,
@@ -424,7 +424,7 @@ func (c *CompactExtension) Breakdown(ctx context.Context) []ContextBreakdownItem
 	var convMsgs []llm.Message
 	if c.Store != nil {
 		for _, m := range c.Store.Messages() {
-			if m.Role == "system" {
+			if m.Role == llm.RoleSystem {
 				storedSysMsgs = append(storedSysMsgs, m)
 			} else {
 				convMsgs = append(convMsgs, m)
@@ -450,7 +450,7 @@ func (c *CompactExtension) Breakdown(ctx context.Context) []ContextBreakdownItem
 				b.WriteString(agent.FormatSection(sec.Name, sec.Text))
 			}
 		}
-		sysPromptTokens = c.Estimate([]llm.Message{{Role: "system", Content: b.String()}})
+		sysPromptTokens = c.Estimate([]llm.Message{{Role: llm.RoleSystem, Content: b.String()}})
 	}
 	items = append(items, ContextBreakdownItem{
 		Label:  "System prompt",

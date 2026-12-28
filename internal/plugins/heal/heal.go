@@ -137,7 +137,7 @@ func (e *Extension) onLLMComplete(call *core.Call) error {
 	// 2. Wiederholung: mit temporärer, nicht persistierter User-Hinweis-Nachricht.
 	req2 := req
 	req2.Messages = append(llm.CloneMessages(req.Messages), llm.Message{
-		Role:    "user",
+		Role:    llm.RoleUser,
 		Content: emptyReplyHint,
 	})
 	resp2, err2 := client.Complete(retryCtx, req2)

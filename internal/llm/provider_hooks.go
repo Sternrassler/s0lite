@@ -21,6 +21,39 @@ func (b *StreamBufferBudget) Add(n int) error {
 	return CheckBufferLimit(b.bytes)
 }
 
+// HandleAuthHook entpackt die kanonischen Argumente des llm.auth-Hooks für Provider-Adapter,
+// ruft apply nur auf, wenn match Provider und Request akzeptiert, und setzt bei Erfolg req als Hook-Ergebnis.
+func HandleAuthHook(
+	call *core.Call,
+	match func(Provider, *http.Request) bool,
+	apply func(context.Context, *http.Request, Provider, string) error,
+) error {
+	if call == nil || len(call.Args) < 2 {
+		return nil
+	}
+	req, ok := call.Args[0].(*http.Request)
+	if !ok || req == nil {
+		return nil
+	}
+	prov, ok := call.Args[1].(Provider)
+	if !ok || !match(prov, req) {
+		return nil
+	}
+	var resolvedKey string
+	if len(call.Args) > 2 {
+		resolvedKey, _ = call.Args[2].(string)
+	}
+	ctx := call.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := apply(ctx, req, prov, resolvedKey); err != nil {
+		return err
+	}
+	call.SetResult(req)
+	return nil
+}
+
 // HandleAuthReadyHook entpackt die kanonischen Argumente des llm.auth_ready-Hooks
 // für Provider-Adapter und ruft check nur auf, wenn match den Provider akzeptiert.
 func HandleAuthReadyHook(

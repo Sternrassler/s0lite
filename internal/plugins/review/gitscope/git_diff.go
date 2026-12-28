@@ -452,41 +452,7 @@ func ParseDiffSections(patch []byte) ([]ParsedDiffSection, []byte) {
 		lineBytes := patch[pos:lineEnd]
 
 		if oldRemaining > 0 || newRemaining > 0 {
-			if len(lineBytes) == 0 {
-				if oldRemaining > 0 {
-					oldRemaining--
-				}
-				if newRemaining > 0 {
-					newRemaining--
-				}
-				pos = nextPos
-				continue
-			}
-			switch lineBytes[0] {
-			case ' ':
-				if oldRemaining > 0 {
-					oldRemaining--
-				}
-				if newRemaining > 0 {
-					newRemaining--
-				}
-			case '+':
-				if newRemaining > 0 {
-					newRemaining--
-				}
-				if secStart >= 0 {
-					cur.added++
-				}
-			case '-':
-				if oldRemaining > 0 {
-					oldRemaining--
-				}
-				if secStart >= 0 {
-					cur.deleted++
-				}
-			case '\\':
-				// "\ No newline at end of file" ändert keinen Hunk-Zeilenzähler.
-			}
+			consumeDiffHunkLine(lineBytes, &oldRemaining, &newRemaining, &cur, secStart >= 0)
 			pos = nextPos
 			continue
 		}
@@ -509,24 +475,7 @@ func ParseDiffSections(patch []byte) ([]ParsedDiffSection, []byte) {
 
 		line := string(lineBytes)
 		if inFileHeader {
-			switch {
-			case strings.HasPrefix(line, "rename from "):
-				cur.RenameFrom = unquoteOptionalHeaderPath(strings.TrimPrefix(line, "rename from "))
-			case strings.HasPrefix(line, "rename to "):
-				cur.RenameTo = unquoteOptionalHeaderPath(strings.TrimPrefix(line, "rename to "))
-			case strings.HasPrefix(line, "copy from "):
-				cur.CopyFrom = unquoteOptionalHeaderPath(strings.TrimPrefix(line, "copy from "))
-			case strings.HasPrefix(line, "copy to "):
-				cur.CopyTo = unquoteOptionalHeaderPath(strings.TrimPrefix(line, "copy to "))
-			case strings.HasPrefix(line, "deleted file mode "):
-				cur.isDeleted = true
-			case strings.HasPrefix(line, "new file mode "):
-				cur.isNew = true
-			case strings.HasPrefix(line, "+++ "):
-				cur.PlusPath = extractDiffHeaderPath(strings.TrimPrefix(line, "+++ "), "b/")
-			case strings.HasPrefix(line, "--- "):
-				cur.MinusPath = extractDiffHeaderPath(strings.TrimPrefix(line, "--- "), "a/")
-			}
+			applyDiffFileHeaderLine(&cur, line)
 			if oldCnt, newCnt, ok := parseHunkHeader(line); ok {
 				inFileHeader = false
 				oldRemaining = oldCnt
@@ -726,4 +675,62 @@ func parseHunkRangeCount(spec string, prefix byte) (int, bool) {
 		return 0, false
 	}
 	return 1, true
+}
+
+func consumeDiffHunkLine(lineBytes []byte, oldRemaining, newRemaining *int, cur *ParsedDiffSection, inSection bool) {
+	if len(lineBytes) == 0 {
+		if *oldRemaining > 0 {
+			*oldRemaining--
+		}
+		if *newRemaining > 0 {
+			*newRemaining--
+		}
+		return
+	}
+	switch lineBytes[0] {
+	case ' ':
+		if *oldRemaining > 0 {
+			*oldRemaining--
+		}
+		if *newRemaining > 0 {
+			*newRemaining--
+		}
+	case '+':
+		if *newRemaining > 0 {
+			*newRemaining--
+		}
+		if inSection {
+			cur.added++
+		}
+	case '-':
+		if *oldRemaining > 0 {
+			*oldRemaining--
+		}
+		if inSection {
+			cur.deleted++
+		}
+	case '\\':
+		// "\ No newline at end of file" ändert keinen Hunk-Zeilenzähler.
+	}
+}
+
+func applyDiffFileHeaderLine(cur *ParsedDiffSection, line string) {
+	switch {
+	case strings.HasPrefix(line, "rename from "):
+		cur.RenameFrom = unquoteOptionalHeaderPath(strings.TrimPrefix(line, "rename from "))
+	case strings.HasPrefix(line, "rename to "):
+		cur.RenameTo = unquoteOptionalHeaderPath(strings.TrimPrefix(line, "rename to "))
+	case strings.HasPrefix(line, "copy from "):
+		cur.CopyFrom = unquoteOptionalHeaderPath(strings.TrimPrefix(line, "copy from "))
+	case strings.HasPrefix(line, "copy to "):
+		cur.CopyTo = unquoteOptionalHeaderPath(strings.TrimPrefix(line, "copy to "))
+	case strings.HasPrefix(line, "deleted file mode "):
+		cur.isDeleted = true
+	case strings.HasPrefix(line, "new file mode "):
+		cur.isNew = true
+	case strings.HasPrefix(line, "+++ "):
+		cur.PlusPath = extractDiffHeaderPath(strings.TrimPrefix(line, "+++ "), "b/")
+	case strings.HasPrefix(line, "--- "):
+		cur.MinusPath = extractDiffHeaderPath(strings.TrimPrefix(line, "--- "), "a/")
+	}
 }

@@ -157,7 +157,7 @@ func TestWriterTrackerIndependenceFailLoud(t *testing.T) {
 
 	// 1. Leeres writerVendors -> Unabhängigkeit bleibt fail-loud offen.
 	emptySnap := tracker.Snapshot("empty-task")
-	resEmpty := emptySnap.CheckIndependence(VendorGoogle)
+	resEmpty := CheckVendorIndependence(emptySnap.WriterVendors, VendorGoogle)
 	if resEmpty.Independent || !resEmpty.Open {
 		t.Fatalf("leeres writerVendors muss fail-loud offen bleiben: %+v", resEmpty)
 	}
@@ -175,7 +175,7 @@ func TestWriterTrackerIndependenceFailLoud(t *testing.T) {
 	if !slices.Equal(unknownSnap.WriterVendors, []string{VendorUnknown}) {
 		t.Fatalf("WriterVendors=%v, erwartet [unknown]", unknownSnap.WriterVendors)
 	}
-	resUnknown := unknownSnap.CheckIndependence(VendorGoogle)
+	resUnknown := CheckVendorIndependence(unknownSnap.WriterVendors, VendorGoogle)
 	if resUnknown.Independent || !resUnknown.Open {
 		t.Fatalf("unknown writerVendors muss fail-loud offen bleiben: %+v", resUnknown)
 	}
@@ -190,17 +190,17 @@ func TestWriterTrackerIndependenceFailLoud(t *testing.T) {
 		t.Fatalf("Complete(known) Fehler: %v", err)
 	}
 	knownSnap := tracker.Snapshot("known-task")
-	if resRevUnk := knownSnap.CheckIndependence(VendorUnknown); resRevUnk.Independent || !resRevUnk.Open {
+	if resRevUnk := CheckVendorIndependence(knownSnap.WriterVendors, VendorUnknown); resRevUnk.Independent || !resRevUnk.Open {
 		t.Fatalf("unbekannter Reviewer-Vendor muss fail-loud offen bleiben: %+v", resRevUnk)
 	}
 
 	// 4. Gleicher Vendor -> nicht unabhängig, nicht offen.
-	if resSame := knownSnap.CheckIndependence(VendorAnthropic); resSame.Independent || resSame.Open {
+	if resSame := CheckVendorIndependence(knownSnap.WriterVendors, VendorAnthropic); resSame.Independent || resSame.Open {
 		t.Fatalf("gleicher Vendor muss Independent=false, Open=false sein: %+v", resSame)
 	}
 
 	// 5. Unterschiedlicher bekannter Vendor -> unabhängig!
-	if resDiff := knownSnap.CheckIndependence(VendorGoogle); !resDiff.Independent || resDiff.Open {
+	if resDiff := CheckVendorIndependence(knownSnap.WriterVendors, VendorGoogle); !resDiff.Independent || resDiff.Open {
 		t.Fatalf("unterschiedlicher Vendor muss Independent=true, Open=false sein: %+v", resDiff)
 	}
 }
@@ -279,7 +279,7 @@ func TestWriterTrackerInvalidConfigFailClosedAndCached(t *testing.T) {
 	if !slices.Equal(snap.WriterVendors, []string{VendorUnknown}) {
 		t.Fatalf("bei fehlerhafter Config darf kein Default-Fallback greifen: WriterVendors=%v, erwartet [unknown]", snap.WriterVendors)
 	}
-	if res := snap.CheckIndependence(VendorGoogle); res.Independent || !res.Open {
+	if res := CheckVendorIndependence(snap.WriterVendors, VendorGoogle); res.Independent || !res.Open {
 		t.Fatalf("Unabhängigkeit muss bei fehlerhafter Config fail-loud offen bleiben: %+v", res)
 	}
 

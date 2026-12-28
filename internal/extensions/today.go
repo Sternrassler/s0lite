@@ -29,11 +29,10 @@ func NewTodayExtension(cfg *core.Config, hooks *core.HookRegistry) *TodayExtensi
 }
 
 func (t *TodayExtension) config() *core.Config {
-	if t != nil && t.Config != nil {
-		return t.Config
+	if t == nil {
+		return core.ResolveConfig(nil, nil)
 	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(t.Config, nil)
 }
 
 func (t *TodayExtension) now() time.Time {

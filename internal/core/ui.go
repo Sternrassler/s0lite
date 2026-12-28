@@ -222,6 +222,11 @@ func SanitizeSingleLine(s string) string {
 	return cleaned
 }
 
+// SanitizeSingleLineTrimmed bereinigt s einzeilig via SanitizeSingleLine und entfernt Rand-Leerzeichen.
+func SanitizeSingleLineTrimmed(s string) string {
+	return strings.TrimSpace(SanitizeSingleLine(s))
+}
+
 func sanitizeRawTerminalText(s string) string {
 	return stripControlSequencesWithOptions(s, true)
 }
@@ -671,16 +676,6 @@ func (u *UI) InputActive() bool {
 	marked := u.Marked
 	u.mu.Unlock()
 	return marked || u.HasReadFunc()
-}
-
-// SetStdin ersetzt den Eingabe-Stream threadsicher und verpackt ihn mit stabiler Pointer-Identität.
-func (u *UI) SetStdin(r io.Reader) {
-	if r == nil {
-		r = os.Stdin
-	}
-	u.readMu.Lock()
-	u.Stdin = wrapTrackedReader(r)
-	u.readMu.Unlock()
 }
 
 func (u *UI) tty() bool {

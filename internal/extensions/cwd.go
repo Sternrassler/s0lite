@@ -48,18 +48,17 @@ func (c *CwdExtension) hooks() *core.HookRegistry {
 }
 
 func (c *CwdExtension) ui() *core.UI {
-	if c != nil && c.UI != nil {
-		return c.UI
+	if c == nil {
+		return core.DefaultUI
 	}
-	return core.DefaultUI
+	return core.ResolveUI(c.UI)
 }
 
 func (c *CwdExtension) config() *core.Config {
-	if c != nil && c.Config != nil {
-		return c.Config
+	if c == nil {
+		return core.ResolveConfig(nil, nil)
 	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(c.Config, nil)
 }
 
 func (c *CwdExtension) currentCwd() string {

@@ -254,16 +254,6 @@ func SpawnPTY(ctx context.Context, hooks *core.HookRegistry, dir string) (*PTY, 
 	return res.(*PTY), nil
 }
 
-// WaitDone gibt einen Kanal zurück, der geschlossen wird, sobald der Kindprozess beendet wurde.
-func (p *PTY) WaitDone() <-chan struct{} {
-	if p == nil || p.waitDone == nil {
-		ch := make(chan struct{})
-		close(ch)
-		return ch
-	}
-	return p.waitDone
-}
-
 // Close beendet die Prozessgruppe (SIGHUP, nach kurzer Wartezeit SIGKILL) und schließt das Master-FD.
 func (p *PTY) Close() error {
 	if p == nil {

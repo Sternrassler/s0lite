@@ -561,7 +561,7 @@ func (p *PasteExtension) Expand(ctx context.Context, text string) (string, error
 		}
 		dataURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(raw)
 		part := llm.ContentPart{
-			Type:     "image_url",
+			Type:     llm.ContentTypeImageURL,
 			ImageURL: &llm.ImageURL{URL: dataURL},
 		}
 		if p.Agent != nil {

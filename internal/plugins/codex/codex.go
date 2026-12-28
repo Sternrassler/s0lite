@@ -276,82 +276,31 @@ func buildCodexPayload(req llm.Request) map[string]any {
 		payload["instructions"] = ""
 	}
 
-	var sysTexts []string
-	inputItems := make([]map[string]any, 0, len(req.Messages))
+	payload["input"] = buildCodexInputItems(req.Messages)
+	if len(req.Tools) > 0 {
+		payload["tools"] = buildCodexToolDefs(req.Tools)
+	} else {
+		delete(payload, "tools")
+	}
+	return payload
+}
 
-	for _, msg := range req.Messages {
+func buildCodexInputItems(messages []llm.Message) []map[string]any {
+	var sysTexts []string
+	inputItems := make([]map[string]any, 0, len(messages))
+	for _, msg := range messages {
 		switch msg.Role {
-		case "system", "developer":
+		case llm.RoleSystem, llm.RoleDeveloper:
 			if txt := msg.Text(); strings.TrimSpace(txt) != "" {
 				sysTexts = append(sysTexts, txt)
 			}
-
-		case "user":
-			var content []map[string]any
-			for _, p := range msg.Parts() {
-				if p.Type == "image_url" || p.ImageURL != nil {
-					if p.ImageURL == nil || strings.TrimSpace(p.ImageURL.URL) == "" {
-						continue
-					}
-					img := map[string]any{
-						"type":      "input_image",
-						"image_url": p.ImageURL.URL,
-					}
-					if p.ImageURL.Detail != "" {
-						img["detail"] = p.ImageURL.Detail
-					}
-					content = append(content, img)
-					continue
-				}
-				if p.Text != "" {
-					content = append(content, map[string]any{
-						"type": "input_text",
-						"text": p.Text,
-					})
-				}
+		case llm.RoleUser:
+			if content := buildCodexUserContent(msg.Parts()); len(content) > 0 {
+				inputItems = append(inputItems, map[string]any{"role": "user", "content": content})
 			}
-			if len(content) > 0 {
-				inputItems = append(inputItems, map[string]any{
-					"role":    "user",
-					"content": content,
-				})
-			}
-
-		case "assistant":
-			if msg.Extras != nil {
-				if saved := llm.ExtractSavedMaps(msg.Extras["codex.reasoning"]); len(saved) > 0 {
-					inputItems = append(inputItems, saved...)
-				}
-			}
-			if txt := msg.Text(); txt != "" {
-				inputItems = append(inputItems, map[string]any{
-					"role": "assistant",
-					"content": []map[string]any{
-						{
-							"type": "output_text",
-							"text": txt,
-						},
-					},
-				})
-			}
-			for _, tc := range msg.ToolCalls {
-				callID := tc.ID
-				if callID == "" {
-					callID = llm.GenerateToolCallID()
-				}
-				args := tc.Function.Arguments
-				if strings.TrimSpace(args) == "" {
-					args = "{}"
-				}
-				inputItems = append(inputItems, map[string]any{
-					"type":      "function_call",
-					"call_id":   callID,
-					"name":      tc.Function.Name,
-					"arguments": args,
-				})
-			}
-
-		case "tool":
+		case llm.RoleAssistant:
+			inputItems = appendCodexAssistantItems(inputItems, msg)
+		case llm.RoleTool:
 			inputItems = append(inputItems, map[string]any{
 				"type":    "function_call_output",
 				"call_id": msg.ToolCallID,
@@ -359,44 +308,88 @@ func buildCodexPayload(req llm.Request) map[string]any {
 			})
 		}
 	}
-
 	if len(sysTexts) > 0 {
 		devItem := map[string]any{
 			"role": "developer",
 			"content": []map[string]any{
-				{
-					"type": "input_text",
-					"text": strings.Join(sysTexts, "\n\n"),
-				},
+				{"type": "input_text", "text": strings.Join(sysTexts, "\n\n")},
 			},
 		}
 		inputItems = append([]map[string]any{devItem}, inputItems...)
 	}
-	payload["input"] = inputItems
+	return inputItems
+}
 
-	if len(req.Tools) > 0 {
-		toolsOut := make([]map[string]any, 0, len(req.Tools))
-		for _, td := range req.Tools {
-			params := map[string]any{"type": "object", "properties": map[string]any{}}
-			if td.Function.Parameters != nil {
-				params = llm.CloneAnyValue(td.Function.Parameters).(map[string]any)
+func buildCodexUserContent(parts []llm.ContentPart) []map[string]any {
+	var content []map[string]any
+	for _, p := range parts {
+		if p.Type == llm.ContentTypeImageURL || p.ImageURL != nil {
+			if p.ImageURL == nil || strings.TrimSpace(p.ImageURL.URL) == "" {
+				continue
 			}
-			toolObj := map[string]any{
-				"type":       "function",
-				"name":       td.Function.Name,
-				"parameters": params,
+			img := map[string]any{"type": "input_image", "image_url": p.ImageURL.URL}
+			if p.ImageURL.Detail != "" {
+				img["detail"] = p.ImageURL.Detail
 			}
-			if td.Function.Description != "" {
-				toolObj["description"] = td.Function.Description
-			}
-			toolsOut = append(toolsOut, toolObj)
+			content = append(content, img)
+			continue
 		}
-		payload["tools"] = toolsOut
-	} else {
-		delete(payload, "tools")
+		if p.Text != "" {
+			content = append(content, map[string]any{"type": "input_text", "text": p.Text})
+		}
 	}
+	return content
+}
 
-	return payload
+func appendCodexAssistantItems(inputItems []map[string]any, msg llm.Message) []map[string]any {
+	if msg.Extras != nil {
+		if saved := llm.ExtractSavedMaps(msg.Extras["codex.reasoning"]); len(saved) > 0 {
+			inputItems = append(inputItems, saved...)
+		}
+	}
+	if txt := msg.Text(); txt != "" {
+		inputItems = append(inputItems, map[string]any{
+			"role":    "assistant",
+			"content": []map[string]any{{"type": "output_text", "text": txt}},
+		})
+	}
+	for _, tc := range msg.ToolCalls {
+		callID := tc.ID
+		if callID == "" {
+			callID = llm.GenerateToolCallID()
+		}
+		args := tc.Function.Arguments
+		if strings.TrimSpace(args) == "" {
+			args = "{}"
+		}
+		inputItems = append(inputItems, map[string]any{
+			"type":      "function_call",
+			"call_id":   callID,
+			"name":      tc.Function.Name,
+			"arguments": args,
+		})
+	}
+	return inputItems
+}
+
+func buildCodexToolDefs(tools []llm.ToolDef) []map[string]any {
+	toolsOut := make([]map[string]any, 0, len(tools))
+	for _, td := range tools {
+		params := map[string]any{"type": "object", "properties": map[string]any{}}
+		if td.Function.Parameters != nil {
+			params = llm.CloneAnyValue(td.Function.Parameters).(map[string]any)
+		}
+		toolObj := map[string]any{
+			"type":       "function",
+			"name":       td.Function.Name,
+			"parameters": params,
+		}
+		if td.Function.Description != "" {
+			toolObj["description"] = td.Function.Description
+		}
+		toolsOut = append(toolsOut, toolObj)
+	}
+	return toolsOut
 }
 
 func (a *Adapter) onRateLimits(call *core.Call) error {

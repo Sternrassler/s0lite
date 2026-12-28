@@ -257,25 +257,8 @@ func checkNestedCommandWords(label string, outerAssigns []envAssign, cmdWords []
 		}
 	}
 	if dashedSub, isDashedGit := gitDashSubcommand(base); isDashedGit || base == "git" {
-		gitArgs := unwrapped[1:]
-		if isDashedGit {
-			gitArgs = prependShellWord(dashedSub, gitArgs)
-		}
-		gitRes := analyzeGitCommand(allAssigns, envDirs, gitArgs, isDashedGit)
-		if gitRes.reason != "" {
-			return gitRes.reason
-		}
-		if isDashedGit && strings.ContainsAny(unwrapped[0].value, "/\\") && !isTrustedGitExecPathBinary(context.Background(), unwrapped[0].value) {
-			return fmt.Sprintf("Dashed-Git-Aufruf %q über %s außerhalb von git --exec-path ist im Modus enforce blockiert", unwrapped[0].value, label)
-		}
-		if gitRes.isDelivery {
-			if isDashedGit {
-				return fmt.Sprintf("Delivery-Konstrukt über %s %s ist im Modus enforce blockiert", label, base)
-			}
-			return fmt.Sprintf("Delivery-Konstrukt über %s git push ist im Modus enforce blockiert", label)
-		}
-		if gitRes.pendingAlias {
-			return fmt.Sprintf("Delivery- oder Alias-Konstrukt über %s git %s ist im Modus enforce blockiert", label, gitRes.gitSubcommand)
+		if reason := checkNestedGitCommand(label, base, dashedSub, isDashedGit, allAssigns, envDirs, unwrapped); reason != "" {
+			return reason
 		}
 	} else if base == "gh" {
 		isDeliv, ghLabel, _, _, reason := analyzeGhCommand(allAssigns, envDirs, unwrapped[1:])
@@ -287,6 +270,30 @@ func checkNestedCommandWords(label string, outerAssigns []envAssign, cmdWords []
 		}
 	}
 	return checkBareEnvAssignments(allAssigns)
+}
+
+func checkNestedGitCommand(label, base, dashedSub string, isDashedGit bool, allAssigns []envAssign, envDirs []DirChange, unwrapped []shellWord) string {
+	gitArgs := unwrapped[1:]
+	if isDashedGit {
+		gitArgs = prependShellWord(dashedSub, gitArgs)
+	}
+	gitRes := analyzeGitCommand(allAssigns, envDirs, gitArgs, isDashedGit)
+	if gitRes.reason != "" {
+		return gitRes.reason
+	}
+	if isDashedGit && strings.ContainsAny(unwrapped[0].value, "/\\") && !isTrustedGitExecPathBinary(context.Background(), unwrapped[0].value) {
+		return fmt.Sprintf("Dashed-Git-Aufruf %q über %s außerhalb von git --exec-path ist im Modus enforce blockiert", unwrapped[0].value, label)
+	}
+	if gitRes.isDelivery {
+		if isDashedGit {
+			return fmt.Sprintf("Delivery-Konstrukt über %s %s ist im Modus enforce blockiert", label, base)
+		}
+		return fmt.Sprintf("Delivery-Konstrukt über %s git push ist im Modus enforce blockiert", label)
+	}
+	if gitRes.pendingAlias {
+		return fmt.Sprintf("Delivery- oder Alias-Konstrukt über %s git %s ist im Modus enforce blockiert", label, gitRes.gitSubcommand)
+	}
+	return ""
 }
 
 func checkExtendedExecutorInvocation(cmdBase string, assigns []envAssign, args []shellWord, st shellStmt, depth int) string {

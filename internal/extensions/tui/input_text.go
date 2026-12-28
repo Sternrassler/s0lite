@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -37,19 +36,6 @@ type KeyEvent = core.KeyEvent
 
 // KeyHandler verarbeitet ein KeyEvent auf einer Box und meldet per Rückgabewert, ob es konsumiert wurde.
 type KeyHandler func(ctx context.Context, box *Box, key KeyEvent) bool
-
-var (
-	keysMu sync.RWMutex
-	// KEYS hält global registrierte erweiterbare Key-Handler nach Tastennamen.
-	KEYS = map[string]KeyHandler{}
-)
-
-func getGlobalKeyHandler(keyName string) KeyHandler {
-	keysMu.RLock()
-	fn := KEYS[strings.ToLower(strings.TrimSpace(keyName))]
-	keysMu.RUnlock()
-	return fn
-}
 
 func scanEscape(s string, start int) int {
 	if start+1 >= len(s) {

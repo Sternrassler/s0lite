@@ -41,12 +41,6 @@ func (d Decimal) coefficient() *big.Int {
 // IsZero meldet, ob der Koeffizient 0 ist.
 func (d Decimal) IsZero() bool { return d.coeff == nil || d.coeff.Sign() == 0 }
 
-// Exponent liefert den Exponenten der Dezimaldarstellung.
-func (d Decimal) Exponent() int { return d.exp }
-
-// Coefficient liefert eine Kopie des vorzeichenbehafteten Koeffizienten.
-func (d Decimal) Coefficient() *big.Int { return new(big.Int).Set(d.coefficient()) }
-
 // Rat liefert den exakten Wert als Bruch.
 func (d Decimal) Rat() *big.Rat {
 	r := new(big.Rat).SetInt(d.coefficient())

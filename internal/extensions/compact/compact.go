@@ -94,18 +94,17 @@ func (c *CompactExtension) hooks() *core.HookRegistry {
 }
 
 func (c *CompactExtension) ui() *core.UI {
-	if c != nil && c.UI != nil {
-		return c.UI
+	if c == nil {
+		return core.DefaultUI
 	}
-	return core.DefaultUI
+	return core.ResolveUI(c.UI)
 }
 
 func (c *CompactExtension) config() *core.Config {
-	if c != nil && c.Config != nil {
-		return c.Config
+	if c == nil {
+		return core.ResolveConfig(nil, nil)
 	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(c.Config, nil)
 }
 
 func (c *CompactExtension) client() *llm.Client {
@@ -243,18 +242,18 @@ func estimateMessageChars(m llm.Message) int {
 	case string:
 		chars += estimateTextChars(v)
 	case llm.ContentPart:
-		if v.Type != "image_url" && v.ImageURL == nil {
+		if v.Type != llm.ContentTypeImageURL && v.ImageURL == nil {
 			chars += estimateTextChars(v.Text)
 		}
 	case *llm.ContentPart:
-		if v != nil && v.Type != "image_url" && v.ImageURL == nil {
+		if v != nil && v.Type != llm.ContentTypeImageURL && v.ImageURL == nil {
 			chars += estimateTextChars(v.Text)
 		}
 	default:
 		parts := m.Parts()
 		if len(parts) > 0 {
 			for _, p := range parts {
-				if p.Type == "image_url" {
+				if p.Type == llm.ContentTypeImageURL {
 					continue
 				}
 				if p.ImageURL != nil && strings.TrimSpace(p.Text) == "" {

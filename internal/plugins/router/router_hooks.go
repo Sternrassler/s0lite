@@ -510,58 +510,7 @@ func (e *Extension) onBeforeAgentTurn(call *core.Call) error {
 
 	e.mu.Lock()
 	if matchedRule != nil {
-		reason := matchedRule.Reason
-		if reason == "" {
-			reason = "Regel-Klassifikation"
-		}
-		targetProv := effectiveProviderForTier(cfg, llm.Provider{Name: baseProv}, baseProv, matchedTier)
-		targetModel := effectiveModelForTier(matchedTier, baseModel)
-		targetReasoning := effectiveReasoningDisplay(cfg, targetProv, targetModel, matchedTier)
-
-		switch rc.Mode {
-		case ModeAuto:
-			curProv, curModel, curRank := baseProv, baseModel, 0
-			if e.activeTier != "" {
-				if curSpec, ok := resolveTierInMap(tierMap, e.activeTier); ok {
-					curProv = effectiveProviderForTier(cfg, llm.Provider{Name: baseProv}, baseProv, curSpec).Name
-					curModel = effectiveModelForTier(curSpec, baseModel)
-					if r, ok := resolveTierRank(curSpec.Name, rc.TierOrder, tierMap); ok {
-						curRank = r
-					}
-				}
-			}
-			targetRank, _ := resolveTierRank(matchedTier.Name, rc.TierOrder, tierMap)
-			if ok, _ := e.cacheTel.CheckSwitch(LoadCacheGuardConfig(cfg), curProv, curModel, curRank, targetProv.Name, targetModel, targetRank, false, false); !ok {
-				break
-			}
-			if !strings.EqualFold(curProv, targetProv.Name) || !strings.EqualFold(curModel, targetModel) {
-				e.cacheTel.Invalidate()
-			}
-			e.activeTier = matchedTier.Name
-			e.activeSource = "rule"
-			e.activeReason = reason
-			e.hintTier = ""
-			e.hintReason = ""
-			e.lastDecision = Decision{
-				Tier:      matchedTier.Name,
-				Source:    "rule",
-				Reason:    reason,
-				Provider:  targetProv.Name,
-				Model:     targetModel,
-				Reasoning: targetReasoning,
-			}
-		case ModeHint:
-			e.hintTier = matchedTier.Name
-			e.hintReason = reason
-			e.lastDecision = Decision{
-				Tier:      matchedTier.Name,
-				Source:    "hint",
-				Reason:    reason,
-				Provider:  targetProv.Name,
-				Model:     targetModel,
-				Reasoning: targetReasoning,
-			}
-		}
+		e.applyMatchedRuleLocked(cfg, rc, tierMap, baseProv, baseModel, *matchedRule, matchedTier)
 	} else {
 		e.hintTier = ""
 		e.hintReason = ""
@@ -570,6 +519,66 @@ func (e *Extension) onBeforeAgentTurn(call *core.Call) error {
 
 	e.refresh()
 	return nil
+}
+
+func (e *Extension) currentAutoTargetLocked(cfg *core.Config, rc RouterConfig, tierMap map[string]TierSpec, baseProv, baseModel string) (string, string, int) {
+	if e.activeTier == "" {
+		return baseProv, baseModel, 0
+	}
+	curSpec, ok := resolveTierInMap(tierMap, e.activeTier)
+	if !ok {
+		return baseProv, baseModel, 0
+	}
+	curProv := effectiveProviderForTier(cfg, llm.Provider{Name: baseProv}, baseProv, curSpec).Name
+	curModel := effectiveModelForTier(curSpec, baseModel)
+	curRank, _ := resolveTierRank(curSpec.Name, rc.TierOrder, tierMap)
+	return curProv, curModel, curRank
+}
+
+func (e *Extension) applyMatchedRuleLocked(cfg *core.Config, rc RouterConfig, tierMap map[string]TierSpec, baseProv, baseModel string, matchedRule RuleSpec, matchedTier TierSpec) {
+	reason := matchedRule.Reason
+	if reason == "" {
+		reason = "Regel-Klassifikation"
+	}
+	targetProv := effectiveProviderForTier(cfg, llm.Provider{Name: baseProv}, baseProv, matchedTier)
+	targetModel := effectiveModelForTier(matchedTier, baseModel)
+	targetReasoning := effectiveReasoningDisplay(cfg, targetProv, targetModel, matchedTier)
+
+	switch rc.Mode {
+	case ModeAuto:
+		curProv, curModel, curRank := e.currentAutoTargetLocked(cfg, rc, tierMap, baseProv, baseModel)
+		targetRank, _ := resolveTierRank(matchedTier.Name, rc.TierOrder, tierMap)
+		if ok, _ := e.cacheTel.CheckSwitch(LoadCacheGuardConfig(cfg), curProv, curModel, curRank, targetProv.Name, targetModel, targetRank, false, false); !ok {
+			return
+		}
+		if !strings.EqualFold(curProv, targetProv.Name) || !strings.EqualFold(curModel, targetModel) {
+			e.cacheTel.Invalidate()
+		}
+		e.activeTier = matchedTier.Name
+		e.activeSource = "rule"
+		e.activeReason = reason
+		e.hintTier = ""
+		e.hintReason = ""
+		e.lastDecision = Decision{
+			Tier:      matchedTier.Name,
+			Source:    "rule",
+			Reason:    reason,
+			Provider:  targetProv.Name,
+			Model:     targetModel,
+			Reasoning: targetReasoning,
+		}
+	case ModeHint:
+		e.hintTier = matchedTier.Name
+		e.hintReason = reason
+		e.lastDecision = Decision{
+			Tier:      matchedTier.Name,
+			Source:    "hint",
+			Reason:    reason,
+			Provider:  targetProv.Name,
+			Model:     targetModel,
+			Reasoning: targetReasoning,
+		}
+	}
 }
 
 func (e *Extension) resetOverride(rc RouterConfig, clearHint bool) {

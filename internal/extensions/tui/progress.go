@@ -155,18 +155,17 @@ func (p *ProgressExtension) hooks() *core.HookRegistry {
 }
 
 func (p *ProgressExtension) ui() *core.UI {
-	if p != nil && p.UI != nil {
-		return p.UI
+	if p == nil {
+		return core.DefaultUI
 	}
-	return core.DefaultUI
+	return core.ResolveUI(p.UI)
 }
 
 func (p *ProgressExtension) config() *core.Config {
-	if p != nil && p.Config != nil {
-		return p.Config
+	if p == nil {
+		return core.ResolveConfig(nil, nil)
 	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(p.Config, nil)
 }
 
 func (p *ProgressExtension) now() time.Time {

@@ -227,10 +227,10 @@ func (s *SessionExtension) commands() *core.CommandRegistry {
 }
 
 func (s *SessionExtension) ui() *core.UI {
-	if s != nil && s.UI != nil {
-		return s.UI
+	if s == nil {
+		return core.DefaultUI
 	}
-	return core.DefaultUI
+	return core.ResolveUI(s.UI)
 }
 
 // Local meldet true, solange kein externer IPC-Befehl über den Session-Socket ausgeführt wird.
@@ -239,26 +239,6 @@ func (s *SessionExtension) Local() bool {
 		return true
 	}
 	return s.remoteDepth.Load() == 0
-}
-
-// ChatID liefert die aktuell an den Session-Socket gebundene Chat-ID.
-func (s *SessionExtension) ChatID() string {
-	if s == nil {
-		return ""
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.chatID
-}
-
-// SocketPath liefert den Pfad des aktuell gebundenen Session-Sockets.
-func (s *SessionExtension) SocketPath() string {
-	if s == nil {
-		return ""
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.sockPath
 }
 
 func (s *SessionExtension) isOwnSocket(chatID, sockPath string) bool {

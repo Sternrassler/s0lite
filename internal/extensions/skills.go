@@ -53,11 +53,10 @@ func NewSkillsExtension(cfg *core.Config, hooks *core.HookRegistry, plugins *cor
 }
 
 func (s *SkillsExtension) config() *core.Config {
-	if s != nil && s.Config != nil {
-		return s.Config
+	if s == nil {
+		return core.ResolveConfig(nil, nil)
 	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(s.Config, nil)
 }
 
 func (s *SkillsExtension) plugins() *core.PluginRegistry {

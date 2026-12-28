@@ -255,7 +255,7 @@ func TestReadPathsDoNotCreateHomeDirectory(t *testing.T) {
 		t.Fatalf("Reload fehlgeschlagen: %v", err)
 	}
 	_ = cfg.Closest()
-	if err := cfg.Forget("nicht.vorhanden"); err != nil {
+	if err := cfg.ForgetPath("nicht", "vorhanden"); err != nil {
 		t.Fatalf("Forget fehlgeschlagen: %v", err)
 	}
 

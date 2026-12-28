@@ -50,18 +50,17 @@ func (m *ModelExtension) hooks() *core.HookRegistry {
 }
 
 func (m *ModelExtension) ui() *core.UI {
-	if m != nil && m.UI != nil {
-		return m.UI
+	if m == nil {
+		return core.DefaultUI
 	}
-	return core.DefaultUI
+	return core.ResolveUI(m.UI)
 }
 
 func (m *ModelExtension) config() *core.Config {
-	if m != nil && m.Config != nil {
-		return m.Config
+	if m == nil {
+		return core.ResolveConfig(nil, nil)
 	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(m.Config, nil)
 }
 
 func (m *ModelExtension) client() *llm.Client {

@@ -196,7 +196,7 @@ func (c *CompactExtension) buildCompactionAnchor(ctx context.Context, origMsgs [
 	}
 	if initialTask == "" {
 		for i, m := range origMsgs {
-			if m.Role != "user" {
+			if m.Role != llm.RoleUser {
 				continue
 			}
 			txt := sanitizeAnchorText(m.Text(), anchorInitialTaskMaxRunes)
@@ -215,7 +215,7 @@ func (c *CompactExtension) buildCompactionAnchor(ctx context.Context, origMsgs [
 				continue
 			}
 			m := origMsgs[i]
-			if m.Role != "user" {
+			if m.Role != llm.RoleUser {
 				continue
 			}
 			txt := sanitizeAnchorText(m.Text(), anchorRecentMsgMaxRunes)

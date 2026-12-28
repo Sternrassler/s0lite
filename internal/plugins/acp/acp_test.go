@@ -136,19 +136,24 @@ func runACPTestWorkerCLI(argv []string, stdin io.Reader, stdout, stderr io.Write
 		return ag.Turn(c.Context, text)
 	})
 
-	// Erweiterbare METHODS-Map im Subprozess-Worker demonstrieren/testen.
-	RegisterMethod("custom/env_cwd", func(mctx *MethodContext) (any, error) {
-		wd, _ := os.Getwd()
-		return map[string]any{
-			"cwd":                     wd,
-			"session":                 mctx.Extension.Store.ID(),
-			"startS0liteSessionEnv":   startS0Sess,
-			"startS0liteSessionIsSet": startS0SessSet,
-			"s0liteSessionEnv":        os.Getenv("S0LITE_SESSION"),
-			"fromStartedEnv":          os.Getenv("ACP_STARTED_MARKER"),
-			"fromDotEnv":              os.Getenv("ACP_DOTENV_LEAK"),
-		}, nil
-	})
+	if probePath := os.Getenv("S0LITE_ACP_TEST_ENV_OUT"); probePath != "" {
+		hooks.After(core.HookSessionReceive, 100, func(_ *core.Call) error {
+			wd, _ := os.Getwd()
+			raw, err := json.Marshal(map[string]any{
+				"cwd":                     wd,
+				"session":                 store.ID(),
+				"startS0liteSessionEnv":   startS0Sess,
+				"startS0liteSessionIsSet": startS0SessSet,
+				"s0liteSessionEnv":        os.Getenv("S0LITE_SESSION"),
+				"fromStartedEnv":          os.Getenv("ACP_STARTED_MARKER"),
+				"fromDotEnv":              os.Getenv("ACP_DOTENV_LEAK"),
+			})
+			if err == nil {
+				_ = os.WriteFile(probePath, raw, 0o600)
+			}
+			return nil
+		})
+	}
 
 	plugins.RegisterBundled(terminal.Plugin(mgr, ui))
 	plugins.RegisterBundled(reasonExt.Plugin())
@@ -380,15 +385,6 @@ func TestACPWorkerAnswerFallbackPromptConcurrencyAndHooks(t *testing.T) {
 		t.Fatalf("unerwartete Answer-Antwort: %#v", ansRes)
 	}
 
-	// 2. Erweiterbare METHODS-Map direkt testen.
-	RegisterMethod("custom/ping", func(mctx *MethodContext) (any, error) {
-		return map[string]any{"pong": mctx.Extension.Store.ID()}, nil
-	})
-	pingRes := sendSocket(`{"jsonrpc":"2.0","id":2,"method":"custom/ping","params":{"sessionId":"` + chatID + `"}}`)
-	if len(pingRes) != 1 || pingRes[0]["result"].(map[string]any)["pong"] != chatID {
-		t.Fatalf("custom/ping Antwort unerwartet: %#v", pingRes)
-	}
-
 	// 3. Maximal ein Prompt gleichzeitig pro Session.
 	firstDone := make(chan []map[string]any, 1)
 	go func() {
@@ -448,6 +444,8 @@ func TestACPE2ERouterWorkerHandshakeToolsSetOptionCancelResumeAndEOF(t *testing.
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("S0LITE_ACP_TEST_HELPER", "1")
 	t.Setenv("S0LITE_ACP_TEST_FD1_NOISE", "1")
+	envProbePath := filepath.Join(base, "worker-env-probe.json")
+	t.Setenv("S0LITE_ACP_TEST_ENV_OUT", envProbePath)
 	t.Setenv("ACP_STARTED_MARKER", "from-started-env")
 	t.Setenv("S0LITE_SESSION", "parent-session-should-be-stripped")
 	t.Cleanup(func() {
@@ -699,15 +697,15 @@ func TestACPE2ERouterWorkerHandshakeToolsSetOptionCancelResumeAndEOF(t *testing.
 		t.Fatalf("session/new lieferte keine sessionId: %#v", newRes)
 	}
 
-	// Über erweiterte METHODS-Methode im Worker cwd & StartedEnv ohne S0LITE_SESSION prüfen.
-	writeRPC(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      3,
-		"method":  "custom/env_cwd",
-		"params":  map[string]any{"sessionId": sessionID},
-	})
-	envResp, _ := readUntilID(3)
-	envRes := envResp["result"].(map[string]any)
+	// Im Worker erfasste Umgebung (cwd & StartedEnv ohne S0LITE_SESSION) prüfen.
+	envRaw, err := os.ReadFile(envProbePath)
+	if err != nil {
+		t.Fatalf("Worker-Env-Probe nicht geschrieben: %v", err)
+	}
+	var envRes map[string]any
+	if err := json.Unmarshal(envRaw, &envRes); err != nil {
+		t.Fatalf("Worker-Env-Probe ungültig: %v", err)
+	}
 	if envRes["cwd"] != workCwd {
 		t.Fatalf("Worker cwd = %q, erwartet %q", envRes["cwd"], workCwd)
 	}

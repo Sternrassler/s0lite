@@ -89,10 +89,10 @@ func (a *Agent) Turn(ctx context.Context, text string) error {
 			if len(attached) > 0 {
 				parts := make([]llm.ContentPart, 0, len(attached)+1)
 				parts = append(parts, attached...)
-				parts = append(parts, llm.ContentPart{Type: "text", Text: processed})
-				userMsg = llm.Message{Role: "user", Content: parts}
+				parts = append(parts, llm.ContentPart{Type: llm.ContentTypeText, Text: processed})
+				userMsg = llm.Message{Role: llm.RoleUser, Content: parts}
 			} else {
-				userMsg = llm.Message{Role: "user", Content: processed}
+				userMsg = llm.Message{Role: llm.RoleUser, Content: processed}
 			}
 			if err := a.Keep(turnCtx, userMsg); err != nil {
 				return nil, err
@@ -137,7 +137,7 @@ func (a *Agent) Continue(ctx context.Context, args string) error {
 				return nil, err
 			}
 			if attached := a.drainAttachments(); len(attached) > 0 {
-				if err := a.Keep(turnCtx, llm.Message{Role: "user", Content: attached}); err != nil {
+				if err := a.Keep(turnCtx, llm.Message{Role: llm.RoleUser, Content: attached}); err != nil {
 					return nil, err
 				}
 			}
@@ -154,11 +154,11 @@ func (a *Agent) repairDanglingToolCalls(ctx context.Context, msgs []llm.Message)
 	}
 	lastAssistantIdx := -1
 	for i, msg := range slices.Backward(msgs) {
-		if msg.Role == "assistant" {
+		if msg.Role == llm.RoleAssistant {
 			lastAssistantIdx = i
 			break
 		}
-		if msg.Role == "user" || msg.Role == "system" {
+		if msg.Role == llm.RoleUser || msg.Role == llm.RoleSystem {
 			break
 		}
 	}
@@ -168,7 +168,7 @@ func (a *Agent) repairDanglingToolCalls(ctx context.Context, msgs []llm.Message)
 
 	answered := make(map[string]bool)
 	for i := lastAssistantIdx + 1; i < len(msgs); i++ {
-		if msgs[i].Role == "tool" && msgs[i].ToolCallID != "" {
+		if msgs[i].Role == llm.RoleTool && msgs[i].ToolCallID != "" {
 			answered[msgs[i].ToolCallID] = true
 		}
 	}
@@ -177,7 +177,7 @@ func (a *Agent) repairDanglingToolCalls(ctx context.Context, msgs []llm.Message)
 			continue
 		}
 		if err := a.Keep(ctx, llm.Message{
-			Role:       "tool",
+			Role:       llm.RoleTool,
 			ToolCallID: tc.ID,
 			Name:       tc.Function.Name,
 			Content:    tools.InterruptedMessage,
@@ -245,58 +245,14 @@ func (a *Agent) runLoop(ctx context.Context) error {
 		}
 		a.State(ctx, "thinking")
 
-		toolDefs := a.tools().ToolDefs(ctx)
-		msgs := a.Store.Messages()
-
-		var (
-			resp        llm.Response
-			completeErr error
-			streamed    strings.Builder
-		)
-
-		for cuts := 0; ; cuts++ {
-			streamed.Reset()
-			req := llm.Request{
-				Messages: msgs,
-				Tools:    toolDefs,
-				OnText: func(chunk string) {
-					streamed.WriteString(chunk)
-					_, _ = a.hooks().InvokeContext(ctx, core.HookAgentStream, nil, chunk)
-				},
-			}
-			resp, completeErr = client.Complete(ctx, req)
-			if completeErr == nil {
-				break
-			}
-			if errors.Is(completeErr, llm.ErrStreamLost) {
-				if cuts < CUTS {
-					a.State(ctx, "retry", cuts+1, CUTS)
-					continue
-				}
-				return completeErr
-			}
-			if errors.Is(completeErr, context.Canceled) || ctx.Err() != nil {
-				cancelErr := completeErr
-				if ctx.Err() != nil {
-					cancelErr = ctx.Err()
-				}
-				if partial := streamed.String(); partial != "" {
-					if appendErr := a.Keep(context.Background(), llm.Message{
-						Role:    "assistant",
-						Content: partial,
-					}); appendErr != nil {
-						return fmt.Errorf("Teilantwort speichern fehlgeschlagen (nach Abbruch: %s): %w", cancelErr.Error(), appendErr)
-					}
-					_, _ = a.hooks().InvokeContext(context.Background(), core.HookAgentSay, nil, partial)
-				}
-				return cancelErr
-			}
-			return completeErr
+		resp, err := a.completeStepWithCuts(ctx, client, a.Store.Messages(), a.tools().ToolDefs(ctx))
+		if err != nil {
+			return err
 		}
 
 		assistantMsg := resp.Message
 		if assistantMsg.Role == "" {
-			assistantMsg.Role = "assistant"
+			assistantMsg.Role = llm.RoleAssistant
 		}
 		if sayText := assistantMsg.Text(); sayText != "" {
 			_, _ = a.hooks().InvokeContext(ctx, core.HookAgentSay, nil, sayText)
@@ -313,39 +269,91 @@ func (a *Agent) runLoop(ctx context.Context) error {
 			}
 		}
 
-		var injected []string
-		moreRes, moreErr := a.hooks().InvokeContext(ctx, core.HookAgentMore, func(_ context.Context, _ *core.Call) (any, error) {
-			return len(injected) > 0, nil
-		}, &injected, assistantMsg.ToolCalls)
-		if moreErr != nil {
-			return moreErr
+		continued, err := a.collectMoreFollowups(ctx, assistantMsg.ToolCalls, hasToolCalls)
+		if err != nil {
+			return err
 		}
-		if extraList, ok := moreRes.([]string); ok && len(extraList) > 0 {
-			injected = append(injected, extraList...)
+		if !continued {
+			return nil
 		}
-		continued := hasToolCalls
-		if len(injected) > 0 {
-			for _, m := range injected {
-				if strings.TrimSpace(m) == "" {
-					continue
-				}
-				if err := a.Keep(ctx, llm.Message{Role: "user", Content: m}); err != nil {
-					return err
-				}
-				continued = true
+	}
+}
+
+func (a *Agent) completeStepWithCuts(ctx context.Context, client *llm.Client, msgs []llm.Message, toolDefs []llm.ToolDef) (llm.Response, error) {
+	var streamed strings.Builder
+	for cuts := 0; ; cuts++ {
+		streamed.Reset()
+		req := llm.Request{
+			Messages: msgs,
+			Tools:    toolDefs,
+			OnText: func(chunk string) {
+				streamed.WriteString(chunk)
+				_, _ = a.hooks().InvokeContext(ctx, core.HookAgentStream, nil, chunk)
+			},
+		}
+		resp, completeErr := client.Complete(ctx, req)
+		if completeErr == nil {
+			return resp, nil
+		}
+		if errors.Is(completeErr, llm.ErrStreamLost) {
+			if cuts < CUTS {
+				a.State(ctx, "retry", cuts+1, CUTS)
+				continue
 			}
+			return llm.Response{}, completeErr
 		}
-		if attached := a.drainAttachments(); len(attached) > 0 {
-			if err := a.Keep(ctx, llm.Message{Role: "user", Content: attached}); err != nil {
-				return err
-			}
-			continued = true
+		if errors.Is(completeErr, context.Canceled) || ctx.Err() != nil {
+			return llm.Response{}, a.persistPartialOnCancel(ctx, completeErr, streamed.String())
 		}
-		if continued {
+		return llm.Response{}, completeErr
+	}
+}
+
+func (a *Agent) persistPartialOnCancel(ctx context.Context, completeErr error, partial string) error {
+	cancelErr := completeErr
+	if ctx.Err() != nil {
+		cancelErr = ctx.Err()
+	}
+	if partial != "" {
+		if appendErr := a.Keep(context.Background(), llm.Message{
+			Role:    llm.RoleAssistant,
+			Content: partial,
+		}); appendErr != nil {
+			return fmt.Errorf("Teilantwort speichern fehlgeschlagen (nach Abbruch: %s): %w", cancelErr.Error(), appendErr)
+		}
+		_, _ = a.hooks().InvokeContext(context.Background(), core.HookAgentSay, nil, partial)
+	}
+	return cancelErr
+}
+
+func (a *Agent) collectMoreFollowups(ctx context.Context, toolCalls []llm.ToolCall, hasToolCalls bool) (bool, error) {
+	var injected []string
+	moreRes, moreErr := a.hooks().InvokeContext(ctx, core.HookAgentMore, func(_ context.Context, _ *core.Call) (any, error) {
+		return len(injected) > 0, nil
+	}, &injected, toolCalls)
+	if moreErr != nil {
+		return false, moreErr
+	}
+	if extraList, ok := moreRes.([]string); ok && len(extraList) > 0 {
+		injected = append(injected, extraList...)
+	}
+	continued := hasToolCalls
+	for _, m := range injected {
+		if strings.TrimSpace(m) == "" {
 			continue
 		}
-		return nil
+		if err := a.Keep(ctx, llm.Message{Role: llm.RoleUser, Content: m}); err != nil {
+			return false, err
+		}
+		continued = true
 	}
+	if attached := a.drainAttachments(); len(attached) > 0 {
+		if err := a.Keep(ctx, llm.Message{Role: llm.RoleUser, Content: attached}); err != nil {
+			return false, err
+		}
+		continued = true
+	}
+	return continued, nil
 }
 
 func (a *Agent) executeToolBatch(ctx context.Context, breaker *toolLoopBreaker, calls []llm.ToolCall) error {
@@ -464,7 +472,7 @@ func formatToolResultText(ctx context.Context, text, noteText string) string {
 
 func (a *Agent) keepToolResult(ctx context.Context, tc llm.ToolCall, text string) error {
 	return a.Keep(ctx, llm.Message{
-		Role:       "tool",
+		Role:       llm.RoleTool,
 		ToolCallID: tc.ID,
 		Name:       tc.Function.Name,
 		Content:    text,

@@ -1094,3 +1094,12 @@ func TestKernelSessionSuppressesPromptWhenInputUIActive(t *testing.T) {
 		t.Fatalf("/version-Ausgabe fehlt: %q", out)
 	}
 }
+
+// Messages gibt eine Kopie der bisher über Message verarbeiteten Eingaben zurück.
+func (k *Kernel) MessagesSnapshot() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	out := make([]string, len(k.messages))
+	copy(out, k.messages)
+	return out
+}

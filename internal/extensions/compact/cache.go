@@ -49,11 +49,10 @@ func NewCacheExtension(cfg *core.Config, hooks *core.HookRegistry) *CacheExtensi
 }
 
 func (c *CacheExtension) config() *core.Config {
-	if c != nil && c.Config != nil {
-		return c.Config
+	if c == nil {
+		return core.ResolveConfig(nil, nil)
 	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(c.Config, nil)
 }
 
 func calcCachePercent(cached, known int) int {

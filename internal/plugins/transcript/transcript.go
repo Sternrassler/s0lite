@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
@@ -76,10 +75,10 @@ func (e *Extension) hooks() *core.HookRegistry {
 }
 
 func (e *Extension) ui() *core.UI {
-	if e != nil && e.UI != nil {
-		return e.UI
+	if e == nil {
+		return core.DefaultUI
 	}
-	return core.DefaultUI
+	return core.ResolveUI(e.UI)
 }
 
 func (e *Extension) stampMessages(msgs []llm.Message) []llm.Message {
@@ -223,17 +222,7 @@ func sanitizeControl(text string) string {
 			b.WriteByte('\n')
 		case r == '\t':
 			b.WriteString("    ")
-		case r >= 0x01 && r <= 0x1a:
-			b.WriteByte('^')
-			b.WriteByte(byte('A' + r - 1))
-		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
-			_, _ = fmt.Fprintf(&b, `\x%02x`, r)
-		case unicode.IsControl(r):
-			if r <= 0xff {
-				_, _ = fmt.Fprintf(&b, `\x%02x`, r)
-			} else {
-				_, _ = fmt.Fprintf(&b, `\u%04x`, r)
-			}
+		case tools.WriteVisibleControlRune(&b, r):
 		default:
 			b.WriteRune(r)
 		}
@@ -282,7 +271,7 @@ func formatToolArgs(raw string) []string {
 }
 
 func (e *Extension) formatMessage(msg llm.Message) string {
-	if msg.Role == "system" {
+	if msg.Role == llm.RoleSystem {
 		return ""
 	}
 	u := e.ui()
@@ -300,13 +289,13 @@ func (e *Extension) formatMessage(msg llm.Message) string {
 	}
 
 	switch msg.Role {
-	case "user":
+	case llm.RoleUser:
 		var bodyParts []string
 		if txt := sanitizeControl(msg.Text()); strings.TrimSpace(txt) != "" {
 			bodyParts = append(bodyParts, txt)
 		}
 		for _, p := range msg.Parts() {
-			if p.Type == "image_url" && p.ImageURL != nil {
+			if p.Type == llm.ContentTypeImageURL && p.ImageURL != nil {
 				url := p.ImageURL.URL
 				if strings.HasPrefix(url, "data:") {
 					bodyParts = append(bodyParts, "[image]")
@@ -317,7 +306,7 @@ func (e *Extension) formatMessage(msg llm.Message) string {
 		}
 		writeBlock(formatHeader(u, "User", "highlight", ts), strings.Join(bodyParts, "\n"))
 
-	case "assistant":
+	case llm.RoleAssistant:
 		if reasoning, _ := msg.Extras[ReasoningExtraKey].(string); strings.TrimSpace(reasoning) != "" {
 			cleanReasoning := u.Paint(sanitizeControl(reasoning), "muted", false)
 			writeBlock(formatHeader(u, "Thinking", "purple", ts), cleanReasoning)
@@ -331,7 +320,7 @@ func (e *Extension) formatMessage(msg llm.Message) string {
 			writeBlock(header, strings.Join(argLines, "\n"))
 		}
 
-	case "tool":
+	case llm.RoleTool:
 		title := "Tool result"
 		if strings.TrimSpace(msg.Name) != "" {
 			title = "Tool result (" + tools.Flat(msg.Name) + ")"

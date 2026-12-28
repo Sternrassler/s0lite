@@ -29,11 +29,10 @@ func NewContextExtension(cfg *core.Config, hooks *core.HookRegistry) *ContextExt
 }
 
 func (c *ContextExtension) config() *core.Config {
-	if c != nil && c.Config != nil {
-		return c.Config
+	if c == nil {
+		return core.ResolveConfig(nil, nil)
 	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(c.Config, nil)
 }
 
 func (c *ContextExtension) currentCwd() string {

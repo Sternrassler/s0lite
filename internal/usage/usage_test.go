@@ -52,8 +52,8 @@ func TestDecimalPreservesTrailingZerosAndRoundsHalfEven(t *testing.T) {
 	if !ok {
 		t.Fatal("ParseDecimal(\"0.10\") fehlgeschlagen")
 	}
-	if d.Coefficient().Int64() != 10 || d.Exponent() != -2 {
-		t.Fatalf("0.10 -> (%v, %d), erwartet (10, -2)", d.Coefficient(), d.Exponent())
+	if d.coefficient().Int64() != 10 || d.exp != -2 {
+		t.Fatalf("0.10 -> (%v, %d), erwartet (10, -2)", d.coefficient(), d.exp)
 	}
 
 	// 28 signifikante Stellen + ROUND_HALF_EVEN

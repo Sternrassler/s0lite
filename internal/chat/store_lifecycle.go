@@ -266,38 +266,11 @@ func (s *Store) ClearContext(ctx context.Context) error {
 		s.resetLocked("", wasIsolated)
 		s.mu.Unlock()
 
-		if wasIsolated {
-			if err := s.ensureIsolatedFiles(); err != nil {
-				s.opMu.Unlock()
-				return err
-			}
-			if err := s.persistLocked(); err != nil {
-				s.opMu.Unlock()
-				return err
-			}
-			if s.Config != nil {
-				s.Config.LocalDir = s.Dir()
-				if err := s.Config.Reload(); err != nil {
-					s.opMu.Unlock()
-					return err
-				}
-				if err := s.Config.ApplyEnv(); err != nil {
-					s.opMu.Unlock()
-					return err
-				}
-			}
-		} else if s.Config != nil && s.Config.LocalDir != "" {
-			s.Config.LocalDir = ""
-			if err := s.Config.Reload(); err != nil {
-				s.opMu.Unlock()
-				return err
-			}
-			if err := s.Config.ApplyEnv(); err != nil {
-				s.opMu.Unlock()
-				return err
-			}
-		}
+		err = s.finalizeClearPersistenceLocked(wasIsolated)
 		s.opMu.Unlock()
+		if err != nil {
+			return err
+		}
 
 		if hooks := s.hooks(); hooks != nil {
 			_, _ = hooks.Invoke(core.HookChatNew, nil, s)
@@ -314,6 +287,33 @@ func (s *Store) ClearContext(ctx context.Context) error {
 		return err
 	}
 	return clearBody(ctx)
+}
+
+func (s *Store) finalizeClearPersistenceLocked(wasIsolated bool) error {
+	if wasIsolated {
+		if err := s.ensureIsolatedFiles(); err != nil {
+			return err
+		}
+		if err := s.persistLocked(); err != nil {
+			return err
+		}
+		return s.reloadLocalConfigDir(s.Dir())
+	}
+	if s.Config != nil && s.Config.LocalDir != "" {
+		return s.reloadLocalConfigDir("")
+	}
+	return nil
+}
+
+func (s *Store) reloadLocalConfigDir(localDir string) error {
+	if s.Config == nil {
+		return nil
+	}
+	s.Config.LocalDir = localDir
+	if err := s.Config.Reload(); err != nil {
+		return err
+	}
+	return s.Config.ApplyEnv()
 }
 
 // Redraw leert die Anzeige und gibt den gespeicherten Scrollback bereinigt erneut aus (/redraw).

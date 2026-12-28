@@ -22,23 +22,6 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 )
 
-func sanitizeTranscript(raw string) string {
-	cleaned := core.SanitizeTerminalText(raw)
-	var b strings.Builder
-	b.Grow(len(cleaned))
-	for _, r := range cleaned {
-		if r == '\n' || r == '\r' || r == '\t' {
-			b.WriteByte(' ')
-			continue
-		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return strings.TrimSpace(b.String())
-}
-
 func truncateDisplayWidth(s string, maxCols int) string {
 	if maxCols <= 0 || s == "" {
 		return ""
@@ -75,20 +58,7 @@ func truncateDisplayWidth(s string, maxCols int) string {
 }
 
 func sanitizeNote(raw string) string {
-	cleaned := core.SanitizeTerminalText(raw)
-	var b strings.Builder
-	b.Grow(len(cleaned))
-	for _, r := range cleaned {
-		if r == '\n' || r == '\r' || r == '\t' {
-			b.WriteByte(' ')
-			continue
-		}
-		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	collapsed := strings.Join(strings.Fields(b.String()), " ")
+	collapsed := strings.Join(strings.Fields(core.SanitizeSingleLine(raw)), " ")
 	return truncateDisplayWidth(collapsed, maxNoteCols)
 }
 

@@ -48,7 +48,7 @@ func (e *Extension) clientFromCall(call *core.Call) *llm.Client {
 
 func messageHasImage(msg llm.Message) bool {
 	for _, p := range msg.Parts() {
-		if p.Type == "image_url" || p.ImageURL != nil {
+		if p.Type == llm.ContentTypeImageURL || p.ImageURL != nil {
 			return true
 		}
 	}
@@ -73,10 +73,10 @@ func stripImagesFrom(msgs []llm.Message, startIdx int) ([]llm.Message, int) {
 		cleaned := make([]llm.ContentPart, 0, len(parts))
 		replaced := false
 		for _, p := range parts {
-			if p.Type == "image_url" || p.ImageURL != nil {
+			if p.Type == llm.ContentTypeImageURL || p.ImageURL != nil {
 				if !replaced {
 					cleaned = append(cleaned, llm.ContentPart{
-						Type: "text",
+						Type: llm.ContentTypeText,
 						Text: refusedPlaceholder,
 					})
 					replaced = true
@@ -85,7 +85,7 @@ func stripImagesFrom(msgs []llm.Message, startIdx int) ([]llm.Message, int) {
 			}
 			cleaned = append(cleaned, p)
 		}
-		if len(cleaned) == 1 && cleaned[0].Type == "text" {
+		if len(cleaned) == 1 && cleaned[0].Type == llm.ContentTypeText {
 			out[i].Content = cleaned[0].Text
 		} else {
 			out[i].Content = cleaned
@@ -96,7 +96,7 @@ func stripImagesFrom(msgs []llm.Message, startIdx int) ([]llm.Message, int) {
 
 func lastAssistantIndex(msgs []llm.Message) int {
 	for i, msg := range slices.Backward(msgs) {
-		if msg.Role == "assistant" {
+		if msg.Role == llm.RoleAssistant {
 			return i
 		}
 	}

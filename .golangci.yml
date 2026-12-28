@@ -18,10 +18,12 @@ linters:
     - unparam
     - unused
   settings:
+    dupl:
+      threshold: 75
     gocognit:
-      min-complexity: 75
+      min-complexity: 60
     nestif:
-      min-complexity: 13
+      min-complexity: 10
     staticcheck:
       checks:
         - all
@@ -46,7 +48,3 @@ linters:
           - nestif
           - noctx
           - unparam
-      - path: _test\.go$
-        linters:
-          - staticcheck
-        text: "SA1012|SA1007|SA4000|ST1018"

@@ -23,131 +23,135 @@ func (i *InputExtension) menuItemsForBox(box *Box) (items []menuItem, isChoiceMe
 	if box == nil {
 		return nil, false
 	}
-	choices, _ := box.Snapshot()
-	if len(choices) > 0 {
-		filtered := FilterChoices(choices, box.Text)
-		if box.FreeInput {
-			trimmed := strings.TrimSpace(box.Text)
-			if trimmed != "" {
-				exactIdx := -1
-				for idx, ch := range filtered {
-					if ch.Value == trimmed {
-						exactIdx = idx
-						break
-					}
-				}
-				if exactIdx > 0 {
-					exact := filtered[exactIdx]
-					copy(filtered[1:exactIdx+1], filtered[0:exactIdx])
-					filtered[0] = exact
-				} else if exactIdx < 0 {
-					items = append(items, menuItem{
-						key:         trimmed,
-						label:       fmt.Sprintf("Use %q", trimmed),
-						description: "Freie Eingabe übernehmen",
-						insertText:  trimmed,
-						submitText:  trimmed,
-					})
-				}
-			}
-		}
-		for _, ch := range filtered {
-			lbl := ch.Label
-			if lbl == "" {
-				lbl = ch.Value
-			}
-			items = append(items, menuItem{
-				key:         ch.Value,
-				label:       lbl,
-				description: ch.Description,
-				insertText:  ch.Value,
-				submitText:  ch.Value,
-				current:     ch.Current,
-			})
-		}
-		return items, true
+	if choices, _ := box.Snapshot(); len(choices) > 0 {
+		return buildChoiceMenuItems(choices, box.Text, box.FreeInput), true
 	}
-
 	if !box.Session || !strings.HasPrefix(box.Text, "/") || strings.Contains(box.Text, "\n") {
 		return nil, false
 	}
-
 	cmds := i.commands()
 	if cmds == nil {
 		return nil, false
 	}
-
 	rest := box.Text[1:]
 	if spaceIdx := strings.IndexAny(rest, " \t"); spaceIdx >= 0 {
-		cmdToken := rest[:spaceIdx]
 		optQuery := strings.ToLower(strings.TrimLeft(rest[spaceIdx+1:], " \t"))
-		cmd, ok := cmds.Find("/" + cmdToken)
-		if !ok || len(cmd.Options) == 0 {
-			return nil, false
-		}
-		optNames := make([]string, 0, len(cmd.Options))
-		for opt := range cmd.Options {
-			if optQuery == "" || strings.Contains(strings.ToLower(opt), optQuery) || strings.Contains(strings.ToLower(cmd.Options[opt]), optQuery) {
-				optNames = append(optNames, opt)
+		return buildCommandOptionMenuItems(cmds, rest[:spaceIdx], optQuery), false
+	}
+	return buildCommandNameMenuItems(cmds, strings.ToLower(rest)), false
+}
+
+func buildChoiceMenuItems(choices []core.Choice, text string, freeInput bool) []menuItem {
+	filtered := FilterChoices(choices, text)
+	var items []menuItem
+	if freeInput {
+		if trimmed := strings.TrimSpace(text); trimmed != "" {
+			exactIdx := slices.IndexFunc(filtered, func(ch core.Choice) bool { return ch.Value == trimmed })
+			if exactIdx > 0 {
+				exact := filtered[exactIdx]
+				copy(filtered[1:exactIdx+1], filtered[0:exactIdx])
+				filtered[0] = exact
+			} else if exactIdx < 0 {
+				items = append(items, menuItem{
+					key:         trimmed,
+					label:       fmt.Sprintf("Use %q", trimmed),
+					description: "Freie Eingabe übernehmen",
+					insertText:  trimmed,
+					submitText:  trimmed,
+				})
 			}
 		}
-		slices.Sort(optNames)
-		if optQuery != "" {
-			slices.SortStableFunc(optNames, func(a, b string) int {
-				ra := 1
-				if strings.EqualFold(a, optQuery) {
-					ra = 0
-				}
-				rb := 1
-				if strings.EqualFold(b, optQuery) {
-					rb = 0
-				}
-				return cmp.Compare(ra, rb)
-			})
-		}
-		for _, opt := range optNames {
-			full := "/" + cmd.Name + " " + opt
-			items = append(items, menuItem{
-				key:         opt,
-				label:       opt,
-				description: cmd.Options[opt],
-				insertText:  full,
-				submitText:  full,
-			})
-		}
-		return items, false
 	}
+	for _, ch := range filtered {
+		lbl := ch.Label
+		if lbl == "" {
+			lbl = ch.Value
+		}
+		items = append(items, menuItem{
+			key:         ch.Value,
+			label:       lbl,
+			description: ch.Description,
+			insertText:  ch.Value,
+			submitText:  ch.Value,
+			current:     ch.Current,
+		})
+	}
+	return items
+}
 
-	query := strings.ToLower(rest)
+func buildCommandOptionMenuItems(cmds *core.CommandRegistry, cmdToken, optQuery string) []menuItem {
+	cmd, ok := cmds.Find("/" + cmdToken)
+	if !ok || len(cmd.Options) == 0 {
+		return nil
+	}
+	optNames := make([]string, 0, len(cmd.Options))
+	for opt := range cmd.Options {
+		if optQuery == "" || strings.Contains(strings.ToLower(opt), optQuery) || strings.Contains(strings.ToLower(cmd.Options[opt]), optQuery) {
+			optNames = append(optNames, opt)
+		}
+	}
+	slices.Sort(optNames)
+	if optQuery != "" {
+		slices.SortStableFunc(optNames, func(a, b string) int {
+			ra, rb := 1, 1
+			if strings.EqualFold(a, optQuery) {
+				ra = 0
+			}
+			if strings.EqualFold(b, optQuery) {
+				rb = 0
+			}
+			return cmp.Compare(ra, rb)
+		})
+	}
+	items := make([]menuItem, 0, len(optNames))
+	for _, opt := range optNames {
+		full := "/" + cmd.Name + " " + opt
+		items = append(items, menuItem{
+			key:         opt,
+			label:       opt,
+			description: cmd.Options[opt],
+			insertText:  full,
+			submitText:  full,
+		})
+	}
+	return items
+}
+
+func matchCommandRank(cmd *core.Command, query string) (int, bool) {
+	nameLower := strings.ToLower(cmd.Name)
+	matched := false
+	rank := 2
+	switch {
+	case query == "":
+		matched = true
+	case nameLower == query:
+		matched = true
+		rank = 0
+	case strings.Contains(nameLower, query):
+		matched = true
+	}
+	for _, a := range cmd.Aliases {
+		aliasLower := strings.ToLower(a)
+		if query != "" && aliasLower == query {
+			matched = true
+			if rank > 1 {
+				rank = 1
+			}
+		} else if !matched && strings.Contains(aliasLower, query) {
+			matched = true
+		}
+	}
+	return rank, matched
+}
+
+func buildCommandNameMenuItems(cmds *core.CommandRegistry, query string) []menuItem {
 	type rankedMenuItem struct {
 		item menuItem
 		rank int
 	}
 	var ranked []rankedMenuItem
 	for _, cmd := range cmds.ListCommands() {
-		nameLower := strings.ToLower(cmd.Name)
-		matched := false
-		rank := 2
-		switch {
-		case query == "":
-			matched = true
-		case nameLower == query:
-			matched = true
-			rank = 0
-		case strings.Contains(nameLower, query):
-			matched = true
-		}
-		for _, a := range cmd.Aliases {
-			aliasLower := strings.ToLower(a)
-			if query != "" && aliasLower == query {
-				matched = true
-				if rank > 1 {
-					rank = 1
-				}
-			} else if !matched && strings.Contains(aliasLower, query) {
-				matched = true
-			}
-		}
+		rank, matched := matchCommandRank(cmd, query)
 		if !matched {
 			continue
 		}
@@ -171,11 +175,11 @@ func (i *InputExtension) menuItemsForBox(box *Box) (items []menuItem, isChoiceMe
 			return cmp.Compare(a.rank, b.rank)
 		})
 	}
-	items = make([]menuItem, len(ranked))
+	items := make([]menuItem, len(ranked))
 	for idx, r := range ranked {
 		items[idx] = r.item
 	}
-	return items, false
+	return items
 }
 
 func boxContentWidth(cols int) int {

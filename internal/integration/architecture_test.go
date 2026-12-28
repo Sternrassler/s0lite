@@ -32,6 +32,22 @@ var (
 	// Explicit allowlist of production Go files permitted to exceed
 	// defaultMaxProductionFileLines (kept empty unless justified).
 	productionFileLineExceptions = map[string]int{}
+
+	// Explicit allowlist of package-level sync.Mutex/RWMutex/Map variables
+	// (process boot env, FS path locks, and embedded prices lazy init only).
+	frozenGlobalSyncLocks = map[string]struct{}{
+		"internal/core/config.go:startedEnvMu":         {},
+		"internal/core/config.go:defaultConfigMu":      {},
+		"internal/core/paths.go:dirLocksMu":            {},
+		"internal/core/paths.go:warnedRejectedRootsMu": {},
+		"internal/usage/pricing.go:shippedMu":          {},
+	}
+
+	// Explicit allowlist of exported package-level map variables.
+	frozenExportedGlobalMaps = map[string]struct{}{
+		"internal/core/config.go:StartedEnv": {},
+		"internal/core/ui.go:Colors":         {},
+	}
 )
 
 type productionGoFile struct {
@@ -320,6 +336,31 @@ import _ "github.com/Sternrassler/s0lite/internal/plugins/delta"
 		}
 	})
 
+	t.Run("global mutable registry ratchet rejects new exported map and mutex", func(t *testing.T) {
+		dir := t.TempDir()
+		writeSyntheticGoFile(t, dir, "internal/plugins/demo/p.go", `package demo
+import "sync"
+var (
+	methodsMu sync.RWMutex
+	METHODS = map[string]any{}
+)
+`)
+		files, err := scanProductionGoFiles(dir)
+		if err != nil {
+			t.Fatalf("scan synthetic repo: %v", err)
+		}
+		locks, exportedMaps, err := collectGlobalMutableRegistries(dir, files)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := compareRatchetSet("package-level sync locks", locks, map[string]struct{}{}); err == nil {
+			t.Fatal("expected error for new package-level sync.RWMutex")
+		}
+		if err := compareRatchetSet("exported package-level maps", exportedMaps, map[string]struct{}{}); err == nil {
+			t.Fatal("expected error for new exported package-level map")
+		}
+	})
+
 	t.Run("cross-plugin ratchet rejects stale allowlist entry", func(t *testing.T) {
 		dir := t.TempDir()
 		writeSyntheticGoFile(t, dir, "internal/plugins/memory/p.go", `package memory
@@ -514,6 +555,91 @@ func TestArchitectureNoGlobalRegistriesOrGoroutineIDHack(t *testing.T) {
 		slices.Sort(violations)
 		t.Fatalf("Architektur-Verstoß (globale Registries / init / Goroutine-ID-Hack):\n%s", strings.Join(violations, "\n"))
 	}
+
+	locks, exportedMaps, err := collectGlobalMutableRegistries(root, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := compareRatchetSet("package-level sync locks", locks, frozenGlobalSyncLocks); err != nil {
+		t.Fatal(err)
+	}
+	if err := compareRatchetSet("exported package-level maps", exportedMaps, frozenExportedGlobalMaps); err != nil {
+		t.Fatal(err)
+	}
+}
+func isSyncLockExpr(expr ast.Expr) bool {
+	sel, ok := expr.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok || pkg.Name != "sync" {
+		return false
+	}
+	switch sel.Sel.Name {
+	case "Mutex", "RWMutex", "Map":
+		return true
+	default:
+		return false
+	}
+}
+
+func isMapVarSpec(vs *ast.ValueSpec, idx int) bool {
+	if _, ok := vs.Type.(*ast.MapType); ok {
+		return true
+	}
+	if idx >= len(vs.Values) {
+		return false
+	}
+	switch val := vs.Values[idx].(type) {
+	case *ast.CompositeLit:
+		_, ok := val.Type.(*ast.MapType)
+		return ok
+	case *ast.CallExpr:
+		if fn, ok := val.Fun.(*ast.Ident); ok && fn.Name == "make" && len(val.Args) > 0 {
+			_, isMap := val.Args[0].(*ast.MapType)
+			return isMap
+		}
+	}
+	return false
+}
+
+func collectGlobalMutableRegistries(root string, files []productionGoFile) (locks, exportedMaps map[string]struct{}, err error) {
+	locks = make(map[string]struct{})
+	exportedMaps = make(map[string]struct{})
+	fset := token.NewFileSet()
+	for _, f := range files {
+		raw, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(f.relPath)))
+		if readErr != nil {
+			return nil, nil, fmt.Errorf("read %s: %w", f.relPath, readErr)
+		}
+		parsed, parseErr := parser.ParseFile(fset, f.relPath, raw, 0)
+		if parseErr != nil {
+			return nil, nil, fmt.Errorf("parse %s: %w", f.relPath, parseErr)
+		}
+		for _, decl := range parsed.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range gd.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				for idx, name := range vs.Names {
+					key := f.relPath + ":" + name.Name
+					if isSyncLockExpr(vs.Type) {
+						locks[key] = struct{}{}
+					}
+					if ast.IsExported(name.Name) && isMapVarSpec(vs, idx) {
+						exportedMaps[key] = struct{}{}
+					}
+				}
+			}
+		}
+	}
+	return locks, exportedMaps, nil
 }
 
 // TestArchitectureHookContract erzwingt, dass Produktionscode Hook-Namen

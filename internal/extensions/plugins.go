@@ -330,10 +330,10 @@ func (p *PluginsExtension) plugins() *core.PluginRegistry {
 }
 
 func (p *PluginsExtension) ui() *core.UI {
-	if p != nil && p.UI != nil {
-		return p.UI
+	if p == nil {
+		return core.DefaultUI
 	}
-	return core.DefaultUI
+	return core.ResolveUI(p.UI)
 }
 
 func (p *PluginsExtension) config() *core.Config {

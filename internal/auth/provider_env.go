@@ -276,6 +276,26 @@ func ParseOAuthErrorMessage(rawErr json.RawMessage, errDesc string, raw []byte) 
 	return TruncateOAuthErrorText(string(raw), DefaultOAuthErrorMaxRunes)
 }
 
+func buildRefreshTokenForm(clientID, clientSecret, refreshToken string) url.Values {
+	form := url.Values{}
+	form.Set("grant_type", "refresh_token")
+	form.Set("refresh_token", refreshToken)
+	form.Set("client_id", clientID)
+	if strings.TrimSpace(clientSecret) != "" {
+		form.Set("client_secret", clientSecret)
+	}
+	return form
+}
+
+// ExchangeRefreshTokenForm sendet einen x-www-form-urlencoded refresh_token-Request und prüft die OAuth-Antwort.
+func ExchangeRefreshTokenForm(
+	ctx context.Context,
+	httpClient *http.Client,
+	endpoint, clientID, clientSecret, refreshToken, errorPrefix string,
+) (TokenResponse, error) {
+	return ExchangeFormToken(ctx, httpClient, endpoint, buildRefreshTokenForm(clientID, clientSecret, refreshToken), errorPrefix)
+}
+
 // ExchangeFormToken sendet einen x-www-form-urlencoded Token-Request und prüft die OAuth-Antwort.
 func ExchangeFormToken(ctx context.Context, httpClient *http.Client, endpoint string, form url.Values, errorPrefix string) (TokenResponse, error) {
 	if ctx == nil {

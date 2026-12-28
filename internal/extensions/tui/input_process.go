@@ -86,7 +86,7 @@ func (i *InputExtension) invokePasteHook(ctx context.Context, text string) (stri
 
 // ProcessKey wendet ein KeyEvent auf box an und liefert (done, submittedText, err).
 // Dispatch-Reihenfolge: 1. box.OnKey, 2. Hook "input.key" (z. B. s0lite/voice, paste, update),
-// 3. keyHandler-Map (Input.On / global KEYS, z. B. steer), 4. Standard-Box-Handling.
+// 3. keyHandler-Map (Input.On / OnKey, z. B. steer), 4. Standard-Box-Handling.
 func (i *InputExtension) ProcessKey(ctx context.Context, box *Box, key KeyEvent, cols int) (done bool, result string, err error) {
 	box.ensureInit()
 	box.syncPendingChoices()

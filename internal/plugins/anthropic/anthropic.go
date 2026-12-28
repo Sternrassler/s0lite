@@ -108,56 +108,34 @@ func (a *Adapter) onConfigLoad(call *core.Call) error {
 }
 
 func (a *Adapter) onLLMAuth(call *core.Call) error {
-	if call == nil || len(call.Args) < 2 {
-		return nil
-	}
-	req, ok := call.Args[0].(*http.Request)
-	if !ok || req == nil {
-		return nil
-	}
-	prov, ok := call.Args[1].(llm.Provider)
-	if !ok || prov.EffectiveAPI() != "anthropic" {
-		return nil
-	}
-	var resolvedKey string
-	if len(call.Args) > 2 {
-		resolvedKey, _ = call.Args[2].(string)
-	}
-
-	cfg := a.config()
-	toks := auth.ReadEnvTokens(cfg, tokenSpec)
-	if isSubscriptionAuthActive(prov, cfg, req, resolvedKey, toks) {
-		if err := auth.ValidateOAuthTargetURL(req.URL, isAnthropicAPIURL, "Anthropic", "*.anthropic.com"); err != nil {
-			return err
-		}
-		ctx := call.Context
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		accessToken, err := a.ensureFreshToken(ctx, cfg)
-		if err != nil {
-			return err
-		}
-		if accessToken == "" {
-			return errors.New("nicht bei Claude angemeldet (keine Anthropic-OAuth-Tokens gefunden) – wähle anthropic → Claude-Subscription-OAuth im interaktiven /provider-Dialog zur Anmeldung")
-		}
-		req.Header.Del("x-api-key")
-		req.Header.Set("Authorization", "Bearer "+accessToken)
-		if req.Header.Get("anthropic-version") == "" {
-			req.Header.Set("anthropic-version", DefaultVersion)
-		}
-		call.SetResult(req)
-		return nil
-	}
-
-	if resolvedKey != "" && req.Header.Get("x-api-key") == "" {
-		req.Header.Set("x-api-key", resolvedKey)
-	}
-	if req.Header.Get("anthropic-version") == "" {
-		req.Header.Set("anthropic-version", DefaultVersion)
-	}
-	call.SetResult(req)
-	return nil
+	return llm.HandleAuthHook(
+		call,
+		func(prov llm.Provider, _ *http.Request) bool { return prov.EffectiveAPI() == "anthropic" },
+		func(ctx context.Context, req *http.Request, prov llm.Provider, resolvedKey string) error {
+			cfg := a.config()
+			toks := auth.ReadEnvTokens(cfg, tokenSpec)
+			if isSubscriptionAuthActive(prov, cfg, req, resolvedKey, toks) {
+				if err := auth.ValidateOAuthTargetURL(req.URL, isAnthropicAPIURL, "Anthropic", "*.anthropic.com"); err != nil {
+					return err
+				}
+				accessToken, err := a.ensureFreshToken(ctx, cfg)
+				if err != nil {
+					return err
+				}
+				if accessToken == "" {
+					return errors.New("nicht bei Claude angemeldet (keine Anthropic-OAuth-Tokens gefunden) – wähle anthropic → Claude-Subscription-OAuth im interaktiven /provider-Dialog zur Anmeldung")
+				}
+				req.Header.Del("x-api-key")
+				req.Header.Set("Authorization", "Bearer "+accessToken)
+			} else if resolvedKey != "" && req.Header.Get("x-api-key") == "" {
+				req.Header.Set("x-api-key", resolvedKey)
+			}
+			if req.Header.Get("anthropic-version") == "" {
+				req.Header.Set("anthropic-version", DefaultVersion)
+			}
+			return nil
+		},
+	)
 }
 
 func (a *Adapter) onLLMAuthReady(call *core.Call) error {
@@ -309,7 +287,7 @@ func (a *Adapter) resolveMaxTokens(ctx context.Context, client *llm.Client, req 
 func convertPartsToAnthropicBlocks(parts []llm.ContentPart) []map[string]any {
 	blocks := make([]map[string]any, 0, len(parts))
 	for _, p := range parts {
-		if p.Type == "image_url" || p.ImageURL != nil {
+		if p.Type == llm.ContentTypeImageURL || p.ImageURL != nil {
 			if p.ImageURL == nil {
 				continue
 			}
@@ -390,18 +368,18 @@ func buildAnthropicPayload(req llm.Request, maxTokens int, useSavedBlocks bool) 
 
 	for _, msg := range req.Messages {
 		switch msg.Role {
-		case "system", "developer":
+		case llm.RoleSystem, llm.RoleDeveloper:
 			if txt := msg.Text(); strings.TrimSpace(txt) != "" {
 				sysParts = append(sysParts, txt)
 			}
-		case "user":
+		case llm.RoleUser:
 			blocks := convertPartsToAnthropicBlocks(msg.Parts())
 			turns = appendTurnBlocks(turns, "user", blocks)
-		case "tool":
+		case llm.RoleTool:
 			parts := msg.Parts()
 			hasImage := false
 			for _, p := range parts {
-				if p.Type == "image_url" || p.ImageURL != nil {
+				if p.Type == llm.ContentTypeImageURL || p.ImageURL != nil {
 					hasImage = true
 					break
 				}
@@ -416,7 +394,7 @@ func buildAnthropicPayload(req llm.Request, maxTokens int, useSavedBlocks bool) 
 				"content":     contentVal,
 			}
 			turns = appendTurnBlocks(turns, "user", []map[string]any{block})
-		case "assistant":
+		case llm.RoleAssistant:
 			if useSavedBlocks && msg.Extras != nil {
 				if saved := llm.ExtractSavedMaps(msg.Extras["anthropic.content"]); len(saved) > 0 {
 					usedSavedBlocks = true

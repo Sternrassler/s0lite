@@ -192,11 +192,7 @@ func TokenExpiringSoon(token string, now time.Time, skew time.Duration) bool {
 }
 
 func (a *Adapter) refreshAccessToken(ctx context.Context, httpClient *http.Client, refreshToken string) (auth.TokenResponse, error) {
-	form := url.Values{}
-	form.Set("grant_type", "refresh_token")
-	form.Set("refresh_token", refreshToken)
-	form.Set("client_id", a.clientID())
-	return auth.ExchangeFormToken(ctx, httpClient, a.authBaseURL()+"/oauth/token", form, "OAuth")
+	return auth.ExchangeRefreshTokenForm(ctx, httpClient, a.authBaseURL()+"/oauth/token", a.clientID(), "", refreshToken, "OAuth")
 }
 
 func (a *Adapter) ensureFreshToken(ctx context.Context, cfg *core.Config, httpClient *http.Client) (string, error) {
