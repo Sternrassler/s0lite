@@ -390,22 +390,8 @@ func scanDoubleBracketCond(src string, start int) ([]shellWord, int, error) {
 	expectRegex := false
 
 	for i < n {
-		if src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n' {
-			i++
-			continue
-		}
-		if src[i] == '\\' && i+1 < n && (src[i+1] == '\n' || (src[i+1] == '\r' && i+2 < n && src[i+2] == '\n')) {
-			if src[i+1] == '\r' {
-				i += 3
-			} else {
-				i += 2
-			}
-			continue
-		}
-		if src[i] == '#' {
-			for i < n && src[i] != '\n' {
-				i++
-			}
+		if next := skipShellTrivia(src, i); next > i {
+			i = next
 			continue
 		}
 
@@ -605,22 +591,8 @@ func scanArrayLiteral(src string, start int, cur *shellStmt) (int, error) {
 	n := len(src)
 	i := start
 	for i < n {
-		if src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n' {
-			i++
-			continue
-		}
-		if src[i] == '\\' && i+1 < n && (src[i+1] == '\n' || (src[i+1] == '\r' && i+2 < n && src[i+2] == '\n')) {
-			if src[i+1] == '\r' {
-				i += 3
-			} else {
-				i += 2
-			}
-			continue
-		}
-		if src[i] == '#' {
-			for i < n && src[i] != '\n' {
-				i++
-			}
+		if next := skipShellTrivia(src, i); next > i {
+			i = next
 			continue
 		}
 		if src[i] == ')' {
@@ -795,4 +767,24 @@ func tryScanDoubleParenArith(src string, start int, allowSemicolon bool) (string
 		}
 	}
 	return "", 0, false, errors.New("ungeschlossener arithmetischer Ausdruck ((...))")
+}
+
+func skipShellTrivia(src string, i int) int {
+	n := len(src)
+	if src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n' {
+		return i + 1
+	}
+	if src[i] == '\\' && i+1 < n && (src[i+1] == '\n' || (src[i+1] == '\r' && i+2 < n && src[i+2] == '\n')) {
+		if src[i+1] == '\r' {
+			return i + 3
+		}
+		return i + 2
+	}
+	if src[i] == '#' {
+		for i < n && src[i] != '\n' {
+			i++
+		}
+		return i
+	}
+	return i
 }

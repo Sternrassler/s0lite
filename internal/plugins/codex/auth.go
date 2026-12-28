@@ -75,21 +75,6 @@ func (a *Adapter) isCodexAPIKeyMode(prov llm.Provider, cfg *core.Config, req *ht
 	return false
 }
 
-func validateCodexOAuthURL(rawURL string) error {
-	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" {
-		return errors.New("Codex-Provider-URL darf nicht leer sein")
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil || u == nil || strings.TrimSpace(u.Host) == "" {
-		return errors.New("ungültige Codex-OAuth-Ziel-URL")
-	}
-	if !strings.EqualFold(u.Scheme, "https") && !strings.EqualFold(u.Scheme, "http") {
-		return errors.New("ungültiges Schema für Codex-OAuth-Ziel-URL")
-	}
-	return nil
-}
-
 func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthReadiness {
 	prov.Normalize()
 	if a.isCodexAPIKeyMode(prov, cfg, nil) {
@@ -97,7 +82,7 @@ func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthRe
 	}
 	toks := auth.ReadEnvTokens(cfg, tokenSpec)
 	accessToken, refreshToken := toks.AccessToken, toks.RefreshToken
-	urlErr := validateCodexOAuthURL(prov.URL)
+	urlErr := auth.ValidateOAuthProviderURL(prov.URL, "Codex")
 	urlReason := ""
 	if urlErr != nil {
 		urlReason = urlErr.Error()

@@ -226,16 +226,6 @@ func (e *Extension) config() *core.Config {
 	return core.ResolveConfig(e.persistentConfig(), nil)
 }
 
-func (e *Extension) toolsRegistry() *tools.Registry {
-	if e != nil && e.Tools != nil {
-		return e.Tools
-	}
-	if e != nil && e.Agent != nil && e.Agent.Tools != nil {
-		return e.Agent.Tools
-	}
-	return nil
-}
-
 func (e *Extension) refresh() {
 	if e != nil && e.Input != nil {
 		e.Input.Refresh()

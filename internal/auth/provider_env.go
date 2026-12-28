@@ -208,6 +208,23 @@ func ParseScopes(override []string, cfg *core.Config, envKey string, defaults []
 }
 
 // ValidateOAuthTargetURL prüft eine OAuth-Ziel-URL mit allowed und liefert eine bereinigte Sicherheitsmeldung.
+// ValidateOAuthProviderURL prüft, dass eine konfigurierte Provider-Basis-URL für OAuth
+// nicht leer ist, einen Host besitzt und http oder https als Schema nutzt.
+func ValidateOAuthProviderURL(rawURL, providerLabel string) error {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return fmt.Errorf("%s-Provider-URL darf nicht leer sein", providerLabel)
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u == nil || strings.TrimSpace(u.Host) == "" {
+		return fmt.Errorf("ungültige %s-OAuth-Ziel-URL", providerLabel)
+	}
+	if !strings.EqualFold(u.Scheme, "https") && !strings.EqualFold(u.Scheme, "http") {
+		return fmt.Errorf("ungültiges Schema für %s-OAuth-Ziel-URL", providerLabel)
+	}
+	return nil
+}
+
 func ValidateOAuthTargetURL(u *url.URL, allowed func(*url.URL) bool, providerLabel, allowedHostsDesc string) error {
 	if allowed != nil && allowed(u) {
 		return nil

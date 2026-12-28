@@ -1214,75 +1214,50 @@ func TestMaxStepsConfigAndEnvResolution(t *testing.T) {
 }
 
 func TestAgentRunLoopRespectsConfiguredMaxSteps(t *testing.T) {
-	t.Run("config agent.maxSteps limits steps", func(t *testing.T) {
-		t.Setenv("S0LITE_MAX_STEPS", "")
-		var apiCalls atomic.Int32
-		ag, _, toolsReg, _, _ := setupLoopTestAgent(t, func(_ context.Context, _ *llm.Client, _ llm.Request) (llm.Response, error) {
-			n := apiCalls.Add(1)
-			return llm.Response{
-				Message: llm.Message{
-					Role: "assistant",
-					ToolCalls: []llm.ToolCall{
-						{ID: fmt.Sprintf("c%d", n), Type: "function", Function: llm.ToolCallFunction{Name: "noop", Arguments: `{}`}},
+	for _, tc := range []struct {
+		name      string
+		envVal    string
+		prompt    string
+		wantCalls int32
+	}{
+		{name: "config agent.maxSteps limits steps", envVal: "", prompt: "config-limit", wantCalls: 2},
+		{name: "env S0LITE_MAX_STEPS overrides config", envVal: "4", prompt: "env-limit", wantCalls: 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("S0LITE_MAX_STEPS", tc.envVal)
+			var apiCalls atomic.Int32
+			ag, _, toolsReg, _, _ := setupLoopTestAgent(t, func(_ context.Context, _ *llm.Client, _ llm.Request) (llm.Response, error) {
+				n := apiCalls.Add(1)
+				return llm.Response{
+					Message: llm.Message{
+						Role: "assistant",
+						ToolCalls: []llm.ToolCall{
+							{ID: fmt.Sprintf("c%d", n), Type: "function", Function: llm.ToolCallFunction{Name: "noop", Arguments: `{}`}},
+						},
 					},
+				}, nil
+			})
+			if err := ag.Config.Save(map[string]any{
+				"agent": map[string]any{"maxSteps": 2},
+			}, false); err != nil {
+				t.Fatal(err)
+			}
+			toolsReg.Register(tools.Tool{
+				Name: "noop",
+				Run: func(context.Context, map[string]any) (tools.Result, error) {
+					return tools.Result{Text: "ok", OK: new(true)}, nil
 				},
-			}, nil
-		})
-		if err := ag.Config.Save(map[string]any{
-			"agent": map[string]any{"maxSteps": 2},
-		}, false); err != nil {
-			t.Fatal(err)
-		}
-		toolsReg.Register(tools.Tool{
-			Name: "noop",
-			Run: func(context.Context, map[string]any) (tools.Result, error) {
-				return tools.Result{Text: "ok", OK: new(true)}, nil
-			},
-		})
+			})
 
-		err := ag.Turn(context.Background(), "config-limit")
-		if !errors.Is(err, ErrMaxStepsExceeded) {
-			t.Fatalf("erwartet ErrMaxStepsExceeded, bekam %v", err)
-		}
-		if apiCalls.Load() != 2 {
-			t.Fatalf("erwartet 2 API-Calls gemäß config agent.maxSteps=2, bekam %d", apiCalls.Load())
-		}
-	})
-
-	t.Run("env S0LITE_MAX_STEPS overrides config", func(t *testing.T) {
-		t.Setenv("S0LITE_MAX_STEPS", "4")
-		var apiCalls atomic.Int32
-		ag, _, toolsReg, _, _ := setupLoopTestAgent(t, func(_ context.Context, _ *llm.Client, _ llm.Request) (llm.Response, error) {
-			n := apiCalls.Add(1)
-			return llm.Response{
-				Message: llm.Message{
-					Role: "assistant",
-					ToolCalls: []llm.ToolCall{
-						{ID: fmt.Sprintf("c%d", n), Type: "function", Function: llm.ToolCallFunction{Name: "noop", Arguments: `{}`}},
-					},
-				},
-			}, nil
+			err := ag.Turn(context.Background(), tc.prompt)
+			if !errors.Is(err, ErrMaxStepsExceeded) {
+				t.Fatalf("erwartet ErrMaxStepsExceeded, bekam %v", err)
+			}
+			if apiCalls.Load() != tc.wantCalls {
+				t.Fatalf("erwartet %d API-Calls, bekam %d", tc.wantCalls, apiCalls.Load())
+			}
 		})
-		if err := ag.Config.Save(map[string]any{
-			"agent": map[string]any{"maxSteps": 2},
-		}, false); err != nil {
-			t.Fatal(err)
-		}
-		toolsReg.Register(tools.Tool{
-			Name: "noop",
-			Run: func(context.Context, map[string]any) (tools.Result, error) {
-				return tools.Result{Text: "ok", OK: new(true)}, nil
-			},
-		})
-
-		err := ag.Turn(context.Background(), "env-limit")
-		if !errors.Is(err, ErrMaxStepsExceeded) {
-			t.Fatalf("erwartet ErrMaxStepsExceeded, bekam %v", err)
-		}
-		if apiCalls.Load() != 4 {
-			t.Fatalf("erwartet 4 API-Calls gemäß S0LITE_MAX_STEPS=4, bekam %d", apiCalls.Load())
-		}
-	})
+	}
 
 	t.Run("config agent.maxSteps=0 allows unlimited steps", func(t *testing.T) {
 		t.Setenv("S0LITE_MAX_STEPS", "")

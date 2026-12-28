@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"math"
-	"slices"
 	"strings"
 	"time"
 
@@ -46,7 +45,10 @@ func (e *Extension) reviewTools() []tools.Tool {
 }
 
 func (e *Extension) syncTools() {
-	reg := e.toolsRegistry()
+	var reg *tools.Registry
+	if e != nil {
+		reg = e.Tools
+	}
 	if reg == nil {
 		return
 	}
@@ -60,7 +62,10 @@ func (e *Extension) syncTools() {
 }
 
 func (e *Extension) unregisterTools() {
-	reg := e.toolsRegistry()
+	var reg *tools.Registry
+	if e != nil {
+		reg = e.Tools
+	}
 	if reg == nil {
 		return
 	}
@@ -82,10 +87,7 @@ func filterOutReviewTools(list []tools.Tool) []tools.Tool {
 }
 
 func (e *Extension) onToolsList(call *core.Call) error {
-	if call == nil {
-		return nil
-	}
-	list, ok := call.Result.([]tools.Tool)
+	list, ok := core.CallResult[[]tools.Tool](call)
 	if !ok {
 		return nil
 	}
@@ -112,43 +114,16 @@ func (e *Extension) reviewScopeTool() tools.Tool {
 	return tools.Tool{
 		Name:        ToolReviewScope,
 		Description: "Ermittelt Review-Scope, verbindliche Stufe (0–3), Pflichtsignale und fehlende Nachweise für den Arbeitsbaum oder einen Commit-Bereich.",
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"trigger": map[string]any{
-					"type":        "string",
-					"description": "Optionaler Review-Trigger (auto, stage0, stage1, stage2, bounded-standard, cross-component, multipath, stage3).",
-				},
-				"range": map[string]any{
-					"type":        "string",
-					"description": "Optionaler Commit-Bereich im Format <base>..<head>.",
-				},
-				"base_ref": map[string]any{
-					"type":        "string",
-					"description": "Optionale Base-Git-Ref für Commit-Scope.",
-				},
-				"head_ref": map[string]any{
-					"type":        "string",
-					"description": "Optionale Head-Git-Ref für Commit-Scope (Standard: HEAD).",
-				},
-				"task_id": map[string]any{
-					"type":        "string",
-					"description": "Optionale Task-ID.",
-				},
-				"multiple_options": map[string]any{
-					"type":        "boolean",
-					"description": "Signalisiert mehrere Architekturoptionen (multipath).",
-				},
-				"options_count": map[string]any{
-					"type":        "integer",
-					"description": "Anzahl bewerteter Architekturoptionen.",
-				},
-				"self_check": map[string]any{
-					"type":        "object",
-					"description": "Optionaler SelfCheck-Nachweis für Stufe 1 ({command, exitCode, timestamp}).",
-				},
-			},
-		},
+		Parameters: tools.ObjectSchema(map[string]tools.Prop{
+			"trigger":          tools.StringProp("Optionaler Review-Trigger (auto, stage0, stage1, stage2, bounded-standard, cross-component, multipath, stage3)."),
+			"range":            tools.StringProp("Optionaler Commit-Bereich im Format <base>..<head>."),
+			"base_ref":         tools.StringProp("Optionale Base-Git-Ref für Commit-Scope."),
+			"head_ref":         tools.StringProp("Optionale Head-Git-Ref für Commit-Scope (Standard: HEAD)."),
+			"task_id":          tools.StringProp("Optionale Task-ID."),
+			"multiple_options": tools.BoolProp("Signalisiert mehrere Architekturoptionen (multipath)."),
+			"options_count":    tools.IntProp("Anzahl bewerteter Architekturoptionen."),
+			"self_check":       tools.ObjectProp("Optionaler SelfCheck-Nachweis für Stufe 1 ({command, exitCode, timestamp})."),
+		}),
 		Run: e.runReviewScopeTool,
 	}
 }
@@ -157,60 +132,20 @@ func (e *Extension) reviewRunTool() tools.Tool {
 	return tools.Tool{
 		Name:        ToolReviewRun,
 		Description: "Startet einen isolierten Review-Lauf über die Review-Kaskade (NativeTransport) und publiziert record.json, diff.patch und review-r<N>.md atomar.",
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"trigger": map[string]any{
-					"type":        "string",
-					"description": "Optionaler Review-Trigger (auto, stage0, stage1, stage2, bounded-standard, cross-component, multipath, stage3).",
-				},
-				"range": map[string]any{
-					"type":        "string",
-					"description": "Optionaler Commit-Bereich im Format <base>..<head>.",
-				},
-				"base_ref": map[string]any{
-					"type":        "string",
-					"description": "Optionale Base-Git-Ref für Commit-Review.",
-				},
-				"head_ref": map[string]any{
-					"type":        "string",
-					"description": "Optionale Head-Git-Ref für Commit-Review (Standard: HEAD).",
-				},
-				"task_id": map[string]any{
-					"type":        "string",
-					"description": "Optionale Task-ID.",
-				},
-				"objective": map[string]any{
-					"type":        "string",
-					"description": "Review-Zielsetzung für den Reviewer.",
-				},
-				"success_criteria": map[string]any{
-					"type":        "array",
-					"items":       map[string]any{"type": "string"},
-					"description": "Erfolgskriterien für das Review.",
-				},
-				"previous_run_id": map[string]any{
-					"type":        "string",
-					"description": "Optionale Run-ID einer Vorrunde für Re-Review.",
-				},
-				"self_check": map[string]any{
-					"type":        "object",
-					"description": "Optionaler SelfCheck-Nachweis für Stufe 1 ({command, exitCode, timestamp}).",
-				},
-				"allow_same_vendor_different_model": map[string]any{
-					"type":        "boolean",
-					"description": "Erlaubt Same-Vendor-Different-Model-Fallback gemäß Stufenregeln.",
-				},
-				"multiple_options": map[string]any{
-					"type":        "boolean",
-					"description": "Signalisiert mehrere Architekturoptionen (multipath).",
-				},
-				"options_count": map[string]any{
-					"type":        "integer",
-					"description": "Anzahl bewerteter Architekturoptionen.",
-				},
-			},
-		},
+		Parameters: tools.ObjectSchema(map[string]tools.Prop{
+			"trigger":                           tools.StringProp("Optionaler Review-Trigger (auto, stage0, stage1, stage2, bounded-standard, cross-component, multipath, stage3)."),
+			"range":                             tools.StringProp("Optionaler Commit-Bereich im Format <base>..<head>."),
+			"base_ref":                          tools.StringProp("Optionale Base-Git-Ref für Commit-Review."),
+			"head_ref":                          tools.StringProp("Optionale Head-Git-Ref für Commit-Review (Standard: HEAD)."),
+			"task_id":                           tools.StringProp("Optionale Task-ID."),
+			"objective":                         tools.StringProp("Review-Zielsetzung für den Reviewer."),
+			"success_criteria":                  tools.StringArrayProp("Erfolgskriterien für das Review."),
+			"previous_run_id":                   tools.StringProp("Optionale Run-ID einer Vorrunde für Re-Review."),
+			"self_check":                        tools.ObjectProp("Optionaler SelfCheck-Nachweis für Stufe 1 ({command, exitCode, timestamp})."),
+			"allow_same_vendor_different_model": tools.BoolProp("Erlaubt Same-Vendor-Different-Model-Fallback gemäß Stufenregeln."),
+			"multiple_options":                  tools.BoolProp("Signalisiert mehrere Architekturoptionen (multipath)."),
+			"options_count":                     tools.IntProp("Anzahl bewerteter Architekturoptionen."),
+		}),
 		Run: e.runReviewRunTool,
 	}
 }
@@ -219,23 +154,11 @@ func (e *Extension) reviewVerifyTool() tools.Tool {
 	return tools.Tool{
 		Name:        ToolReviewVerify,
 		Description: "Prüft einen veröffentlichten Review-Run im Verify-Gate fail-closed gegen Ziel-Repo/HEAD.",
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"task_id": map[string]any{
-					"type":        "string",
-					"description": "Optionale Task-ID.",
-				},
-				"run_id": map[string]any{
-					"type":        "string",
-					"description": "Optionale Run-ID (Standard: letzter Run der Task-ID).",
-				},
-				"head_ref": map[string]any{
-					"type":        "string",
-					"description": "Optionale Ziel-HEAD-Ref (Standard: HEAD).",
-				},
-			},
-		},
+		Parameters: tools.ObjectSchema(map[string]tools.Prop{
+			"task_id":  tools.StringProp("Optionale Task-ID."),
+			"run_id":   tools.StringProp("Optionale Run-ID (Standard: letzter Run der Task-ID)."),
+			"head_ref": tools.StringProp("Optionale Ziel-HEAD-Ref (Standard: HEAD)."),
+		}),
 		Run: e.runReviewVerifyTool,
 	}
 }
@@ -283,9 +206,9 @@ func marshalToolJSON(v any) (string, error) {
 }
 
 func extractCommitRefsFromArgs(args map[string]any) (baseRef, headRef string, err error) {
-	rawRange := argString(args, "range")
-	rawBase := argString(args, "base_ref")
-	rawHead := argString(args, "head_ref")
+	rawRange := tools.StringArg(args, "range")
+	rawBase := tools.StringArg(args, "base_ref")
+	rawHead := tools.StringArg(args, "head_ref")
 
 	if rawRange != "" && rawBase != "" {
 		return "", "", errors.New("Parameter 'range' und 'base_ref' dürfen nicht gleichzeitig gesetzt sein")
@@ -328,17 +251,17 @@ func (e *Extension) runReviewScopeTool(ctx context.Context, args map[string]any)
 	if err != nil {
 		return failToolResult(err), nil
 	}
-	optCount, err := argInt(args, "options_count")
+	optCount, err := tools.IntArg(args, "options_count")
 	if err != nil {
 		return failToolResult(err), nil
 	}
 
 	rep, err := e.evaluateScope(ctx, ScopeInput{
-		Trigger:         argString(args, "trigger"),
+		Trigger:         tools.StringArg(args, "trigger"),
 		BaseRef:         baseRef,
 		HeadRef:         headRef,
-		TaskID:          argString(args, "task_id"),
-		MultipleOptions: argBool(args, "multiple_options"),
+		TaskID:          tools.StringArg(args, "task_id"),
+		MultipleOptions: tools.BoolArg(args, "multiple_options"),
 		OptionsCount:    optCount,
 		SelfCheck:       sc,
 	})
@@ -368,26 +291,26 @@ func (e *Extension) runReviewRunTool(ctx context.Context, args map[string]any) (
 	if err != nil {
 		return failToolResult(err), nil
 	}
-	optCount, err := argInt(args, "options_count")
+	optCount, err := tools.IntArg(args, "options_count")
 	if err != nil {
 		return failToolResult(err), nil
 	}
-	criteria, err := argStringSlice(args, "success_criteria")
+	criteria, err := tools.StringSliceArg(args, "success_criteria", true)
 	if err != nil {
 		return failToolResult(err), nil
 	}
 
 	rep, err := e.executeRun(ctx, RunInput{
-		Trigger:                       argString(args, "trigger"),
+		Trigger:                       tools.StringArg(args, "trigger"),
 		BaseRef:                       baseRef,
 		HeadRef:                       headRef,
-		TaskID:                        argString(args, "task_id"),
-		Objective:                     argString(args, "objective"),
+		TaskID:                        tools.StringArg(args, "task_id"),
+		Objective:                     tools.StringArg(args, "objective"),
 		SuccessCriteria:               criteria,
-		PreviousRunID:                 argString(args, "previous_run_id"),
+		PreviousRunID:                 tools.StringArg(args, "previous_run_id"),
 		SelfCheck:                     sc,
-		AllowSameVendorDifferentModel: argBool(args, "allow_same_vendor_different_model"),
-		MultipleOptions:               argBool(args, "multiple_options"),
+		AllowSameVendorDifferentModel: tools.BoolArg(args, "allow_same_vendor_different_model"),
+		MultipleOptions:               tools.BoolArg(args, "multiple_options"),
 		OptionsCount:                  optCount,
 	})
 	if err != nil {
@@ -410,9 +333,9 @@ func (e *Extension) runReviewVerifyTool(ctx context.Context, args map[string]any
 	}
 	rep, err := e.executeVerify(
 		ctx,
-		argString(args, "task_id"),
-		argString(args, "run_id"),
-		argString(args, "head_ref"),
+		tools.StringArg(args, "task_id"),
+		tools.StringArg(args, "run_id"),
+		tools.StringArg(args, "head_ref"),
 	)
 	if rep.RunID == "" && len(rep.Violations) == 0 && err != nil {
 		return failToolResult(err), nil
@@ -425,93 +348,6 @@ func (e *Extension) runReviewVerifyTool(ctx context.Context, args map[string]any
 		Text: encoded,
 		OK:   new(rep.Passed),
 	}, nil
-}
-
-func argString(args map[string]any, key string) string {
-	if len(args) == 0 {
-		return ""
-	}
-	raw, exists := args[key]
-	if !exists || raw == nil {
-		return ""
-	}
-	s, ok := raw.(string)
-	if !ok {
-		return ""
-	}
-	return strings.TrimSpace(s)
-}
-
-func argBool(args map[string]any, key string) bool {
-	if len(args) == 0 {
-		return false
-	}
-	raw, exists := args[key]
-	if !exists || raw == nil {
-		return false
-	}
-	b, _ := raw.(bool)
-	return b
-}
-
-func argInt(args map[string]any, key string) (int, error) {
-	if len(args) == 0 {
-		return 0, nil
-	}
-	raw, exists := args[key]
-	if !exists || raw == nil {
-		return 0, nil
-	}
-	switch v := raw.(type) {
-	case int:
-		return v, nil
-	case int64:
-		if v < math.MinInt || v > math.MaxInt {
-			return 0, fmt.Errorf("Parameter %q außerhalb des int-Bereichs", key)
-		}
-		return int(v), nil
-	case float64:
-		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v {
-			return 0, fmt.Errorf("Parameter %q muss eine Ganzzahl sein", key)
-		}
-		return int(v), nil
-	case json.Number:
-		n, err := v.Int64()
-		if err != nil {
-			return 0, fmt.Errorf("Parameter %q muss eine Ganzzahl sein: %w", key, err)
-		}
-		return int(n), nil
-	default:
-		return 0, fmt.Errorf("Parameter %q muss eine Ganzzahl sein (bekam %T)", key, raw)
-	}
-}
-
-func argStringSlice(args map[string]any, key string) ([]string, error) {
-	if len(args) == 0 {
-		return nil, nil
-	}
-	raw, exists := args[key]
-	if !exists || raw == nil {
-		return nil, nil
-	}
-	switch val := raw.(type) {
-	case []string:
-		return slices.Clone(val), nil
-	case []any:
-		out := make([]string, 0, len(val))
-		for idx, item := range val {
-			s, ok := item.(string)
-			if !ok {
-				return nil, fmt.Errorf("%s[%d]: Zeichenkette erwartet (bekam %T)", key, idx, item)
-			}
-			if trimmed := strings.TrimSpace(s); trimmed != "" {
-				out = append(out, trimmed)
-			}
-		}
-		return out, nil
-	default:
-		return nil, fmt.Errorf("Parameter %q muss ein String-Array sein (bekam %T)", key, raw)
-	}
 }
 
 func argSelfCheck(args map[string]any, key string) (*SelfCheck, error) {

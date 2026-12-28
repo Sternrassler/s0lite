@@ -703,7 +703,10 @@ func TestFetchBlocksCrossHostRedirectAndLeaksNoHeaders(t *testing.T) {
 		Headers: map[string]string{"x-api-key": "super-secret"},
 	}
 
-	_, err := client.Fetch(context.Background(), prov, http.MethodGet, "models", nil, nil)
+	resp, err := client.Fetch(context.Background(), prov, http.MethodGet, "models", nil, nil)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
 	if err == nil {
 		t.Fatal("Cross-Host-Redirect hätte blockiert werden müssen")
 	}
@@ -718,7 +721,7 @@ func TestFetchBlocksCrossHostRedirectAndLeaksNoHeaders(t *testing.T) {
 	}
 
 	// Same-Host-Redirect bleibt erlaubt.
-	resp, err := client.Fetch(context.Background(), prov, http.MethodGet, "same", nil, nil)
+	resp, err = client.Fetch(context.Background(), prov, http.MethodGet, "same", nil, nil)
 	if err != nil {
 		t.Fatalf("Same-Host-Redirect hätte funktionieren müssen: %v", err)
 	}
@@ -729,12 +732,15 @@ func TestPermanentTransportErrorsNotRetryable(t *testing.T) {
 	client := NewClient(nil, core.NewHookRegistry(), &http.Client{})
 
 	// 1. Ungültiges Protokollschema -> sofortiger Fehler ohne Retry.
-	_, err := client.Fetch(context.Background(), Provider{
+	resp, err := client.Fetch(context.Background(), Provider{
 		Name:   "typo",
 		URL:    "htp://example.invalid/v1",
 		Key:    "",
 		HasKey: true,
 	}, http.MethodGet, "models", nil, nil)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
 	if err == nil {
 		t.Fatal("Ungültiges Protokollschema hätte fehlschlagen müssen")
 	}
@@ -748,12 +754,15 @@ func TestPermanentTransportErrorsNotRetryable(t *testing.T) {
 	}))
 	defer tlsSrv.Close()
 
-	_, err = client.Fetch(context.Background(), Provider{
+	resp, err = client.Fetch(context.Background(), Provider{
 		Name:   "badtls",
 		URL:    tlsSrv.URL,
 		Key:    "",
 		HasKey: true,
 	}, http.MethodGet, "models", nil, nil)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
 	if err == nil {
 		t.Fatal("Nicht vertrauenswürdiges TLS-Zertifikat hätte fehlschlagen müssen")
 	}

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +23,8 @@ const (
 	pluginsImportPrefix           = internalPrefix + "/plugins/"
 	extensionsImportPath          = internalPrefix + "/extensions"
 	defaultMaxProductionFileLines = 1000
+	defaultMaxProductionFuncLines = 120
+	defaultMaxTestFileLines       = 3000
 )
 
 var (
@@ -48,6 +51,38 @@ var (
 		"internal/core/config.go:StartedEnv": {},
 		"internal/core/ui.go:Colors":         {},
 	}
+
+	// Explicit shrinking ratchet of production functions exceeding
+	// defaultMaxProductionFuncLines (120 lines). New oversized functions are
+	// rejected; refactored entries must be removed immediately.
+	frozenOversizedProductionFuncs = map[string]struct{}{
+		"internal/auth/oauth.go:(*Manager).StartLoopbackLogin":                        {},
+		"internal/extensions/compact/compact_commands.go:(*CompactExtension).Compact": {},
+		"internal/extensions/cwd.go:(*CwdExtension).runCwdCommand":                    {},
+		"internal/extensions/github.go:extractGitHubTarball":                          {},
+		"internal/extensions/info.go:(*InfoExtension).Collect":                        {},
+		"internal/extensions/plugins.go:(*PluginsExtension).Scan":                     {},
+		"internal/extensions/session/wait.go:(*WaitExtension).runWaitCommand":         {},
+		"internal/extensions/tui/input_render.go:RenderMenuLines":                     {},
+		"internal/extensions/tui/input_text.go:wrapWithSpans":                         {},
+		"internal/plugins/codex/auth.go:(*Adapter).onChooseProvider":                  {},
+		"internal/plugins/gemini/oauth_flow.go:(*Adapter).onChooseProvider":           {},
+		"internal/plugins/goal/goal_commands.go:(*Extension).runGoalCommand":          {},
+		"internal/plugins/review/cascade_select.go:(*CascadeSelector).SelectAndRun":   {},
+		"internal/plugins/review/cascade_select.go:(*cascadeRunContext).tryCandidate": {},
+		"internal/plugins/review/cascade_select.go:EvaluateLimitSelfReview":           {},
+		"internal/plugins/review/commands.go:(*Extension).runReviewStatus":            {},
+		"internal/plugins/review/plan_review.go:(*Extension).runReviewPlanTool":       {},
+		"internal/plugins/review/plan_review.go:RunPlanReview":                        {},
+		"internal/plugins/review/plugin_run.go:(*Extension).executeRun":               {},
+		"internal/plugins/review/record.go:PublishRun":                                {},
+		"internal/plugins/router/router.go:(*Extension).LoadConfig":                   {},
+		"internal/plugins/update/update_install.go:(*Extension).installRelease":       {},
+		"internal/terminal/shell_manager.go:(*Manager).executeRaw":                    {},
+		"internal/tools/registry.go:(*Registry).Run":                                  {},
+	}
+
+	chronologicalRoundTestRe = regexp.MustCompile(`^Test.*Round[0-9]`)
 )
 
 type productionGoFile struct {
@@ -814,4 +849,160 @@ func TestArchitectureExtensionsLayering(t *testing.T) {
 		slices.Sort(violations)
 		t.Fatalf("Architektur-Verstoß (Subpaket-Schichtung verletzt):\n%s", strings.Join(violations, "\n"))
 	}
+}
+
+func formatReceiverTypeName(expr ast.Expr) string {
+	switch t := expr.(type) {
+	case *ast.StarExpr:
+		inner := formatReceiverTypeName(t.X)
+		if inner != "" {
+			return "(*" + inner + ")"
+		}
+	case *ast.Ident:
+		return t.Name
+	case *ast.IndexExpr:
+		return formatReceiverTypeName(t.X)
+	case *ast.IndexListExpr:
+		return formatReceiverTypeName(t.X)
+	}
+	return ""
+}
+
+func formatFuncDeclKey(relPath string, fn *ast.FuncDecl) string {
+	name := fn.Name.Name
+	if fn.Recv != nil && len(fn.Recv.List) > 0 {
+		if recv := formatReceiverTypeName(fn.Recv.List[0].Type); recv != "" {
+			name = recv + "." + name
+		}
+	}
+	return relPath + ":" + name
+}
+
+func checkProductionFuncLineRatchet(root string, files []productionGoFile, maxLines int, allowed map[string]struct{}) error {
+	fset := token.NewFileSet()
+	observed := make(map[string]struct{})
+	for _, f := range files {
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(f.relPath)))
+		if err != nil {
+			return fmt.Errorf("read %s: %w", f.relPath, err)
+		}
+		parsed, err := parser.ParseFile(fset, f.relPath, raw, 0)
+		if err != nil {
+			return fmt.Errorf("parse %s: %w", f.relPath, err)
+		}
+		for _, decl := range parsed.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil {
+				continue
+			}
+			lines := fset.PositionFor(fn.End(), false).Line - fset.PositionFor(fn.Pos(), false).Line + 1
+			if lines > maxLines {
+				observed[formatFuncDeclKey(f.relPath, fn)] = struct{}{}
+			}
+		}
+	}
+	return compareRatchetSet(fmt.Sprintf("oversized production functions (>%d lines)", maxLines), observed, allowed)
+}
+
+func checkTestGoHygiene(root string, maxFileLines int) error {
+	fset := token.NewFileSet()
+	var violations []string
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return fmt.Errorf("relative path for %s: %w", path, err)
+		}
+		relSlash := filepath.ToSlash(rel)
+		if d.IsDir() {
+			name := d.Name()
+			if relSlash != "." && (strings.HasPrefix(name, ".") || name == "vendor" || name == "testdata") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", relSlash, err)
+		}
+		if lines := countLines(raw); lines > maxFileLines {
+			violations = append(violations, fmt.Sprintf("%s has %d lines (test file budget %d)", relSlash, lines, maxFileLines))
+		}
+		parsed, err := parser.ParseFile(fset, path, raw, 0)
+		if err != nil {
+			return fmt.Errorf("parse %s: %w", relSlash, err)
+		}
+		for _, decl := range parsed.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil {
+				continue
+			}
+			if chronologicalRoundTestRe.MatchString(fn.Name.Name) {
+				violations = append(violations, fmt.Sprintf("%s:%s uses chronological RoundN naming instead of domain specification", relSlash, fn.Name.Name))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	slices.Sort(violations)
+	if len(violations) > 0 {
+		return fmt.Errorf("test hygiene violations: %s", strings.Join(violations, "; "))
+	}
+	return nil
+}
+
+func TestArchitectureProductionFuncLineRatchet(t *testing.T) {
+	root := findRepoRoot(t)
+	files := loadRepoProductionFiles(t)
+	if err := checkProductionFuncLineRatchet(root, files, defaultMaxProductionFuncLines, frozenOversizedProductionFuncs); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestArchitectureTestHygiene(t *testing.T) {
+	root := findRepoRoot(t)
+	if err := checkTestGoHygiene(root, defaultMaxTestFileLines); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestArchitectureAntiSlopFitnessDetectors(t *testing.T) {
+	t.Run("production function line ratchet rejects new oversized func and stale allowlist entry", func(t *testing.T) {
+		dir := t.TempDir()
+		body := strings.Repeat("\t_ = 1\n", 8)
+		writeSyntheticGoFile(t, dir, "internal/foo/bar.go", "package foo\n\nfunc Huge() {\n"+body+"}\n")
+		files, err := scanProductionGoFiles(dir)
+		if err != nil {
+			t.Fatalf("scan synthetic repo: %v", err)
+		}
+		err = checkProductionFuncLineRatchet(dir, files, 5, map[string]struct{}{
+			"internal/foo/old.go:Retired": {},
+		})
+		if err == nil {
+			t.Fatal("expected ratchet error, got nil")
+		}
+		if !strings.Contains(err.Error(), "internal/foo/bar.go:Huge") || !strings.Contains(err.Error(), "internal/foo/old.go:Retired") {
+			t.Fatalf("unexpected ratchet error: %v", err)
+		}
+	})
+
+	t.Run("test hygiene rejects oversized test monolith and chronological RoundN test names", func(t *testing.T) {
+		dir := t.TempDir()
+		src := "package foo\n\nimport \"testing\"\n\nfunc TestGuardRound4Bypass(t *testing.T) {\n" + strings.Repeat("\t_ = t\n", 10) + "}\n"
+		writeSyntheticGoFile(t, dir, "internal/foo/guard_test.go", src)
+		err := checkTestGoHygiene(dir, 10)
+		if err == nil {
+			t.Fatal("expected test hygiene error, got nil")
+		}
+		if !strings.Contains(err.Error(), "test file budget 10") || !strings.Contains(err.Error(), "TestGuardRound4Bypass") {
+			t.Fatalf("unexpected test hygiene error: %v", err)
+		}
+	})
 }

@@ -485,6 +485,15 @@ func (p *ProgressExtension) wrapWork(call *core.Call, next func() error) error {
 	return runErr
 }
 
+type unfinishedSnapshot struct {
+	step      *tools.Step
+	duration  time.Duration
+	groupIdx  int
+	groupSize int
+	verbosity string
+	output    string
+}
+
 func (p *ProgressExtension) onWorkEnd(call *core.Call) error {
 	var turnErr error
 	if call != nil {
@@ -525,14 +534,6 @@ func (p *ProgressExtension) onWorkEnd(call *core.Call) error {
 	}
 
 	// Laufende Steps bei Abbruch/Ende sauber abschließen
-	type unfinishedSnapshot struct {
-		step      *tools.Step
-		duration  time.Duration
-		groupIdx  int
-		groupSize int
-		verbosity string
-		output    string
-	}
 	var unfinishedSnaps []unfinishedSnapshot
 	p.mu.Lock()
 	for _, st := range p.steps {
@@ -592,36 +593,7 @@ func (p *ProgressExtension) onWorkEnd(call *core.Call) error {
 	}
 
 	if tty {
-		if scr := p.activeScreen(); scr != nil {
-			scr.Clear()
-		}
-		if streamLost && flushedLines > 0 {
-			// EraseLines nutzt relative Cursor-Bewegung (\x1b[NA); Zeilen, die bei sehr
-			// langen Teilantworten bereits aus dem sichtbaren Terminal-Viewport gescrollt
-			// sind, können bauartbedingt nicht rückwirkend gelöscht werden.
-			p.ui().EraseLines(flushedLines)
-		}
-		if compactToWrite != "" {
-			p.writeScrollbackLine(compactToWrite)
-		}
-		for _, us := range unfinishedSnaps {
-			bracket := p.GroupBracket(us.groupIdx, us.groupSize)
-			p.writeScrollbackLine(p.Row(us.step, false, us.duration, bracket, width))
-			if us.verbosity == "preview" && us.output != "" {
-				for _, pl := range formatStepPreviewLines(p.ui(), us.output, us.groupIdx, us.groupSize, width) {
-					p.writeScrollbackLine(pl)
-				}
-			}
-		}
-		if remainingStream != "" {
-			if !strings.HasSuffix(remainingStream, "\n") {
-				remainingStream += "\n"
-			}
-			p.writeScrollbackText(remainingStream, true)
-		}
-		if shouldWriteFinish {
-			p.writeScrollbackLine(p.FinishLine(now, turnErr))
-		}
+		p.flushWorkEndTTY(streamLost, flushedLines, compactToWrite, unfinishedSnaps, width, remainingStream, shouldWriteFinish, now, turnErr)
 	} else if needPipeNL {
 		p.ui().Write("\n", core.WriteOptions{})
 	}
@@ -630,4 +602,47 @@ func (p *ProgressExtension) onWorkEnd(call *core.Call) error {
 	p.turnActive = false
 	p.mu.Unlock()
 	return nil
+}
+
+func (p *ProgressExtension) flushWorkEndTTY(
+	streamLost bool,
+	flushedLines int,
+	compactToWrite string,
+	unfinishedSnaps []unfinishedSnapshot,
+	width int,
+	remainingStream string,
+	shouldWriteFinish bool,
+	now time.Time,
+	turnErr error,
+) {
+	if scr := p.activeScreen(); scr != nil {
+		scr.Clear()
+	}
+	if streamLost && flushedLines > 0 {
+		// EraseLines nutzt relative Cursor-Bewegung (\x1b[NA); Zeilen, die bei sehr
+		// langen Teilantworten bereits aus dem sichtbaren Terminal-Viewport gescrollt
+		// sind, können bauartbedingt nicht rückwirkend gelöscht werden.
+		p.ui().EraseLines(flushedLines)
+	}
+	if compactToWrite != "" {
+		p.writeScrollbackLine(compactToWrite)
+	}
+	for _, us := range unfinishedSnaps {
+		bracket := p.GroupBracket(us.groupIdx, us.groupSize)
+		p.writeScrollbackLine(p.Row(us.step, false, us.duration, bracket, width))
+		if us.verbosity == "preview" && us.output != "" {
+			for _, pl := range formatStepPreviewLines(p.ui(), us.output, us.groupIdx, us.groupSize, width) {
+				p.writeScrollbackLine(pl)
+			}
+		}
+	}
+	if remainingStream != "" {
+		if !strings.HasSuffix(remainingStream, "\n") {
+			remainingStream += "\n"
+		}
+		p.writeScrollbackText(remainingStream, true)
+	}
+	if shouldWriteFinish {
+		p.writeScrollbackLine(p.FinishLine(now, turnErr))
+	}
 }

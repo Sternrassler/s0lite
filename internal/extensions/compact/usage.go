@@ -490,15 +490,11 @@ func formatRateLimitsItem(rl *llm.RateLimits) string {
 func (u *UsageExtension) currentRateLimits() *llm.RateLimits {
 	activeProv, activeModel := u.activeSelection()
 	if activeProv != "" {
-		var provArg llm.Provider
+		provArg := llm.Provider{Name: activeProv}
 		if cfg := u.config(); cfg != nil {
 			if p, ok := llm.ProviderFromConfig(cfg, activeProv); ok {
 				provArg = p
-			} else {
-				provArg = llm.Provider{Name: activeProv}
 			}
-		} else {
-			provArg = llm.Provider{Name: activeProv}
 		}
 		handled := false
 		if res, err := u.hooks().Invoke(core.HookLLMRateLimits, nil, provArg, activeModel, &handled); err == nil {

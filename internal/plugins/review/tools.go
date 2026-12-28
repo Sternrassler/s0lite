@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
 const (
@@ -50,29 +51,12 @@ func ReviewToolDefs() []llm.ToolDef {
 			Function: llm.ToolDefFunction{
 				Name:        ToolReviewReadFile,
 				Description: "Liest eine freigegebene reguläre Textdatei aus dem fixierten Review-Quellstand (Commit BASE/HEAD oder eingefrorener Snapshot).",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"path": map[string]any{
-							"type":        "string",
-							"description": "Repository-relativer Dateipfad innerhalb von allowedReads.",
-						},
-						"ref": map[string]any{
-							"type":        "string",
-							"enum":        []string{"head", "base"},
-							"description": "Quellstand im Commit-Modus: head (Standard) oder base.",
-						},
-						"start_line": map[string]any{
-							"type":        "integer",
-							"description": "Optionale 1-basierte Startzeile.",
-						},
-						"end_line": map[string]any{
-							"type":        "integer",
-							"description": "Optionale 1-basierte Endzeile (inklusiv).",
-						},
-					},
-					"required": []string{"path"},
-				},
+				Parameters: tools.ObjectSchema(map[string]tools.Prop{
+					"path":       tools.StringProp("Repository-relativer Dateipfad innerhalb von allowedReads."),
+					"ref":        tools.EnumProp("Quellstand im Commit-Modus: head (Standard) oder base.", "head", "base"),
+					"start_line": tools.IntProp("Optionale 1-basierte Startzeile."),
+					"end_line":   tools.IntProp("Optionale 1-basierte Endzeile (inklusiv)."),
+				}, "path"),
 			},
 		},
 		{
@@ -80,24 +64,11 @@ func ReviewToolDefs() []llm.ToolDef {
 			Function: llm.ToolDefFunction{
 				Name:        ToolReviewListFiles,
 				Description: "Listet freigegebene reguläre Dateien aus dem fixierten Review-Quellstand auf.",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"ref": map[string]any{
-							"type":        "string",
-							"enum":        []string{"head", "base"},
-							"description": "Quellstand im Commit-Modus: head (Standard) oder base.",
-						},
-						"prefix": map[string]any{
-							"type":        "string",
-							"description": "Optionales Pfadpräfix zur Einschränkung.",
-						},
-						"glob": map[string]any{
-							"type":        "string",
-							"description": "Optionales Glob-Muster zur Einschränkung.",
-						},
-					},
-				},
+				Parameters: tools.ObjectSchema(map[string]tools.Prop{
+					"ref":    tools.EnumProp("Quellstand im Commit-Modus: head (Standard) oder base.", "head", "base"),
+					"prefix": tools.StringProp("Optionales Pfadpräfix zur Einschränkung."),
+					"glob":   tools.StringProp("Optionales Glob-Muster zur Einschränkung."),
+				}),
 			},
 		},
 		{
@@ -105,37 +76,14 @@ func ReviewToolDefs() []llm.ToolDef {
 			Function: llm.ToolDefFunction{
 				Name:        ToolReviewGrep,
 				Description: "Durchsucht freigegebene reguläre Textdateien im fixierten Review-Quellstand nach einem Muster.",
-				Parameters: map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"pattern": map[string]any{
-							"type":        "string",
-							"description": "Regulärer Ausdruck oder Suchbegriff.",
-						},
-						"ref": map[string]any{
-							"type":        "string",
-							"enum":        []string{"head", "base"},
-							"description": "Quellstand im Commit-Modus: head (Standard) oder base.",
-						},
-						"path": map[string]any{
-							"type":        "string",
-							"description": "Optionaler einzelner Dateipfad innerhalb von allowedReads.",
-						},
-						"glob": map[string]any{
-							"type":        "string",
-							"description": "Optionales Glob-Muster zur Dateifilterung.",
-						},
-						"case_insensitive": map[string]any{
-							"type":        "boolean",
-							"description": "Groß-/Kleinschreibung ignorieren.",
-						},
-						"max_matches": map[string]any{
-							"type":        "integer",
-							"description": "Maximale Anzahl zurückgegebener Treffer.",
-						},
-					},
-					"required": []string{"pattern"},
-				},
+				Parameters: tools.ObjectSchema(map[string]tools.Prop{
+					"pattern":          tools.StringProp("Regulärer Ausdruck oder Suchbegriff."),
+					"ref":              tools.EnumProp("Quellstand im Commit-Modus: head (Standard) oder base.", "head", "base"),
+					"path":             tools.StringProp("Optionaler einzelner Dateipfad innerhalb von allowedReads."),
+					"glob":             tools.StringProp("Optionales Glob-Muster zur Dateifilterung."),
+					"case_insensitive": tools.BoolProp("Groß-/Kleinschreibung ignorieren."),
+					"max_matches":      tools.IntProp("Maximale Anzahl zurückgegebener Treffer."),
+				}, "pattern"),
 			},
 		},
 	}

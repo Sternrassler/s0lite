@@ -261,30 +261,40 @@ func (e *Extension) busyWaitTimeout() time.Duration {
 	if e != nil && e.BusyWaitTimeout > 0 {
 		return e.BusyWaitTimeout
 	}
-	if cfg := e.config(); cfg != nil {
-		for _, lookup := range [][]string{{"goal", "busy_wait_timeout"}, {"goal", "busyWaitTimeout"}, {"goal.busy_wait_timeout"}} {
-			if val, ok := cfg.Get(lookup...); ok {
-				switch v := val.(type) {
-				case string:
-					if d, err := time.ParseDuration(strings.TrimSpace(v)); err == nil && d > 0 {
-						return d
-					}
-					if secs, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && secs > 0 {
-						return time.Duration(secs * float64(time.Second))
-					}
-				case float64:
-					if v > 0 {
-						return time.Duration(v * float64(time.Second))
-					}
-				case int:
-					if v > 0 {
-						return time.Duration(v) * time.Second
-					}
-				}
+	cfg := e.config()
+	if cfg == nil {
+		return defaultBusyWaitTimeout
+	}
+	for _, lookup := range [][]string{{"goal", "busy_wait_timeout"}, {"goal", "busyWaitTimeout"}, {"goal.busy_wait_timeout"}} {
+		if val, ok := cfg.Get(lookup...); ok {
+			if d, valid := parsePositiveConfigDuration(val); valid {
+				return d
 			}
 		}
 	}
 	return defaultBusyWaitTimeout
+}
+
+func parsePositiveConfigDuration(val any) (time.Duration, bool) {
+	switch v := val.(type) {
+	case string:
+		trimmed := strings.TrimSpace(v)
+		if d, err := time.ParseDuration(trimmed); err == nil && d > 0 {
+			return d, true
+		}
+		if secs, err := strconv.ParseFloat(trimmed, 64); err == nil && secs > 0 {
+			return time.Duration(secs * float64(time.Second)), true
+		}
+	case float64:
+		if v > 0 {
+			return time.Duration(v * float64(time.Second)), true
+		}
+	case int:
+		if v > 0 {
+			return time.Duration(v) * time.Second, true
+		}
+	}
+	return 0, false
 }
 
 func (e *Extension) loadGoalPrompt(goalText string) string {

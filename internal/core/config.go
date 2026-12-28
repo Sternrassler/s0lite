@@ -383,6 +383,16 @@ func cloneValue(v any) any {
 			out[i] = cloneValue(item)
 		}
 		return out
+	case []map[string]any:
+		out := make([]map[string]any, len(val))
+		for i, item := range val {
+			if item != nil {
+				out[i], _ = cloneValue(item).(map[string]any)
+			}
+		}
+		return out
+	case []string:
+		return slices.Clone(val)
 	default:
 		return val
 	}

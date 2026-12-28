@@ -102,7 +102,6 @@ type pluginLifecycleState struct {
 	initializingPlugin   atomic.Bool
 	hooksRegistered      atomic.Bool
 	cleanupHookInstalled atomic.Bool
-	discoveredPlugins    atomic.Pointer[core.PluginRegistry]
 	discoveredCfg        atomic.Pointer[core.Config]
 	discoveredStore      atomic.Pointer[chat.Store]
 }

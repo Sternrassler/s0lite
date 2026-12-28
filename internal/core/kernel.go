@@ -496,10 +496,14 @@ func (k *Kernel) runSyncSessionLine(callCtx context.Context, line string, intera
 
 // Start initialisiert eine Sitzung über den Hook "kernel.start".
 func (k *Kernel) Start(ctx context.Context) error {
+	return k.invokeLifecycleHook(ctx, HookKernelStart)
+}
+
+func (k *Kernel) invokeLifecycleHook(ctx context.Context, hookName string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	_, err := k.Hooks.InvokeContext(ctx, HookKernelStart, func(_ context.Context, _ *Call) (any, error) {
+	_, err := k.Hooks.InvokeContext(ctx, hookName, func(_ context.Context, _ *Call) (any, error) {
 		return nil, nil
 	})
 	return err
@@ -635,13 +639,7 @@ func (k *Kernel) Attempt(ctx context.Context, text string) (bool, error) {
 
 // Answered signalisiert den Abschluss einer Rückfrage über den Hook "kernel.answered".
 func (k *Kernel) Answered(ctx context.Context) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	_, err := k.Hooks.InvokeContext(ctx, HookKernelAnswered, func(_ context.Context, _ *Call) (any, error) {
-		return nil, nil
-	})
-	return err
+	return k.invokeLifecycleHook(ctx, HookKernelAnswered)
 }
 
 func (k *Kernel) isSyncSessionCommand(line string) bool {

@@ -47,3 +47,13 @@ func FindCallArg[T comparable](call *Call) (T, bool) {
 	}
 	return zero, false
 }
+
+// CallResult liest call.Result typsicher als T aus.
+func CallResult[T any](call *Call) (T, bool) {
+	var zero T
+	if call == nil {
+		return zero, false
+	}
+	v, ok := call.Result.(T)
+	return v, ok
+}

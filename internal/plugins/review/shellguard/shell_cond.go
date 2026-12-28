@@ -471,25 +471,9 @@ func (p *condParser) parsePrimary() string {
 		return ""
 	}
 	if p.pos+2 < len(p.words) && isCondBinaryOp(p.words[p.pos+1]) && !isCondLogicOrClose(p.words[p.pos+2]) {
-		lhs := p.words[p.pos]
-		op := p.words[p.pos+1]
-		rhs := p.words[p.pos+2]
+		lhs, op, rhs := p.words[p.pos], p.words[p.pos+1], p.words[p.pos+2]
 		p.pos += 3
-		if isCondArithBinaryOp(op) {
-			if lhs.isDynamic() {
-				return "dynamischer arithmetischer Ausdruck bei [[ ... ]] ist im Modus enforce blockiert"
-			}
-			if err := checkArithExpr(lhs.value, "[[ ... ]]"); err != "" {
-				return err
-			}
-			if rhs.isDynamic() {
-				return "dynamischer arithmetischer Ausdruck bei [[ ... ]] ist im Modus enforce blockiert"
-			}
-			if err := checkArithExpr(rhs.value, "[[ ... ]]"); err != "" {
-				return err
-			}
-		}
-		return ""
+		return checkCondBinaryOperands(lhs, op, rhs)
 	}
 	if isCondUnaryOp(cur) && p.pos+1 < len(p.words) && !isCondLogicOrClose(p.words[p.pos+1]) {
 		arg := p.words[p.pos+1]
@@ -509,6 +493,19 @@ func (p *condParser) parsePrimary() string {
 		return ""
 	}
 	return "unerwartetes Token in [[ ... ]] ist im Modus enforce blockiert"
+}
+
+func checkCondBinaryOperands(lhs, op, rhs shellWord) string {
+	if !isCondArithBinaryOp(op) {
+		return ""
+	}
+	if lhs.isDynamic() || rhs.isDynamic() {
+		return "dynamischer arithmetischer Ausdruck bei [[ ... ]] ist im Modus enforce blockiert"
+	}
+	if err := checkArithExpr(lhs.value, "[[ ... ]]"); err != "" {
+		return err
+	}
+	return checkArithExpr(rhs.value, "[[ ... ]]")
 }
 
 func checkDoubleBracketCond(words []shellWord) string {

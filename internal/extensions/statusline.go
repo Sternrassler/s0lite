@@ -36,13 +36,10 @@ func NewStatuslineExtension(cfg *core.Config, hooks *core.HookRegistry, ui *core
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
 	return &StatuslineExtension{
 		Config: cfg,
 		Hooks:  hooks,
-		UI:     ui,
+		UI:     core.ResolveUI(ui),
 	}
 }
 

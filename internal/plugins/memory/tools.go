@@ -29,38 +29,6 @@ func okResult(raw []byte) tools.Result {
 	return tools.Result{Text: string(raw), OK: new(true)}
 }
 
-func strArg(args map[string]any, key string) string {
-	v, ok := args[key]
-	if !ok || v == nil {
-		return ""
-	}
-	s, _ := v.(string)
-	return strings.TrimSpace(s)
-}
-
-func intArg(args map[string]any, key string, def, minV, maxV int) int {
-	v, ok := args[key]
-	if !ok || v == nil {
-		return def
-	}
-	var n int
-	switch t := v.(type) {
-	case float64:
-		n = int(t)
-	case int:
-		n = t
-	default:
-		return def
-	}
-	if n < minV {
-		return minV
-	}
-	if n > maxV {
-		return maxV
-	}
-	return n
-}
-
 func previewText(s string, maxRunes int) string {
 	r := []rune(strings.TrimSpace(s))
 	if len(r) <= maxRunes {
@@ -73,7 +41,7 @@ func previewText(s string, maxRunes int) string {
 }
 
 func (e *Extension) resolveScope(toolName string, args map[string]any) (string, string, error) {
-	reqScope := strArg(args, "scope")
+	reqScope := tools.StringArg(args, "scope")
 	var projectID string
 	if reqScope == "" || reqScope == ScopeProject || reqScope == ScopeAll {
 		var err error
@@ -122,19 +90,15 @@ func (e *Extension) recallTool() tools.Tool {
 	return tools.Tool{
 		Name:        "memory_recall",
 		Description: "Suche relevante Langzeiterinnerungen im konfigurierten Memory-Adapter.",
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"query": map[string]any{"type": "string"},
-				"scope": map[string]any{"type": "string", "enum": []string{ScopeProject, ScopeGlobal, ScopeAll}},
-				"kind":  map[string]any{"type": "string", "enum": []string{"semantic", "episodic", "procedural"}},
-				"tags":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 50},
-			},
-			"required": []string{"query"},
-		},
+		Parameters: tools.ObjectSchema(map[string]tools.Prop{
+			"query": tools.StringProp(""),
+			"scope": tools.EnumProp("", ScopeProject, ScopeGlobal, ScopeAll),
+			"kind":  tools.EnumProp("", "semantic", "episodic", "procedural"),
+			"tags":  tools.StringArrayProp(""),
+			"limit": tools.IntRangeProp("", 1, 50),
+		}, "query"),
 		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
-			query := strArg(args, "query")
+			query := tools.StringArg(args, "query")
 			if query == "" {
 				return errResult(&Error{Code: ErrInvalidArgument, Message: "query is required"}), nil
 			}
@@ -145,12 +109,12 @@ func (e *Extension) recallTool() tools.Tool {
 			callArgs := map[string]any{
 				"query": query,
 				"scope": scope,
-				"limit": intArg(args, "limit", 10, 1, 50),
+				"limit": tools.ClampedIntArg(args, "limit", 10, 1, 50),
 			}
 			if pid != "" {
 				callArgs["project_id"] = pid
 			}
-			if k := strArg(args, "kind"); k != "" {
+			if k := tools.StringArg(args, "kind"); k != "" {
 				callArgs["kind"] = k
 			}
 			if tags, ok := args["tags"]; ok && tags != nil {
@@ -176,19 +140,15 @@ func (e *Extension) rememberTool() tools.Tool {
 	return tools.Tool{
 		Name:        "memory_remember",
 		Description: "Speichert eine neue Langzeiterinnerung (erfordert standardmäßig Nutzerbestätigung).",
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"content": map[string]any{"type": "string"},
-				"scope":   map[string]any{"type": "string", "enum": []string{ScopeProject, ScopeGlobal}},
-				"kind":    map[string]any{"type": "string", "enum": []string{"semantic", "episodic", "procedural"}},
-				"tags":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"source":  map[string]any{"type": "string"},
-			},
-			"required": []string{"content"},
-		},
+		Parameters: tools.ObjectSchema(map[string]tools.Prop{
+			"content": tools.StringProp(""),
+			"scope":   tools.EnumProp("", ScopeProject, ScopeGlobal),
+			"kind":    tools.EnumProp("", "semantic", "episodic", "procedural"),
+			"tags":    tools.StringArrayProp(""),
+			"source":  tools.StringProp(""),
+		}, "content"),
 		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
-			content := strArg(args, "content")
+			content := tools.StringArg(args, "content")
 			if content == "" {
 				return errResult(&Error{Code: ErrInvalidArgument, Message: "content is required"}), nil
 			}
@@ -196,7 +156,7 @@ func (e *Extension) rememberTool() tools.Tool {
 			if err != nil {
 				return errResult(err), nil
 			}
-			kind := strArg(args, "kind")
+			kind := tools.StringArg(args, "kind")
 			if err := CheckWriteGate(e.Config.WritePolicy, e.Interactive, e.Confirm, WriteRequest{
 				Operation: "remember",
 				Scope:     scope,
@@ -218,7 +178,7 @@ func (e *Extension) rememberTool() tools.Tool {
 			if tags, ok := args["tags"]; ok && tags != nil {
 				callArgs["tags"] = tags
 			}
-			if src := strArg(args, "source"); src != "" {
+			if src := tools.StringArg(args, "source"); src != "" {
 				callArgs["source"] = src
 			}
 			raw, err := e.Client.CallTool(ctx, "remember", callArgs)
@@ -234,16 +194,12 @@ func (e *Extension) forgetTool() tools.Tool {
 	return tools.Tool{
 		Name:        "memory_forget",
 		Description: "Entfernt eine Erinnerung anhand ihrer ID aus dem aktiven Bestand.",
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"id":    map[string]any{"type": "string"},
-				"scope": map[string]any{"type": "string", "enum": []string{ScopeProject, ScopeGlobal}},
-			},
-			"required": []string{"id"},
-		},
+		Parameters: tools.ObjectSchema(map[string]tools.Prop{
+			"id":    tools.StringProp(""),
+			"scope": tools.EnumProp("", ScopeProject, ScopeGlobal),
+		}, "id"),
 		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
-			id := strArg(args, "id")
+			id := tools.StringArg(args, "id")
 			if id == "" {
 				return errResult(&Error{Code: ErrInvalidArgument, Message: "id is required"}), nil
 			}
@@ -282,31 +238,28 @@ func (e *Extension) listTool() tools.Tool {
 	return tools.Tool{
 		Name:        "memory_list",
 		Description: "Listet Erinnerungen stabil paginiert (created_at DESC, id ASC).",
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"scope":  map[string]any{"type": "string", "enum": []string{ScopeProject, ScopeGlobal, ScopeAll}},
-				"kind":   map[string]any{"type": "string", "enum": []string{"semantic", "episodic", "procedural"}},
-				"tags":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": 100},
-				"offset": map[string]any{"type": "integer", "minimum": 0},
-			},
-		},
+		Parameters: tools.ObjectSchema(map[string]tools.Prop{
+			"scope":  tools.EnumProp("", ScopeProject, ScopeGlobal, ScopeAll),
+			"kind":   tools.EnumProp("", "semantic", "episodic", "procedural"),
+			"tags":   tools.StringArrayProp(""),
+			"limit":  tools.IntRangeProp("", 1, 100),
+			"offset": tools.IntMinProp("", 0),
+		}),
 		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
 			scope, pid, err := e.resolveScope("list", args)
 			if err != nil {
 				return errResult(err), nil
 			}
-			offset := intArg(args, "offset", 0, 0, 1<<30)
+			offset := tools.ClampedIntArg(args, "offset", 0, 0, 1<<30)
 			callArgs := map[string]any{
 				"scope":  scope,
-				"limit":  intArg(args, "limit", 20, 1, 100),
+				"limit":  tools.ClampedIntArg(args, "limit", 20, 1, 100),
 				"offset": offset,
 			}
 			if pid != "" {
 				callArgs["project_id"] = pid
 			}
-			if k := strArg(args, "kind"); k != "" {
+			if k := tools.StringArg(args, "kind"); k != "" {
 				callArgs["kind"] = k
 			}
 			if tags, ok := args["tags"]; ok && tags != nil {
@@ -332,16 +285,12 @@ func (e *Extension) getTool() tools.Tool {
 	return tools.Tool{
 		Name:        "memory_get",
 		Description: "Lädt eine einzelne Erinnerung vollständig anhand ihrer ID.",
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"id":    map[string]any{"type": "string"},
-				"scope": map[string]any{"type": "string", "enum": []string{ScopeProject, ScopeGlobal}},
-			},
-			"required": []string{"id"},
-		},
+		Parameters: tools.ObjectSchema(map[string]tools.Prop{
+			"id":    tools.StringProp(""),
+			"scope": tools.EnumProp("", ScopeProject, ScopeGlobal),
+		}, "id"),
 		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
-			id := strArg(args, "id")
+			id := tools.StringArg(args, "id")
 			if id == "" {
 				return errResult(&Error{Code: ErrInvalidArgument, Message: "id is required"}), nil
 			}
@@ -373,24 +322,20 @@ func (e *Extension) updateTool() tools.Tool {
 	return tools.Tool{
 		Name:        "memory_update",
 		Description: "Aktualisiert eine bestehende Erinnerung anhand ihrer ID.",
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"id":      map[string]any{"type": "string"},
-				"scope":   map[string]any{"type": "string", "enum": []string{ScopeProject, ScopeGlobal}},
-				"content": map[string]any{"type": "string"},
-				"kind":    map[string]any{"type": "string", "enum": []string{"semantic", "episodic", "procedural"}},
-				"tags":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-			},
-			"required": []string{"id"},
-		},
+		Parameters: tools.ObjectSchema(map[string]tools.Prop{
+			"id":      tools.StringProp(""),
+			"scope":   tools.EnumProp("", ScopeProject, ScopeGlobal),
+			"content": tools.StringProp(""),
+			"kind":    tools.EnumProp("", "semantic", "episodic", "procedural"),
+			"tags":    tools.StringArrayProp(""),
+		}, "id"),
 		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
-			id := strArg(args, "id")
+			id := tools.StringArg(args, "id")
 			if id == "" {
 				return errResult(&Error{Code: ErrInvalidArgument, Message: "id is required"}), nil
 			}
-			content := strArg(args, "content")
-			kind := strArg(args, "kind")
+			content := tools.StringArg(args, "content")
+			kind := tools.StringArg(args, "kind")
 			tags, hasTags := args["tags"]
 			if content == "" && kind == "" && !hasTags {
 				return errResult(&Error{Code: ErrInvalidArgument, Message: "at least one field (content, kind, tags) is required"}), nil
@@ -441,12 +386,9 @@ func (e *Extension) consolidateTool() tools.Tool {
 	return tools.Tool{
 		Name:        "memory_consolidate",
 		Description: "Erzeugt ein read-only Konsolidierungs-/Dreaming-Protokoll mit Vorschlägen (dry_run: true).",
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"scope": map[string]any{"type": "string", "enum": []string{ScopeProject, ScopeGlobal}},
-			},
-		},
+		Parameters: tools.ObjectSchema(map[string]tools.Prop{
+			"scope": tools.EnumProp("", ScopeProject, ScopeGlobal),
+		}),
 		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
 			scope, pid, err := e.resolveScope("consolidate", args)
 			if err != nil {
@@ -469,7 +411,7 @@ func (e *Extension) healthTool() tools.Tool {
 	return tools.Tool{
 		Name:        "memory_health",
 		Description: "Prüft Status und Metadaten des konfigurierten Memory-Adapters (auch im Isolationsmodus).",
-		Parameters:  map[string]any{"type": "object", "properties": map[string]any{}},
+		Parameters:  tools.ObjectSchema(nil),
 		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
 			raw, err := e.Client.CallTool(ctx, "health", map[string]any{})
 			if err != nil {
@@ -605,11 +547,8 @@ func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
 	var once sync.Once
 	var cached string
 	hooks.After(core.HookAgentSections, 0, func(call *core.Call) error {
-		if call == nil || len(call.Args) == 0 {
-			return nil
-		}
-		dst, ok := call.Args[0].(*[]agent.Section)
-		if !ok || dst == nil {
+		dst, err := core.CallArg[*[]agent.Section](call, 0)
+		if err != nil || dst == nil {
 			return nil
 		}
 		once.Do(func() {
@@ -632,11 +571,8 @@ func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
 		return nil
 	})
 	hooks.After(core.HookExtensionsInfo, 0, func(c *core.Call) error {
-		for _, arg := range c.Args {
-			if dst, ok := arg.(*[]core.InfoSection); ok && dst != nil {
-				*dst = append(*dst, e.infoSection())
-				return nil
-			}
+		if dst, ok := core.FindCallArg[*[]core.InfoSection](c); ok {
+			*dst = append(*dst, e.infoSection())
 		}
 		return nil
 	})

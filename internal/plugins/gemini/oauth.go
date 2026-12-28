@@ -2,7 +2,6 @@ package gemini
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -128,21 +127,6 @@ func isOAuthActive(prov llm.Provider, cfg *core.Config, req *http.Request, resol
 	)
 }
 
-func validateGeminiOAuthURL(rawURL string) error {
-	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" {
-		return errors.New("Gemini-Provider-URL darf nicht leer sein")
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil || u == nil || strings.TrimSpace(u.Host) == "" {
-		return errors.New("ungültige Gemini-OAuth-Ziel-URL")
-	}
-	if !strings.EqualFold(u.Scheme, "https") && !strings.EqualFold(u.Scheme, "http") {
-		return errors.New("ungültiges Schema für Gemini-OAuth-Ziel-URL")
-	}
-	return nil
-}
-
 func (a *Adapter) isOAuthMode(prov llm.Provider, cfg *core.Config, targetURL *url.URL, toks auth.EnvTokens) bool {
 	_, resolvedKey := llm.ResolveProviderKey(cfg, prov)
 	_, _, hasHdr := llm.ResolveProviderAuthHeader(cfg, prov.Headers, "x-goog-api-key", "authorization")
@@ -155,7 +139,7 @@ func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthRe
 	parsedURL, _ := url.Parse(strings.TrimSpace(prov.URL))
 	if a.isOAuthMode(prov, cfg, parsedURL, toks) {
 		expTime, hasExp := auth.ResolveTokenExpiry(toks, false)
-		return llm.EvaluateProviderEnvOAuthReadiness(prov, toks.AccessToken, toks.RefreshToken, expTime, hasExp, core.Now(a.Now), RefreshSkew, validateGeminiOAuthURL(prov.URL))
+		return llm.EvaluateProviderEnvOAuthReadiness(prov, toks.AccessToken, toks.RefreshToken, expTime, hasExp, core.Now(a.Now), RefreshSkew, auth.ValidateOAuthProviderURL(prov.URL, "Gemini"))
 	}
 	return llm.EvaluateAPIKeyReadiness(cfg, prov, "x-goog-api-key", "authorization")
 }

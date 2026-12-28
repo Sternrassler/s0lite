@@ -272,17 +272,13 @@ func (e *Extension) webSearchTool() tools.Tool {
 	return tools.Tool{
 		Name:        "web_search",
 		Description: "Search the web via Google Search grounding and return a concise answer with source URLs.",
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"query": map[string]any{"type": "string", "description": "Search query"},
-				"model": map[string]any{"type": "string", "description": "Optional Gemini model ID (default: gemini-3.5-flash-lite)"},
-			},
-			"required": []string{"query"},
-		},
+		Parameters: tools.ObjectSchema(map[string]tools.Prop{
+			"query": tools.StringProp("Search query"),
+			"model": tools.StringProp("Optional Gemini model ID (default: gemini-3.5-flash-lite)"),
+		}, "query"),
 		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
-			query, _ := args["query"].(string)
-			model, _ := args["model"].(string)
+			query := tools.StringArg(args, "query")
+			model := tools.StringArg(args, "model")
 			res, err := e.Search(ctx, query, model)
 			if err != nil {
 				return tools.Result{}, err

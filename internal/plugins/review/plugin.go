@@ -275,16 +275,6 @@ func (e *Extension) config() *core.Config {
 	return core.ResolveConfig(e.persistentConfig(), nil)
 }
 
-func (e *Extension) toolsRegistry() *tools.Registry {
-	if e != nil && e.Tools != nil {
-		return e.Tools
-	}
-	if e != nil && e.Agent != nil && e.Agent.Tools != nil {
-		return e.Agent.Tools
-	}
-	return nil
-}
-
 func (e *Extension) client() *llm.Client {
 	if e != nil && e.Client != nil {
 		return e.Client
@@ -350,10 +340,7 @@ func (e *Extension) pluginRegistry() *core.PluginRegistry {
 	if e.Plugins != nil {
 		return e.Plugins
 	}
-	if e.Kernel != nil && e.Kernel.Plugins != nil {
-		return e.Kernel.Plugins
-	}
-	return e.lifecycle.discoveredPlugins.Load()
+	return e.Kernel.PluginRegistry()
 }
 
 func (e *Extension) commandInstanceToken() string {
