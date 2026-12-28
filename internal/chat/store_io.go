@@ -14,7 +14,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode"
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
@@ -115,7 +114,7 @@ func (s *Store) chooseChat(ctx context.Context, chats []ChatSummary) (string, bo
 	hooks := s.hooks()
 	if hooks != nil {
 		var aborted bool
-		res, err := hooks.InvokeContext(ctx, "chat.choose", func(callCtx context.Context, _ *core.Call) (any, error) {
+		res, err := hooks.InvokeContext(ctx, core.HookChatChoose, func(callCtx context.Context, _ *core.Call) (any, error) {
 			if s.ChooseChatFunc != nil {
 				return s.ChooseChatFunc(callCtx, chats)
 			}
@@ -279,8 +278,8 @@ func (s *Store) RegisterHooks(hooks *core.HookRegistry) {
 	if hooks == nil {
 		return
 	}
-	hooks.After("commands.cleanup", 0, s.onCleanupHook)
-	hooks.After("kernel.start", 0, s.onKernelStartRetention)
+	hooks.After(core.HookCommandsCleanup, 0, s.onCleanupHook)
+	hooks.After(core.HookKernelStart, 0, s.onKernelStartRetention)
 }
 
 // RegisterCommands registriert /clear (/new), /redraw und /resume.
@@ -307,8 +306,8 @@ func (s *Store) Plugin() core.Plugin {
 			Description: "Chat-Persistenz, /clear, /redraw, /resume und Cleanup",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.After("commands.cleanup", 0, s.onCleanupHook)
-			reg.After("kernel.start", 0, s.onKernelStartRetention)
+			reg.After(core.HookCommandsCleanup, 0, s.onCleanupHook)
+			reg.After(core.HookKernelStart, 0, s.onKernelStartRetention)
 			reg.RegisterCommand(s.clearCommand())
 			reg.RegisterCommand(s.redrawCommand())
 			reg.RegisterCommand(s.resumeCommand())
@@ -362,11 +361,15 @@ func appendJSONLMessages(path string, msgs []llm.Message) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
 		return err
 	}
-	return f.Sync()
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func appendJSONLLine(path string, v any) error {
@@ -379,11 +382,15 @@ func appendJSONLLine(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 	if _, err := f.Write(line); err != nil {
+		_ = f.Close()
 		return err
 	}
-	return f.Sync()
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func readJSONLMessages(path string) ([]llm.Message, error) {
@@ -394,7 +401,7 @@ func readJSONLMessages(path string) ([]llm.Message, error) {
 		}
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	var msgs []llm.Message
 	reader := bufio.NewReader(f)
@@ -426,7 +433,7 @@ func readJSONLScrollback(path string) ([]ScrollbackEvent, error) {
 		}
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	var events []ScrollbackEvent
 	reader := bufio.NewReader(f)
@@ -471,72 +478,12 @@ func readInputsFile(path string) ([]string, error) {
 	return inputs, nil
 }
 
-func stripEscapeSequences(s string) string {
-	if strings.IndexByte(s, 0x1b) < 0 && strings.IndexByte(s, 0xc2) < 0 {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		if s[i] == 0x1b {
-			if i+1 >= len(s) {
-				break
-			}
-			switch s[i+1] {
-			case '[':
-				i = core.SkipCSIPayload(s, i+2)
-				continue
-			case ']', '_', 'P', 'X', '^':
-				i = core.SkipStringTerminated(s, i+2, s[i+1] == ']')
-				continue
-			default:
-				j := i + 1
-				for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2f {
-					j++
-				}
-				if j < len(s) && s[j] >= 0x30 && s[j] <= 0x7e {
-					i = j + 1
-				} else {
-					i += 2
-				}
-				continue
-			}
-		}
-		if s[i] == 0xc2 && i+1 < len(s) && s[i+1] >= 0x80 && s[i+1] <= 0x9f {
-			i += 2
-			continue
-		}
-		b.WriteByte(s[i])
-		i++
-	}
-	return b.String()
-}
-
 func sanitizeDisplayText(s string) string {
-	cleaned := stripEscapeSequences(s)
-	var b strings.Builder
-	b.Grow(len(cleaned))
-	for _, r := range cleaned {
-		if unicode.IsControl(r) && r != '\n' && r != '\t' {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
+	return core.SanitizeTerminalText(s)
 }
 
 func sanitizeSingleLine(s string) string {
-	cleaned := stripEscapeSequences(s)
-	var b strings.Builder
-	b.Grow(len(cleaned))
-	for _, r := range cleaned {
-		if unicode.IsControl(r) {
-			b.WriteByte(' ')
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return strings.TrimSpace(b.String())
+	return strings.TrimSpace(core.SanitizeSingleLine(s))
 }
 
 func quoteCommandPath(path string) string {
@@ -565,7 +512,7 @@ func copyFileExclusive(src, dst string, perm os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 	if err != nil {

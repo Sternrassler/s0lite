@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"math"
 	"slices"
 	"strings"
@@ -301,14 +302,14 @@ func extractCommitRefsFromArgs(args map[string]any) (baseRef, headRef string, er
 		}
 		return "", "", nil
 	}
-	cleanBase, err := validateGitRef("base_ref", rawBase)
+	cleanBase, err := gitscope.ValidateGitRef("base_ref", rawBase)
 	if err != nil {
 		return "", "", err
 	}
 	if rawHead == "" {
 		rawHead = "HEAD"
 	}
-	cleanHead, err := validateGitRef("head_ref", rawHead)
+	cleanHead, err := gitscope.ValidateGitRef("head_ref", rawHead)
 	if err != nil {
 		return "", "", err
 	}

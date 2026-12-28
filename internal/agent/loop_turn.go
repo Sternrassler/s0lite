@@ -17,7 +17,7 @@ import (
 
 // CUTS ist die maximale Anzahl aufeinanderfolgender Wiederholungen bei llm.ErrStreamLost.
 func (a *Agent) applyContentHook(ctx context.Context, text string) (string, error) {
-	res, err := a.hooks().InvokeContext(ctx, "agent.content", func(_ context.Context, _ *core.Call) (any, error) {
+	res, err := a.hooks().InvokeContext(ctx, core.HookAgentContent, func(_ context.Context, _ *core.Call) (any, error) {
 		return text, nil
 	}, text)
 	if err != nil {
@@ -51,7 +51,7 @@ func (a *Agent) Turn(ctx context.Context, text string) error {
 	}
 
 	return a.Work("turn", func() error {
-		_, err := a.hooks().InvokeContext(ctx, "agent.turn", func(turnCtx context.Context, c *core.Call) (any, error) {
+		_, err := a.hooks().InvokeContext(ctx, core.HookAgentTurn, func(turnCtx context.Context, c *core.Call) (any, error) {
 			input := text
 			if len(c.Args) > 0 {
 				if s, ok := c.Args[0].(string); ok {
@@ -122,7 +122,7 @@ func (a *Agent) Continue(ctx context.Context, args string) error {
 	}
 
 	return a.Work("continue", func() error {
-		_, err := a.hooks().InvokeContext(ctx, "agent.turn", func(turnCtx context.Context, _ *core.Call) (any, error) {
+		_, err := a.hooks().InvokeContext(ctx, core.HookAgentTurn, func(turnCtx context.Context, _ *core.Call) (any, error) {
 			a.State(turnCtx, "working")
 			defer a.State(context.Background(), "")
 
@@ -261,7 +261,7 @@ func (a *Agent) runLoop(ctx context.Context) error {
 				Tools:    toolDefs,
 				OnText: func(chunk string) {
 					streamed.WriteString(chunk)
-					_, _ = a.hooks().InvokeContext(ctx, "agent.stream", nil, chunk)
+					_, _ = a.hooks().InvokeContext(ctx, core.HookAgentStream, nil, chunk)
 				},
 			}
 			resp, completeErr = client.Complete(ctx, req)
@@ -287,7 +287,7 @@ func (a *Agent) runLoop(ctx context.Context) error {
 					}); appendErr != nil {
 						return fmt.Errorf("Teilantwort speichern fehlgeschlagen (nach Abbruch: %s): %w", cancelErr.Error(), appendErr)
 					}
-					_, _ = a.hooks().InvokeContext(context.Background(), "agent.say", nil, partial)
+					_, _ = a.hooks().InvokeContext(context.Background(), core.HookAgentSay, nil, partial)
 				}
 				return cancelErr
 			}
@@ -299,7 +299,7 @@ func (a *Agent) runLoop(ctx context.Context) error {
 			assistantMsg.Role = "assistant"
 		}
 		if sayText := assistantMsg.Text(); sayText != "" {
-			_, _ = a.hooks().InvokeContext(ctx, "agent.say", nil, sayText)
+			_, _ = a.hooks().InvokeContext(ctx, core.HookAgentSay, nil, sayText)
 		}
 		if err := a.Keep(ctx, assistantMsg); err != nil {
 			return err
@@ -314,7 +314,7 @@ func (a *Agent) runLoop(ctx context.Context) error {
 		}
 
 		var injected []string
-		moreRes, moreErr := a.hooks().InvokeContext(ctx, "agent.more", func(_ context.Context, _ *core.Call) (any, error) {
+		moreRes, moreErr := a.hooks().InvokeContext(ctx, core.HookAgentMore, func(_ context.Context, _ *core.Call) (any, error) {
 			return len(injected) > 0, nil
 		}, &injected, assistantMsg.ToolCalls)
 		if moreErr != nil {
@@ -391,7 +391,7 @@ func (a *Agent) executeToolBatch(ctx context.Context, breaker *toolLoopBreaker, 
 	a.clearNotes()
 
 	if hooks := a.hooks(); hooks != nil {
-		_, _ = hooks.InvokeContext(ctx, "tools.group", nil, runCount)
+		_, _ = hooks.InvokeContext(ctx, core.HookToolsGroup, nil, runCount)
 	}
 
 	results := make([]tools.Result, len(calls))
@@ -475,7 +475,7 @@ func (a *Agent) runContinueCommand(ctx context.Context, args string) (int, error
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	res, err := a.hooks().InvokeContext(ctx, "agent.go_on", func(goCtx context.Context, c *core.Call) (any, error) {
+	res, err := a.hooks().InvokeContext(ctx, core.HookAgentGoOn, func(goCtx context.Context, c *core.Call) (any, error) {
 		reason := args
 		if len(c.Args) > 0 {
 			if s, ok := c.Args[0].(string); ok {
@@ -506,8 +506,8 @@ func (a *Agent) RegisterHooks(hooks *core.HookRegistry) {
 	if hooks == nil {
 		return
 	}
-	hooks.Before("agent.ready", -10, a.onAgentReady)
-	hooks.Before("agent.acquire_idle", -10, a.onAgentAcquireIdle)
+	hooks.Before(core.HookAgentReady, -10, a.onAgentReady)
+	hooks.Before(core.HookAgentAcquireIdle, -10, a.onAgentAcquireIdle)
 }
 
 // RegisterCommands registriert /continue in cmds.
@@ -532,8 +532,8 @@ func (a *Agent) Plugin() core.Plugin {
 			Description: "Agent-Loop, System-Prompt-Sections und /continue",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.Before("agent.ready", -10, a.onAgentReady)
-			reg.Before("agent.acquire_idle", -10, a.onAgentAcquireIdle)
+			reg.Before(core.HookAgentReady, -10, a.onAgentReady)
+			reg.Before(core.HookAgentAcquireIdle, -10, a.onAgentAcquireIdle)
 			reg.RegisterCommand(a.continueCommand())
 		},
 	}

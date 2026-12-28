@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"net/http"
 	"slices"
 	"strings"
@@ -49,7 +50,7 @@ func collectRunSnapshot(ctx context.Context, rc Config, repoRoot string, input R
 		if headRef == "" {
 			headRef = "HEAD"
 		}
-		cov, err := CollectCommitCoverage(ctx, repoRoot, baseRef, headRef)
+		cov, err := gitscope.CollectCommitCoverage(ctx, repoRoot, baseRef, headRef)
 		if err != nil {
 			return runSnapshotData{}, err
 		}
@@ -66,7 +67,7 @@ func collectRunSnapshot(ctx context.Context, rc Config, repoRoot string, input R
 			rawPatch:     cov.Patch,
 		}, nil
 	}
-	wtSnap, err := CreateWorkingTreeSnapshotWithOptions(ctx, repoRoot, rc.SnapshotOptions())
+	wtSnap, err := gitscope.CreateWorkingTreeSnapshotWithOptions(ctx, repoRoot, rc.SnapshotOptions())
 	if err != nil {
 		return runSnapshotData{}, err
 	}
@@ -454,7 +455,7 @@ func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, 
 	if hooks := e.hooks(); hooks != nil {
 		for _, rev := range reviewers {
 			if rev.Usage.PromptTokens > 0 || rev.Usage.CompletionTokens > 0 || rev.Usage.TotalTokens > 0 || rev.Usage.CachedTokens > 0 || rev.Usage.CacheWriteTokens > 0 || rev.Usage.CacheWriteLongTokens > 0 || rev.Usage.ReportedCostUSD != nil {
-				_, _ = hooks.InvokeContext(ctx, "review.usage", nil, rev.Provider, rev.Model, rev.Usage)
+				_, _ = hooks.InvokeContext(ctx, core.HookReviewUsage, nil, rev.Provider, rev.Model, rev.Usage)
 			}
 		}
 	}
@@ -491,7 +492,7 @@ func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, 
 		missing = append(missing, "commitSnapshot")
 	}
 
-	e.recordScope(ScopeReport{
+	e.session.recordScope(ScopeReport{
 		Mode:             rc.Mode,
 		ModeSource:       modeSource,
 		SnapshotMode:     snapshotMode,
@@ -537,7 +538,7 @@ func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, 
 		CandidatesTried:        pubRes.Record.CandidatesTried,
 		Record:                 pubRes.Record,
 	}
-	e.recordRun(rep)
+	e.session.recordRun(rep)
 	e.refresh()
 	return rep, nil
 }
@@ -570,7 +571,7 @@ func (e *Extension) executeVerify(ctx context.Context, explicitTaskID, explicitR
 		if diskID, diskErr := findLatestRunID(rc, repoRoot, repoID, taskID); diskErr == nil && diskID != "" {
 			runID = diskID
 		}
-		if memRun, ok := e.lastRunForTask(taskID); ok {
+		if memRun, ok := e.session.lastRunForTask(taskID); ok {
 			if runID == "" {
 				runID = memRun.RunID
 			}
@@ -583,7 +584,7 @@ func (e *Extension) executeVerify(ctx context.Context, explicitTaskID, explicitR
 			Passed:     false,
 			Violations: []string{fmt.Sprintf("kein Review-Run für Task %q gefunden", taskID)},
 		}
-		e.recordVerify(rep)
+		e.session.recordVerify(rep)
 		e.refresh()
 		return rep, fmt.Errorf("kein Review-Run für Task %q gefunden", taskID)
 	}
@@ -620,7 +621,7 @@ func (e *Extension) executeVerify(ctx context.Context, explicitTaskID, explicitR
 		Violations:       slices.Clone(vRes.Violations),
 		Result:           vRes,
 	}
-	e.recordVerify(rep)
+	e.session.recordVerify(rep)
 	e.refresh()
 	return rep, vErr
 }

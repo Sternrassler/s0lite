@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
-  "receiptId": "56a60fb1-5116-4b0c-865e-349d63b99166",
+  "receiptId": "8aaef914-c535-4cb2-b73c-f7fac7d34942",
   "status": "current",
   "command": "deliver",
   "type": "workflow",
-  "input": "/home/ix/vscode/Agents/s0lite/.archify/workflow-review-gate-20261222/candidate.json",
+  "input": "/tmp/s0lite-archify-20261228/review-gate.json",
   "output": "/home/ix/vscode/Agents/s0lite/docs/diagrams/review-gate.html",
   "specification": {
-    "sha256": "f73688197ccee173f0f2eba695399992b480e1ae0cb6ec54d1c3808eee2896d6",
-    "bytes": 12738
+    "sha256": "36ebfa380b74276cec4c8d06c2eedf49d05959a146c0d405dc6bc70afa61081b",
+    "bytes": 5083
   },
   "artifact": {
-    "sha256": "6f148db373598c0141b552311364293cc2165ed30ff407f859909cc88331ba87",
-    "bytes": 1250579
+    "sha256": "9ac21caab1591ccea4ccd7d402663982e5054788ae45688ca9a62fc2a1c5c685",
+    "bytes": 1226136
   }
 }

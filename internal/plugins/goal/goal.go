@@ -93,7 +93,7 @@ func NewExtension(
 	ui *core.UI,
 ) *Extension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI
@@ -231,7 +231,7 @@ func (e *Extension) Limit() int {
 	}
 	for _, lookup := range [][]string{{"goal", "limit"}, {"goal.limit"}} {
 		if val, ok := cfg.Get(lookup...); ok {
-			if n, valid := parsePositiveInt(val); valid {
+			if n, valid := parsePositiveConfigLimit(val); valid {
 				return n
 			}
 		}
@@ -239,9 +239,9 @@ func (e *Extension) Limit() int {
 	return DefaultLimit
 }
 
-func parsePositiveInt(v any) (int, bool) {
-	if n, ok := core.ParseIntValue(v); ok {
-		return n, n > 0
+func parsePositiveConfigLimit(v any) (int, bool) {
+	if n, ok := core.ParsePositiveInt(v); ok {
+		return n, true
 	}
 	switch val := v.(type) {
 	case float64:

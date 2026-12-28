@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/shellguard"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -118,14 +120,14 @@ func setupPassingCommitReview(t *testing.T, mode string) (*reviewPluginHarness, 
 		Model:    "gpt-5.4",
 	}, llm.Response{Provider: "openai", Model: "gpt-5.4"})
 
-	baseSHA, err := ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
+	baseSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeTestFile(t, filepath.Join(h.repoDir, "feature.go"), []byte("package main\n\nfunc Feature() int { return 1 }\n"), 0o644)
 	runTestGit(t, h.repoDir, "add", "feature.go")
 	runTestGit(t, h.repoDir, "commit", "-m", "add feature")
-	headSHA, err := ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
+	headSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,14 +282,14 @@ func TestDeliveryGuardVerifySuccessFailureAndTargetRefs(t *testing.T) {
 
 	curBranch := strings.TrimSpace(runTestGit(t, h.repoDir, "rev-parse", "--abbrev-ref", "HEAD"))
 
-	beforeVerifySeq := h.reviewExt.lastVerify.seq
+	beforeVerifySeq := h.reviewExt.session.lastVerify.seq
 	resInitPush := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push origin HEAD"})
 	if resInitPush.OK == nil || !*resInitPush.OK || termCalls.Load() != 1 {
 		t.Fatalf("Erster git push origin HEAD nach Verify hätte bestehen müssen: %+v", resInitPush)
 	}
-	if h.reviewExt.lastVerify.seq <= beforeVerifySeq || !h.reviewExt.lastVerify.report.Passed {
+	if h.reviewExt.session.lastVerify.seq <= beforeVerifySeq || !h.reviewExt.session.lastVerify.report.Passed {
 		t.Fatalf("Delivery-Guard muss Verify-Ergebnis via recordVerify verbuchen: seq=%d->%d rep=%+v",
-			beforeVerifySeq, h.reviewExt.lastVerify.seq, h.reviewExt.lastVerify.report)
+			beforeVerifySeq, h.reviewExt.session.lastVerify.seq, h.reviewExt.session.lastVerify.report)
 	}
 	if gotStatus := h.reviewExt.statuslineText(); gotStatus != "rev:S2✓" {
 		t.Fatalf("Statusline nach bestandenem Guard-Verify = %q, erwartet rev:S2✓", gotStatus)
@@ -329,14 +331,14 @@ func TestDeliveryGuardVerifySuccessFailureAndTargetRefs(t *testing.T) {
 	runTestGit(t, h.repoDir, "commit", "-m", "unreviewed commit")
 
 	before := termCalls.Load()
-	failedVerifySeq := h.reviewExt.lastVerify.seq
+	failedVerifySeq := h.reviewExt.session.lastVerify.seq
 	resUnrevHead := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push origin HEAD"})
 	if resUnrevHead.OK == nil || *resUnrevHead.OK || termCalls.Load() != before {
 		t.Fatalf("Unreviewter HEAD hätte blockiert werden müssen: %+v", resUnrevHead)
 	}
-	if h.reviewExt.lastVerify.seq <= failedVerifySeq || h.reviewExt.lastVerify.report.Passed {
+	if h.reviewExt.session.lastVerify.seq <= failedVerifySeq || h.reviewExt.session.lastVerify.report.Passed {
 		t.Fatalf("Fehlgeschlagener Guard-Verify muss via recordVerify verbucht werden: seq=%d->%d rep=%+v",
-			failedVerifySeq, h.reviewExt.lastVerify.seq, h.reviewExt.lastVerify.report)
+			failedVerifySeq, h.reviewExt.session.lastVerify.seq, h.reviewExt.session.lastVerify.report)
 	}
 	if gotStatus := h.reviewExt.statuslineText(); gotStatus != "rev:S2!" {
 		t.Fatalf("Statusline nach fehlgeschlagenem Guard-Verify = %q, erwartet rev:S2!", gotStatus)
@@ -419,14 +421,14 @@ func TestDeliveryGuardRepoSwitchViaCdAndGitCWithRealTerminal(t *testing.T) {
 
 	// 4. Für Repo B einen eigenen gültigen Commit-Review-Run erzeugen -> danach besteht auf Linux git push in Session 0 (Repo B via /proc/<pid>/cwd),
 	// während auf Darwin/Nicht-Linux die aktive PTY-Shell gemäß ADR 0001 §3 fail-closed bleibt; explizites cd/git -C von Session 1 nach Repo B besteht plattformübergreifend.
-	baseB, err := ResolveCommitSHA(context.Background(), repoB, "HEAD")
+	baseB, err := gitscope.ResolveCommitSHA(context.Background(), repoB, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeTestFile(t, filepath.Join(repoB, "b.go"), []byte("package main\n"), 0o644)
 	runTestGit(t, repoB, "add", "b.go")
 	runTestGit(t, repoB, "commit", "-m", "commit in repoB")
-	headB, err := ResolveCommitSHA(context.Background(), repoB, "HEAD")
+	headB, err := gitscope.ResolveCommitSHA(context.Background(), repoB, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -649,14 +651,14 @@ func TestDeliveryGuardStage3RequiresUserApproval(t *testing.T) {
 	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
-	baseSHA, err := ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
+	baseSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeTestFile(t, filepath.Join(h.repoDir, "critical", "auth.go"), []byte("package critical\n\nfunc Auth() bool { return true }\n"), 0o644)
 	runTestGit(t, h.repoDir, "add", "critical/auth.go")
 	runTestGit(t, h.repoDir, "commit", "-m", "add critical auth")
-	headSHA, err := ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
+	headSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -672,7 +674,7 @@ func TestDeliveryGuardStage3RequiresUserApproval(t *testing.T) {
 	}
 
 	taskID := h.store.ID()
-	rep, ok := h.reviewExt.lastRunForTask(taskID)
+	rep, ok := h.reviewExt.session.lastRunForTask(taskID)
 	if !ok {
 		t.Fatal("lastRunForTask fehlt")
 	}
@@ -1096,14 +1098,14 @@ func TestDeliveryGuardUnknownGitSubcommandsAndDashedForms(t *testing.T) {
 	writeTestFile(t, fakeGitStatus, []byte("#!/bin/sh\nexit 0\n"), 0o755)
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	execPath := queryGitExecPath(context.Background(), h.repoDir)
+	execPath := shellguard.QueryGitExecPath(context.Background(), h.repoDir)
 	if execPath == "" {
 		t.Fatal("git --exec-path lieferte kein Verzeichnis")
 	}
 	if _, err := os.Stat(filepath.Join(execPath, "git-send-pack")); err == nil {
-		foundPath, ok := findGitSubcommandBinary(context.Background(), h.repoDir, "send-pack")
+		foundPath, ok := shellguard.FindGitSubcommandBinary(context.Background(), h.repoDir, "send-pack")
 		if !ok || !strings.HasPrefix(foundPath, execPath) {
-			t.Fatalf("findGitSubcommandBinary(send-pack) unerwartet: (%q, %v), execPath=%q", foundPath, ok, execPath)
+			t.Fatalf("shellguard.FindGitSubcommandBinary(send-pack) unerwartet: (%q, %v), execPath=%q", foundPath, ok, execPath)
 		}
 	}
 
@@ -3411,7 +3413,7 @@ func TestDeliveryGuardRound7AliasExternalAndTokenization(t *testing.T) {
 		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
 		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
-		execPath := queryGitExecPath(context.Background(), h.repoDir)
+		execPath := shellguard.QueryGitExecPath(context.Background(), h.repoDir)
 		if execPath == "" {
 			t.Fatal("git --exec-path lieferte kein Verzeichnis")
 		}
@@ -3709,8 +3711,8 @@ func TestDeliveryGuardRound8RelativePathTargetCwd(t *testing.T) {
 		1: targetRepo,
 	})
 
-	execPath := queryGitExecPath(context.Background(), h.repoDir)
-	lfsInExecPath := execPath != "" && isExecutableFile(filepath.Join(execPath, "git-lfs"))
+	execPath := shellguard.QueryGitExecPath(context.Background(), h.repoDir)
+	lfsInExecPath := execPath != "" && shellguard.IsExecutableFile(filepath.Join(execPath, "git-lfs"))
 
 	// Fall A: PATH=<safeBin>:./bin (analog zu PATH=/usr/bin:./bin).
 	t.Run("relative PATH suffix ./bin checks effective target cwd", func(t *testing.T) {

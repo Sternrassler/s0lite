@@ -21,6 +21,9 @@ import (
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/extensions/compact"
+	"github.com/Sternrassler/s0lite/internal/extensions/session"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/plugins/acp"
 	"github.com/Sternrassler/s0lite/internal/plugins/anthropic"
@@ -53,17 +56,17 @@ type parityStack struct {
 	mgr        *terminal.Manager
 	tools      *tools.Registry
 	agent      *agent.Agent
-	bg         *extensions.BackgroundExtension
+	bg         *session.BackgroundExtension
 	context    *extensions.ContextExtension
 	skills     *extensions.SkillsExtension
-	compact    *extensions.CompactExtension
+	compact    *compact.CompactExtension
 	header     *extensions.HeaderExtension
 	info       *extensions.InfoExtension
-	input      *extensions.InputExtension
+	input      *tui.InputExtension
 	statusline *extensions.StatuslineExtension
 	pluginsExt *extensions.PluginsExtension
-	session    *extensions.SessionExtension
-	steer      *extensions.SteerExtension
+	session    *session.SessionExtension
+	steer      *session.SteerExtension
 	trust      *extensions.TrustExtension
 	goal       *goal.Extension
 	transcript *transcript.Extension
@@ -78,7 +81,6 @@ func newParityStack(t *testing.T, workDir, mockURL string) *parityStack {
 	hooks := core.NewHookRegistry()
 	cmds := core.NewCommandRegistry()
 	plugins := core.NewPluginRegistry()
-	llm.Presets.RegisterHooks(hooks)
 
 	stdout := &bytes.Buffer{}
 	stderr := &bytes.Buffer{}
@@ -131,32 +133,32 @@ func newParityStack(t *testing.T, workDir, mockURL string) *parityStack {
 	})
 
 	ag := agent.NewAgent(store, client, toolsReg, hooks, cmds, cfg)
-	bg := extensions.NewBackgroundExtension(mgr, hooks, kernel, ui)
+	bg := session.NewBackgroundExtension(mgr, hooks, kernel, ui)
 	paramsExt := extensions.NewParamsExtension(cfg, hooks, ui)
 	reasonExt := extensions.NewReasoningExtension(cfg, hooks, ui)
-	cacheExt := extensions.NewCacheExtension(cfg, hooks)
+	cacheExt := compact.NewCacheExtension(cfg, hooks)
 	modelExt := extensions.NewModelExtension(cfg, hooks, client, ui)
 	cwdExt := extensions.NewCwdExtension(cfg, hooks, kernel, store, ui)
 	todayExt := extensions.NewTodayExtension(cfg, hooks)
-	titleExt := extensions.NewTitleExtension(store, ui)
-	waitExt := extensions.NewWaitExtension(hooks, kernel, ag, ui)
+	titleExt := session.NewTitleExtension(store, ui)
+	waitExt := session.NewWaitExtension(hooks, kernel, ag, ui)
 	cmdsExt := extensions.NewCommandsExtension(cfg, hooks, cmds, kernel, store, ag, ui)
 	trustExt := extensions.NewTrustExtension(cfg, hooks, cmds, kernel, store, ag, ui)
 	ctxExt := extensions.NewContextExtension(cfg, hooks)
 	skillsExt := extensions.NewSkillsExtension(cfg, hooks, plugins)
-	compactExt := extensions.NewCompactExtension(cfg, hooks, store, client, ag, ui, ctxExt, skillsExt)
+	compactExt := compact.NewCompactExtension(cfg, hooks, store, client, ag, ui, ctxExt, skillsExt)
 	headerExt := extensions.NewHeaderExtension(cfg, hooks, plugins, ui, ctxExt, skillsExt)
 	infoExt := extensions.NewInfoExtension(cfg, hooks, plugins, store, client, ui, headerExt, ctxExt, skillsExt, modelExt)
-	inpExt := extensions.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
+	inpExt := tui.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
 	pasteExt := extensions.NewPasteExtension(cfg, hooks, store, ag, ui)
-	mdExt := extensions.NewMarkdownExtension(hooks, ui)
-	progExt := extensions.NewProgressExtension(cfg, hooks, store, client, inpExt, ui)
+	mdExt := tui.NewMarkdownExtension(hooks, ui)
+	progExt := tui.NewProgressExtension(cfg, hooks, store, client, inpExt, ui)
 	statusExt := extensions.NewStatuslineExtension(cfg, hooks, ui)
 	pluginsExt := extensions.NewPluginsExtension(cfg, hooks, cmds, plugins, kernel, ag, ui, skillsExt)
 	ghExt := extensions.NewGitHubExtension(hooks, ui)
-	sessExt := extensions.NewSessionExtension(cfg, hooks, cmds, kernel, store, inpExt, ui)
+	sessExt := session.NewSessionExtension(cfg, hooks, cmds, kernel, store, inpExt, ui)
 	sessExt.DisableForward = true
-	steerExt := extensions.NewSteerExtension(cfg, hooks, cmds, kernel, store, ag, inpExt, sessExt, ui)
+	steerExt := session.NewSteerExtension(cfg, hooks, cmds, kernel, store, ag, inpExt, sessExt, ui)
 	acpExt := acp.NewExtension(cfg, hooks, cmds, kernel, store, sessExt, ui)
 	pipeExt := pipe.NewExtension(cfg, hooks, cmds, kernel, store, sessExt, ui)
 	goalExt := goal.NewExtension(cfg, hooks, kernel, store, ag, inpExt, waitExt, steerExt, ui)
@@ -878,7 +880,7 @@ func TestParitySessionSocketIPC(t *testing.T) {
 	// Remote /info über Session-Socket-IPC (--session-Pfad).
 	var ipcOut bytes.Buffer
 	ipcUI := core.NewUI(strings.NewReader(""), &ipcOut, &bytes.Buffer{}, func() bool { return false })
-	code, err := extensions.ForwardSessionCommand(context.Background(), sessionID, []string{"info"}, ipcUI)
+	code, err := session.ForwardSessionCommand(context.Background(), sessionID, []string{"info"}, ipcUI)
 	if err != nil || code != 0 {
 		t.Fatalf("ForwardSessionCommand(info) Fehler (%d, %v)", code, err)
 	}
@@ -888,14 +890,14 @@ func TestParitySessionSocketIPC(t *testing.T) {
 
 	// Remote /message über Session-Socket-IPC muss ExternalMessagePrefix voranstellen.
 	ipcOut.Reset()
-	code, err = extensions.ForwardSessionCommand(context.Background(), sessionID, []string{"/message", "Hallo per IPC"}, ipcUI)
+	code, err = session.ForwardSessionCommand(context.Background(), sessionID, []string{"/message", "Hallo per IPC"}, ipcUI)
 	if err != nil || code != 0 {
 		t.Fatalf("ForwardSessionCommand(/message) Fehler (%d, %v)", code, err)
 	}
 	recMu.Lock()
 	gotReceived := receivedContent
 	recMu.Unlock()
-	if !strings.Contains(gotReceived, extensions.ExternalMessagePrefix) || !strings.Contains(gotReceived, "Hallo per IPC") {
+	if !strings.Contains(gotReceived, session.ExternalMessagePrefix) || !strings.Contains(gotReceived, "Hallo per IPC") {
 		t.Fatalf("IPC /message wurde nicht korrekt an Mock-LLM übermittelt: %q", gotReceived)
 	}
 }

@@ -3,6 +3,7 @@ package review
 import (
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"os"
 	"path/filepath"
 	"slices"
@@ -441,7 +442,7 @@ func (c Config) validateFields(errs *[]string) error {
 
 func validateGlobSlice(field string, patterns []string, errs *[]string) {
 	for idx, pat := range patterns {
-		if err := ValidateGlob(pat); err != nil {
+		if err := gitscope.ValidateGlob(pat); err != nil {
 			*errs = append(*errs, fmt.Sprintf("%s[%d]: ungültiges Glob-Muster %q: %v", field, idx, pat, err))
 		}
 	}
@@ -532,4 +533,4 @@ func ValidatePathSegment(kind, value string) error {
 	return nil
 }
 
-// ValidateGlob prüft die Syntax eines Glob-Musters (inkl. "**").
+// gitscope.ValidateGlob prüft die Syntax eines Glob-Musters (inkl. "**").

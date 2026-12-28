@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
@@ -36,7 +37,7 @@ type ReasoningExtension struct {
 // NewReasoningExtension erzeugt eine konfigurierte ReasoningExtension.
 func NewReasoningExtension(cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) *ReasoningExtension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI
@@ -52,7 +53,7 @@ func (r *ReasoningExtension) hooks() *core.HookRegistry {
 	if r != nil && r.Hooks != nil {
 		return r.Hooks
 	}
-	return core.Hooks
+	return nil
 }
 
 func (r *ReasoningExtension) ui() *core.UI {
@@ -86,7 +87,7 @@ func (r *ReasoningExtension) resolveCurrentProviderAndModel(ctx context.Context)
 		Provider: prov,
 		Model:    modelID,
 	}
-	res, err := r.hooks().InvokeContext(ctx, "llm.current", func(_ context.Context, _ *core.Call) (any, error) {
+	res, err := r.hooks().InvokeContext(ctx, core.HookLLMCurrent, func(_ context.Context, _ *core.Call) (any, error) {
 		return initial, nil
 	}, initial)
 	if err != nil {
@@ -137,25 +138,25 @@ func (r *ReasoningExtension) runReasoningCommand(ctx context.Context, args strin
 		return 1, err
 	}
 	allowed := allowedReasoningLevels(prov)
-	fields := commandFieldArgs(ctx, args)
+	fields := core.CommandFieldArgs(ctx, args)
 
 	if len(fields) == 0 {
 		cur := core.CurrentReasoningLevel(cfg, prov.Name, modelID, fieldPath)
 		if core.Asking(ctx, r.hooks(), ui) {
 			opts := r.reasoningCommand().Options
-			choices := make([]Choice, len(allowed))
+			choices := make([]tui.Choice, len(allowed))
 			for idx, lvl := range allowed {
-				choices[idx] = Choice{
+				choices[idx] = tui.Choice{
 					Value:       lvl,
 					Label:       lvl,
 					Description: opts[lvl],
 					Current:     lvl == cur,
 				}
 			}
-			box := NewBox()
+			box := tui.NewBox()
 			box.Label = fmt.Sprintf("Reasoning (%s)", strings.Join(fieldPath, "/"))
 			box.Choices = choices
-			selected, cancelled, dlgErr := runDialog(ctx, r.hooks(), ui, box)
+			selected, cancelled, dlgErr := tui.RunHookDialog(ctx, r.hooks(), ui, box)
 			if dlgErr != nil {
 				return 1, dlgErr
 			}

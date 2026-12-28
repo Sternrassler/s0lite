@@ -578,22 +578,22 @@ func (e *Extension) registerHooksOn(target hookRegistrar) {
 	if !e.hooksRegistered.CompareAndSwap(false, true) {
 		return
 	}
-	target.After("llm.current", -5, e.onLLMCurrentPhaseA)
-	target.After("llm.current", 10, e.onLLMCurrentPhaseB)
-	target.Wrap("agent.work", 0, e.onWrapAgentWork)
-	target.Before("agent.turn", 0, e.onBeforeAgentTurn)
-	target.After("agent.turn", 0, e.onAfterAgentTurn)
-	target.After("chat.start", 0, e.onChatLifecycle)
-	target.After("chat.end", 0, e.onChatLifecycle)
-	target.After("agent.restart", 0, e.onCacheInvalidate)
-	target.After("chat.new", 0, e.onCacheInvalidate)
-	target.After("compaction.finish", 0, e.onCacheInvalidate)
-	target.Wrap("llm.complete", 0, e.onLLMCompleteWrap)
-	target.After("agent.sections", 0, e.onAgentSections)
-	target.After("tools.list", 0, e.onToolsList)
-	target.Before("tools.invoke", 0, e.onToolsInvoke)
-	target.After("statusline.items", 0, e.onStatuslineItems)
-	target.After("input.notes", 0, e.onInputNotes)
+	target.After(core.HookLLMCurrent, -5, e.onLLMCurrentPhaseA)
+	target.After(core.HookLLMCurrent, 10, e.onLLMCurrentPhaseB)
+	target.Wrap(core.HookAgentWork, 0, e.onWrapAgentWork)
+	target.Before(core.HookAgentTurn, 0, e.onBeforeAgentTurn)
+	target.After(core.HookAgentTurn, 0, e.onAfterAgentTurn)
+	target.After(core.HookChatStart, 0, e.onChatLifecycle)
+	target.After(core.HookChatEnd, 0, e.onChatLifecycle)
+	target.After(core.HookAgentRestart, 0, e.onCacheInvalidate)
+	target.After(core.HookChatNew, 0, e.onCacheInvalidate)
+	target.After(core.HookCompactionFinish, 0, e.onCacheInvalidate)
+	target.Wrap(core.HookLLMComplete, 0, e.onLLMCompleteWrap)
+	target.After(core.HookAgentSections, 0, e.onAgentSections)
+	target.After(core.HookToolsList, 0, e.onToolsList)
+	target.Before(core.HookToolsInvoke, 0, e.onToolsInvoke)
+	target.After(core.HookStatuslineItems, 0, e.onStatuslineItems)
+	target.After(core.HookInputNotes, 0, e.onInputNotes)
 }
 
 // Plugin liefert das gebündelte Plugin s0lite/router für die PluginRegistry.

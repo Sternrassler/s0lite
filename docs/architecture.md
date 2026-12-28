@@ -2,7 +2,7 @@
 
 > **Scope note:** This document focuses on the `s0lite` core runtime. For individual bundled plugins and MCP integrations (Architecture, Usage, Setup & Configuration), see [`docs/plugins/README.md`](plugins/README.md).
 
-`s0lite` is structured as a single-binary Go application (`go1.26+`, standard library only, `CGO_ENABLED=0` across Linux and macOS `amd64`/`arm64`; see [ADR 0001](adr/0001-platform-support.md)). Its core is a lean kernel consisting of `HookRegistry` (with generic typed hook adapters), `PluginRegistry`, `Config`, and explicit UI/TUI/session/model ports in `internal/core`, through which all 30 core extensions and 19 `s0lite/*` plugins communicate without cross-plugin or plugin-to-extension imports.
+`s0lite` is structured as a single-binary Go application (`go1.26+`, standard library only, `CGO_ENABLED=0` across Linux and macOS `amd64`/`arm64`; see [ADR 0001](adr/0001-platform-support.md)). Its core is a lean kernel consisting of `HookRegistry` (with generic typed hook adapters), `PluginRegistry`, `Config`, and explicit UI/TUI/session/model ports in `internal/core`, through which all 27 core extensions (plus 3 core subsystem plugins: `terminal`, `chat`, `agent` = 30 core runtime plugins) and 19 `s0lite/*` plugins communicate via canonical hook constants (`internal/core/hook_names.go`) without global registries, cross-plugin imports, or plugin-to-extension imports.
 
 ---
 
@@ -17,34 +17,39 @@
 | Path | Responsibility |
 |---|---|
 | `cmd/s0lite/` | CLI entrypoint, bootstrap, kernel initialization, wiring of all extensions and plugins |
-| `internal/core/` | `HookRegistry` & `CallArg[T]` (`hooks_typed.go`), `PluginRegistry`/`PluginRegistrar`, `Config`, `Trust`, UI/dialog/info/TUI/session/model ports, portable `DupFD` (`fd_linux.go`, `fd_darwin.go`) |
+| `internal/core/` | `HookRegistry`, canonical hook registry (`hook_names.go`, 93 `Hook*` constants), `CallArg[T]` (`hooks_typed.go`), `PluginRegistry`/`PluginRegistrar`, `Config`, `Trust`, UI/dialog/info/TUI/session/model ports, portable `DupFD` (`fd_linux.go`, `fd_darwin.go`) |
 | `internal/agent/` | Conversation loop (`loop.go`, `loop_turn.go`), turn-local doom-loop breaker (`loop_breaker.go`), compaction control, `agent.Renew` |
-| `internal/llm/` | Provider-agnostic LLM client, streaming, `llm.current`/`llm.complete`, `CompleteIsolated` |
+| `internal/llm/` | Provider-agnostic LLM client, streaming, shared provider hook/streaming/rate-limit helpers (`provider_hooks.go`), `llm.current`/`llm.complete`, `CompleteIsolated` |
 | `internal/chat/` | JSONL-based chat persistence, transcript store, secret redaction |
 | `internal/tools/` | Built-in tools (`read`, `edit`, `write`, `terminal`, `list`, `search`, …) and deterministic pre-hook JSON-Schema validator `ValidateArgs` (`schema.go`) |
 | `internal/terminal/` | Linux & macOS PTY session management (`pty_linux.go`, `pty_darwin.go`), spill-to-file offloading with `ResetSession()` lifecycle, `SanitizedChildEnv` |
 | `internal/usage/` | Decimal arithmetic, cost calculation against `assets/prices.json` |
 | `internal/redact/` | Pattern-based secret detection and redaction |
-| `internal/extensions/` | 30 core extensions (Chat, Input, Usage, Statusline, Compact, Trust, Steer, …) |
+| `internal/extensions/` | Core workspace, config & chrome extensions (15 extensions: `commands`, `context`, `cwd`, `github`, `header`, `info`, `model`, `params`, `paste`, `plugins`, `reasoning`, `skills`, `statusline`, `today`, `trust`; imports only `extensions/tui`) |
+| `internal/extensions/tui/` | Leaf TUI/rendering subpackage (3 extensions: `input`, `markdown`, `progress`; line editor, termios, dialogs, ANSI-aware markdown & streaming spinner; zero deps on sibling extension packages) |
+| `internal/extensions/session/` | Session & turn-control subpackage (6 extensions: `background`, `branch`, `session`, `steer`, `title`, `wait`; imports only `extensions/tui`) |
+| `internal/extensions/compact/` | Compaction, cache & usage telemetry subpackage (3 extensions: `cache`, `compact`, `usage`; imports `extensions` + `extensions/tui`) |
 | `internal/auth/` | Central OAuth2-PKCE (`S256`) & token-refresh manager, `FileTokenStore` (`0600`, `core.Locked`) |
 | `internal/mcp/` | Zero-dependency MCP client (`StdioTransport`, `HTTPTransport` JSON/SSE), `Manager` with lazy connect, `ReplaceAll`, and `ServerReserver` port |
-| `internal/plugins/` | 19 `s0lite/*` plugins (provider adapters, `mcp`, `memory`, `router`, `review`, `stats`, `goal`, `update`, `voice`, `websearch`, `acp`, `pipe`, …) |
+| `internal/plugins/` | 19 `s0lite/*` plugins (provider adapters, `mcp`, `memory`, `router`, `review` with acyclic `gitscope`/`shellguard` subpackages, `stats`, `goal`, `update`, `voice`, `websearch`, `acp`, `pipe`, …) |
 | `internal/integration/` | End-to-end tests, stdlib AST architecture fitness functions (`architecture_test.go`), and 4-target Linux/macOS cross-compile gate (`platform_build_test.go`) |
 | `assets/` | Embedded defaults (`config.json`, `prices.json`, `tips.txt`, `prompts/*.md`) via `embed.FS` |
 
-### Enforced Architectural Invariants (`internal/integration/architecture_test.go`)
+### Enforced Architectural Invariants & Lint Ratchets (`internal/integration/architecture_test.go`, `.golangci.yml`)
 
-- **Kernel purity:** Core packages (`internal/{core,llm,tools,agent,chat,terminal,usage,redact,auth,mcp}`) never import `cmd/*`, `internal/extensions`, or `internal/plugins/*`.
-- **Zero cross-plugin coupling (`0` allowed edges):** No `internal/plugins/<A>` package may import another `internal/plugins/<B>` package (e.g., `s0lite/memory` reserves its MCP server through `mcp.ServerReserver` in `internal/mcp`).
-- **Zero plugin-to-extension coupling (`0` allowed edges):** `internal/plugins/*` never import `internal/extensions`; interactive dialogs, info tables, statusline items, session IPC, and model/reasoning resolution go exclusively through `internal/core` ports (`ui_dialog.go`, `ui_info.go`, `ports_tui.go`, `ports_session.go`, `model_config.go`).
-- **Explicit dependency injection:** `internal/agent` and `internal/tools` require injected registries/clients rather than silently falling back to process-wide globals (`core.Hooks`, `core.Commands`, `tools.DefaultRegistry`, `llm.DefaultClient`).
-- **Production file size budget:** Non-test `.go` files are capped at `1000` lines.
+- **Kernel purity (`TestArchitectureKernelPurity`):** Core packages (`internal/{core,llm,tools,agent,chat,terminal,usage,redact,auth,mcp}`) never import `cmd/*`, `internal/extensions/...`, or `internal/plugins/*`.
+- **Zero cross-plugin coupling (`TestArchitectureCrossPluginRatchet`, `0` allowed edges):** No `internal/plugins/<A>` package may import another `internal/plugins/<B>` package (e.g., `s0lite/memory` reserves its MCP server through `mcp.ServerReserver` in `internal/mcp`).
+- **Zero plugin-to-extension coupling (`TestArchitecturePluginExtensionsRatchet`, `0` allowed edges):** `internal/plugins/*` never import `internal/extensions` or any `internal/extensions/*` subpackage; interactive dialogs, info tables, statusline items, session IPC, and model/reasoning resolution go exclusively through `internal/core` ports (`ui_dialog.go`, `ui_info.go`, `ports_tui.go`, `ports_session.go`, `model_config.go`).
+- **Acyclic subpackage layering (`TestArchitectureExtensionsLayering`):** Enforces directed layering inside `internal/extensions/...` (`tui` leaf; `session` and root -> `tui`; `compact` -> root + `tui`) and `internal/plugins/review/...` (`gitscope` leaf; `shellguard` -> `gitscope`).
+- **Explicit DI, zero global registries & no goroutine-ID hack (`TestArchitectureNoGlobalRegistriesOrGoroutineIDHack`):** Process-wide singletons (`core.Hooks`, `core.Commands`, `core.Plugins`, `tools.DefaultRegistry`, `llm.DefaultClient`), `currentGoroutineID()`/`activePluginScopes`, legacy `Plugin.Init`, and production `init()` side effects are eliminated and banned.
+- **Canonical hook contract (`TestArchitectureHookContract`):** All 93 canonical hook names are centralized in `internal/core/hook_names.go`; raw string literals in `Before`/`After`/`Wrap`/`Invoke`/`InvokeContext` calls are forbidden in production code.
+- **Production file size & complexity budgets:** Non-test `.go` files are capped at `1000` lines (`TestArchitectureProductionFileLineBudget`); `.golangci.yml` enforces `errcheck`, `gocognit` (`min-complexity: 75`), `nestif` (`min-complexity: 13`), `dupl`, `errorlint`, `bodyclose`, `noctx`, `staticcheck`, `unused`, and `unparam` on production code.
 
 ---
 
 ## 2. Hook Bus & Plugin System
 
-All extensions communicate via `core.HookRegistry` (`Before`, `After`, `Wrap`) and `core.CommandRegistry`:
+All extensions and plugins communicate via `core.HookRegistry` (`Before`, `After`, `Wrap`, `Invoke`, `InvokeContext`) using canonical `core.Hook*` constants (`internal/core/hook_names.go`) and `core.CommandRegistry`:
 
 - **Priorities (`order`):** Smaller numbers run earlier; for example, `router` hooks `llm.current` before and after `params` to resolve model and reasoning settings.
 - **Two registration paths:** Extensions support both `RegisterHooks` (directly in tests/bootstrap) and `Plugin().InitWith(*core.PluginRegistrar)` (unified plugin lifecycle).
@@ -77,7 +82,7 @@ For internal tasks like the review cascade, `s0lite` uses `llm.Client.CompleteIs
 
 ## 4. Review Gate & Delivery Guard
 
-The isolated multi-stage code review gate and fail-closed verification flow are provided by the `s0lite/review` plugin. See [`docs/plugins/review.md`](plugins/review.md) and the diagram `docs/diagrams/review-gate.svg`.
+The isolated multi-stage code review gate and fail-closed verification flow are provided by the `s0lite/review` plugin, internally split into acyclic subpackages `internal/plugins/review/gitscope` (Git diff/snapshot/glob scope) and `internal/plugins/review/shellguard` (fail-closed shell delivery analyzer), with `review.Extension` composing `deliveryGuardState`, `pluginLifecycleState`, and `reviewSessionState` (`extension_state.go`). See [`docs/plugins/review.md`](plugins/review.md) and the diagram `docs/diagrams/review-gate.svg`.
 
 ## 5. Trust Boundaries & Security
 
@@ -99,8 +104,8 @@ All 13 prompt templates live under `assets/prompts/` (via `embed.FS`) and can be
 | Phase | Templates | Trigger / Source |
 |---|---|---|
 | **1. System Prompt Assembly** (session & turn start) | `system.md`, `cwd.md`, `context.md`, `image.md`, `skills.md`, `date.md`, `terminal.md`, `tools.md`, `goal.md` | `internal/agent/prompt.go` and the respective extensions/plugins (`goal.md` only when `/goal` is active, `tools.md` in tool-text mode). Changes to `AGENTS.md`/skills are reloaded via `agent.Renew`. |
-| **2. Active Turn** (steering) | `steer.md` | `internal/extensions/steer.go` whenever the user steers an active turn. |
-| **3. Compaction** (context limit / `/compact`) | `compaction.md`, `compaction-summary.md`, `compaction-continue.md` | `internal/extensions/compact.go`: summary instruction (`compaction.md`), summary wrapper (`compaction-summary.md`), and continuation prompt (`compaction-continue.md`). |
+| **2. Active Turn** (steering) | `steer.md` | `internal/extensions/session/steer.go` whenever the user steers an active turn. |
+| **3. Compaction** (context limit / `/compact`) | `compaction.md`, `compaction-summary.md`, `compaction-continue.md` | `internal/extensions/compact/compact.go`: summary instruction (`compaction.md`), summary wrapper (`compaction-summary.md`), and continuation prompt (`compaction-continue.md`). |
 
 ---
 
@@ -111,4 +116,15 @@ MCP server integration, OAuth2-PKCE, and the local loopback Code-Mode HTTP bridg
 ## Context & Cache-Guard Hook Edges
 
 - **`s0lite/router` (`internal/plugins/router/`):** Wraps `llm.complete` via `onLLMCompleteWrap` to bind `(telemetryGen, provider, model)` at dispatch and record `resp.Usage` after completion. `agent.restart`, `chat.new`, `compaction.finish`, and model-changing switches invalidate cache telemetry immediately via `CacheTelemetry.Invalidate()`.
-- **`compact` (`internal/extensions/`):** Tracks per-turn tool call counts via `Before("agent.turn")` (reset) and `After("tools.group")` (increment), emitting a single tip in `After("agent.more")` at `context.tool_warn_threshold`. On compaction, `compact_anchor.go` persists the redacted/escaped `anchor_initial_task` in store metadata only after `agent.Restart` succeeds.
+- **`compact` (`internal/extensions/compact/`):** Tracks per-turn tool call counts via `Before("agent.turn")` (reset) and `After("tools.group")` (increment), emitting a single tip in `After("agent.more")` at `context.tool_warn_threshold`. On compaction, `compact_anchor.go` persists the redacted/escaped `anchor_initial_task` in store metadata only after `agent.Restart` succeeds.
+
+---
+
+## Architecture Decision Records (`docs/adr/`)
+
+- [ADR-0001](adr/0001-platform-support.md): Official platform contract (`linux` and `darwin`, `amd64`/`arm64`, `CGO_ENABLED=0`)
+- [ADR-0002](adr/0002-zero-external-dependencies.md): Zero external Go dependencies (stdlib-only single binary)
+- [ADR-0003](adr/0003-explicit-di-no-global-registries.md): Explicit dependency injection without global registries or goroutine-ID scoping
+- [ADR-0004](adr/0004-hook-bus-and-canonical-contract.md): Central hook bus with canonical constant registry (`internal/core/hook_names.go`) and AST contract test
+- [ADR-0005](adr/0005-review-delivery-guard-modularization.md): Domain modularization of `s0lite/review` (`gitscope`, `shellguard`) and `internal/extensions` (`tui`, `session`, `compact`)
+- [ADR-0006](adr/0006-architecture-fitness-functions-and-lint-ratchets.md): Automated architecture fitness functions (`architecture_test.go`) and lint ratchets (`.golangci.yml`)

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 )
 
 const (
@@ -122,7 +123,7 @@ type GitHubExtension struct {
 // NewGitHubExtension erzeugt eine konfigurierte GitHubExtension.
 func NewGitHubExtension(hooks *core.HookRegistry, ui *core.UI) *GitHubExtension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI
@@ -139,7 +140,7 @@ func (g *GitHubExtension) hooks() *core.HookRegistry {
 	if g != nil && g.Hooks != nil {
 		return g.Hooks
 	}
-	return core.Hooks
+	return nil
 }
 
 func (g *GitHubExtension) ui() *core.UI {
@@ -186,11 +187,11 @@ func (g *GitHubExtension) promptSecretToken(ctx context.Context, src PluginSourc
 	if !core.Asking(ctx, g.hooks(), g.ui()) {
 		return "", false, nil
 	}
-	box := NewBox()
+	box := tui.NewBox()
 	box.Label = "GitHub token"
 	box.Secret = true
 	box.Note = fmt.Sprintf("401/404 for %s — enter GITHUB_TOKEN for this command (not saved)", core.SanitizeTerminalText(src.Name))
-	entered, cancelled, err := runDialog(ctx, g.hooks(), g.ui(), box)
+	entered, cancelled, err := tui.RunHookDialog(ctx, g.hooks(), g.ui(), box)
 	if err != nil {
 		return "", false, err
 	}
@@ -284,7 +285,7 @@ func (g *GitHubExtension) onManifest(call *core.Call) error {
 	if err != nil {
 		return fmt.Errorf("Manifest-Abruf für %s fehlgeschlagen: %w", src.Name, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("Manifest für %s nicht abrufbar (HTTP %d)", src.Name, resp.StatusCode)
@@ -362,7 +363,7 @@ func extractGitHubTarball(body io.Reader, destDir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("ungültiges gzip-Archiv: %w", err)
 	}
-	defer gz.Close()
+	defer func() { _ = gz.Close() }()
 
 	tr := tar.NewReader(gz)
 	var rootDir string
@@ -502,7 +503,7 @@ func (g *GitHubExtension) onDownload(call *core.Call) error {
 	if err != nil {
 		return fmt.Errorf("Tarball-Download für %s fehlgeschlagen: %w", src.Name, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("Tarball für %s nicht abrufbar (HTTP %d)", src.Name, resp.StatusCode)
@@ -524,8 +525,8 @@ func (g *GitHubExtension) Plugin() core.Plugin {
 			Description: "GitHub-Plugin-Quelle für plugins.manifest und plugins.download",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.Before("plugins.manifest", 0, g.onManifest)
-			reg.Before("plugins.download", 0, g.onDownload)
+			reg.Before(core.HookPluginsManifest, 0, g.onManifest)
+			reg.Before(core.HookPluginsDownload, 0, g.onDownload)
 		},
 	}
 }

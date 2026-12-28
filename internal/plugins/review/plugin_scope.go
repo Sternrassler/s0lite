@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"os"
 	"path/filepath"
 	"slices"
@@ -157,12 +158,12 @@ func buildWorkingTreePatch(ctx context.Context, repoRoot string, snap *WorkingTr
 			addPath(entry.Path)
 		}
 		if len(trackedPaths) > 0 {
-			extraCfgArgs, err := collectLocalConfigNeutralizationArgs(ctx, repoRoot)
+			extraCfgArgs, err := gitscope.CollectLocalConfigNeutralizationArgs(ctx, repoRoot)
 			if err != nil {
 				return "", err
 			}
-			diffArgs := append([]string{"--literal-pathspecs"}, buildDiffArgs(append([]string{snap.HeadSHA, "--"}, trackedPaths...)...)...)
-			raw, err := runGitRaw(ctx, repoRoot, extraCfgArgs, diffArgs...)
+			diffArgs := append([]string{"--literal-pathspecs"}, gitscope.BuildDiffArgs(append([]string{snap.HeadSHA, "--"}, trackedPaths...)...)...)
+			raw, err := gitscope.RunGitRaw(ctx, repoRoot, extraCfgArgs, diffArgs...)
 			if err != nil {
 				return "", err
 			}
@@ -281,7 +282,7 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 		if headRef == "" {
 			headRef = "HEAD"
 		}
-		cov, covErr := CollectCommitCoverage(ctx, repoRoot, baseRef, headRef)
+		cov, covErr := gitscope.CollectCommitCoverage(ctx, repoRoot, baseRef, headRef)
 		if covErr != nil {
 			return ScopeReport{}, covErr
 		}
@@ -294,7 +295,7 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 		diffBytes = len(cov.Patch)
 		bundles = cov.Bundles
 	} else {
-		snap, snapErr := CreateWorkingTreeSnapshotWithOptions(ctx, repoRoot, rc.SnapshotOptions())
+		snap, snapErr := gitscope.CreateWorkingTreeSnapshotWithOptions(ctx, repoRoot, rc.SnapshotOptions())
 		if snapErr != nil {
 			return ScopeReport{}, snapErr
 		}
@@ -303,7 +304,7 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 		snapSHA = snap.SnapshotSHA256
 		manifest = snap.Manifest
 		if headSHA != "" {
-			if rawDiff, dErr := runGit(ctx, repoRoot, buildDiffArgs(headSHA)...); dErr == nil {
+			if rawDiff, dErr := gitscope.RunGit(ctx, repoRoot, gitscope.BuildDiffArgs(headSHA)...); dErr == nil {
 				diffBytes = len(rawDiff)
 			} else {
 				diffSizeErr = dErr
@@ -341,10 +342,8 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 	missing := collectScopeMissing(stageDec, hasValidRun, snapshotMode)
 
 	var suggestedRange string
-	e.mu.Lock()
-	verifiedHead := e.lastVerifiedHeadByTask[taskID]
-	e.mu.Unlock()
-	if IsValidSHA40(verifiedHead) && verifiedHead != headSHA {
+	verifiedHead := e.session.lastVerifiedHead(taskID)
+	if gitscope.IsValidSHA40(verifiedHead) && verifiedHead != headSHA {
 		suggestedRange = verifiedHead[:7] + "..HEAD"
 	}
 	var scopeWarnings []string
@@ -395,7 +394,7 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 		Violations:             stageDec.Violations,
 	}
 
-	e.recordScope(rep)
+	e.session.recordScope(rep)
 	e.refresh()
 	return rep, nil
 }

@@ -175,7 +175,7 @@ func NewExtension(
 	ui *core.UI,
 ) *Extension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI
@@ -202,7 +202,7 @@ func (e *Extension) hooks() *core.HookRegistry {
 	if e != nil && e.Hooks != nil {
 		return e.Hooks
 	}
-	return core.Hooks
+	return nil
 }
 
 func (e *Extension) ui() *core.UI {
@@ -592,78 +592,75 @@ func parseTiersMap(raw map[string]any, dst map[string]map[string]TierSpec, errs 
 			*errs = append(*errs, fmt.Sprintf("router.tiers.%s: Objekt erwartet (bekam %T)", provKey, provVal))
 			continue
 		}
-		tierMap := make(map[string]TierSpec, len(provMap))
-		tierKeys := make([]string, 0, len(provMap))
-		for tk := range provMap {
-			tierKeys = append(tierKeys, tk)
-		}
-		slices.Sort(tierKeys)
-
-		for _, tierKey := range tierKeys {
-			tierVal := provMap[tierKey]
-			specMap, ok := tierVal.(map[string]any)
-			if !ok {
-				*errs = append(*errs, fmt.Sprintf("router.tiers.%s.%s: Objekt erwartet (bekam %T)", provKey, tierKey, tierVal))
-				continue
-			}
-			spec := TierSpec{Name: tierKey}
-			if v, exists := specMap["provider"]; exists && v != nil {
-				if s, ok := v.(string); ok {
-					spec.Provider = strings.TrimSpace(s)
-				} else {
-					*errs = append(*errs, fmt.Sprintf("router.tiers.%s.%s.provider: Zeichenkette erwartet", provKey, tierKey))
-				}
-			}
-			if v, exists := specMap["model"]; exists && v != nil {
-				if s, ok := v.(string); ok {
-					spec.Model = strings.TrimSpace(s)
-				} else {
-					*errs = append(*errs, fmt.Sprintf("router.tiers.%s.%s.model: Zeichenkette erwartet", provKey, tierKey))
-				}
-			}
-			if v, exists := specMap["models"]; exists && v != nil {
-				models, err := parseStringSlice(v, fmt.Sprintf("router.tiers.%s.%s.models", provKey, tierKey))
-				if err != nil {
-					*errs = append(*errs, err.Error())
-				} else {
-					spec.Models = models
-				}
-			}
-			if v, exists := specMap["reasoning"]; exists && v != nil {
-				if s, ok := v.(string); ok {
-					spec.Reasoning = strings.TrimSpace(s)
-				} else {
-					*errs = append(*errs, fmt.Sprintf("router.tiers.%s.%s.reasoning: Zeichenkette erwartet", provKey, tierKey))
-				}
-			}
-			if v, exists := specMap["description"]; exists && v != nil {
-				if s, ok := v.(string); ok {
-					spec.Description = strings.TrimSpace(s)
-				} else {
-					*errs = append(*errs, fmt.Sprintf("router.tiers.%s.%s.description: Zeichenkette erwartet", provKey, tierKey))
-				}
-			}
-			if v, exists := specMap["body"]; exists && v != nil {
-				if b, ok := v.(map[string]any); ok {
-					spec.Body = llm.CloneAnyValue(b).(map[string]any)
-				} else {
-					*errs = append(*errs, fmt.Sprintf("router.tiers.%s.%s.body: Objekt erwartet", provKey, tierKey))
-				}
-			}
-			for _, rankKey := range []string{"rank", "order"} {
-				if v, exists := specMap[rankKey]; exists && v != nil {
-					if r, ok := core.ParseIntValue(v); ok {
-						spec.Rank = r
-						spec.HasRank = true
-					}
-				}
-			}
-			tierMap[tierKey] = spec
-		}
-		if len(tierMap) > 0 {
+		if tierMap := parseProviderTierMap(provKey, provMap, errs); len(tierMap) > 0 {
 			dst[provKey] = tierMap
 		}
 	}
+}
+
+func parseProviderTierMap(provKey string, provMap map[string]any, errs *[]string) map[string]TierSpec {
+	tierMap := make(map[string]TierSpec, len(provMap))
+	tierKeys := make([]string, 0, len(provMap))
+	for tk := range provMap {
+		tierKeys = append(tierKeys, tk)
+	}
+	slices.Sort(tierKeys)
+
+	for _, tierKey := range tierKeys {
+		tierVal := provMap[tierKey]
+		specMap, ok := tierVal.(map[string]any)
+		if !ok {
+			*errs = append(*errs, fmt.Sprintf("router.tiers.%s.%s: Objekt erwartet (bekam %T)", provKey, tierKey, tierVal))
+			continue
+		}
+		tierMap[tierKey] = parseTierSpec(provKey, tierKey, specMap, errs)
+	}
+	return tierMap
+}
+
+func parseTierStringField(specMap map[string]any, key, fieldPath string, dst *string, errs *[]string) {
+	v, exists := specMap[key]
+	if !exists || v == nil {
+		return
+	}
+	if str, ok := v.(string); ok {
+		*dst = strings.TrimSpace(str)
+	} else {
+		*errs = append(*errs, fmt.Sprintf("%s: Zeichenkette erwartet", fieldPath))
+	}
+}
+
+func parseTierSpec(provKey, tierKey string, specMap map[string]any, errs *[]string) TierSpec {
+	spec := TierSpec{Name: tierKey}
+	prefix := fmt.Sprintf("router.tiers.%s.%s", provKey, tierKey)
+	parseTierStringField(specMap, "provider", prefix+".provider", &spec.Provider, errs)
+	parseTierStringField(specMap, "model", prefix+".model", &spec.Model, errs)
+	parseTierStringField(specMap, "reasoning", prefix+".reasoning", &spec.Reasoning, errs)
+	parseTierStringField(specMap, "description", prefix+".description", &spec.Description, errs)
+	if v, exists := specMap["models"]; exists && v != nil {
+		models, err := parseStringSlice(v, prefix+".models")
+		if err != nil {
+			*errs = append(*errs, err.Error())
+		} else {
+			spec.Models = models
+		}
+	}
+	if v, exists := specMap["body"]; exists && v != nil {
+		if b, ok := v.(map[string]any); ok {
+			spec.Body = llm.CloneAnyValue(b).(map[string]any)
+		} else {
+			*errs = append(*errs, fmt.Sprintf("%s.body: Objekt erwartet", prefix))
+		}
+	}
+	for _, rankKey := range []string{"rank", "order"} {
+		if v, exists := specMap[rankKey]; exists && v != nil {
+			if r, ok := core.ParseIntValue(v); ok {
+				spec.Rank = r
+				spec.HasRank = true
+			}
+		}
+	}
+	return spec
 }
 
 func parseRulesSlice(raw []any, errs *[]string) []RuleSpec {

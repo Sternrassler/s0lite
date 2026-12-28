@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"os"
 	"path/filepath"
 	"slices"
@@ -360,7 +361,7 @@ func verifyCommitHeadBinding(ctx context.Context, req VerifyRequest, rec *Review
 		return
 	}
 	reviewedHead := rec.EffectiveReviewedHead()
-	if !IsValidSHA40(reviewedHead) {
+	if !gitscope.IsValidSHA40(reviewedHead) {
 		res.Violations = append(res.Violations, fmt.Sprintf("ungültige reviewedHead-SHA %q im Record", reviewedHead))
 		return
 	}
@@ -368,7 +369,7 @@ func verifyCommitHeadBinding(ctx context.Context, req VerifyRequest, rec *Review
 		res.Violations = append(res.Violations, fmt.Sprintf("record.headSha %q stimmt nicht mit record.reviewedHead %q überein", rec.HeadSHA, rec.ReviewedHead))
 		return
 	}
-	currentHead, headErr := ResolveCommitSHA(ctx, req.RepoRoot, headRef)
+	currentHead, headErr := gitscope.ResolveCommitSHA(ctx, req.RepoRoot, headRef)
 	if headErr != nil {
 		res.Violations = append(res.Violations, fmt.Sprintf("aktueller HEAD nicht auflösbar: %v", headErr))
 		return
@@ -422,7 +423,7 @@ type rawGitDiffEntry struct {
 }
 
 func parseGitDiffRawZ(raw []byte) ([]rawGitDiffEntry, error) {
-	tokens := splitNulTokens(raw)
+	tokens := gitscope.SplitNulTokens(raw)
 	if len(tokens) == 0 {
 		return nil, nil
 	}
@@ -454,7 +455,7 @@ func parseGitDiffRawZ(raw []byte) ([]rawGitDiffEntry, error) {
 
 // verifyArtifactFollowUpCommit prüft die enge Ausnahme für Nachfolge-Commits:
 //   - ausschließlich unter recordDir: "repo",
-//   - reviewedHead ist Vorgänger von currentHead (EnsureAncestor),
+//   - reviewedHead ist Vorgänger von currentHead (gitscope.EnsureAncestor),
 //   - alle geänderten Pfade zwischen reviewedHead und currentHead liegen zu 100 % innerhalb der
 //     konkreten, regulären (kein Symlink 120000, kein Traversal) und integritätsgeprüften
 //     Artefaktdateien (record.json, diff.patch, review-r<N>.md) unter docs/reviews/<task-id>/runs/<runId>/,
@@ -473,16 +474,16 @@ func verifyArtifactFollowUpCommit(
 	if cfg.RecordDir != RecordDirRepo {
 		return fmt.Errorf("reviewedHead (%s) weicht von HEAD (%s) ab; Folgecommit-Ausnahme gilt nur bei recordDir=repo", reviewedHead, currentHead)
 	}
-	if err := EnsureAncestor(ctx, repoRoot, reviewedHead, currentHead); err != nil {
+	if err := gitscope.EnsureAncestor(ctx, repoRoot, reviewedHead, currentHead); err != nil {
 		return fmt.Errorf("reviewedHead (%s) ist kein Vorgänger von HEAD (%s): %w", reviewedHead, currentHead, err)
 	}
 
-	extraCfgArgs, err := collectLocalConfigNeutralizationArgs(ctx, repoRoot)
+	extraCfgArgs, err := gitscope.CollectLocalConfigNeutralizationArgs(ctx, repoRoot)
 	if err != nil {
 		return err
 	}
 
-	rawDiff, err := runGitRaw(
+	rawDiff, err := gitscope.RunGitRaw(
 		ctx,
 		repoRoot,
 		extraCfgArgs,
@@ -515,7 +516,7 @@ func verifyArtifactFollowUpCommit(
 		allowedPaths[allowedPrefix+name] = digest
 	}
 
-	headTree, err := loadHeadTree(ctx, repoRoot, extraCfgArgs, currentHead)
+	headTree, err := gitscope.LoadHeadTree(ctx, repoRoot, extraCfgArgs, currentHead)
 	if err != nil {
 		return fmt.Errorf("HEAD-Tree für Folgecommit-Prüfung nicht lesbar: %w", err)
 	}
@@ -546,7 +547,7 @@ func verifyArtifactFollowUpCommit(
 		if treeEntry.Mode == "120000" || treeEntry.Type != "blob" || (treeEntry.Mode != "100644" && treeEntry.Mode != "100755") {
 			return fmt.Errorf("Artefakt %q ist im HEAD-Tree kein regulärer Blob (%s/%s)", normPath, treeEntry.Type, treeEntry.Mode)
 		}
-		blobData, blobErr := runGitRaw(ctx, repoRoot, extraCfgArgs, "cat-file", "blob", treeEntry.SHA)
+		blobData, blobErr := gitscope.RunGitRaw(ctx, repoRoot, extraCfgArgs, "cat-file", "blob", treeEntry.SHA)
 		if blobErr != nil {
 			return fmt.Errorf("HEAD-Blob für Artefakt %q nicht lesbar: %w", normPath, blobErr)
 		}

@@ -567,10 +567,10 @@ func (e *Extension) Plugin() core.Plugin {
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
 			e.registeredAsPlugin.Store(true)
-			reg.Before("input.key", -10, e.onInputKey)
-			reg.After("input.notes", 0, e.onInputNotes)
-			reg.After("kernel.configure", 0, e.onKernelConfigure)
-			reg.After("chat.end", 0, e.onChatEnd)
+			reg.Before(core.HookInputKey, -10, e.onInputKey)
+			reg.After(core.HookInputNotes, 0, e.onInputNotes)
+			reg.After(core.HookKernelConfigure, 0, e.onKernelConfigure)
+			reg.After(core.HookChatEnd, 0, e.onChatEnd)
 		},
 	}
 }

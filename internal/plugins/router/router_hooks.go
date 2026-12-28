@@ -21,98 +21,126 @@ func parseGuardsSlice(raw []any, errs *[]string) []GuardSpec {
 			*errs = append(*errs, fmt.Sprintf("router.guards[%d]: Objekt erwartet (bekam %T)", idx, item))
 			continue
 		}
-		g := GuardSpec{}
-		if v, exists := m["tools"]; exists && v != nil {
-			list, err := parseStringSlice(v, fmt.Sprintf("router.guards[%d].tools", idx))
-			if err != nil {
-				*errs = append(*errs, err.Error())
-				g.invalid = true
-			} else {
-				g.Tools = list
-			}
-		}
-		if v, exists := m["pathGlobs"]; exists && v != nil {
-			list, err := parseStringSlice(v, fmt.Sprintf("router.guards[%d].pathGlobs", idx))
-			if err != nil {
-				*errs = append(*errs, err.Error())
-				g.invalid = true
-			} else {
-				for _, glob := range list {
-					if err := validateGlobSyntax(glob); err != nil {
-						*errs = append(*errs, fmt.Sprintf("router.guards[%d].pathGlobs: ungültiger Glob %q: %v", idx, glob, err))
-						g.invalid = true
-						continue
-					}
-					g.PathGlobs = append(g.PathGlobs, glob)
-				}
-			}
-		}
-		for _, patKey := range []string{"commandPatterns", "matchArgs"} {
-			if v, exists := m[patKey]; exists && v != nil {
-				list, err := parseStringSlice(v, fmt.Sprintf("router.guards[%d].%s", idx, patKey))
-				if err != nil {
-					*errs = append(*errs, err.Error())
-					g.invalid = true
-					continue
-				}
-				for _, pat := range list {
-					re, err := regexp.Compile(pat)
-					if err != nil {
-						*errs = append(*errs, fmt.Sprintf("router.guards[%d].%s: ungültige Regex %q: %v", idx, patKey, pat, err))
-						g.invalid = true
-						continue
-					}
-					if patKey == "commandPatterns" {
-						g.CommandPatterns = append(g.CommandPatterns, pat)
-					} else {
-						g.MatchArgs = append(g.MatchArgs, pat)
-					}
-					g.argRegexps = append(g.argRegexps, re)
-				}
-			}
-		}
-		if v, exists := m["minTier"]; exists && v != nil {
-			switch mt := v.(type) {
-			case string:
-				g.MinTier = strings.TrimSpace(mt)
-			default:
-				if n, ok := core.ParseIntValue(v); ok {
-					g.MinTier = strconv.Itoa(n)
-				} else {
-					*errs = append(*errs, fmt.Sprintf("router.guards[%d].minTier: Zeichenkette oder Zahl erwartet", idx))
-					g.invalid = true
-				}
-			}
-		}
-		if v, exists := m["order"]; exists && v != nil {
-			switch ov := v.(type) {
-			case []any, []string:
-				list, err := parseStringSlice(ov, fmt.Sprintf("router.guards[%d].order", idx))
-				if err != nil {
-					*errs = append(*errs, err.Error())
-					g.invalid = true
-				} else {
-					g.Order = list
-				}
-			default:
-				if p, ok := core.ParseIntValue(ov); ok {
-					g.Priority = p
-				} else {
-					*errs = append(*errs, fmt.Sprintf("router.guards[%d].order: Array oder Ganzzahl erwartet", idx))
-					g.invalid = true
-				}
-			}
-		}
-		if v, exists := m["message"]; exists && v != nil {
-			if s, ok := v.(string); ok {
-				g.Message = strings.TrimSpace(s)
-			} else {
-				*errs = append(*errs, fmt.Sprintf("router.guards[%d].message: Zeichenkette erwartet", idx))
-			}
-		}
-		out = append(out, g)
+		out = append(out, parseGuardSpec(idx, m, errs))
 	}
 	return out
+}
+
+func parseGuardSpec(idx int, m map[string]any, errs *[]string) GuardSpec {
+	g := GuardSpec{}
+	if v, exists := m["tools"]; exists && v != nil {
+		list, err := parseStringSlice(v, fmt.Sprintf("router.guards[%d].tools", idx))
+		if err != nil {
+			*errs = append(*errs, err.Error())
+			g.invalid = true
+		} else {
+			g.Tools = list
+		}
+	}
+	parseGuardPathGlobs(&g, idx, m, errs)
+	parseGuardPatterns(&g, idx, m, errs)
+	parseGuardMinTier(&g, idx, m, errs)
+	parseGuardOrder(&g, idx, m, errs)
+	if v, exists := m["message"]; exists && v != nil {
+		if str, ok := v.(string); ok {
+			g.Message = strings.TrimSpace(str)
+		} else {
+			*errs = append(*errs, fmt.Sprintf("router.guards[%d].message: Zeichenkette erwartet", idx))
+		}
+	}
+	return g
+}
+
+func parseGuardPathGlobs(g *GuardSpec, idx int, m map[string]any, errs *[]string) {
+	v, exists := m["pathGlobs"]
+	if !exists || v == nil {
+		return
+	}
+	list, err := parseStringSlice(v, fmt.Sprintf("router.guards[%d].pathGlobs", idx))
+	if err != nil {
+		*errs = append(*errs, err.Error())
+		g.invalid = true
+		return
+	}
+	for _, glob := range list {
+		if err := validateGlobSyntax(glob); err != nil {
+			*errs = append(*errs, fmt.Sprintf("router.guards[%d].pathGlobs: ungültiger Glob %q: %v", idx, glob, err))
+			g.invalid = true
+			continue
+		}
+		g.PathGlobs = append(g.PathGlobs, glob)
+	}
+}
+
+func parseGuardPatterns(g *GuardSpec, idx int, m map[string]any, errs *[]string) {
+	for _, patKey := range []string{"commandPatterns", "matchArgs"} {
+		v, exists := m[patKey]
+		if !exists || v == nil {
+			continue
+		}
+		list, err := parseStringSlice(v, fmt.Sprintf("router.guards[%d].%s", idx, patKey))
+		if err != nil {
+			*errs = append(*errs, err.Error())
+			g.invalid = true
+			continue
+		}
+		for _, pat := range list {
+			re, err := regexp.Compile(pat)
+			if err != nil {
+				*errs = append(*errs, fmt.Sprintf("router.guards[%d].%s: ungültige Regex %q: %v", idx, patKey, pat, err))
+				g.invalid = true
+				continue
+			}
+			if patKey == "commandPatterns" {
+				g.CommandPatterns = append(g.CommandPatterns, pat)
+			} else {
+				g.MatchArgs = append(g.MatchArgs, pat)
+			}
+			g.argRegexps = append(g.argRegexps, re)
+		}
+	}
+}
+
+func parseGuardMinTier(g *GuardSpec, idx int, m map[string]any, errs *[]string) {
+	v, exists := m["minTier"]
+	if !exists || v == nil {
+		return
+	}
+	switch mt := v.(type) {
+	case string:
+		g.MinTier = strings.TrimSpace(mt)
+	default:
+		if n, ok := core.ParseIntValue(v); ok {
+			g.MinTier = strconv.Itoa(n)
+		} else {
+			*errs = append(*errs, fmt.Sprintf("router.guards[%d].minTier: Zeichenkette oder Zahl erwartet", idx))
+			g.invalid = true
+		}
+	}
+}
+
+func parseGuardOrder(g *GuardSpec, idx int, m map[string]any, errs *[]string) {
+	v, exists := m["order"]
+	if !exists || v == nil {
+		return
+	}
+	switch ov := v.(type) {
+	case []any, []string:
+		list, err := parseStringSlice(ov, fmt.Sprintf("router.guards[%d].order", idx))
+		if err != nil {
+			*errs = append(*errs, err.Error())
+			g.invalid = true
+		} else {
+			g.Order = list
+		}
+	default:
+		if prio, ok := core.ParseIntValue(ov); ok {
+			g.Priority = prio
+		} else {
+			*errs = append(*errs, fmt.Sprintf("router.guards[%d].order: Array oder Ganzzahl erwartet", idx))
+			g.invalid = true
+		}
+	}
 }
 
 func normalizeKey(s string) string {
@@ -146,21 +174,6 @@ func resolveProviderFromConfig(cfg *core.Config, name string) (llm.Provider, boo
 					}
 				}
 			}
-		}
-	}
-	if preset, ok := llm.Presets.Get(trimmed); ok {
-		return preset, true
-	}
-	normWant := normalizeKey(trimmed)
-	allPresets := llm.Presets.All()
-	presetKeys := make([]string, 0, len(allPresets))
-	for k := range allPresets {
-		presetKeys = append(presetKeys, k)
-	}
-	slices.Sort(presetKeys)
-	for _, k := range presetKeys {
-		if strings.EqualFold(k, trimmed) || (normWant != "" && normalizeKey(k) == normWant) {
-			return allPresets[k], true
 		}
 	}
 	return llm.Provider{}, false

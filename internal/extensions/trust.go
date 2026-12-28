@@ -14,9 +14,10 @@ import (
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 )
 
-func shortenHome(path string) string {
+func ShortenHome(path string) string {
 	clean := core.AbsClean(path)
 	home := core.UserHomeDir()
 	if home == "" || home == "." {
@@ -55,7 +56,7 @@ func isExistingFile(path string) bool {
 	return err == nil && !info.IsDir()
 }
 
-func resolveExtensionCwd(cfg *core.Config, kernel *core.Kernel) string {
+func ResolveExtensionCwd(cfg *core.Config, kernel *core.Kernel) string {
 	if cfg != nil && strings.TrimSpace(cfg.Cwd) != "" {
 		return core.AbsClean(cfg.Cwd)
 	}
@@ -153,7 +154,7 @@ func NewTrustExtension(
 }
 
 func (t *TrustExtension) currentCwd() string {
-	return resolveExtensionCwd(t.Config, t.Kernel)
+	return ResolveExtensionCwd(t.Config, t.Kernel)
 }
 
 func (t *TrustExtension) commandPath() string {
@@ -215,20 +216,20 @@ func isTrustChoice(res any) bool {
 	}
 }
 
-func (t *TrustExtension) promptChooseDialog(ctx context.Context, dirs []string) (string, error) {
+func (t *TrustExtension) PromptChooseDialog(ctx context.Context, dirs []string) (string, error) {
 	ui := t.ui()
 	safeDirs := make([]string, len(dirs))
 	for i, dir := range dirs {
 		safeDirs[i] = core.SanitizeTerminalText(dir)
 	}
-	box := NewBox()
+	box := tui.NewBox()
 	box.Label = "Untrusted project folders"
 	box.Note = strings.Join(safeDirs, ", ")
-	box.Choices = []Choice{
+	box.Choices = []tui.Choice{
 		{Value: "skip", Label: "skip", Description: "Skip – run /trust to trust later", Current: true},
 		{Value: "trust", Label: "trust", Description: "Trust project folders and reload"},
 	}
-	chosen, cancelled, err := runDialog(ctx, t.hooks(), ui, box)
+	chosen, cancelled, err := tui.RunHookDialog(ctx, t.hooks(), ui, box)
 	if err != nil {
 		return "", err
 	}
@@ -343,12 +344,12 @@ func (t *TrustExtension) onKernelRun(call *core.Call) error {
 		return nil
 	}
 
-	res, chooseErr := t.hooks().InvokeContext(ctx, "trust.choose", func(callCtx context.Context, _ *core.Call) (any, error) {
+	res, chooseErr := t.hooks().InvokeContext(ctx, core.HookTrustChoose, func(callCtx context.Context, _ *core.Call) (any, error) {
 		if t.ChooseFunc != nil {
 			return t.ChooseFunc(callCtx, unasked)
 		}
 		if core.Asking(callCtx, t.hooks(), ui) {
-			return t.promptChooseDialog(callCtx, unasked)
+			return t.PromptChooseDialog(callCtx, unasked)
 		}
 		return t.promptChooseStdin(callCtx, unasked)
 	}, unasked)
@@ -374,20 +375,20 @@ func (t *TrustExtension) onKernelRun(call *core.Call) error {
 }
 
 func (t *TrustExtension) runTrustCommand(ctx context.Context, args string) (int, error) {
-	fields := commandFieldArgs(ctx, args)
+	fields := core.CommandFieldArgs(ctx, args)
 	_, fromArgv := core.CommandArgsFromContext(ctx)
 	ui := t.ui()
 	trusted := true
 	switch {
 	case len(fields) == 0 && !fromArgv && core.Asking(ctx, t.hooks(), ui):
-		box := NewBox()
+		box := tui.NewBox()
 		box.Label = "Trust project folders"
-		box.Choices = []Choice{
+		box.Choices = []tui.Choice{
 			{Value: "skip", Label: "skip", Description: "Cancel without changing trust", Current: true},
 			{Value: "trust", Label: "trust", Description: "Trust project folders ab CWD"},
 			{Value: "off", Label: "off", Description: "Take the trust back"},
 		}
-		chosen, cancelled, err := runDialog(ctx, t.hooks(), ui, box)
+		chosen, cancelled, err := tui.RunHookDialog(ctx, t.hooks(), ui, box)
 		if err != nil {
 			return 1, err
 		}
@@ -492,8 +493,8 @@ func (t *TrustExtension) Plugin() core.Plugin {
 			Description: "Projekt-Vertrauensprüfung beim Start und /trust-Befehl",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.Before("kernel.run", 1, t.onKernelRun)
-			reg.After("kernel.start", -100, t.onKernelStart)
+			reg.Before(core.HookKernelRun, 1, t.onKernelRun)
+			reg.After(core.HookKernelStart, -100, t.onKernelStart)
 			reg.RegisterCommand(t.trustCommand())
 		},
 	}

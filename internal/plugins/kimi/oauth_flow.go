@@ -79,7 +79,7 @@ func (a *Adapter) requestDeviceCodeWithBase(ctx context.Context, cfg *core.Confi
 	if err != nil {
 		return deviceCodeGrant{}, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 	if err != nil {

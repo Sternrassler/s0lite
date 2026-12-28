@@ -3,6 +3,7 @@ package integration
 import (
 	"bytes"
 	"fmt"
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -439,5 +440,252 @@ func TestArchitectureFileLineBudgetDetectsExceedingFiles(t *testing.T) {
 		if strings.Contains(msg, allowedFile) {
 			t.Fatalf("expected %s to pass budget check, got: %s", allowedFile, msg)
 		}
+	}
+}
+
+func TestArchitectureNoGlobalRegistriesOrGoroutineIDHack(t *testing.T) {
+	t.Parallel()
+
+	root := findRepoRoot(t)
+	files, err := scanProductionGoFiles(root)
+	if err != nil {
+		t.Fatalf("scan production go files: %v", err)
+	}
+
+	forbiddenGlobals := map[string]struct{}{
+		"Hooks":           {},
+		"Commands":        {},
+		"Plugins":         {},
+		"Presets":         {},
+		"DefaultRegistry": {},
+	}
+	forbiddenSymbols := map[string]struct{}{
+		"currentGoroutineID": {},
+		"activePluginScopes": {},
+	}
+	allowedInitFiles := map[string]struct{}{
+		"internal/core/config.go": {}, // CaptureStartedEnv beim Prozessstart
+	}
+
+	var violations []string
+	fset := token.NewFileSet()
+	for _, f := range files {
+		raw, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(f.relPath)))
+		if readErr != nil {
+			t.Fatalf("read %s: %v", f.relPath, readErr)
+		}
+		parsed, parseErr := parser.ParseFile(fset, f.relPath, raw, 0)
+		if parseErr != nil {
+			t.Fatalf("parse %s: %v", f.relPath, parseErr)
+		}
+		for _, decl := range parsed.Decls {
+			switch d := decl.(type) {
+			case *ast.GenDecl:
+				if d.Tok != token.VAR {
+					continue
+				}
+				for _, spec := range d.Specs {
+					vs, ok := spec.(*ast.ValueSpec)
+					if !ok {
+						continue
+					}
+					for _, name := range vs.Names {
+						if _, bad := forbiddenGlobals[name.Name]; bad {
+							violations = append(violations, fmt.Sprintf("%s: verbotene globale Registry-Variable %s", f.relPath, name.Name))
+						}
+						if _, bad := forbiddenSymbols[name.Name]; bad {
+							violations = append(violations, fmt.Sprintf("%s: verbotenes Symbol %s", f.relPath, name.Name))
+						}
+					}
+				}
+			case *ast.FuncDecl:
+				if d.Recv == nil && d.Name.Name == "init" {
+					if _, ok := allowedInitFiles[f.relPath]; !ok {
+						violations = append(violations, fmt.Sprintf("%s: unerlaubte init()-Funktion", f.relPath))
+					}
+				}
+				if _, bad := forbiddenSymbols[d.Name.Name]; bad {
+					violations = append(violations, fmt.Sprintf("%s: verbotene Funktion %s", f.relPath, d.Name.Name))
+				}
+			}
+		}
+	}
+	if len(violations) > 0 {
+		slices.Sort(violations)
+		t.Fatalf("Architektur-Verstoß (globale Registries / init / Goroutine-ID-Hack):\n%s", strings.Join(violations, "\n"))
+	}
+}
+
+// TestArchitectureHookContract erzwingt, dass Produktionscode Hook-Namen
+// ausschließlich über die kanonischen Konstanten in internal/core/hook_names.go
+// registriert und aufruft (keine rohen String-Literale).
+func TestArchitectureHookContract(t *testing.T) {
+	root := findRepoRoot(t)
+	fset := token.NewFileSet()
+
+	hookNamesPath := filepath.Join(root, "internal", "core", "hook_names.go")
+	hookFile, err := parser.ParseFile(fset, hookNamesPath, nil, 0)
+	if err != nil {
+		t.Fatalf("parse hook_names.go: %v", err)
+	}
+
+	canonicalConsts := make(map[string]string)
+	seenValues := make(map[string]string)
+	for _, decl := range hookFile.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, ident := range vs.Names {
+				if !strings.HasPrefix(ident.Name, "Hook") {
+					continue
+				}
+				if i >= len(vs.Values) {
+					t.Fatalf("hook_names.go: Konstante %s ohne expliziten Wert", ident.Name)
+				}
+				lit, ok := vs.Values[i].(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					t.Fatalf("hook_names.go: Konstante %s muss ein String-Literal sein", ident.Name)
+				}
+				val, unqErr := strconv.Unquote(lit.Value)
+				if unqErr != nil || strings.TrimSpace(val) == "" {
+					t.Fatalf("hook_names.go: Konstante %s hat ungültigen Wert %s", ident.Name, lit.Value)
+				}
+				if prev, dup := seenValues[val]; dup {
+					t.Fatalf("hook_names.go: doppelter Hook-Wert %q (%s und %s)", val, prev, ident.Name)
+				}
+				seenValues[val] = ident.Name
+				canonicalConsts[ident.Name] = val
+			}
+		}
+	}
+	if len(canonicalConsts) == 0 {
+		t.Fatal("hook_names.go definiert keine Hook*-Konstanten")
+	}
+
+	files := loadRepoProductionFiles(t)
+
+	var violations []string
+	for _, f := range files {
+		if f.relPath == "internal/core/hook_names.go" {
+			continue
+		}
+		raw, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(f.relPath)))
+		if readErr != nil {
+			t.Fatalf("read %s: %v", f.relPath, readErr)
+		}
+		parsed, parseErr := parser.ParseFile(fset, f.relPath, raw, 0)
+		if parseErr != nil {
+			t.Fatalf("parse %s: %v", f.relPath, parseErr)
+		}
+		ast.Inspect(parsed, func(n ast.Node) bool {
+			ce, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := ce.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			var argIdx int
+			switch sel.Sel.Name {
+			case "Before", "After", "Wrap":
+				if len(ce.Args) != 3 {
+					return true
+				}
+				argIdx = 0
+			case "Invoke":
+				if len(ce.Args) < 2 {
+					return true
+				}
+				argIdx = 0
+			case "InvokeContext":
+				if len(ce.Args) < 3 {
+					return true
+				}
+				argIdx = 1
+			default:
+				return true
+			}
+			if argIdx >= len(ce.Args) {
+				return true
+			}
+			arg := ce.Args[argIdx]
+			if lit, isLit := arg.(*ast.BasicLit); isLit && lit.Kind == token.STRING {
+				pos := fset.Position(ce.Pos())
+				violations = append(violations, fmt.Sprintf("%s:%d: %s verwendet rohes String-Literal %s statt core.Hook*-Konstante", f.relPath, pos.Line, sel.Sel.Name, lit.Value))
+			}
+			return true
+		})
+	}
+	if len(violations) > 0 {
+		slices.Sort(violations)
+		t.Fatalf("Architektur-Verstoß (Hook-Vertrag — rohe Hook-Namen im Produktionscode):\n%s", strings.Join(violations, "\n"))
+	}
+}
+
+// TestArchitectureExtensionsLayering erzwingt die gerichtete Schichtung innerhalb
+// von internal/extensions/... sowie internal/plugins/review/{gitscope,shellguard}:
+//   - internal/extensions/tui: reines Blattpaket ohne Import auf Geschwister/Wurzel
+//   - internal/extensions/session: darf nur internal/extensions/tui importieren
+//   - internal/extensions: darf nur internal/extensions/tui importieren
+//   - internal/extensions/compact: darf nur internal/extensions und internal/extensions/tui importieren
+//   - internal/plugins/review/gitscope: darf nicht review oder shellguard importieren
+//   - internal/plugins/review/shellguard: darf nur gitscope importieren, nicht review
+func TestArchitectureExtensionsLayering(t *testing.T) {
+	t.Parallel()
+
+	root := findRepoRoot(t)
+	files, err := scanProductionGoFiles(root)
+	if err != nil {
+		t.Fatalf("scan production go files: %v", err)
+	}
+
+	allowedInternal := map[string]map[string]bool{
+		"github.com/Sternrassler/s0lite/internal/extensions/tui": {},
+		"github.com/Sternrassler/s0lite/internal/extensions/session": {
+			"github.com/Sternrassler/s0lite/internal/extensions/tui": true,
+		},
+		"github.com/Sternrassler/s0lite/internal/extensions": {
+			"github.com/Sternrassler/s0lite/internal/extensions/tui": true,
+		},
+		"github.com/Sternrassler/s0lite/internal/extensions/compact": {
+			"github.com/Sternrassler/s0lite/internal/extensions":     true,
+			"github.com/Sternrassler/s0lite/internal/extensions/tui": true,
+		},
+		"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope": {},
+		"github.com/Sternrassler/s0lite/internal/plugins/review/shellguard": {
+			"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope": true,
+		},
+	}
+
+	var violations []string
+	for _, f := range files {
+		pkgPath := "github.com/Sternrassler/s0lite/" + filepath.ToSlash(filepath.Dir(f.relPath))
+		allowed, tracked := allowedInternal[pkgPath]
+		if !tracked {
+			continue
+		}
+		isReviewSub := strings.HasPrefix(pkgPath, "github.com/Sternrassler/s0lite/internal/plugins/review/")
+		for _, imp := range f.imports {
+			if isReviewSub {
+				if matchesPackagePrefix(imp, "github.com/Sternrassler/s0lite/internal/plugins/review") && !allowed[imp] {
+					violations = append(violations, fmt.Sprintf("%s (%s) -> %s", f.relPath, pkgPath, imp))
+				}
+				continue
+			}
+			if matchesPackagePrefix(imp, extensionsImportPath) && !allowed[imp] {
+				violations = append(violations, fmt.Sprintf("%s (%s) -> %s", f.relPath, pkgPath, imp))
+			}
+		}
+	}
+	if len(violations) > 0 {
+		slices.Sort(violations)
+		t.Fatalf("Architektur-Verstoß (Subpaket-Schichtung verletzt):\n%s", strings.Join(violations, "\n"))
 	}
 }

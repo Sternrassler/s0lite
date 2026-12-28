@@ -158,7 +158,6 @@ func NewConfigWithHooks(cwd, localDir string, hooks *HookRegistry) (*Config, err
 		StartedEnv: snap,
 		data:       make(map[string]any),
 		appliedEnv: make(map[string]struct{}),
-		plugins:    Plugins,
 		hooks:      hooks,
 	}
 	if err := c.Reload(); err != nil {
@@ -221,17 +220,17 @@ func (c *Config) bindHookRegistryIfUnset(reg *HookRegistry) {
 }
 
 func (c *Config) hookRegistry() *HookRegistry {
+	if c == nil {
+		return nil
+	}
 	c.mu.RLock()
 	h := c.hooks
 	c.mu.RUnlock()
-	if h != nil {
-		return h
-	}
-	return Hooks
+	return h
 }
 
 func (c *Config) loadConfigData() (map[string]any, error) {
-	res, err := c.hookRegistry().Invoke("core.config.load", func(_ *Call) (any, error) {
+	res, err := c.hookRegistry().Invoke(HookCoreConfigLoad, func(_ *Call) (any, error) {
 		return c.loadMergedData()
 	}, c)
 	if err != nil {

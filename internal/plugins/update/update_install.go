@@ -225,7 +225,7 @@ func (e *Extension) Latest(ctx context.Context) (Release, error) {
 	if err != nil {
 		return Release{}, fmt.Errorf("Release-Manifest (%s) abrufen fehlgeschlagen (Netzwerk prüfen oder `/update check` erneut ausführen): %w", targetURL, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return Release{}, fmt.Errorf("Release-Manifest (%s) nicht abrufbar (HTTP %d; Netzwerk/Release-URL prüfen oder `/update check` erneut ausführen)", targetURL, resp.StatusCode)
@@ -460,7 +460,7 @@ func (e *Extension) installRelease(ctx context.Context, rel Release) error {
 	if err != nil {
 		return fmt.Errorf("Binary-Download fehlgeschlagen: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("Binary-Download fehlgeschlagen (HTTP %d)", resp.StatusCode)
@@ -579,7 +579,7 @@ func (e *Extension) setMode(mode string) (int, error) {
 
 func (e *Extension) runUpdateCommand(ctx context.Context, args string) (int, error) {
 	if h := e.hooks(); h != nil {
-		_, _ = h.Invoke("stats.record", nil, "plugin", PluginName, true, 0)
+		_, _ = h.Invoke(core.HookStatsRecord, nil, "plugin", PluginName, true, 0)
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -708,9 +708,9 @@ func (e *Extension) Plugin() core.Plugin {
 		InitWith: func(reg *core.PluginRegistrar) {
 			e.registeredAsPlugin.Store(true)
 			e.registerInputKeys()
-			reg.After("kernel.start", 0, e.onKernelStart)
-			reg.After("input.notes", 0, e.onInputNotes)
-			reg.Before("input.key", 0, e.onInputKey)
+			reg.After(core.HookKernelStart, 0, e.onKernelStart)
+			reg.After(core.HookInputNotes, 0, e.onInputNotes)
+			reg.Before(core.HookInputKey, 0, e.onInputKey)
 			reg.RegisterCommand(e.updateCommand())
 		},
 	}

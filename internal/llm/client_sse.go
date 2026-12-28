@@ -60,7 +60,7 @@ func (c *Client) CheckAuthReady(ctx context.Context, provider Provider) AuthRead
 
 	handled := false
 	var out AuthReadiness
-	res, err := c.hooks().InvokeContext(ctx, "llm.auth_ready", func(_ context.Context, _ *core.Call) (any, error) {
+	res, err := c.hooks().InvokeContext(ctx, core.HookLLMAuthReady, func(_ context.Context, _ *core.Call) (any, error) {
 		if handled {
 			return out, nil
 		}
@@ -118,7 +118,7 @@ func (c *Client) Calling(ctx context.Context, args ...any) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	_, _ = c.hooks().InvokeContext(ctx, "llm.calling", nil, args...)
+	_, _ = c.hooks().InvokeContext(ctx, core.HookLLMCalling, nil, args...)
 }
 
 // ReadHTTPError liest den begrenzten Fehler-Body und Retry-After-Header einer HTTP-Fehlerantwort.
@@ -223,7 +223,7 @@ func (c *Client) Models(ctx context.Context, provider Provider) ([]string, error
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	res, err := c.hooks().InvokeContext(ctx, "llm.models", func(callCtx context.Context, _ *core.Call) (any, error) {
+	res, err := c.hooks().InvokeContext(ctx, core.HookLLMModels, func(callCtx context.Context, _ *core.Call) (any, error) {
 		return c.defaultModels(callCtx, provider)
 	}, provider, c)
 	if err != nil {
@@ -240,7 +240,7 @@ func (c *Client) defaultModels(ctx context.Context, provider Provider) ([]string
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
 		return nil, readHTTPError(resp)
@@ -555,162 +555,198 @@ func (c *Client) StreamSSE(ctx context.Context, body io.Reader, onEvent func(eve
 	return StreamSSEWithIdleTimeout(ctx, body, c.sseIdleTimeout(), onEvent)
 }
 
+type sseIdleWatchdog struct {
+	timeout  time.Duration
+	closer   io.Closer
+	timedOut atomic.Bool
+	mu       sync.Mutex
+	armed    bool
+	gen      uint64
+	timer    *time.Timer
+}
+
+func newSSEIdleWatchdog(body io.Reader, idleTimeout time.Duration) *sseIdleWatchdog {
+	if idleTimeout <= 0 {
+		return nil
+	}
+	closer, ok := body.(io.Closer)
+	if !ok {
+		return nil
+	}
+	return &sseIdleWatchdog{timeout: idleTimeout, closer: closer}
+}
+
+func (w *sseIdleWatchdog) arm() bool {
+	if w == nil {
+		return true
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.timedOut.Load() {
+		return false
+	}
+	w.gen++
+	myGen := w.gen
+	w.armed = true
+	w.timer = time.AfterFunc(w.timeout, func() {
+		w.mu.Lock()
+		fire := w.armed && w.gen == myGen
+		if fire {
+			w.armed = false
+			w.timedOut.Store(true)
+		}
+		w.mu.Unlock()
+		if fire {
+			_ = w.closer.Close()
+		}
+	})
+	return true
+}
+
+func (w *sseIdleWatchdog) disarm() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.armed = false
+	w.gen++
+	if w.timer != nil {
+		w.timer.Stop()
+		w.timer = nil
+	}
+	w.mu.Unlock()
+}
+
+func (w *sseIdleWatchdog) fired() bool {
+	return w != nil && w.timedOut.Load()
+}
+
+type sseEventAccumulator struct {
+	eventName     string
+	eventData     []string
+	dataBytes     int
+	receivedEvent bool
+	onEvent       func(event, data string) error
+}
+
+func (a *sseEventAccumulator) flush() error {
+	if len(a.eventData) == 0 {
+		a.eventName = ""
+		return nil
+	}
+	joined := strings.Join(a.eventData, "\n")
+	ev := a.eventName
+	a.eventName = ""
+	a.eventData = a.eventData[:0]
+	a.dataBytes = 0
+	a.receivedEvent = true
+	if a.onEvent == nil {
+		return nil
+	}
+	return a.onEvent(ev, joined)
+}
+
+func (a *sseEventAccumulator) feedLine(line string) (stop bool, err error) {
+	trimmedLine := strings.TrimRight(line, "\r\n")
+	switch {
+	case trimmedLine == "":
+		if err := a.flush(); err != nil {
+			if errors.Is(err, ErrStopSSE) {
+				return true, nil
+			}
+			return false, err
+		}
+	case strings.HasPrefix(trimmedLine, ":"):
+		// SSE-Kommentar/Keep-Alive ignorieren
+	case strings.HasPrefix(trimmedLine, "event:"):
+		a.eventName = strings.TrimSpace(strings.TrimPrefix(trimmedLine, "event:"))
+	case strings.HasPrefix(trimmedLine, "data:"):
+		dataPart := strings.TrimPrefix(trimmedLine, "data:")
+		dataPart = strings.TrimPrefix(dataPart, " ")
+		if strings.TrimSpace(dataPart) == "[DONE]" && len(a.eventData) == 0 {
+			if a.onEvent != nil {
+				if err := a.onEvent(a.eventName, "[DONE]"); err != nil && !errors.Is(err, ErrStopSSE) {
+					return false, err
+				}
+			}
+			return true, nil
+		}
+		a.dataBytes += len(dataPart)
+		if maxSSELineBytes > 0 && a.dataBytes > maxSSELineBytes {
+			return false, fmt.Errorf("%w: SSE-Event überschreitet %d Bytes", ErrResponseTooLarge, maxSSELineBytes)
+		}
+		a.eventData = append(a.eventData, dataPart)
+	}
+	return false, nil
+}
+
+func sseIdleTimeoutError(receivedEvent bool, idleTimeout time.Duration) error {
+	if receivedEvent {
+		return fmt.Errorf("%w (%w): SSE-Stream-Idle-Timeout nach %s", ErrStreamLost, ErrLocalTimeout, idleTimeout)
+	}
+	return fmt.Errorf("%w (%w): SSE-Stream-Idle-Timeout nach %s", ErrUnavailable, ErrLocalTimeout, idleTimeout)
+}
+
 // StreamSSEWithIdleTimeout liest einen Server-Sent-Events-Stream unter Einhaltung der Zeilen-,
 // Stream-Größen- und Idle-Timeout-Limits (idleTimeout <= 0 deaktiviert das Idle-Timeout).
 func StreamSSEWithIdleTimeout(ctx context.Context, body io.Reader, idleTimeout time.Duration, onEvent func(event, data string) error) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	var timedOut atomic.Bool
-	var timerMu sync.Mutex
-	var timerArmed bool
-	var timerGen uint64
-	var idleTimer *time.Timer
-	var idleCloser io.Closer
-	if idleTimeout > 0 {
-		if closer, ok := body.(io.Closer); ok {
-			idleCloser = closer
-			defer func() {
-				timerMu.Lock()
-				timerArmed = false
-				timerGen++
-				if idleTimer != nil {
-					idleTimer.Stop()
-					idleTimer = nil
-				}
-				timerMu.Unlock()
-			}()
-		}
+	watchdog := newSSEIdleWatchdog(body, idleTimeout)
+	if watchdog != nil {
+		defer watchdog.disarm()
 	}
 	var bodyReader io.Reader = body
 	if maxSSEStreamBytes > 0 {
-		bodyReader = &limitedStreamReader{
-			r:         body,
-			remaining: int64(maxSSEStreamBytes),
-		}
+		bodyReader = &limitedStreamReader{r: body, remaining: int64(maxSSEStreamBytes)}
 	}
 	reader := bufio.NewReaderSize(bodyReader, 64*1024)
-	var (
-		eventName      string
-		eventData      []string
-		eventDataBytes int
-		receivedEvent  bool
-	)
-
-	sseTimeoutErr := func() error {
-		if receivedEvent {
-			return fmt.Errorf("%w (%w): SSE-Stream-Idle-Timeout nach %s", ErrStreamLost, ErrLocalTimeout, idleTimeout)
-		}
-		return fmt.Errorf("%w (%w): SSE-Stream-Idle-Timeout nach %s", ErrUnavailable, ErrLocalTimeout, idleTimeout)
-	}
-
-	flushEvent := func() error {
-		if len(eventData) == 0 {
-			eventName = ""
-			return nil
-		}
-		joined := strings.Join(eventData, "\n")
-		ev := eventName
-		eventName = ""
-		eventData = eventData[:0]
-		eventDataBytes = 0
-		receivedEvent = true
-		if onEvent == nil {
-			return nil
-		}
-		return onEvent(ev, joined)
-	}
+	acc := &sseEventAccumulator{onEvent: onEvent}
 
 	for {
-		if idleCloser != nil {
-			timerMu.Lock()
-			if timedOut.Load() {
-				timerMu.Unlock()
-				return sseTimeoutErr()
-			}
-			timerGen++
-			myGen := timerGen
-			timerArmed = true
-			idleTimer = time.AfterFunc(idleTimeout, func() {
-				timerMu.Lock()
-				fire := timerArmed && timerGen == myGen
-				if fire {
-					timerArmed = false
-					timedOut.Store(true)
-				}
-				timerMu.Unlock()
-				if fire {
-					_ = idleCloser.Close()
-				}
-			})
-			timerMu.Unlock()
+		if !watchdog.arm() {
+			return sseIdleTimeoutError(acc.receivedEvent, idleTimeout)
 		}
 		line, readErr := readBoundedLine(reader, maxSSELineBytes)
-		if idleCloser != nil {
-			timerMu.Lock()
-			timerArmed = false
-			timerGen++
-			if idleTimer != nil {
-				idleTimer.Stop()
-				idleTimer = nil
-			}
-			timerMu.Unlock()
-		}
+		watchdog.disarm()
+
 		if len(line) > 0 {
-			trimmedLine := strings.TrimRight(line, "\r\n")
-			switch {
-			case trimmedLine == "":
-				if err := flushEvent(); err != nil {
-					if errors.Is(err, ErrStopSSE) {
-						return nil
-					}
-					return err
-				}
-			case strings.HasPrefix(trimmedLine, ":"):
-				// SSE-Kommentar/Keep-Alive ignorieren
-			case strings.HasPrefix(trimmedLine, "event:"):
-				eventName = strings.TrimSpace(strings.TrimPrefix(trimmedLine, "event:"))
-			case strings.HasPrefix(trimmedLine, "data:"):
-				dataPart := strings.TrimPrefix(trimmedLine, "data:")
-				dataPart = strings.TrimPrefix(dataPart, " ")
-				if strings.TrimSpace(dataPart) == "[DONE]" && len(eventData) == 0 {
-					if onEvent != nil {
-						if err := onEvent(eventName, "[DONE]"); err != nil && !errors.Is(err, ErrStopSSE) {
-							return err
-						}
-					}
-					return nil
-				}
-				eventDataBytes += len(dataPart)
-				if maxSSELineBytes > 0 && eventDataBytes > maxSSELineBytes {
-					return fmt.Errorf("%w: SSE-Event überschreitet %d Bytes", ErrResponseTooLarge, maxSSELineBytes)
-				}
-				eventData = append(eventData, dataPart)
+			stop, err := acc.feedLine(line)
+			if err != nil {
+				return err
+			}
+			if stop {
+				return nil
 			}
 		}
 
 		if readErr != nil {
-			if timedOut.Load() {
-				return sseTimeoutErr()
-			}
-			if errors.Is(readErr, ErrResponseTooLarge) {
-				return readErr
-			}
-			if err := flushEvent(); err != nil {
-				if errors.Is(err, ErrStopSSE) {
-					return nil
-				}
-				return err
-			}
-			if errors.Is(readErr, io.EOF) {
-				return nil
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return readErr
+			return finalizeSSEReadError(ctx, readErr, acc, watchdog, idleTimeout)
 		}
 	}
+}
+
+func finalizeSSEReadError(ctx context.Context, readErr error, acc *sseEventAccumulator, watchdog *sseIdleWatchdog, idleTimeout time.Duration) error {
+	if watchdog.fired() {
+		return sseIdleTimeoutError(acc.receivedEvent, idleTimeout)
+	}
+	if errors.Is(readErr, ErrResponseTooLarge) {
+		return readErr
+	}
+	if err := acc.flush(); err != nil {
+		if errors.Is(err, ErrStopSSE) {
+			return nil
+		}
+		return err
+	}
+	if errors.Is(readErr, io.EOF) {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return readErr
 }
 
 // ChatAPI implementiert die Standard-API "chat" (POST <url>/chat/completions mit SSE-Streaming).

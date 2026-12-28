@@ -21,7 +21,7 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
@@ -721,7 +721,7 @@ func TestBackgroundCheckNotesSanitizationAndF8Passthrough(t *testing.T) {
 	badStore := chat.NewStore(cfg, badHooks, badCmds, badUI)
 	badKernel := core.NewKernel(cfg, badHooks, badCmds, core.NewPluginRegistry(), badUI)
 	badKernel.Plugins = nil
-	badInp := extensions.NewInputExtension(cfg, badHooks, badCmds, badKernel, badStore, badUI)
+	badInp := tui.NewInputExtension(cfg, badHooks, badCmds, badKernel, badStore, badUI)
 	badInp.AskingFunc = func() bool { return true }
 	badInp.RegisterHooks(badHooks)
 
@@ -748,7 +748,7 @@ func TestBackgroundCheckNotesSanitizationAndF8Passthrough(t *testing.T) {
 	store := chat.NewStore(cfg, hooks, cmds, ui)
 	kernel := core.NewKernel(cfg, hooks, cmds, core.NewPluginRegistry(), ui)
 	kernel.Plugins = nil
-	inpExt := extensions.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
+	inpExt := tui.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
 	inpExt.AskingFunc = func() bool { return true }
 	inpExt.RegisterHooks(hooks)
 
@@ -793,19 +793,19 @@ func TestBackgroundCheckNotesSanitizationAndF8Passthrough(t *testing.T) {
 	var downstreamF8 atomic.Bool
 	hooks.Before("input.key", 50, func(c *core.Call) error {
 		if len(c.Args) >= 2 {
-			if k, ok := c.Args[1].(extensions.KeyEvent); ok && k.Name == "f8" {
+			if k, ok := c.Args[1].(tui.KeyEvent); ok && k.Name == "f8" {
 				downstreamF8.Store(true)
 			}
 		}
 		return nil
 	})
 
-	events, consumed := extensions.ParseKeys([]byte("\x1b[19~"), true)
+	events, consumed := tui.ParseKeys([]byte("\x1b[19~"), true)
 	if consumed != len("\x1b[19~") || len(events) != 1 || events[0].Name != "f8" {
 		t.Fatalf("ParseKeys F8 unerwartet: events=%#v consumed=%d", events, consumed)
 	}
 
-	box := extensions.NewBox()
+	box := tui.NewBox()
 	box.Session = true
 	done, _, err := inpExt.ProcessKey(context.Background(), box, events[0], 80)
 	if err != nil || done {
@@ -839,7 +839,7 @@ func TestBackgroundCheckSkippedWhenDevOffOrNonAsking(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	inpExt := extensions.NewInputExtension(cfg, hooks, cmds, nil, nil, ui)
+	inpExt := tui.NewInputExtension(cfg, hooks, cmds, nil, nil, ui)
 	inpExt.AskingFunc = func() bool { return false }
 	inpExt.RegisterHooks(hooks)
 

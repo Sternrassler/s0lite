@@ -10,10 +10,10 @@ import (
 
 func defaultExtensionDeps(hooks *core.HookRegistry, cmds *core.CommandRegistry, ui *core.UI) (*core.HookRegistry, *core.CommandRegistry, *core.UI) {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if cmds == nil {
-		cmds = core.Commands
+		cmds = core.NewCommandRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI
@@ -21,7 +21,7 @@ func defaultExtensionDeps(hooks *core.HookRegistry, cmds *core.CommandRegistry, 
 	return hooks, cmds, ui
 }
 
-func loadPromptTemplate(cfg *core.Config, promptName, assetPath, fallback string) string {
+func LoadPromptTemplate(cfg *core.Config, promptName, assetPath, fallback string) string {
 	if cfg != nil {
 		if content, err := cfg.Prompt(promptName); err == nil && strings.TrimSpace(content) != "" {
 			return content

@@ -68,9 +68,6 @@ func NewHookRegistry() *HookRegistry {
 	}
 }
 
-// Hooks ist die globale Standard-Hook-Registry.
-var Hooks = NewHookRegistry()
-
 func (r *HookRegistry) setDisabledPlugins(disabled map[string]bool) {
 	cp := cloneTrueKeys(disabled)
 	r.mu.Lock()
@@ -105,10 +102,6 @@ func (r *HookRegistry) purgePlugin(name string) {
 	purgeHookMap(r.wrap, name)
 }
 
-func (r *HookRegistry) resolveActivePlugin() string {
-	return currentActivePluginForHookRegistry(r)
-}
-
 func registerHookEntry[T any](r *HookRegistry, target map[string][]hookEntry[T], name string, order int, pluginName string, fn T) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -139,18 +132,18 @@ func (r *HookRegistry) wrapForPlugin(name string, order int, pluginName string, 
 
 // Before registriert einen Before-Hook für name mit Sortiergewicht order.
 func (r *HookRegistry) Before(name string, order int, fn BeforeFunc) {
-	if fn == nil {
+	if r == nil || fn == nil {
 		return
 	}
-	r.beforeForPlugin(name, order, r.resolveActivePlugin(), fn)
+	r.beforeForPlugin(name, order, "", fn)
 }
 
 // After registriert einen After-Hook für name mit Sortiergewicht order.
 func (r *HookRegistry) After(name string, order int, fn AfterFunc) {
-	if fn == nil {
+	if r == nil || fn == nil {
 		return
 	}
-	r.afterForPlugin(name, order, r.resolveActivePlugin(), fn)
+	r.afterForPlugin(name, order, "", fn)
 }
 
 // Wrap registriert einen Wrap-Hook für name mit Sortiergewicht order (kleinste order außen).
@@ -158,14 +151,17 @@ func (r *HookRegistry) After(name string, order int, fn AfterFunc) {
 // (Retry-Semantik); ein Result-Skip wirkt daher nur in Before innerhalb von next(),
 // während ein Wrap-Hook ohne Aufruf von next() abkürzt.
 func (r *HookRegistry) Wrap(name string, order int, fn WrapFunc) {
-	if fn == nil {
+	if r == nil || fn == nil {
 		return
 	}
-	r.wrapForPlugin(name, order, r.resolveActivePlugin(), fn)
+	r.wrapForPlugin(name, order, "", fn)
 }
 
 // Clear entfernt alle Hooks eines Namens.
 func (r *HookRegistry) Clear(name string) {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.before, name)
@@ -175,6 +171,9 @@ func (r *HookRegistry) Clear(name string) {
 
 // Reset entfernt sämtliche registrierten Hooks.
 func (r *HookRegistry) Reset() {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.before = make(map[string][]hookEntry[BeforeFunc])
@@ -220,6 +219,17 @@ func (r *HookRegistry) Invoke(name string, fn func(*Call) (any, error), args ...
 func (r *HookRegistry) InvokeContext(ctx context.Context, name string, fn func(context.Context, *Call) (any, error), args ...any) (any, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if r == nil {
+		if fn == nil {
+			return nil, nil
+		}
+		call := &Call{
+			Context: ctx,
+			Args:    args,
+			Extras:  make(map[string]any),
+		}
+		return fn(ctx, call)
 	}
 
 	r.mu.RLock()

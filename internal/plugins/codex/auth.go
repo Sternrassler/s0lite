@@ -278,7 +278,7 @@ func (a *Adapter) requestDeviceCode(ctx context.Context, httpClient *http.Client
 	if err != nil {
 		return "", "", "", 0, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 	if err != nil {
@@ -425,7 +425,7 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 		cfg, _ = core.DefaultConfig()
 	}
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI

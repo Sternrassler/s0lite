@@ -236,7 +236,7 @@ func SpawnPTY(ctx context.Context, hooks *core.HookRegistry, dir string) (*PTY, 
 	}
 
 	if hooks != nil {
-		res, err := hooks.InvokeContext(ctx, "terminal.spawn", startFn, cfg)
+		res, err := hooks.InvokeContext(ctx, core.HookTerminalSpawn, startFn, cfg)
 		if err != nil {
 			return nil, err
 		}

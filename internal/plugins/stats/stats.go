@@ -219,8 +219,8 @@ func (e *Extension) Plugin() core.Plugin {
 	return core.Plugin{
 		Name: PluginName,
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.After("tools.finish", 0, e.onToolsFinish)
-			reg.After("stats.record", 0, e.onStatsRecord)
+			reg.After(core.HookToolsFinish, 0, e.onToolsFinish)
+			reg.After(core.HookStatsRecord, 0, e.onStatsRecord)
 			reg.RegisterCommand(e.statsCommand())
 		},
 	}

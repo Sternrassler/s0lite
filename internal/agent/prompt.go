@@ -43,7 +43,7 @@ func (a *Agent) Sections(ctx context.Context) []Section {
 	}
 	var collected []Section
 	if hooks := a.hooks(); hooks != nil {
-		res, err := hooks.InvokeContext(ctx, "agent.sections", func(_ context.Context, _ *core.Call) (any, error) {
+		res, err := hooks.InvokeContext(ctx, core.HookAgentSections, func(_ context.Context, _ *core.Call) (any, error) {
 			return &collected, nil
 		}, &collected)
 		if err == nil {

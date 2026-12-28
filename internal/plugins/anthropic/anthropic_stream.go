@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
@@ -169,12 +168,7 @@ type anthropicSSEState struct {
 	cacheWriteLongTokens  int
 	receivedToken         bool
 	sawStop               bool
-	bufferedBytes         int
-}
-
-func (st *anthropicSSEState) addBuffered(n int) error {
-	st.bufferedBytes += n
-	return llm.CheckBufferLimit(st.bufferedBytes)
+	bufferBudget          llm.StreamBufferBudget
 }
 
 func (st *anthropicSSEState) getBlock(idx int, typ string) *anthropicStreamBlock {
@@ -195,7 +189,7 @@ func (st *anthropicSSEState) appendChunk(chunk string, blockBuf, totalBuf *strin
 	if chunk == "" {
 		return nil
 	}
-	if err := st.addBuffered(len(chunk)); err != nil {
+	if err := st.bufferBudget.Add(len(chunk)); err != nil {
 		return err
 	}
 	st.receivedToken = true
@@ -220,14 +214,14 @@ func (st *anthropicSSEState) handleContentBlockStart(idx int, cb *anthropicSSECo
 			return err
 		}
 		if cb.Signature != "" {
-			if err := st.addBuffered(len(cb.Signature)); err != nil {
+			if err := st.bufferBudget.Add(len(cb.Signature)); err != nil {
 				return err
 			}
 			blk.signatureBuf.WriteString(cb.Signature)
 		}
 	case "redacted_thinking":
 		if cb.Data != "" {
-			if err := st.addBuffered(len(cb.Data)); err != nil {
+			if err := st.bufferBudget.Add(len(cb.Data)); err != nil {
 				return err
 			}
 			blk.data = cb.Data
@@ -256,14 +250,14 @@ func (st *anthropicSSEState) handleContentBlockDelta(idx int, d *anthropicSSEDel
 		return st.appendChunk(d.Thinking, &blk.thinkingBuf, &st.reasoningBuf, st.req.OnThink)
 	case "signature_delta":
 		if d.Signature != "" {
-			if err := st.addBuffered(len(d.Signature)); err != nil {
+			if err := st.bufferBudget.Add(len(d.Signature)); err != nil {
 				return err
 			}
 			blk.signatureBuf.WriteString(d.Signature)
 		}
 	case "input_json_delta":
 		if d.PartialJSON != "" {
-			if err := st.addBuffered(len(d.PartialJSON)); err != nil {
+			if err := st.bufferBudget.Add(len(d.PartialJSON)); err != nil {
 				return err
 			}
 			blk.inputBuf.WriteString(d.PartialJSON)
@@ -599,68 +593,10 @@ func parseAnthropicRateLimits(hdr http.Header, providerName, model string) *llm.
 	}
 }
 
-func anthropicRateLimitCacheKey(providerName, model string) string {
-	return strings.ToLower(strings.TrimSpace(providerName)) + "\x00" + strings.ToLower(strings.TrimSpace(model))
-}
-
 func (a *Adapter) populateAndCacheRateLimits(rl *llm.RateLimits, req llm.Request, resp *http.Response, client *llm.Client, model string) {
-	if rl == nil {
-		return
-	}
-	if model != "" {
-		rl.Model = model
-	}
-	endpointURL := strings.TrimRight(strings.TrimSpace(req.Provider.URL), "/") + "/messages"
-	if resp != nil && resp.Request != nil && resp.Request.URL != nil {
-		endpointURL = resp.Request.URL.String()
-	}
-	authHash := a.checkAuthReady(req.Provider, a.cfgCache.ResolveWithFallback(a.Config, client.EffectiveConfig())).AuthContextHash
-	observedAt := core.Now(a.Now)
-	if (a == nil || a.Now == nil) && client != nil && client.Now != nil {
-		observedAt = client.Now()
-	}
-	rl.PopulateEvidence(
-		observedAt,
-		llm.DefaultRateLimitMaxAgeSeconds,
-		"anthropic-headers",
-		endpointURL,
-		authHash,
-		rl.Model,
-	)
-	a.cacheRateLimits(rl)
-	if reqModel := strings.TrimSpace(req.Model); reqModel != "" && !strings.EqualFold(reqModel, rl.Model) {
-		alias := rl.Clone()
-		alias.Model = reqModel
-		if alias.Evidence != nil {
-			alias.Evidence.Model = reqModel
-		}
-		a.cacheRateLimits(alias)
-	}
-}
-
-func (a *Adapter) cacheRateLimits(rl *llm.RateLimits) {
 	if a == nil || rl == nil {
 		return
 	}
-	key := anthropicRateLimitCacheKey(rl.Provider, rl.Model)
-	a.rateLimitsMu.Lock()
-	if a.rateLimits == nil {
-		a.rateLimits = make(map[string]*llm.RateLimits)
-	}
-	a.rateLimits[key] = rl.Clone()
-	a.rateLimitsMu.Unlock()
-}
-
-func (a *Adapter) cachedRateLimits(providerName, model string) *llm.RateLimits {
-	if a == nil {
-		return nil
-	}
-	key := anthropicRateLimitCacheKey(providerName, model)
-	a.rateLimitsMu.RLock()
-	rl := a.rateLimits[key]
-	a.rateLimitsMu.RUnlock()
-	if rl == nil {
-		return nil
-	}
-	return rl.Clone()
+	authHash := a.checkAuthReady(req.Provider, a.cfgCache.ResolveWithFallback(a.Config, client.EffectiveConfig())).AuthContextHash
+	a.rateLimits.PopulateAndPut(rl, "anthropic-headers", "/messages", req, resp, client, model, authHash, a.Now)
 }

@@ -22,7 +22,7 @@ type ParamsExtension struct {
 // NewParamsExtension erzeugt eine konfigurierte ParamsExtension.
 func NewParamsExtension(cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) *ParamsExtension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI
@@ -38,7 +38,7 @@ func (p *ParamsExtension) hooks() *core.HookRegistry {
 	if p != nil && p.Hooks != nil {
 		return p.Hooks
 	}
-	return core.Hooks
+	return nil
 }
 
 func (p *ParamsExtension) ui() *core.UI {
@@ -107,7 +107,7 @@ func (p *ParamsExtension) resolveCurrent(ctx context.Context) (llm.Current, erro
 		Provider: prov,
 		Model:    modelID,
 	}
-	res, err := p.hooks().InvokeContext(ctx, "llm.current", func(_ context.Context, _ *core.Call) (any, error) {
+	res, err := p.hooks().InvokeContext(ctx, core.HookLLMCurrent, func(_ context.Context, _ *core.Call) (any, error) {
 		return initial, nil
 	}, initial)
 	if err != nil {
@@ -224,7 +224,7 @@ func (p *ParamsExtension) runParamsCommand(ctx context.Context, args string) (in
 		return 1, errors.New("keine Konfiguration verfügbar")
 	}
 	ui := p.ui()
-	fields := commandFieldArgs(ctx, args)
+	fields := core.CommandFieldArgs(ctx, args)
 
 	cur, err := p.resolveCurrent(ctx)
 	if err != nil {
@@ -289,7 +289,7 @@ func (p *ParamsExtension) Plugin() core.Plugin {
 			Description: "Provider- und Modell-Body-Parameter (/params) über llm.current",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.After("llm.current", 0, p.onLLMCurrent)
+			reg.After(core.HookLLMCurrent, 0, p.onLLMCurrent)
 			reg.RegisterCommand(p.paramsCommand())
 		},
 	}

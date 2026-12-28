@@ -59,13 +59,13 @@ type Kernel struct {
 // NewKernel erzeugt eine Kernel-Instanz und registriert Standardbefehle.
 func NewKernel(cfg *Config, hooks *HookRegistry, cmds *CommandRegistry, plugins *PluginRegistry, ui *UI) *Kernel {
 	if hooks == nil {
-		hooks = Hooks
+		hooks = NewHookRegistry()
 	}
 	if cmds == nil {
-		cmds = Commands
+		cmds = NewCommandRegistry()
 	}
 	if plugins == nil {
-		plugins = Plugins
+		plugins = NewPluginRegistry()
 	}
 	if ui == nil {
 		ui = DefaultUI
@@ -98,7 +98,7 @@ func ResolveUI(ui *UI) *UI {
 	return DefaultUI
 }
 
-// ResolveHooks liefert hooks, sonst kernel.Hooks, sonst die globale Hooks-Registry.
+// ResolveHooks liefert hooks, sonst kernel.Hooks, sonst nil.
 func ResolveHooks(hooks *HookRegistry, kernel *Kernel) *HookRegistry {
 	if hooks != nil {
 		return hooks
@@ -106,7 +106,7 @@ func ResolveHooks(hooks *HookRegistry, kernel *Kernel) *HookRegistry {
 	if kernel != nil && kernel.Hooks != nil {
 		return kernel.Hooks
 	}
-	return Hooks
+	return nil
 }
 
 // ResolveConfig liefert cfg, sonst kernel.Config, sonst DefaultConfig().
@@ -302,7 +302,7 @@ func (k *Kernel) bootstrapPlugins() (bool, error) {
 }
 
 func (k *Kernel) configure(argv []string, skipReload bool) error {
-	_, err := k.Hooks.Invoke("kernel.configure", func(c *Call) (any, error) {
+	_, err := k.Hooks.Invoke(HookKernelConfigure, func(c *Call) (any, error) {
 		args := argv
 		if len(c.Args) > 0 {
 			if passed, ok := c.Args[0].([]string); ok {
@@ -361,7 +361,7 @@ func (k *Kernel) Run(ctx context.Context, argv []string) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	res, err := k.Hooks.InvokeContext(ctx, "kernel.run", func(callCtx context.Context, c *Call) (any, error) {
+	res, err := k.Hooks.InvokeContext(ctx, HookKernelRun, func(callCtx context.Context, c *Call) (any, error) {
 		args := argv
 		if len(c.Args) > 0 {
 			if passed, ok := c.Args[0].([]string); ok {
@@ -401,80 +401,90 @@ func (k *Kernel) Session(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	_, err := k.Hooks.InvokeContext(ctx, "kernel.session", func(callCtx context.Context, _ *Call) (any, error) {
-		if err := k.Start(callCtx); err != nil {
-			return nil, err
-		}
-		interactive := k.UI != nil && k.UI.tty()
-		inputUI := k.UI != nil && k.UI.InputActive()
-		if interactive && !inputUI {
-			k.UI.Write(fmt.Sprintf("s0lite %s (/help für Befehle, Strg+D oder Strg+C zum Beenden)\n", Version), WriteOptions{Color: "muted"})
-		}
-		var turnWG sync.WaitGroup
-		defer func() {
-			k.CancelTurn()
-			turnWG.Wait()
-		}()
-		for {
-			if err := callCtx.Err(); err != nil {
-				return nil, err
-			}
-			inputUI = k.UI != nil && k.UI.InputActive()
-			if interactive && !inputUI {
-				k.UI.Write("> ", WriteOptions{Color: "highlight"})
-			}
-			line, readErr := k.UI.Read(callCtx)
-			if readErr != nil {
-				if errors.Is(readErr, io.EOF) {
-					if interactive && !inputUI {
-						k.UI.Write("\n", WriteOptions{})
-					}
-					return nil, nil
-				}
-				return nil, readErr
-			}
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			if inputUI && !k.isSyncSessionCommand(line) {
-				turnCtx, finish, wasCanceled := k.beginTurn(callCtx)
-				turnWG.Add(1)
-				go func(input string) {
-					defer turnWG.Done()
-					defer finish()
-					if err := k.Handle(turnCtx, input); err != nil {
-						if callCtx.Err() != nil {
-							return
-						}
-						if IsTurnCanceled(err) || (wasCanceled() && errors.Is(err, context.Canceled)) {
-							return
-						}
-						if isSilentTurnError(err) {
-							return
-						}
-						k.UI.Fail(err)
-					}
-				}(line)
-				continue
-			}
-			if err := k.Handle(callCtx, line); err != nil {
-				if callCtx.Err() != nil {
-					return nil, callCtx.Err()
-				}
-				if IsTurnCanceled(err) {
-					if interactive && !inputUI {
-						k.UI.Write("Turn abgebrochen\n", WriteOptions{Color: "muted"})
-					}
-					continue
-				}
-				if isSilentTurnError(err) {
-					continue
-				}
-				k.UI.Fail(err)
-			}
-		}
+	_, err := k.Hooks.InvokeContext(ctx, HookKernelSession, func(callCtx context.Context, _ *Call) (any, error) {
+		return nil, k.runSessionLoop(callCtx)
 	})
 	return err
+}
+
+func (k *Kernel) runSessionLoop(callCtx context.Context) error {
+	if err := k.Start(callCtx); err != nil {
+		return err
+	}
+	interactive := k.UI != nil && k.UI.tty()
+	inputUI := k.UI != nil && k.UI.InputActive()
+	if interactive && !inputUI {
+		k.UI.Write(fmt.Sprintf("s0lite %s (/help für Befehle, Strg+D oder Strg+C zum Beenden)\n", Version), WriteOptions{Color: "muted"})
+	}
+	var turnWG sync.WaitGroup
+	defer func() {
+		k.CancelTurn()
+		turnWG.Wait()
+	}()
+	for {
+		if err := callCtx.Err(); err != nil {
+			return err
+		}
+		inputUI = k.UI != nil && k.UI.InputActive()
+		if interactive && !inputUI {
+			k.UI.Write("> ", WriteOptions{Color: "highlight"})
+		}
+		line, readErr := k.UI.Read(callCtx)
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				if interactive && !inputUI {
+					k.UI.Write("\n", WriteOptions{})
+				}
+				return nil
+			}
+			return readErr
+		}
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if inputUI && !k.isSyncSessionCommand(line) {
+			k.launchAsyncSessionTurn(callCtx, &turnWG, line)
+			continue
+		}
+		if err := k.runSyncSessionLine(callCtx, line, interactive, inputUI); err != nil {
+			return err
+		}
+	}
+}
+
+func (k *Kernel) launchAsyncSessionTurn(callCtx context.Context, turnWG *sync.WaitGroup, line string) {
+	turnCtx, finish, wasCanceled := k.beginTurn(callCtx)
+	turnWG.Add(1)
+	go func(input string) {
+		defer turnWG.Done()
+		defer finish()
+		if err := k.Handle(turnCtx, input); err != nil {
+			if callCtx.Err() != nil || IsTurnCanceled(err) || (wasCanceled() && errors.Is(err, context.Canceled)) || isSilentTurnError(err) {
+				return
+			}
+			k.UI.Fail(err)
+		}
+	}(line)
+}
+
+func (k *Kernel) runSyncSessionLine(callCtx context.Context, line string, interactive, inputUI bool) error {
+	err := k.Handle(callCtx, line)
+	if err == nil {
+		return nil
+	}
+	if callCtx.Err() != nil {
+		return callCtx.Err()
+	}
+	if IsTurnCanceled(err) {
+		if interactive && !inputUI {
+			k.UI.Write("Turn abgebrochen\n", WriteOptions{Color: "muted"})
+		}
+		return nil
+	}
+	if !isSilentTurnError(err) {
+		k.UI.Fail(err)
+	}
+	return nil
 }
 
 // Start initialisiert eine Sitzung über den Hook "kernel.start".
@@ -482,7 +492,7 @@ func (k *Kernel) Start(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	_, err := k.Hooks.InvokeContext(ctx, "kernel.start", func(_ context.Context, _ *Call) (any, error) {
+	_, err := k.Hooks.InvokeContext(ctx, HookKernelStart, func(_ context.Context, _ *Call) (any, error) {
 		return nil, nil
 	})
 	return err
@@ -500,7 +510,7 @@ func (k *Kernel) Answer(ctx context.Context, text string, strict bool) (string, 
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	res, err := k.Hooks.InvokeContext(ctx, "kernel.answer", func(callCtx context.Context, c *Call) (any, error) {
+	res, err := k.Hooks.InvokeContext(ctx, HookKernelAnswer, func(callCtx context.Context, c *Call) (any, error) {
 		val := text
 		isStrict := strict
 		if len(c.Args) > 0 {
@@ -542,7 +552,7 @@ func (k *Kernel) Answer(ctx context.Context, text string, strict bool) (string, 
 
 // Busy meldet über den Hook "kernel.busy", ob aktuell ein Turn läuft.
 func (k *Kernel) Busy() bool {
-	res, _ := k.Hooks.Invoke("kernel.busy", func(_ *Call) (any, error) {
+	res, _ := k.Hooks.Invoke(HookKernelBusy, func(_ *Call) (any, error) {
 		return k.busy.Load(), nil
 	})
 	b, _ := res.(bool)
@@ -551,7 +561,7 @@ func (k *Kernel) Busy() bool {
 
 // CancelTurn bricht alle laufenden Turns über den Hook "kernel.cancel_turn" ab.
 func (k *Kernel) CancelTurn() {
-	_, _ = k.Hooks.Invoke("kernel.cancel_turn", func(_ *Call) (any, error) {
+	_, _ = k.Hooks.Invoke(HookKernelCancelTurn, func(_ *Call) (any, error) {
 		k.mu.Lock()
 		cancels := make([]context.CancelFunc, 0, len(k.activeHandles))
 		for _, fn := range k.activeHandles {
@@ -572,7 +582,7 @@ func (k *Kernel) Attempt(ctx context.Context, text string) (bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	res, err := k.Hooks.InvokeContext(ctx, "kernel.attempt", func(callCtx context.Context, c *Call) (any, error) {
+	res, err := k.Hooks.InvokeContext(ctx, HookKernelAttempt, func(callCtx context.Context, c *Call) (any, error) {
 		input := text
 		if len(c.Args) > 0 {
 			if s, ok := c.Args[0].(string); ok {
@@ -621,7 +631,7 @@ func (k *Kernel) Answered(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	_, err := k.Hooks.InvokeContext(ctx, "kernel.answered", func(_ context.Context, _ *Call) (any, error) {
+	_, err := k.Hooks.InvokeContext(ctx, HookKernelAnswered, func(_ context.Context, _ *Call) (any, error) {
 		return nil, nil
 	})
 	return err
@@ -713,7 +723,7 @@ func (k *Kernel) Handle(ctx context.Context, text string) error {
 		ctx = context.Background()
 	}
 	var wasCanceled func() bool
-	_, err := k.Hooks.InvokeContext(ctx, "kernel.handle", func(callCtx context.Context, c *Call) (any, error) {
+	_, err := k.Hooks.InvokeContext(ctx, HookKernelHandle, func(callCtx context.Context, c *Call) (any, error) {
 		input := text
 		if len(c.Args) > 0 {
 			if s, ok := c.Args[0].(string); ok {
@@ -746,7 +756,7 @@ func (k *Kernel) Message(ctx context.Context, text string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	_, err := k.Hooks.InvokeContext(ctx, "kernel.message", func(_ context.Context, c *Call) (any, error) {
+	_, err := k.Hooks.InvokeContext(ctx, HookKernelMessage, func(_ context.Context, c *Call) (any, error) {
 		input := text
 		if len(c.Args) > 0 {
 			if s, ok := c.Args[0].(string); ok {

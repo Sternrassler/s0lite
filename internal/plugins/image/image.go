@@ -44,7 +44,7 @@ func NewExtension(
 	ui *core.UI,
 ) *Extension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI
@@ -107,7 +107,7 @@ func readLimitedFile(path string, maxBytes int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
 	if err != nil {
@@ -134,13 +134,13 @@ func (e *Extension) attachPart(ctx context.Context, part llm.ContentPart) error 
 	if e != nil && e.Agent != nil {
 		return e.Agent.Attach(ctx, part)
 	}
-	_, err := core.ResolveHooks(e.Hooks, nil).InvokeContext(ctx, "agent.attach", nil, part)
+	_, err := core.ResolveHooks(e.Hooks, nil).InvokeContext(ctx, core.HookAgentAttach, nil, part)
 	return err
 }
 
 func (e *Extension) runImageCommand(ctx context.Context, args string) (int, error) {
 	if h := core.ResolveHooks(e.Hooks, nil); h != nil {
-		_, _ = h.Invoke("stats.record", nil, "plugin", PluginName, true, 0)
+		_, _ = h.Invoke(core.HookStatsRecord, nil, "plugin", PluginName, true, 0)
 	}
 	var rawPath string
 	if rawArgs, ok := core.CommandArgsFromContext(ctx); ok {
@@ -239,8 +239,8 @@ func (e *Extension) Plugin() core.Plugin {
 			Description: "Bild-Anhänge (/image), System-Prompt-Section und Refused-Image-Recovery",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.After("agent.sections", 0, e.onAgentSections)
-			reg.After("llm.complete", -1, e.onLLMComplete)
+			reg.After(core.HookAgentSections, 0, e.onAgentSections)
+			reg.After(core.HookLLMComplete, -1, e.onLLMComplete)
 			reg.RegisterCommand(e.imageCommand())
 		},
 	}

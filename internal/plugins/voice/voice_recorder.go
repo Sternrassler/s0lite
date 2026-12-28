@@ -172,7 +172,7 @@ func (e *Extension) transcribe(ctx context.Context, cfg Config, pcm []byte, beam
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if readErr != nil {
@@ -406,7 +406,7 @@ func killRecorder(rec Recorder) {
 
 func (e *Extension) startRecording(box core.InputBoxPort, cfg Config) {
 	if h := core.ResolveHooks(e.Hooks, nil); h != nil {
-		_, _ = h.Invoke("stats.record", nil, "plugin", PluginName, true, time.Duration(0))
+		_, _ = h.Invoke(core.HookStatsRecord, nil, "plugin", PluginName, true, time.Duration(0))
 	}
 	draft := box.CurrentText()
 	prefix := computePrefix(draft)

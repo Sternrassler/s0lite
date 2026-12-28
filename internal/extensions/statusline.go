@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 )
 
 // Item beschreibt ein Element der Statusleiste für den Hook "statusline.items".
@@ -24,7 +25,7 @@ type StatuslineExtension struct {
 	UI     *core.UI
 
 	mu           sync.Mutex
-	previewBox   *Box
+	previewBox   *tui.Box
 	previewOrder []string
 	previewOff   map[string]bool
 	hasPreview   bool
@@ -33,7 +34,7 @@ type StatuslineExtension struct {
 // NewStatuslineExtension erzeugt eine konfigurierte StatuslineExtension.
 func NewStatuslineExtension(cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) *StatuslineExtension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI
@@ -49,7 +50,7 @@ func (s *StatuslineExtension) hooks() *core.HookRegistry {
 	if s != nil && s.Hooks != nil {
 		return s.Hooks
 	}
-	return core.Hooks
+	return nil
 }
 
 func (s *StatuslineExtension) ui() *core.UI {
@@ -96,7 +97,7 @@ func coerceConfigStringSlice(v any) []string {
 
 func (s *StatuslineExtension) rawItems() []Item {
 	var collected []Item
-	res, err := s.hooks().Invoke("statusline.items", func(_ *core.Call) (any, error) {
+	res, err := s.hooks().Invoke(core.HookStatuslineItems, func(_ *core.Call) (any, error) {
 		return nil, nil
 	}, &collected)
 	if err == nil {
@@ -321,11 +322,11 @@ func (s *StatuslineExtension) onInputAbove(call *core.Call) error {
 	if call == nil {
 		return nil
 	}
-	var box *Box
+	var box *tui.Box
 	var dst *[]string
 	for _, arg := range call.Args {
 		switch v := arg.(type) {
-		case *Box:
+		case *tui.Box:
 			box = v
 		case *[]string:
 			dst = v
@@ -378,7 +379,7 @@ func (s *StatuslineExtension) runStatuslineCommand(ctx context.Context, args str
 		return 1, errors.New("keine Konfiguration verfügbar")
 	}
 	ui := s.ui()
-	fields := commandFieldArgs(ctx, args)
+	fields := core.CommandFieldArgs(ctx, args)
 	items := s.Items()
 
 	if len(fields) > 0 {
@@ -452,78 +453,154 @@ func (s *StatuslineExtension) applyStatuslineArgs(cfg *core.Config, ui *core.UI,
 
 const statuslineSepValue = "__sep__"
 
-func (s *StatuslineExtension) runStatuslineDialog(ctx context.Context, cfg *core.Config, ui *core.UI, items []Item) (int, error) {
-	var stateMu sync.Mutex
-	var active []Item
-	var off []Item
+type statuslineDialogState struct {
+	mu            sync.Mutex
+	active        []Item
+	off           []Item
+	selectedTitle string
+}
+
+func newStatuslineDialogState(items []Item) *statuslineDialogState {
+	st := &statuslineDialogState{}
 	for _, it := range items {
 		if it.Off {
-			off = append(off, it)
+			st.off = append(st.off, it)
 		} else {
-			active = append(active, it)
+			st.active = append(st.active, it)
 		}
 	}
-
-	selectedTitle := ""
-	if len(active) > 0 {
-		selectedTitle = active[0].Title
-	} else if len(off) > 0 {
-		selectedTitle = off[0].Title
+	if len(st.active) > 0 {
+		st.selectedTitle = st.active[0].Title
+	} else if len(st.off) > 0 {
+		st.selectedTitle = st.off[0].Title
 	}
+	return st
+}
 
-	buildChoicesAndDraft := func() ([]Choice, []string, map[string]bool) {
-		choices := make([]Choice, 0, len(active)+1+len(off))
-		order := make([]string, 0, len(active)+len(off))
-		offMap := make(map[string]bool, len(off))
+func (st *statuslineDialogState) buildChoicesAndDraft() ([]tui.Choice, []string, map[string]bool) {
+	choices := make([]tui.Choice, 0, len(st.active)+1+len(st.off))
+	order := make([]string, 0, len(st.active)+len(st.off))
+	offMap := make(map[string]bool, len(st.off))
 
-		for _, it := range active {
-			desc := it.Text
-			if strings.TrimSpace(desc) == "" {
-				desc = "(leer)"
-			}
-			choices = append(choices, Choice{
-				Value:       it.Title,
-				Label:       it.Title,
-				Description: desc,
-				Current:     it.Title == selectedTitle,
-			})
-			order = append(order, it.Title)
+	for _, it := range st.active {
+		desc := it.Text
+		if strings.TrimSpace(desc) == "" {
+			desc = "(leer)"
 		}
-		choices = append(choices, Choice{
-			Value:       statuslineSepValue,
-			Label:       "──────────",
-			Description: "Inaktiv (←/→ über Grenze)",
-		})
-		for _, it := range off {
-			desc := it.Text
-			if strings.TrimSpace(desc) == "" {
-				desc = "(aus)"
-			}
-			choices = append(choices, Choice{
-				Value:       it.Title,
-				Label:       it.Title,
-				Description: desc,
-				Current:     it.Title == selectedTitle,
-			})
-			order = append(order, it.Title)
-			offMap[it.Title] = true
+		choices = append(choices, tui.Choice{Value: it.Title, Label: it.Title, Description: desc, Current: it.Title == st.selectedTitle})
+		order = append(order, it.Title)
+	}
+	choices = append(choices, tui.Choice{Value: statuslineSepValue, Label: "──────────", Description: "Inaktiv (←/→ über Grenze)"})
+	for _, it := range st.off {
+		desc := it.Text
+		if strings.TrimSpace(desc) == "" {
+			desc = "(aus)"
 		}
-		return choices, order, offMap
+		choices = append(choices, tui.Choice{Value: it.Title, Label: it.Title, Description: desc, Current: it.Title == st.selectedTitle})
+		order = append(order, it.Title)
+		offMap[it.Title] = true
 	}
+	return choices, order, offMap
+}
 
-	updatePreview := func(order []string, offMap map[string]bool) {
-		s.mu.Lock()
-		s.previewOrder = order
-		s.previewOff = offMap
-		s.mu.Unlock()
+func (st *statuslineDialogState) findSelected() (inActive bool, idx int) {
+	for i, it := range st.active {
+		if it.Title == st.selectedTitle {
+			return true, i
+		}
 	}
+	for i, it := range st.off {
+		if it.Title == st.selectedTitle {
+			return false, i
+		}
+	}
+	return true, -1
+}
 
+func (st *statuslineDialogState) moveSelection(delta int) {
+	flat := make([]Item, 0, len(st.active)+len(st.off))
+	flat = append(flat, st.active...)
+	flat = append(flat, st.off...)
+	if len(flat) == 0 {
+		return
+	}
+	cur := 0
+	for i, it := range flat {
+		if it.Title == st.selectedTitle {
+			cur = i
+			break
+		}
+	}
+	next := cur + delta
+	if next >= 0 && next < len(flat) {
+		st.selectedTitle = flat[next].Title
+	}
+}
+
+func (st *statuslineDialogState) shiftLeft() {
+	inActive, idx := st.findSelected()
+	if idx < 0 {
+		return
+	}
+	if inActive {
+		if idx > 0 {
+			st.active[idx], st.active[idx-1] = st.active[idx-1], st.active[idx]
+		}
+		return
+	}
+	if idx == 0 {
+		moved := st.off[0]
+		moved.Off = false
+		st.off = st.off[1:]
+		st.active = append(st.active, moved)
+		return
+	}
+	st.off[idx], st.off[idx-1] = st.off[idx-1], st.off[idx]
+}
+
+func (st *statuslineDialogState) shiftRight() {
+	inActive, idx := st.findSelected()
+	if idx < 0 {
+		return
+	}
+	if !inActive {
+		if idx+1 < len(st.off) {
+			st.off[idx], st.off[idx+1] = st.off[idx+1], st.off[idx]
+		}
+		return
+	}
+	if idx == len(st.active)-1 {
+		moved := st.active[idx]
+		moved.Off = true
+		st.active = st.active[:idx]
+		st.off = append([]Item{moved}, st.off...)
+		return
+	}
+	st.active[idx], st.active[idx+1] = st.active[idx+1], st.active[idx]
+}
+
+func (st *statuslineDialogState) snapshotOrder() (order, offTitles []string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	order = make([]string, 0, len(st.active)+len(st.off))
+	for _, it := range st.active {
+		order = append(order, it.Title)
+	}
+	offTitles = make([]string, 0, len(st.off))
+	for _, it := range st.off {
+		order = append(order, it.Title)
+		offTitles = append(offTitles, it.Title)
+	}
+	return order, offTitles
+}
+
+func (s *StatuslineExtension) runStatuslineDialog(ctx context.Context, cfg *core.Config, ui *core.UI, items []Item) (int, error) {
+	st := newStatuslineDialogState(items)
 	note := "↑↓ Wählen  ←→ Verschieben (inkl. aktiv/inaktiv)  Enter Speichern  Esc Abbruch"
-	initialChoices, initOrder, initOff := buildChoicesAndDraft()
+	initialChoices, initOrder, initOff := st.buildChoicesAndDraft()
 
-	box := NewBox()
+	box := tui.NewBox()
 	box.Label = "Statusline"
-	box.KeysOnly = true
 	box.AllowEmpty = true
 	box.SetUpdate(initialChoices, note)
 
@@ -533,7 +610,6 @@ func (s *StatuslineExtension) runStatuslineDialog(ctx context.Context, cfg *core
 	s.previewOff = initOff
 	s.hasPreview = true
 	s.mu.Unlock()
-
 	defer func() {
 		s.mu.Lock()
 		s.previewBox = nil
@@ -543,112 +619,34 @@ func (s *StatuslineExtension) runStatuslineDialog(ctx context.Context, cfg *core
 		s.mu.Unlock()
 	}()
 
-	findSelected := func() (inActive bool, idx int) {
-		for i, it := range active {
-			if it.Title == selectedTitle {
-				return true, i
-			}
-		}
-		for i, it := range off {
-			if it.Title == selectedTitle {
-				return false, i
-			}
-		}
-		return true, -1
-	}
-
-	box.OnKey = func(_ context.Context, b *Box, key KeyEvent) bool {
+	box.OnKey = func(_ context.Context, b *tui.Box, key tui.KeyEvent) bool {
 		switch key.Name {
 		case "up", "down", "left", "right":
 		default:
 			return false
 		}
-
-		stateMu.Lock()
-		defer stateMu.Unlock()
-
-		flat := make([]Item, 0, len(active)+len(off))
-		flat = append(flat, active...)
-		flat = append(flat, off...)
-		if len(flat) == 0 {
-			return true
-		}
-
+		st.mu.Lock()
+		defer st.mu.Unlock()
 		switch key.Name {
 		case "up":
-			cur := 0
-			for i, it := range flat {
-				if it.Title == selectedTitle {
-					cur = i
-					break
-				}
-			}
-			if cur > 0 {
-				selectedTitle = flat[cur-1].Title
-			}
-
+			st.moveSelection(-1)
 		case "down":
-			cur := 0
-			for i, it := range flat {
-				if it.Title == selectedTitle {
-					cur = i
-					break
-				}
-			}
-			if cur+1 < len(flat) {
-				selectedTitle = flat[cur+1].Title
-			}
-
+			st.moveSelection(1)
 		case "left":
-			inActive, idx := findSelected()
-			if idx < 0 {
-				return true
-			}
-			if inActive {
-				if idx > 0 {
-					active[idx], active[idx-1] = active[idx-1], active[idx]
-				}
-			} else {
-				if idx == 0 {
-					// Erstes inaktives Item über Trennlinie ans Ende der aktiven Items verschieben.
-					moved := off[0]
-					moved.Off = false
-					off = off[1:]
-					active = append(active, moved)
-				} else {
-					off[idx], off[idx-1] = off[idx-1], off[idx]
-				}
-			}
-
+			st.shiftLeft()
 		case "right":
-			inActive, idx := findSelected()
-			if idx < 0 {
-				return true
-			}
-			if inActive {
-				if idx == len(active)-1 {
-					// Letztes aktives Item über Trennlinie an den Anfang der inaktiven Items verschieben.
-					moved := active[idx]
-					moved.Off = true
-					active = active[:idx]
-					off = append([]Item{moved}, off...)
-				} else {
-					active[idx], active[idx+1] = active[idx+1], active[idx]
-				}
-			} else {
-				if idx+1 < len(off) {
-					off[idx], off[idx+1] = off[idx+1], off[idx]
-				}
-			}
+			st.shiftRight()
 		}
-
-		newChoices, newOrder, newOff := buildChoicesAndDraft()
-		updatePreview(newOrder, newOff)
+		newChoices, newOrder, newOff := st.buildChoicesAndDraft()
+		s.mu.Lock()
+		s.previewOrder = newOrder
+		s.previewOff = newOff
+		s.mu.Unlock()
 		b.SetUpdate(newChoices, note)
 		return true
 	}
 
-	_, cancelled, err := runDialog(ctx, s.hooks(), ui, box)
+	_, cancelled, err := tui.RunHookDialog(ctx, s.hooks(), ui, box)
 	if err != nil {
 		return 1, err
 	}
@@ -656,22 +654,8 @@ func (s *StatuslineExtension) runStatuslineDialog(ctx context.Context, cfg *core
 		return 0, nil
 	}
 
-	stateMu.Lock()
-	order := make([]string, 0, len(active)+len(off))
-	for _, it := range active {
-		order = append(order, it.Title)
-	}
-	offTitles := make([]string, 0, len(off))
-	for _, it := range off {
-		order = append(order, it.Title)
-		offTitles = append(offTitles, it.Title)
-	}
-	stateMu.Unlock()
-
-	if err := cfg.Save(map[string]any{
-		"status.order": order,
-		"status.off":   offTitles,
-	}, true); err != nil {
+	order, offTitles := st.snapshotOrder()
+	if err := cfg.Save(map[string]any{"status.order": order, "status.off": offTitles}, true); err != nil {
 		return 1, err
 	}
 	activeOnly := make([]string, 0, len(order)-len(offTitles))
@@ -685,16 +669,16 @@ func (s *StatuslineExtension) runStatuslineDialog(ctx context.Context, cfg *core
 }
 
 // onInputAbovePreview rendert die Live-Vorschau nur während des interaktiven /statusline-Dialogs
-// direkt über der Dialog-Box; im normalen Prompt bleibt input.above leer.
+// direkt über der Dialog-tui.Box; im normalen Prompt bleibt input.above leer.
 func (s *StatuslineExtension) onInputAbovePreview(call *core.Call) error {
 	if call == nil {
 		return nil
 	}
-	var box *Box
+	var box *tui.Box
 	var dst *[]string
 	for _, arg := range call.Args {
 		switch v := arg.(type) {
-		case *Box:
+		case *tui.Box:
 			box = v
 		case *[]string:
 			dst = v
@@ -717,11 +701,11 @@ func (s *StatuslineExtension) Plugin() core.Plugin {
 	return core.Plugin{
 		Name: "statusline",
 		Meta: core.PluginMeta{
-			Description: "Konfigurierbare Statusline über der Input-Box (/statusline)",
+			Description: "Konfigurierbare Statusline über der Input-tui.Box (/statusline)",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.After("ui.bottom_lines", 0, s.onInputAbove)
-			reg.After("input.above", 0, s.onInputAbovePreview)
+			reg.After(core.HookUIBottomLines, 0, s.onInputAbove)
+			reg.After(core.HookInputAbove, 0, s.onInputAbovePreview)
 			reg.RegisterCommand(s.statuslineCommand())
 		},
 	}

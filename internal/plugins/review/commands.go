@@ -4,13 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"os"
-	"slices"
 	"strings"
 
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
 func (e *Extension) reviewCommand() core.Command {
@@ -123,14 +121,10 @@ func (e *Extension) runReviewStatus(ctx context.Context) (int, error) {
 		Candidates:    candidates,
 	})
 
-	e.mu.Lock()
-	hasScope := e.hasScope
-	scopeRep := e.lastScope.report
-	hasRun := e.hasRun
-	runRep := e.lastRun.report
-	hasVerify := e.hasVerify
-	verifyRep := e.lastVerify.report
-	e.mu.Unlock()
+	snap := e.session.snapshot()
+	hasScope, scopeRep := snap.hasScope, snap.lastScope.report
+	hasRun, runRep := snap.hasRun, snap.lastRun.report
+	hasVerify, verifyRep := snap.hasVerify, snap.lastVerify.report
 
 	u := e.ui()
 	u.Write(fmt.Sprintf("Review mode: %s (Herkunft: %s)\n", core.SanitizeTerminalText(rc.Mode), core.SanitizeTerminalText(modeSource)), core.WriteOptions{})
@@ -238,23 +232,6 @@ func resolveProviderTarget(cfg *core.Config, input string) (string, bool) {
 			return canonical, true
 		}
 	}
-	if p, ok := llm.Presets.Get(trimmed); ok {
-		if strings.TrimSpace(p.Name) != "" {
-			return p.Name, true
-		}
-		return trimmed, true
-	}
-	allPresets := llm.Presets.All()
-	keys := make([]string, 0, len(allPresets))
-	for k := range allPresets {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	for _, k := range keys {
-		if strings.EqualFold(k, trimmed) {
-			return k, true
-		}
-	}
 	return "", false
 }
 
@@ -314,21 +291,7 @@ func (e *Extension) runReviewProviderToggle(action, rawProvider string) (int, er
 	}
 
 	normProv := NormalizeProviderName(canonical)
-	e.mu.Lock()
-	if persisted || savedInMemory {
-		delete(e.providerExtrasFallback, normProv)
-	} else {
-		if e.providerExtrasFallback == nil {
-			e.providerExtrasFallback = make(map[string]map[string]bool)
-		}
-		existing := e.providerExtrasFallback[normProv]
-		if existing == nil {
-			existing = make(map[string]bool)
-			e.providerExtrasFallback[normProv] = existing
-		}
-		maps.Copy(existing, fallbackFlags)
-	}
-	e.mu.Unlock()
+	e.session.updateProviderFallback(normProv, persisted || savedInMemory, fallbackFlags)
 
 	if e.Tracker != nil {
 		e.Tracker.Config = e.config()
@@ -401,7 +364,7 @@ func (e *Extension) runReviewMode(rawMode string) (int, error) {
 	}
 
 	envModeRaw := strings.TrimSpace(os.Getenv(EnvReviewMode))
-	e.setRuntimeMode(mode, envModeRaw, cfg == nil || envModeRaw != "")
+	e.session.setRuntimeMode(mode, envModeRaw, cfg == nil || envModeRaw != "")
 
 	if e.Tracker != nil {
 		e.Tracker.Config = e.config()
@@ -431,11 +394,11 @@ func parseCommitRangeArg(raw string) (baseRef, headRef string, err error) {
 	if !ok || strings.Contains(headPart, "..") {
 		return "", "", fmt.Errorf("ungültiger Commit-Bereich %q (erwartet <base>..<head>)", raw)
 	}
-	cleanBase, err := validateGitRef("BASE", basePart)
+	cleanBase, err := gitscope.ValidateGitRef("BASE", basePart)
 	if err != nil {
 		return "", "", err
 	}
-	cleanHead, err := validateGitRef("HEAD", headPart)
+	cleanHead, err := gitscope.ValidateGitRef("HEAD", headPart)
 	if err != nil {
 		return "", "", err
 	}

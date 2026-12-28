@@ -254,7 +254,7 @@ func ReloadProcess(
 		if !isNilInterfaceValue(notes) {
 			_ = notes.Note(ctx, "reload", "reloading process")
 		} else if hooks != nil {
-			_, _ = hooks.InvokeContext(ctx, "agent.note", nil, "reload", "reloading process")
+			_, _ = hooks.InvokeContext(ctx, HookAgentNote, nil, "reload", "reloading process")
 		}
 	}
 

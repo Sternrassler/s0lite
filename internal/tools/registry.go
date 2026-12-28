@@ -136,9 +136,6 @@ func NewRegistry(hooks *core.HookRegistry) *Registry {
 	}
 }
 
-// DefaultRegistry ist die globale Standard-Tool-Registry.
-var DefaultRegistry = NewRegistry(core.Hooks)
-
 func (r *Registry) hookRegistry() *core.HookRegistry {
 	if r != nil && r.hooks != nil {
 		return r.hooks
@@ -216,7 +213,7 @@ func (r *Registry) List(ctx context.Context) []Tool {
 		return out
 	}
 
-	res, err := r.hookRegistry().InvokeContext(ctx, "tools.list", func(_ context.Context, _ *core.Call) (any, error) {
+	res, err := r.hookRegistry().InvokeContext(ctx, core.HookToolsList, func(_ context.Context, _ *core.Call) (any, error) {
 		return snapshot(), nil
 	}, r)
 	if err != nil {
@@ -349,7 +346,7 @@ func (r *Registry) Run(ctx context.Context, call llm.ToolCall) (out Result) {
 	}
 	hooks := r.hookRegistry()
 
-	hookRes, hookErr := hooks.InvokeContext(ctx, "tools.run", func(runCtx context.Context, c *core.Call) (runRes any, runErr error) {
+	hookRes, hookErr := hooks.InvokeContext(ctx, core.HookToolsRun, func(runCtx context.Context, c *core.Call) (runRes any, runErr error) {
 		activeCall := call
 		if len(c.Args) > 0 {
 			if passed, ok := c.Args[0].(llm.ToolCall); ok {
@@ -431,7 +428,7 @@ func (r *Registry) Run(ctx context.Context, call llm.ToolCall) (out Result) {
 			if len(res.Extras) > 0 {
 				maps.Copy(step.Extras, res.Extras)
 			}
-			_, _ = hooks.InvokeContext(runCtx, "tools.finish", func(_ context.Context, _ *core.Call) (any, error) {
+			_, _ = hooks.InvokeContext(runCtx, core.HookToolsFinish, func(_ context.Context, _ *core.Call) (any, error) {
 				return step, nil
 			}, step, res, *matched, args)
 		}
@@ -452,25 +449,25 @@ func (r *Registry) Run(ctx context.Context, call llm.ToolCall) (out Result) {
 			}
 		}()
 
-		titleRes, _ := hooks.InvokeContext(runCtx, "tools.title", func(_ context.Context, _ *core.Call) (any, error) {
+		titleRes, _ := hooks.InvokeContext(runCtx, core.HookToolsTitle, func(_ context.Context, _ *core.Call) (any, error) {
 			return matched.Name, nil
 		}, *matched, args, step)
 		if s, ok := titleRes.(string); ok && strings.TrimSpace(s) != "" {
 			step.Title = s
 		}
 
-		_, _ = hooks.InvokeContext(runCtx, "tools.group", func(_ context.Context, _ *core.Call) (any, error) {
+		_, _ = hooks.InvokeContext(runCtx, core.HookToolsGroup, func(_ context.Context, _ *core.Call) (any, error) {
 			return step, nil
 		}, step, *matched, args)
 
 		startedAt = time.Now()
 		stepStarted = true
-		_, _ = hooks.InvokeContext(runCtx, "tools.start", func(_ context.Context, _ *core.Call) (any, error) {
+		_, _ = hooks.InvokeContext(runCtx, core.HookToolsStart, func(_ context.Context, _ *core.Call) (any, error) {
 			return step, nil
 		}, step, *matched, args)
 
 		startedAt = time.Now()
-		invokeRes, invokeErr := hooks.InvokeContext(runCtx, "tools.invoke", func(invokeCtx context.Context, _ *core.Call) (res any, err error) {
+		invokeRes, invokeErr := hooks.InvokeContext(runCtx, core.HookToolsInvoke, func(invokeCtx context.Context, _ *core.Call) (res any, err error) {
 			if matched.Run == nil {
 				return Result{
 					Text: fmt.Sprintf("Error: tool %q has no handler", matched.Name),

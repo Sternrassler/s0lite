@@ -152,7 +152,7 @@ func (a *Adapter) exchangeJSONToken(ctx context.Context, payload map[string]any)
 	if err != nil {
 		return auth.TokenResponse{}, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 	if err != nil {

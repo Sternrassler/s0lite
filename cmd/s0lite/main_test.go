@@ -20,10 +20,9 @@ import (
 	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/terminal"
-	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
 func TestExecuteLoadsConfigEnvPluginsHooks(t *testing.T) {
@@ -54,9 +53,9 @@ func TestExecuteLoadsConfigEnvPluginsHooks(t *testing.T) {
 	configureHookCalled := false
 	plugins.RegisterBundled(core.Plugin{
 		Name: "acme/cli-plugin",
-		Init: func() {
+		InitWith: func(reg *core.PluginRegistrar) {
 			pluginInited = true
-			hooks.Before("kernel.run", 1, func(_ *core.Call) error {
+			reg.Before("kernel.run", 1, func(_ *core.Call) error {
 				hookCalled = true
 				return nil
 			})
@@ -295,13 +294,15 @@ func TestExecuteNonGlobalHooksRunConfigLoadAndPresetsMerge(t *testing.T) {
 	t.Setenv("S0LITE_HOME", home)
 
 	const presetName = "isolated-preset-test"
-	t.Cleanup(llm.Presets.Register(llm.Provider{
+	presets := llm.NewPresetRegistry()
+	t.Cleanup(presets.Register(llm.Provider{
 		Name:  presetName,
 		Title: "Isolated Preset",
 		URL:   "https://isolated.example/v1",
 	}))
 
 	hooks := core.NewHookRegistry()
+	presets.RegisterHooks(hooks)
 	cmds := core.NewCommandRegistry()
 	plugins := core.NewPluginRegistry()
 
@@ -2099,22 +2100,7 @@ func TestExecuteReviewPluginRegistrationHelpStatuslineAndDeliveryGuard(t *testin
 
 	// 2. Globale Registries (nil, nil, nil): executeWithSignalStop bindet ebenfalls sauber über PluginRegistrar.
 	func() {
-		origHooks := core.Hooks
-		origCmds := core.Commands
-		origPlugins := core.Plugins
-		origTools := tools.DefaultRegistry
-		core.Hooks = core.NewHookRegistry()
-		core.Commands = core.NewCommandRegistry()
-		core.Plugins = core.NewPluginRegistry()
-		tools.DefaultRegistry = tools.NewRegistry(core.Hooks)
-		llm.Presets.RegisterHooks(core.Hooks)
-		defer func() {
-			core.Hooks = origHooks
-			core.Commands = origCmds
-			core.Plugins = origPlugins
-			tools.DefaultRegistry = origTools
-			core.SetDefaultConfig(nil)
-		}()
+		defer core.SetDefaultConfig(nil)
 
 		stdout.Reset()
 		stderr.Reset()
@@ -2656,7 +2642,7 @@ func TestExecuteWiresCoreUIDialogAndAskingCallbacksPreservingHooks(t *testing.T)
 	hookUI := core.NewUI(strings.NewReader(""), io.Discard, io.Discard, func() bool { return true })
 	hookUI.IsStdinTTY = func() bool { return true }
 	hookReg := core.NewHookRegistry()
-	inp := extensions.NewInputExtension(nil, hookReg, core.NewCommandRegistry(), nil, nil, hookUI)
+	inp := tui.NewInputExtension(nil, hookReg, core.NewCommandRegistry(), nil, nil, hookUI)
 	hookUI.SetAskingFunc(inp.Asking)
 	hookUI.SetRunDialogFunc(inp.RunDialog)
 	inp.RegisterHooks(hookReg)
@@ -2732,7 +2718,7 @@ func TestExecuteDisabledInputPluginBlocksAskingAndDialogs(t *testing.T) {
 		t.Fatal("input.asking wurde bei --provider nicht mit *core.UI aufgerufen")
 	}
 
-	// Selbst bei simuliertem TTY dürfen weder core.Asking noch core.RunDialog oder extensions.RunDialog
+	// Selbst bei simuliertem TTY dürfen weder core.Asking noch core.RunDialog oder tui.RunDialog
 	// bei deaktiviertem input-Plugin einen TUI-Dialog starten.
 	capturedUI.IsTTY = func() bool { return true }
 	capturedUI.IsStdinTTY = func() bool { return true }

@@ -18,6 +18,8 @@ import (
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/extensions/session"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/testutil"
 	"github.com/Sternrassler/s0lite/internal/tools"
@@ -46,7 +48,7 @@ func (b *syncBuf) Reset() {
 	b.buf.Reset()
 }
 
-func setupGoalTest(t *testing.T) (*core.Config, *core.HookRegistry, *core.CommandRegistry, *core.Kernel, *chat.Store, *extensions.InputExtension, *extensions.WaitExtension, *extensions.SteerExtension, *core.UI, *syncBuf) {
+func setupGoalTest(t *testing.T) (*core.Config, *core.HookRegistry, *core.CommandRegistry, *core.Kernel, *chat.Store, *tui.InputExtension, *session.WaitExtension, *session.SteerExtension, *core.UI, *syncBuf) {
 	t.Helper()
 	base := t.TempDir()
 	t.Setenv("HOME", filepath.Join(base, "user"))
@@ -64,9 +66,9 @@ func setupGoalTest(t *testing.T) (*core.Config, *core.HookRegistry, *core.Comman
 	ui := core.NewUI(strings.NewReader(""), &out, &errOut, func() bool { return false })
 	kernel := core.NewKernel(cfg, hooks, cmds, plugins, ui)
 	store := chat.NewStore(cfg, hooks, cmds, ui)
-	inp := extensions.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
-	wait := extensions.NewWaitExtension(hooks, kernel, nil, ui)
-	steer := extensions.NewSteerExtension(cfg, hooks, cmds, kernel, store, nil, inp, nil, ui)
+	inp := tui.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
+	wait := session.NewWaitExtension(hooks, kernel, nil, ui)
+	steer := session.NewSteerExtension(cfg, hooks, cmds, kernel, store, nil, inp, nil, ui)
 	return cfg, hooks, cmds, kernel, store, inp, wait, steer, ui, &out
 }
 
@@ -201,7 +203,7 @@ func TestGoalAutoRoundsPromptReplacementLimitStalledWaitSteerAndCancel(t *testin
 
 	// Statusline-Order prüfen (goal hat Order 1, nach title=0 und cwd=-5).
 	statusline := extensions.NewStatuslineExtension(cfg, hooks, ui)
-	titleExt := extensions.NewTitleExtension(store, ui)
+	titleExt := session.NewTitleExtension(store, ui)
 	testutil.InitPlugin(titleExt.Plugin(), hooks, nil)
 
 	var roundPrompts []string

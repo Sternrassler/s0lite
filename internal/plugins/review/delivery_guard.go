@@ -3,6 +3,8 @@ package review
 import (
 	"context"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/shellguard"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,133 +15,6 @@ import (
 	"github.com/Sternrassler/s0lite/internal/terminal"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
-
-// Delivery-Guard-Grenzen: Der Guard prüft terminal-Aufrufe im Modus enforce strikt
-// fail-closed (inkl. gängiger Kommando-Wrapper, Git-Aliase, effektiver Push-Konfiguration
-// und Blockade zustandsverändernder Shell-/Alias-/Config-Mutationen). Beliebige opake
-// Skriptdateien oder Binaries (z. B. ./deploy.sh), die intern Delivery-Befehle ausführen,
-// sind konstruktionsbedingt nicht vollständig statisch analysierbar.
-//
-// Umgebungs- und Konfigurationsgrenze: checkInheritedProcessEnv und gitConfigQueryEnv
-// lesen ausschließlich die Prozessumgebung von s0lite, nicht den Laufzeit-Zustand einer
-// bereits gestarteten PTY-Terminal-Shell. Mutationen an HOME, XDG_CONFIG_HOME, PATH oder
-// GIT_*, die vor dem Wechsel in den Modus enforce (etwa unter assist/off oder bei
-// deaktiviertem Plugin) oder über nicht statisch erfasste Shell-Pfade erfolgten, bleiben
-// daher außerhalb dieser Prüfung; beim Wechsel auf enforce empfiehlt sich ein Shell-Reset
-// (/terminals kill all bzw. reset=true).
-
-type dirChange struct {
-	Path     string
-	IsCd     bool
-	Physical bool
-}
-
-type pendingGitAliasRef struct {
-	StmtIdx       int
-	Subcommand    string
-	Args          []shellWord
-	Assigns       []envAssign
-	ForbiddenOpt  string
-	InlineAliases map[string]string
-	AliasVisited  map[string]bool
-	AliasDepth    int
-	DirChanges    []dirChange
-	DirErr        string
-	PreCmdErr     string
-	ChainErr      string
-}
-
-type deliveryIntent struct {
-	CommandLabel        string
-	DirChanges          []dirChange
-	TargetRef           string
-	IsGitPush           bool
-	IsGhDelivery        bool
-	ImplicitPushRefspec bool
-	PushRemote          string
-	GhReleaseTag        string
-	PushSafeRecurse     bool
-	PushNoFollowTags    bool
-	PushNoVerify        bool
-	PendingGitAlias     bool
-	GitSubcommand       string
-	GitSubArgs          []shellWord
-	GitAssigns          []envAssign
-	GitForbiddenOpt     string
-	GitInlineAliases    map[string]string
-	GitAliasVisited     map[string]bool
-	GitAliasDepth       int
-	PendingAliases      []pendingGitAliasRef
-}
-
-type shellArithExpr struct {
-	expr  string
-	label string
-}
-
-type shellWord struct {
-	value               string
-	anyQuoted           bool
-	hasVar              bool
-	hasCmdSub           bool
-	hasANSI             bool
-	hasWildcard         bool
-	isEnvAssign         bool
-	envName             string
-	envSubscript        string
-	envHasSubscript     bool
-	envSubscriptDynamic bool
-	envRHS              string
-	envValDynamic       bool
-	cmdSubs             []string
-	arithExprs          []shellArithExpr
-	blockReasons        []string
-}
-
-func (w shellWord) isDynamic() bool {
-	return w.hasVar || w.hasCmdSub || w.hasANSI
-}
-
-type shellStmt struct {
-	words []shellWord
-	// aus Redirections / unquoted Heredocs
-	cmdSubs      []string
-	arithExprs   []shellArithExpr
-	blockReasons []string
-	condExprs    [][]shellWord
-	// rohe Heredoc-Bodys und Here-Strings (<<<) dieser Anweisung
-	heredocBodies     []string
-	hereStrings       []shellWord
-	hasInputRedir     bool
-	hasFileInputRedir bool
-	// "", ";", "\n", "&&", "||", "|", "|&", "&"
-	sepAfter     string
-	pipeFromPrev bool
-	hasSubshell  bool
-	hasCompound  bool
-}
-
-type envAssign struct {
-	name             string
-	dynamic          bool
-	hasANSI          bool
-	subscript        string
-	hasSubscript     bool
-	subscriptDynamic bool
-	rhs              string
-}
-
-func envAssignFromWord(w shellWord) envAssign {
-	return envAssign{
-		name:             w.envName,
-		dynamic:          w.envValDynamic || w.isDynamic(),
-		hasANSI:          w.hasANSI,
-		subscript:        w.envSubscript,
-		hasSubscript:     w.envHasSubscript,
-		subscriptDynamic: w.envSubscriptDynamic,
-		rhs:              w.envRHS,
-	}
-}
 
 const (
 	reviewInvokeWrappedExtra  = "_review_invoke_wrapped"
@@ -154,10 +29,7 @@ func (e *Extension) onToolsGroup(call *core.Call) error {
 	if !ok || n <= 1 {
 		return nil
 	}
-	e.guardMu.Lock()
-	e.parallelBatchRemaining += n
-	e.parallelBatchActive = true
-	e.guardMu.Unlock()
+	e.guard.beginParallelBatch(n)
 	return nil
 }
 
@@ -165,11 +37,7 @@ func (e *Extension) onAgentMore(_ *core.Call) error {
 	if e == nil {
 		return nil
 	}
-	e.guardMu.Lock()
-	if e.parallelBatchRemaining == 0 {
-		e.parallelBatchActive = false
-	}
-	e.guardMu.Unlock()
+	e.guard.clearIdleParallelBatch()
 	return nil
 }
 
@@ -177,16 +45,7 @@ func (e *Extension) wrapToolsRun(call *core.Call, next func() error) error {
 	if e == nil {
 		return next()
 	}
-	defer func() {
-		e.guardMu.Lock()
-		if e.parallelBatchRemaining > 0 {
-			e.parallelBatchRemaining--
-			if e.parallelBatchRemaining == 0 {
-				e.parallelBatchActive = false
-			}
-		}
-		e.guardMu.Unlock()
-	}()
+	defer e.guard.finishBatchItem()
 	return next()
 }
 
@@ -194,57 +53,10 @@ func (e *Extension) wrapToolsInvoke(call *core.Call, next func() error) error {
 	if e == nil || call == nil {
 		return next()
 	}
-	if call.Extras == nil {
-		call.Extras = make(map[string]any)
-	}
-	call.Extras[reviewInvokeWrappedExtra] = true
-
-	e.guardMu.Lock()
-	e.inFlightToolInvokes++
-	e.guardMu.Unlock()
-
-	defer func() {
-		e.guardMu.Lock()
-		if e.inFlightToolInvokes > 0 {
-			e.inFlightToolInvokes--
-		}
-		if active, _ := call.Extras[reviewDeliveryActiveExtra].(bool); active {
-			delete(call.Extras, reviewDeliveryActiveExtra)
-			if e.activeDeliveryCount > 0 {
-				e.activeDeliveryCount--
-			}
-		}
-		e.guardMu.Unlock()
-	}()
+	e.guard.enterToolInvoke(call)
+	defer e.guard.leaveToolInvoke(call)
 
 	return next()
-}
-
-func (e *Extension) isDeliveryActive() bool {
-	e.guardMu.Lock()
-	defer e.guardMu.Unlock()
-	return e.activeDeliveryCount > 0
-}
-
-func (e *Extension) tryBeginDelivery(call *core.Call, label string) string {
-	e.guardMu.Lock()
-	defer e.guardMu.Unlock()
-	if e.parallelBatchActive || e.parallelBatchRemaining > 1 {
-		return label + ": parallele Tool-Aufrufe in derselben Nachricht sind im Modus enforce wegen TOCTOU-Gefahr blockiert"
-	}
-	if e.inFlightToolInvokes > 1 {
-		return label + ": parallele Tool-Ausführung ist im Modus enforce wegen TOCTOU-Gefahr blockiert"
-	}
-	if e.activeDeliveryCount > 0 {
-		return label + ": parallele Delivery-Ausführung ist im Modus enforce blockiert"
-	}
-	if call != nil && call.Extras != nil {
-		if wrapped, _ := call.Extras[reviewInvokeWrappedExtra].(bool); wrapped {
-			e.activeDeliveryCount++
-			call.Extras[reviewDeliveryActiveExtra] = true
-		}
-	}
-	return ""
 }
 
 func (e *Extension) checkRunningTerminalSessions(ctx context.Context, label string) string {
@@ -254,7 +66,7 @@ func (e *Extension) checkRunningTerminalSessions(ctx context.Context, label stri
 		}
 		return ""
 	}
-	res, err := e.hooks().InvokeContext(ctx, "terminal.running", nil)
+	res, err := e.hooks().InvokeContext(ctx, core.HookTerminalRunning, nil)
 	if err != nil {
 		return fmt.Sprintf("%s: Zustand laufender Terminal-Sessions nicht ermittelbar: %v", label, err)
 	}
@@ -282,10 +94,7 @@ func (e *Extension) checkRunningTerminalSessions(ctx context.Context, label stri
 // enforce weiterhin fail-closed blockieren.
 func (e *Extension) resolveDeliveryGuardMode() (string, error) {
 	envNow := strings.TrimSpace(os.Getenv(EnvReviewMode))
-	e.mu.Lock()
-	hasRuntime := e.hasRuntimeMode && e.runtimeModeEnvSnap == envNow
-	runtimeMode := e.runtimeMode
-	e.mu.Unlock()
+	runtimeMode, hasRuntime := e.session.runtimeModeForEnv(envNow)
 	if hasRuntime {
 		if norm, valid := parseReviewMode(runtimeMode); valid {
 			return norm, nil
@@ -355,7 +164,7 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 		return nil
 	}
 
-	if e.isDeliveryActive() {
+	if e.guard.isDeliveryActive() {
 		e.blockTerminalCall(call, "paralleler Terminal-Aufruf während einer laufenden Delivery-Prüfung/-Ausführung ist im Modus enforce blockiert")
 		return nil
 	}
@@ -383,7 +192,7 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 		return nil
 	}
 
-	intent, blockReason := analyzeTerminalCommand(req.Command)
+	intent, blockReason := shellguard.AnalyzeTerminalCommand(req.Command)
 	if blockReason != "" {
 		e.blockTerminalCall(call, blockReason)
 		return nil
@@ -400,7 +209,7 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 		e.blockTerminalCall(call, intent.CommandLabel+" mit reset=true ist im Modus enforce blockiert, da der Reset das Shell-Arbeitsverzeichnis zurücksetzt")
 		return nil
 	}
-	if concurrencyErr := e.tryBeginDelivery(call, intent.CommandLabel); concurrencyErr != "" {
+	if concurrencyErr := e.guard.tryBeginDelivery(call, intent.CommandLabel); concurrencyErr != "" {
 		e.blockTerminalCall(call, concurrencyErr)
 		return nil
 	}
@@ -429,7 +238,7 @@ func (e *Extension) resolveSessionCwd(ctx context.Context, session int, label st
 		}
 		cwdStr = got
 	} else {
-		cwdRes, cwdErr := e.hooks().InvokeContext(ctx, "terminal.cwd", nil, session)
+		cwdRes, cwdErr := e.hooks().InvokeContext(ctx, core.HookTerminalCwd, nil, session)
 		if cwdErr != nil {
 			return "", fmt.Sprintf("%s: Shell-Arbeitsverzeichnis für Session %d nicht ermittelbar: %v", label, session, cwdErr)
 		}
@@ -449,158 +258,24 @@ func (e *Extension) resolveSessionCwd(ctx context.Context, session int, label st
 	return effectiveCwd, ""
 }
 
-func intentHasRelativeCd(intent *deliveryIntent) bool {
-	for _, dc := range intent.DirChanges {
-		if dc.IsCd && !filepath.IsAbs(dc.Path) {
-			return true
-		}
-	}
-	for _, pa := range intent.PendingAliases {
-		for _, dc := range pa.DirChanges {
-			if dc.IsCd && !filepath.IsAbs(dc.Path) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func applyPhysicalDirChanges(baseCwd string, changes []dirChange, label string) (string, string) {
-	cwd := baseCwd
-	for _, dc := range changes {
-		nextDir, dirErr := resolvePhysicalDirStep(cwd, dc.Path)
-		if dirErr != nil {
-			return "", fmt.Sprintf("%s: Zielverzeichnis %q existiert nicht oder ist kein Verzeichnis", label, dc.Path)
-		}
-		cwd = nextDir
-	}
-	return cwd, ""
-}
-
-func resolvePendingDeliveryIntent(ctx context.Context, effectiveCwd string, intent *deliveryIntent) (*deliveryIntent, string, bool, string) {
-	if len(intent.PendingAliases) > 0 {
-		var resolvedDelivery *deliveryIntent
-		var resolvedCwd string
-		for _, pa := range intent.PendingAliases {
-			if pa.DirErr != "" {
-				return nil, "", false, pa.DirErr
-			}
-			aliasCwd, dirErr := applyPhysicalDirChanges(effectiveCwd, pa.DirChanges, "git "+pa.Subcommand)
-			if dirErr != "" {
-				return nil, "", false, dirErr
-			}
-			aliasIntent := &deliveryIntent{
-				CommandLabel:     "git " + pa.Subcommand,
-				DirChanges:       pa.DirChanges,
-				PendingGitAlias:  true,
-				GitSubcommand:    pa.Subcommand,
-				GitSubArgs:       pa.Args,
-				GitAssigns:       pa.Assigns,
-				GitForbiddenOpt:  pa.ForbiddenOpt,
-				GitInlineAliases: pa.InlineAliases,
-				GitAliasVisited:  pa.AliasVisited,
-				GitAliasDepth:    pa.AliasDepth,
-			}
-			resolved, isDeliv, extraDirs, aliasErr := resolveConfiguredGitAlias(ctx, aliasCwd, aliasIntent)
-			if aliasErr != "" {
-				return nil, "", false, aliasErr
-			}
-			if pa.PreCmdErr != "" {
-				return nil, "", false, pa.PreCmdErr
-			}
-			if !isDeliv {
-				continue
-			}
-			if pa.ChainErr != "" {
-				return nil, "", false, pa.ChainErr
-			}
-			if resolvedDelivery != nil {
-				return nil, "", false, "mehrere verkettete Delivery-Kommandos sind im Modus enforce blockiert"
-			}
-			finalCwd, extraErr := applyPhysicalDirChanges(aliasCwd, extraDirs, resolved.CommandLabel)
-			if extraErr != "" {
-				return nil, "", false, extraErr
-			}
-			resolvedDelivery = resolved
-			resolvedCwd = finalCwd
-		}
-		if resolvedDelivery == nil {
-			return nil, "", false, ""
-		}
-		return resolvedDelivery, resolvedCwd, true, ""
-	}
-
-	cwd, dirErr := applyPhysicalDirChanges(effectiveCwd, intent.DirChanges, intent.CommandLabel)
-	if dirErr != "" {
-		return nil, "", false, dirErr
-	}
-	if !intent.PendingGitAlias {
-		return intent, cwd, true, ""
-	}
-	resolved, isDeliv, extraDirs, aliasErr := resolveConfiguredGitAlias(ctx, cwd, intent)
-	if aliasErr != "" {
-		return nil, "", false, aliasErr
-	}
-	if !isDeliv {
-		return nil, "", false, ""
-	}
-	finalCwd, extraErr := applyPhysicalDirChanges(cwd, extraDirs, resolved.CommandLabel)
-	if extraErr != "" {
-		return nil, "", false, extraErr
-	}
-	return resolved, finalCwd, true, ""
-}
-
-func resolveDeliveryTargetRef(ctx context.Context, repoRoot string, intent *deliveryIntent) (string, string) {
-	targetRef := strings.TrimSpace(intent.TargetRef)
-	if intent.IsGitPush {
-		effectiveRemote, pushCfgErr := checkGitPushRepoConfig(ctx, repoRoot, intent)
-		if pushCfgErr != "" {
-			return "", fmt.Sprintf("%s: %s", intent.CommandLabel, pushCfgErr)
-		}
-		if intent.ImplicitPushRefspec {
-			resolvedRef, refCfgErr := resolveImplicitGitPushTargetRef(ctx, repoRoot, effectiveRemote)
-			if refCfgErr != "" {
-				return "", fmt.Sprintf("%s: %s", intent.CommandLabel, refCfgErr)
-			}
-			targetRef = resolvedRef
-		}
-	}
-	if intent.IsGhDelivery && intent.GhReleaseTag != "" {
-		resolvedGhRef, ghRefErr := resolveGhReleaseTargetRef(ctx, repoRoot, intent.GhReleaseTag, targetRef)
-		if ghRefErr != "" {
-			return "", fmt.Sprintf("%s: %s", intent.CommandLabel, ghRefErr)
-		}
-		targetRef = resolvedGhRef
-	}
-	if targetRef == "" {
-		targetRef = "HEAD"
-	}
-	cleanRef, refErr := validateDeliveryTargetRef(targetRef)
-	if refErr != nil {
-		return "", fmt.Sprintf("%s: Ziel-Ref nicht eindeutig: %v", intent.CommandLabel, refErr)
-	}
-	return cleanRef, ""
-}
-
 func (e *Extension) verifyDeliveryIntent(
 	ctx context.Context,
 	call *core.Call,
 	rc Config,
 	session int,
-	intent *deliveryIntent,
+	intent *shellguard.DeliveryIntent,
 ) {
 	effectiveCwd, cwdErr := e.resolveSessionCwd(ctx, session, intent.CommandLabel)
 	if cwdErr != "" {
 		e.blockTerminalCall(call, cwdErr)
 		return
 	}
-	if envErr := checkInheritedProcessEnv(intent.IsGhDelivery, intentHasRelativeCd(intent)); envErr != "" {
+	if envErr := shellguard.CheckInheritedProcessEnv(intent.IsGhDelivery, shellguard.HasRelativeCd(intent)); envErr != "" {
 		e.blockTerminalCall(call, fmt.Sprintf("%s: %s", intent.CommandLabel, envErr))
 		return
 	}
 
-	resolvedIntent, resolvedCwd, isDelivery, resolveErr := resolvePendingDeliveryIntent(ctx, effectiveCwd, intent)
+	resolvedIntent, resolvedCwd, isDelivery, resolveErr := shellguard.ResolvePendingDeliveryIntent(ctx, effectiveCwd, intent)
 	if resolveErr != "" {
 		e.blockTerminalCall(call, resolveErr)
 		return
@@ -611,7 +286,7 @@ func (e *Extension) verifyDeliveryIntent(
 	intent = resolvedIntent
 	effectiveCwd = resolvedCwd
 
-	topRaw, topErr := runGit(ctx, effectiveCwd, "rev-parse", "--show-toplevel")
+	topRaw, topErr := gitscope.RunGit(ctx, effectiveCwd, "rev-parse", "--show-toplevel")
 	if topErr != nil || strings.TrimSpace(string(topRaw)) == "" {
 		e.blockTerminalCall(call, fmt.Sprintf("%s: Verzeichnis %q ist kein Git-Repository", intent.CommandLabel, effectiveCwd))
 		return
@@ -631,7 +306,7 @@ func (e *Extension) verifyDeliveryIntent(
 		return
 	}
 	if runID == "" {
-		if memRun, hasMem := e.lastRunForTask(taskID); hasMem && (memRun.RepoID == "" || memRun.RepoID == repoID) {
+		if memRun, hasMem := e.session.lastRunForTask(taskID); hasMem && (memRun.RepoID == "" || memRun.RepoID == repoID) {
 			runID = memRun.RunID
 		}
 	}
@@ -640,7 +315,7 @@ func (e *Extension) verifyDeliveryIntent(
 		return
 	}
 
-	cleanRef, refErr := resolveDeliveryTargetRef(ctx, repoRoot, intent)
+	cleanRef, refErr := shellguard.ResolveTargetRef(ctx, repoRoot, intent)
 	if refErr != "" {
 		e.blockTerminalCall(call, refErr)
 		return
@@ -665,7 +340,7 @@ func (e *Extension) verifyDeliveryIntent(
 		violations = []string{vErr.Error()}
 	}
 	passed := vErr == nil && vRes.Passed
-	e.recordVerify(VerifyReport{
+	e.session.recordVerify(VerifyReport{
 		TaskID:           taskID,
 		RunID:            runID,
 		Passed:           passed,

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -72,20 +73,20 @@ func writeSSEToolCallsResponse(w http.ResponseWriter, calls ...llm.ToolCall) {
 func setupCommitFixtureForTransport(t *testing.T) (repoDir string, cov *CommitCoverage) {
 	t.Helper()
 	repoDir = setupTempGitRepo(t)
-	baseSHA, err := ResolveCommitSHA(context.Background(), repoDir, "HEAD")
+	baseSHA, err := gitscope.ResolveCommitSHA(context.Background(), repoDir, "HEAD")
 	if err != nil {
-		t.Fatalf("ResolveCommitSHA base: %v", err)
+		t.Fatalf("gitscope.ResolveCommitSHA base: %v", err)
 	}
 	writeTestFile(t, filepath.Join(repoDir, "README.md"), []byte("line1\nupdated-with-sk-proj-CommitSecret1234567890\n"), 0o644)
 	runTestGit(t, repoDir, "add", "README.md")
 	runTestGit(t, repoDir, "commit", "-m", "update readme")
-	headSHA, err := ResolveCommitSHA(context.Background(), repoDir, "HEAD")
+	headSHA, err := gitscope.ResolveCommitSHA(context.Background(), repoDir, "HEAD")
 	if err != nil {
-		t.Fatalf("ResolveCommitSHA head: %v", err)
+		t.Fatalf("gitscope.ResolveCommitSHA head: %v", err)
 	}
-	cov, err = CollectCommitCoverage(context.Background(), repoDir, baseSHA, headSHA)
+	cov, err = gitscope.CollectCommitCoverage(context.Background(), repoDir, baseSHA, headSHA)
 	if err != nil {
-		t.Fatalf("CollectCommitCoverage: %v", err)
+		t.Fatalf("gitscope.CollectCommitCoverage: %v", err)
 	}
 	return repoDir, cov
 }
@@ -849,16 +850,16 @@ func TestNativeTransportIncrementalDeltaDiffOnReReview(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repoDir, "fix.txt"), []byte("delta-only-change\n"), 0o644); err != nil {
 		t.Fatalf("fix.txt schreiben fehlgeschlagen: %v", err)
 	}
-	if _, err := runGit(context.Background(), repoDir, "add", "fix.txt"); err != nil {
+	if _, err := gitscope.RunGit(context.Background(), repoDir, "add", "fix.txt"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runGit(context.Background(), repoDir, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "fix in round 2"); err != nil {
+	if _, err := gitscope.RunGit(context.Background(), repoDir, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "fix in round 2"); err != nil {
 		t.Fatal(err)
 	}
 
-	fullCov, err := CollectCommitCoverage(context.Background(), repoDir, baseCov.BaseSHA, "HEAD")
+	fullCov, err := gitscope.CollectCommitCoverage(context.Background(), repoDir, baseCov.BaseSHA, "HEAD")
 	if err != nil {
-		t.Fatalf("CollectCommitCoverage fehlgeschlagen: %v", err)
+		t.Fatalf("gitscope.CollectCommitCoverage fehlgeschlagen: %v", err)
 	}
 
 	var capturedPrompt string

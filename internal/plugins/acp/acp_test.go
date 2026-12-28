@@ -23,6 +23,8 @@ import (
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/extensions/session"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/terminal"
 	"github.com/Sternrassler/s0lite/internal/tools"
@@ -94,11 +96,11 @@ func runACPTestWorkerCLI(argv []string, stdin io.Reader, stdout, stderr io.Write
 	modelExt := extensions.NewModelExtension(initialCfg, hooks, client, ui)
 	cwdExt := extensions.NewCwdExtension(initialCfg, hooks, kernel, store, ui)
 	todayExt := extensions.NewTodayExtension(initialCfg, hooks)
-	inpExt := extensions.NewInputExtension(initialCfg, hooks, cmds, kernel, store, ui)
-	progExt := extensions.NewProgressExtension(initialCfg, hooks, store, client, inpExt, ui)
-	sessExt := extensions.NewSessionExtension(initialCfg, hooks, cmds, kernel, store, inpExt, ui)
+	inpExt := tui.NewInputExtension(initialCfg, hooks, cmds, kernel, store, ui)
+	progExt := tui.NewProgressExtension(initialCfg, hooks, store, client, inpExt, ui)
+	sessExt := session.NewSessionExtension(initialCfg, hooks, cmds, kernel, store, inpExt, ui)
 	sessExt.DisableForward = true
-	steerExt := extensions.NewSteerExtension(initialCfg, hooks, cmds, kernel, store, ag, inpExt, sessExt, ui)
+	steerExt := session.NewSteerExtension(initialCfg, hooks, cmds, kernel, store, ag, inpExt, sessExt, ui)
 	acpExt := NewExtension(initialCfg, hooks, cmds, kernel, store, sessExt, ui)
 
 	hooks.After("kernel.configure", -50, func(_ *core.Call) error {
@@ -289,9 +291,9 @@ func TestACPWorkerAnswerFallbackPromptConcurrencyAndHooks(t *testing.T) {
 	client := llm.NewClient(cfg, hooks, nil)
 	toolsReg := tools.NewRegistry(hooks)
 	ag := agent.NewAgent(store, client, toolsReg, hooks, cmds, cfg)
-	inpExt := extensions.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
-	progExt := extensions.NewProgressExtension(cfg, hooks, store, client, inpExt, ui)
-	sessExt := extensions.NewSessionExtension(cfg, hooks, cmds, kernel, store, inpExt, ui)
+	inpExt := tui.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
+	progExt := tui.NewProgressExtension(cfg, hooks, store, client, inpExt, ui)
+	sessExt := session.NewSessionExtension(cfg, hooks, cmds, kernel, store, inpExt, ui)
 	sessExt.DisableForward = true
 	ext := NewExtension(cfg, hooks, cmds, kernel, store, sessExt, ui)
 

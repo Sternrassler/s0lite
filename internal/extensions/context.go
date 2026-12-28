@@ -20,7 +20,7 @@ type ContextExtension struct {
 // NewContextExtension erzeugt eine konfigurierte ContextExtension.
 func NewContextExtension(cfg *core.Config, hooks *core.HookRegistry) *ContextExtension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	return &ContextExtension{
 		Config: cfg,
@@ -37,11 +37,11 @@ func (c *ContextExtension) config() *core.Config {
 }
 
 func (c *ContextExtension) currentCwd() string {
-	return resolveExtensionCwd(c.Config, nil)
+	return ResolveExtensionCwd(c.Config, nil)
 }
 
-func (c *ContextExtension) loadPromptTemplate() string {
-	return loadPromptTemplate(c.config(), "context", "prompts/context.md", "Instructions from AGENTS.md files that apply here. Follow them; later file overrides earlier.\n\n{files}")
+func (c *ContextExtension) LoadPromptTemplate() string {
+	return LoadPromptTemplate(c.config(), "context", "prompts/context.md", "Instructions from AGENTS.md files that apply here. Follow them; later file overrides earlier.\n\n{files}")
 }
 
 // Files sammelt alle existierenden AGENTS.md-Dateien nächstgelegener-zuerst je Verzeichnis
@@ -132,7 +132,7 @@ func (c *ContextExtension) Text() string {
 }
 
 func (c *ContextExtension) onAgentSections(call *core.Call) error {
-	appendRenderedSection(call, "context", 0, c.loadPromptTemplate(), "{files}", c.Text())
+	appendRenderedSection(call, "context", 0, c.LoadPromptTemplate(), "{files}", c.Text())
 	return nil
 }
 
@@ -144,7 +144,7 @@ func (c *ContextExtension) Plugin() core.Plugin {
 			Description: "System-Prompt-Section context aus AGENTS.md-Dateien",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.After("agent.sections", 0, c.onAgentSections)
+			reg.After(core.HookAgentSections, 0, c.onAgentSections)
 		},
 	}
 }

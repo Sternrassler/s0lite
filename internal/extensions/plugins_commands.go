@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 )
 
 func (p *PluginsExtension) Report(nodes []ScanNode) string {
@@ -121,9 +122,9 @@ func (p *PluginsExtension) runList() (int, error) {
 	return 0, nil
 }
 
-func (p *PluginsExtension) buildToggleChoices(found []core.Plugin, cfg *core.Config) []Choice {
+func (p *PluginsExtension) buildToggleChoices(found []core.Plugin, cfg *core.Config) []tui.Choice {
 	reg := p.plugins()
-	choices := make([]Choice, len(found))
+	choices := make([]tui.Choice, len(found))
 	for i, pl := range found {
 		enabled := reg.Enabled(pl, cfg)
 		status := "off"
@@ -143,7 +144,7 @@ func (p *PluginsExtension) buildToggleChoices(found []core.Plugin, cfg *core.Con
 		if pl.Meta.Description != "" {
 			descParts = append(descParts, core.SanitizeTerminalText(pl.Meta.Description))
 		}
-		choices[i] = Choice{
+		choices[i] = tui.Choice{
 			Value:       pl.Name,
 			Label:       fmt.Sprintf("[%s] %s", status, core.SanitizeTerminalText(pl.Name)),
 			Description: strings.Join(descParts, " · "),
@@ -170,26 +171,21 @@ func (p *PluginsExtension) runToggleDialog(ctx context.Context) (int, error) {
 		byName[pl.Name] = pl
 	}
 
-	box := NewBox()
+	box := tui.NewBox()
 	box.Label = "Plugins (Enter: toggle, Esc: close)"
 	box.Choices = p.buildToggleChoices(found, cfg)
 	if missing := p.missingConfiguredPlugins(found); len(missing) > 0 {
 		box.Note = "Not installed: " + strings.Join(missing, ", ")
 	}
-	box.OnKey = func(_ context.Context, b *Box, key KeyEvent) bool {
+	box.OnKey = func(_ context.Context, b *tui.Box, key tui.KeyEvent) bool {
 		if key.Name != "enter" {
 			return false
 		}
-		choices, _ := b.Snapshot()
-		filtered := FilterChoices(choices, b.Text)
-		if len(filtered) == 0 {
+		sel, okSel := b.SelectedChoice()
+		if !okSel {
 			return true
 		}
-		idx := max(b.menuIdx, 0)
-		if idx >= len(filtered) {
-			idx = len(filtered) - 1
-		}
-		targetName := filtered[idx].Value
+		targetName := sel.Value
 		pl, ok := byName[targetName]
 		if !ok {
 			return true
@@ -197,7 +193,7 @@ func (p *PluginsExtension) runToggleDialog(ctx context.Context) (int, error) {
 		curCfg := p.config()
 		want := !reg.Enabled(pl, curCfg)
 		if err := p.setPluginEnabled(pl, curCfg, want); err != nil {
-			b.setValidationNote(err.Error())
+			b.SetValidationNote(err.Error())
 			return true
 		}
 		newChoices := p.buildToggleChoices(found, curCfg)
@@ -205,16 +201,11 @@ func (p *PluginsExtension) runToggleDialog(ctx context.Context) (int, error) {
 		if want {
 			stateLabel = "on"
 		}
-		b.mu.Lock()
-		b.Choices = newChoices
-		b.Note = fmt.Sprintf("%s: %s (Esc to close)", targetName, stateLabel)
-		b.validationActive = false
-		b.savedNote = ""
-		b.mu.Unlock()
+		b.UpdateMenuState(newChoices, fmt.Sprintf("%s: %s (Esc to close)", targetName, stateLabel))
 		return true
 	}
 
-	selected, cancelled, err := runDialog(ctx, p.hooks(), ui, box)
+	selected, cancelled, err := tui.RunHookDialog(ctx, p.hooks(), ui, box)
 	if err != nil {
 		return 1, err
 	}
@@ -303,7 +294,7 @@ func (p *PluginsExtension) runCheckSubcommand(ctx context.Context, source string
 }
 
 func (p *PluginsExtension) downloadPlugin(ctx context.Context, src PluginSource, destDir string) (string, error) {
-	res, err := p.hooks().InvokeContext(ctx, "plugins.download", func(_ context.Context, _ *core.Call) (any, error) {
+	res, err := p.hooks().InvokeContext(ctx, core.HookPluginsDownload, func(_ context.Context, _ *core.Call) (any, error) {
 		return "", fmt.Errorf("kein Downloader für Plugin-Quelle %q registriert", src.Kind)
 	}, src, destDir)
 	if err != nil {
@@ -422,14 +413,14 @@ func (p *PluginsExtension) runInstallSubcommand(ctx context.Context, args []stri
 		for i, n := range toInstall {
 			names[i] = n.Source.Name
 		}
-		box := NewBox()
+		box := tui.NewBox()
 		box.Label = fmt.Sprintf("Install %s?", strings.Join(names, ", "))
 		box.Note = "CAUTION: Only install plugins from trusted sources"
-		box.Choices = []Choice{
+		box.Choices = []tui.Choice{
 			{Value: "cancel", Label: "no", Description: "Cancel installation", Current: true},
 			{Value: "install", Label: "yes", Description: "Download and install plugin(s)"},
 		}
-		chosen, cancelled, dlgErr := runDialog(ctx, p.hooks(), ui, box)
+		chosen, cancelled, dlgErr := tui.RunHookDialog(ctx, p.hooks(), ui, box)
 		if dlgErr != nil {
 			return 1, dlgErr
 		}
@@ -642,7 +633,7 @@ func (p *PluginsExtension) runPluginsCommand(ctx context.Context, args string) (
 	ctx = withGitHubTokenSession(ctx)
 	defer clearGitHubTokenSession(ctx)
 
-	fields := commandFieldArgs(ctx, args)
+	fields := core.CommandFieldArgs(ctx, args)
 	if len(fields) == 0 {
 		if core.Asking(ctx, p.hooks(), p.ui()) {
 			return p.runToggleDialog(ctx)
@@ -720,8 +711,8 @@ func (p *PluginsExtension) Plugin() core.Plugin {
 			Description: "Plugin-Manager (/plugins, SemVer-Checks, Dependency-Scan, Installation)",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.After("kernel.configure", -100, p.onKernelConfigure)
-			reg.After("kernel.start", 10, p.onKernelStart)
+			reg.After(core.HookKernelConfigure, -100, p.onKernelConfigure)
+			reg.After(core.HookKernelStart, 10, p.onKernelStart)
 			reg.RegisterCommand(p.pluginsCommand())
 		},
 	}

@@ -301,7 +301,7 @@ func NewExtension(
 	ui *core.UI,
 ) *Extension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI
@@ -322,7 +322,7 @@ func (e *Extension) hooks() *core.HookRegistry {
 	if e != nil && e.Hooks != nil {
 		return e.Hooks
 	}
-	return core.Hooks
+	return nil
 }
 
 func (e *Extension) ui() *core.UI {

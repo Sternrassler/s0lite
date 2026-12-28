@@ -13,7 +13,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/testutil"
 )
@@ -41,7 +41,7 @@ func (b *syncBuf) Reset() {
 	b.buf.Reset()
 }
 
-func setupTranscriptTest(t *testing.T, isTTY bool) (*core.HookRegistry, *core.CommandRegistry, *chat.Store, *agent.Agent, *extensions.InputExtension, *core.UI, *syncBuf) {
+func setupTranscriptTest(t *testing.T, isTTY bool) (*core.HookRegistry, *core.CommandRegistry, *chat.Store, *agent.Agent, *tui.InputExtension, *core.UI, *syncBuf) {
 	t.Helper()
 	base := t.TempDir()
 	t.Setenv("HOME", filepath.Join(base, "user"))
@@ -59,7 +59,7 @@ func setupTranscriptTest(t *testing.T, isTTY bool) (*core.HookRegistry, *core.Co
 	store := chat.NewStore(cfg, hooks, cmds, ui)
 	ag := agent.NewAgent(store, nil, nil, hooks, cmds, cfg)
 	ag.Register(hooks, cmds)
-	inp := extensions.NewInputExtension(cfg, hooks, cmds, nil, store, ui)
+	inp := tui.NewInputExtension(cfg, hooks, cmds, nil, store, ui)
 	inp.RegisterHooks(hooks)
 	return hooks, cmds, store, ag, inp, ui, &out
 }
@@ -190,7 +190,7 @@ func TestTranscriptInteractiveViewerLiveKeepBufferedOutputResizeAndRedraw(t *tes
 	store := chat.NewStore(cfg, hooks, cmds, ui)
 	ag := agent.NewAgent(store, nil, nil, hooks, cmds, cfg)
 	ag.Register(hooks, cmds)
-	inp := extensions.NewInputExtension(cfg, hooks, cmds, nil, store, ui)
+	inp := tui.NewInputExtension(cfg, hooks, cmds, nil, store, ui)
 	inp.RegisterHooks(hooks)
 
 	tr := NewExtension(cfg, hooks, store, inp, ui)

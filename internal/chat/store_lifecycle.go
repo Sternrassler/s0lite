@@ -175,7 +175,7 @@ func (s *Store) stopWorkers(releaseLock bool) bool {
 
 func (s *Store) emitEndHook() {
 	if hooks := s.hooks(); hooks != nil {
-		_, _ = hooks.Invoke("chat.end", nil, s)
+		_, _ = hooks.Invoke(core.HookChatEnd, nil, s)
 	}
 }
 
@@ -206,7 +206,7 @@ func (s *Store) Reopen() {
 	}
 	if s.restoreChatLifecycle() {
 		if hooks := s.hooks(); hooks != nil {
-			_, _ = hooks.Invoke("chat.start", nil, s)
+			_, _ = hooks.Invoke(core.HookChatStart, nil, s)
 		}
 	}
 }
@@ -288,21 +288,27 @@ func (s *Store) ClearContext(ctx context.Context) error {
 			}
 		} else if s.Config != nil && s.Config.LocalDir != "" {
 			s.Config.LocalDir = ""
-			_ = s.Config.Reload()
-			_ = s.Config.ApplyEnv()
+			if err := s.Config.Reload(); err != nil {
+				s.opMu.Unlock()
+				return err
+			}
+			if err := s.Config.ApplyEnv(); err != nil {
+				s.opMu.Unlock()
+				return err
+			}
 		}
 		s.opMu.Unlock()
 
 		if hooks := s.hooks(); hooks != nil {
-			_, _ = hooks.Invoke("chat.new", nil, s)
-			_, _ = hooks.Invoke("chat.start", nil, s)
+			_, _ = hooks.Invoke(core.HookChatNew, nil, s)
+			_, _ = hooks.Invoke(core.HookChatStart, nil, s)
 		}
 		s.ui().Clear()
 		return nil
 	}
 
 	if hooks := s.hooks(); hooks != nil {
-		_, err := hooks.InvokeContext(ctx, "chat.change", func(callCtx context.Context, _ *core.Call) (any, error) {
+		_, err := hooks.InvokeContext(ctx, core.HookChatChange, func(callCtx context.Context, _ *core.Call) (any, error) {
 			return nil, clearBody(callCtx)
 		}, "clear", "", s)
 		return err
@@ -336,7 +342,7 @@ func (s *Store) checkReady(ctx context.Context) error {
 	if hooks == nil {
 		return nil
 	}
-	res, err := hooks.InvokeContext(ctx, "agent.ready", func(_ context.Context, _ *core.Call) (any, error) {
+	res, err := hooks.InvokeContext(ctx, core.HookAgentReady, func(_ context.Context, _ *core.Call) (any, error) {
 		return true, nil
 	})
 	if err != nil {
@@ -357,7 +363,7 @@ func (s *Store) acquireReady(ctx context.Context) (func(), error) {
 		return func() {}, nil
 	}
 
-	lockRes, lockErr := hooks.InvokeContext(ctx, "agent.acquire_idle", func(_ context.Context, _ *core.Call) (any, error) {
+	lockRes, lockErr := hooks.InvokeContext(ctx, core.HookAgentAcquireIdle, func(_ context.Context, _ *core.Call) (any, error) {
 		return nil, nil
 	})
 	if lockErr != nil {
@@ -429,22 +435,7 @@ func readChatSummary(id, dir string) (ChatSummary, bool) {
 	sum := ChatSummary{ID: id}
 	if metaErr == nil {
 		sum.Updated = metaInfo.ModTime()
-		if raw, err := os.ReadFile(metaPath); err == nil && len(bytes.TrimSpace(raw)) > 0 {
-			var m map[string]any
-			if err := json.Unmarshal(raw, &m); err == nil && m != nil {
-				if v, ok := m["cwd"].(string); ok {
-					sum.Cwd = v
-				}
-				if v, ok := m["title"].(string); ok {
-					sum.Title = v
-				}
-				if v, ok := m["created"].(string); ok {
-					if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
-						sum.Created = t
-					}
-				}
-			}
-		}
+		applyChatMetaSummary(metaPath, &sum)
 	}
 	if msgErr == nil && msgInfo.ModTime().After(sum.Updated) {
 		sum.Updated = msgInfo.ModTime()
@@ -477,6 +468,28 @@ func readChatSummary(id, dir string) (ChatSummary, bool) {
 	}
 
 	return sum, true
+}
+
+func applyChatMetaSummary(metaPath string, sum *ChatSummary) {
+	raw, err := os.ReadFile(metaPath)
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		return
+	}
+	if v, ok := m["cwd"].(string); ok {
+		sum.Cwd = v
+	}
+	if v, ok := m["title"].(string); ok {
+		sum.Title = v
+	}
+	if v, ok := m["created"].(string); ok {
+		if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
+			sum.Created = t
+		}
+	}
 }
 
 type loadedResumeData struct {
@@ -676,7 +689,7 @@ func (s *Store) loadAndSwitchResume(switchCtx context.Context, id, targetDir str
 	}
 
 	if hooks := s.hooks(); hooks != nil {
-		_, _ = hooks.InvokeContext(switchCtx, "chat.start", nil, s)
+		_, _ = hooks.InvokeContext(switchCtx, core.HookChatStart, nil, s)
 	}
 	return nil
 }
@@ -690,7 +703,7 @@ func (s *Store) resumeChatBody(callCtx context.Context, id string) error {
 		return err
 	}
 	if hooks := s.hooks(); hooks != nil {
-		_, err := hooks.InvokeContext(callCtx, "chat.resume", func(switchCtx context.Context, _ *core.Call) (any, error) {
+		_, err := hooks.InvokeContext(callCtx, core.HookChatResume, func(switchCtx context.Context, _ *core.Call) (any, error) {
 			return nil, s.loadAndSwitchResume(switchCtx, id, targetDir)
 		}, id, s)
 		return err
@@ -711,7 +724,7 @@ func (s *Store) Resume(ctx context.Context, id string) error {
 	defer s.switchMu.Unlock()
 
 	if hooks := s.hooks(); hooks != nil {
-		_, err := hooks.InvokeContext(ctx, "chat.change", func(callCtx context.Context, _ *core.Call) (any, error) {
+		_, err := hooks.InvokeContext(ctx, core.HookChatChange, func(callCtx context.Context, _ *core.Call) (any, error) {
 			return nil, s.resumeChatBody(callCtx, trimmed)
 		}, "resume", trimmed, s)
 		return err
@@ -763,7 +776,7 @@ func (s *Store) Old(days int) ([]string, error) {
 	}
 
 	if hooks := s.hooks(); hooks != nil {
-		res, err := hooks.Invoke("chat.old", func(_ *core.Call) (any, error) {
+		res, err := hooks.Invoke(core.HookChatOld, func(_ *core.Call) (any, error) {
 			return collect()
 		}, days)
 		if err != nil {

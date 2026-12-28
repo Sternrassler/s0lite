@@ -30,7 +30,7 @@ func NewHeaderExtension(
 	skillsExt *SkillsExtension,
 ) *HeaderExtension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI
@@ -49,7 +49,7 @@ func (h *HeaderExtension) hooks() *core.HookRegistry {
 	if h != nil && h.Hooks != nil {
 		return h.Hooks
 	}
-	return core.Hooks
+	return nil
 }
 
 func (h *HeaderExtension) ui() *core.UI {
@@ -68,7 +68,7 @@ func (h *HeaderExtension) config() *core.Config {
 }
 
 func (h *HeaderExtension) currentCwd() string {
-	return resolveExtensionCwd(h.Config, nil)
+	return ResolveExtensionCwd(h.Config, nil)
 }
 
 func hasConfigFiles(dir string) bool {
@@ -127,7 +127,7 @@ func (h *HeaderExtension) Hierarchy(full bool) []string {
 
 	out := make([]string, 0, len(roots))
 	for _, r := range roots {
-		label := core.SanitizeTerminalText(shortenHome(r))
+		label := core.SanitizeTerminalText(ShortenHome(r))
 		if isSamePath(r, closest) {
 			label += " (read-write)"
 		} else {
@@ -162,12 +162,12 @@ func (h *HeaderExtension) onKernelStart(_ *core.Call) error {
 	cwd := h.currentCwd()
 
 	ui.Write(fmt.Sprintf("s0lite %s\n", core.SanitizeTerminalText(core.Version)), core.WriteOptions{Bold: true})
-	ui.Write(fmt.Sprintf("CWD: %s\n", core.SanitizeTerminalText(shortenHome(cwd))), core.WriteOptions{Color: "muted"})
+	ui.Write(fmt.Sprintf("CWD: %s\n", core.SanitizeTerminalText(ShortenHome(cwd))), core.WriteOptions{Color: "muted"})
 
 	if untrusted := untrustedProjectDirs(cwd); len(untrusted) > 0 {
 		shortDirs := make([]string, len(untrusted))
 		for i, dir := range untrusted {
-			shortDirs[i] = core.SanitizeTerminalText(shortenHome(dir))
+			shortDirs[i] = core.SanitizeTerminalText(ShortenHome(dir))
 		}
 		ui.Write(fmt.Sprintf("▲ Untrusted: %s — run /trust\n", strings.Join(shortDirs, ", ")), core.WriteOptions{Color: "warning"})
 	}
@@ -193,7 +193,7 @@ func (h *HeaderExtension) onKernelStart(_ *core.Call) error {
 	if len(ctxFiles) > 0 {
 		ui.Write("Context:\n", core.WriteOptions{Color: "muted"})
 		for _, ctxFile := range slices.Backward(ctxFiles) {
-			ui.Write("  "+core.SanitizeTerminalText(shortenHome(ctxFile))+"\n", core.WriteOptions{Color: "muted"})
+			ui.Write("  "+core.SanitizeTerminalText(ShortenHome(ctxFile))+"\n", core.WriteOptions{Color: "muted"})
 		}
 	}
 
@@ -211,7 +211,7 @@ func (h *HeaderExtension) Plugin() core.Plugin {
 			Description: "Session-Header nach kernel.start und Config-Root-Hierarchie",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.After("kernel.start", 0, h.onKernelStart)
+			reg.After(core.HookKernelStart, 0, h.onKernelStart)
 		},
 	}
 }

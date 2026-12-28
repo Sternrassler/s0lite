@@ -49,7 +49,7 @@ func NewInfoExtension(
 	modelExt *ModelExtension,
 ) *InfoExtension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI
@@ -72,14 +72,14 @@ func (i *InfoExtension) hooks() *core.HookRegistry {
 	if i != nil && i.Hooks != nil {
 		return i.Hooks
 	}
-	return core.Hooks
+	return nil
 }
 
 func (i *InfoExtension) plugins() *core.PluginRegistry {
 	if i != nil && i.Plugins != nil {
 		return i.Plugins
 	}
-	return core.Plugins
+	return nil
 }
 
 func (i *InfoExtension) ui() *core.UI {
@@ -98,7 +98,7 @@ func (i *InfoExtension) config() *core.Config {
 }
 
 func (i *InfoExtension) currentCwd() string {
-	return resolveExtensionCwd(i.Config, nil)
+	return ResolveExtensionCwd(i.Config, nil)
 }
 
 func (i *InfoExtension) commandPath() string {
@@ -271,7 +271,7 @@ func (i *InfoExtension) Collect(ctx context.Context) ([]InfoSection, error) {
 	}
 
 	hookExtras := make(map[string]any)
-	res, err := i.hooks().InvokeContext(ctx, "extensions.info.info", func(_ context.Context, _ *core.Call) (any, error) {
+	res, err := i.hooks().InvokeContext(ctx, core.HookExtensionsInfo, func(_ context.Context, _ *core.Call) (any, error) {
 		return &sections, nil
 	}, &sections, hookExtras)
 	if err != nil {

@@ -5,18 +5,21 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
-func setupPasteTestEnv(t *testing.T) (*core.HookRegistry, *chat.Store, *agent.Agent, *PasteExtension, *InputExtension) {
+func setupPasteTestEnv(t *testing.T) (*core.HookRegistry, *chat.Store, *agent.Agent, *PasteExtension, *tui.InputExtension) {
 	t.Helper()
 	base := t.TempDir()
 	t.Setenv("HOME", filepath.Join(base, "user"))
@@ -34,7 +37,7 @@ func setupPasteTestEnv(t *testing.T) (*core.HookRegistry, *chat.Store, *agent.Ag
 	ag := agent.NewAgent(store, nil, nil, hooks, cmds, cfg)
 	pasteExt := NewPasteExtension(cfg, hooks, store, ag, ui)
 	testutil.InitPlugin(pasteExt.Plugin(), hooks, cmds)
-	inpExt := NewInputExtension(cfg, hooks, cmds, nil, store, ui)
+	inpExt := tui.NewInputExtension(cfg, hooks, cmds, nil, store, ui)
 	inpExt.Register(hooks, cmds)
 	return hooks, store, ag, pasteExt, inpExt
 }
@@ -94,7 +97,7 @@ func TestPasteAtomicMarkerDeletionWithBackspaceAndDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	box := NewBox()
+	box := tui.NewBox()
 	box.Session = true
 	box.Insert("vor ")
 	box.Paste(marker)
@@ -106,7 +109,7 @@ func TestPasteAtomicMarkerDeletionWithBackspaceAndDelete(t *testing.T) {
 
 	// Backspace direkt hinter Marker löscht den gesamten Marker atomar
 	box.Pos = len([]rune("vor " + marker))
-	_, _, _ = inpExt.ProcessKey(context.Background(), box, KeyEvent{Name: "backspace"}, 80)
+	_, _, _ = inpExt.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "backspace"}, 80)
 	if box.Text != "vor  nach" || box.Pos != len([]rune("vor ")) {
 		t.Fatalf("Nach atomarem Backspace = (%q, %d), erwartet (\"vor  nach\", 4)", box.Text, box.Pos)
 	}
@@ -116,7 +119,7 @@ func TestPasteAtomicMarkerDeletionWithBackspaceAndDelete(t *testing.T) {
 		t.Fatalf("Undo nach Marker-Löschen = %q, erwartet %q", box.Text, wantFull)
 	}
 	box.Pos = len([]rune("vor "))
-	_, _, _ = inpExt.ProcessKey(context.Background(), box, KeyEvent{Name: "delete"}, 80)
+	_, _, _ = inpExt.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "delete"}, 80)
 	if box.Text != "vor  nach" || box.Pos != len([]rune("vor ")) {
 		t.Fatalf("Nach atomarem Delete = (%q, %d), erwartet (\"vor  nach\", 4)", box.Text, box.Pos)
 	}
@@ -143,9 +146,9 @@ func TestPasteClipboardImageMocksAndAgentContentExpansion(t *testing.T) {
 	}
 
 	// Leerer Bracketed Paste prüft ClipboardImage() und legt <chat>/uploads/1.png + [Image] an
-	box := NewBox()
+	box := tui.NewBox()
 	box.Session = true
-	_, _, _ = inpExt.ProcessKey(context.Background(), box, KeyEvent{Name: "paste", Text: ""}, 80)
+	_, _, _ = inpExt.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "paste", Text: ""}, 80)
 	if box.Text != "[Image]" {
 		t.Fatalf("Nach leerem Paste mit Clipboard-PNG = %q, erwartet \"[Image]\"", box.Text)
 	}
@@ -168,7 +171,7 @@ func TestPasteClipboardImageMocksAndAgentContentExpansion(t *testing.T) {
 		return nil, errors.New("unexpected")
 	}
 	box.Insert(" ")
-	_, _, _ = inpExt.ProcessKey(context.Background(), box, KeyEvent{Name: "ctrl+v"}, 80)
+	_, _, _ = inpExt.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "ctrl+v"}, 80)
 	if box.Text != "[Image] [Image #2]" {
 		t.Fatalf("Nach Ctrl+V mit 2. Bild = %q, erwartet \"[Image] [Image #2]\"", box.Text)
 	}
@@ -241,13 +244,13 @@ func TestPasteClipboardImageMocksAndAgentContentExpansion(t *testing.T) {
 func TestPasteCtrlVNotesFallbackDirSizeLimitAndSymlinkHardening(t *testing.T) {
 	_, _, _, pasteExt, inpExt := setupPasteTestEnv(t)
 
-	// 1. Ctrl+V ohne Bild zeigt klare Note auf der Box (ID 9753b18e2b2d)
+	// 1. Ctrl+V ohne Bild zeigt klare Note auf der tui.Box (ID 9753b18e2b2d)
 	pasteExt.ClipboardImageFunc = func(context.Context) ([]byte, error) {
 		return nil, nil
 	}
-	box := NewBox()
+	box := tui.NewBox()
 	box.Session = true
-	_, _, _ = inpExt.ProcessKey(context.Background(), box, KeyEvent{Name: "ctrl+v"}, 80)
+	_, _, _ = inpExt.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "ctrl+v"}, 80)
 	_, noteNoImg := box.Snapshot()
 	if !strings.Contains(noteNoImg, "Kein Bild in der Zwischenablage") {
 		t.Fatalf("Ctrl+V ohne Bild hätte Note setzen müssen, bekam %q", noteNoImg)
@@ -259,7 +262,7 @@ func TestPasteCtrlVNotesFallbackDirSizeLimitAndSymlinkHardening(t *testing.T) {
 	pasteExt.ExecCommandFunc = func(context.Context, string, ...string) ([]byte, error) {
 		return nil, errClipboardTooLarge
 	}
-	_, _, _ = inpExt.ProcessKey(context.Background(), box, KeyEvent{Name: "ctrl+v"}, 80)
+	_, _, _ = inpExt.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "ctrl+v"}, 80)
 	_, noteErr := box.Snapshot()
 	if !strings.Contains(noteErr, "Maximalgröße") {
 		t.Fatalf("Ctrl+V bei Größenlimit-Fehler hätte Note setzen müssen, bekam %q", noteErr)
@@ -325,5 +328,64 @@ func TestPasteCtrlVNotesFallbackDirSizeLimitAndSymlinkHardening(t *testing.T) {
 	}
 	if _, err := noStorePaste.Expand(context.Background(), "[Image]"); err == nil {
 		t.Fatal("Expand hätte einen Symlink als Upload-Datei ablehnen müssen")
+	}
+}
+
+func TestProcessKeyNonVoiceHookCompatibilityWithKeyMap(t *testing.T) {
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	ui := core.NewUI(strings.NewReader(""), io.Discard, io.Discard, func() bool { return false })
+	inp := tui.NewInputExtension(nil, hooks, cmds, nil, nil, ui)
+	paste := NewPasteExtension(nil, hooks, nil, nil, ui)
+	testutil.InitPlugin(paste.Plugin(), hooks, nil)
+
+	var events []string
+	// Pass-through-Hook auf f8 (analog s0lite/update) darf keyHandler-Map nicht blockieren.
+	hooks.Before("input.key", 0, func(c *core.Call) error {
+		if len(c.Args) >= 2 {
+			if k, ok := c.Args[1].(tui.KeyEvent); ok && k.Name == "f8" {
+				events = append(events, "hook:f8")
+			}
+		}
+		return nil
+	})
+	inp.On("f8", func(_ context.Context, _ *tui.Box, _ tui.KeyEvent) bool {
+		events = append(events, "map:f8")
+		return true
+	})
+	inp.On("f5", func(_ context.Context, _ *tui.Box, _ tui.KeyEvent) bool {
+		events = append(events, "map:f5")
+		return true
+	})
+
+	box := tui.NewBox()
+	box.Session = true
+	marker := paste.RegisterTextPaste(strings.Repeat("a", PasteCharThreshold+10))
+	box.Text = "vor " + marker
+	box.Pos = len([]rune(box.Text))
+
+	// Paste-Hook konsumiert Backspace auf Paste-Marker atomar.
+	_, _, err := inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "backspace"}, 80)
+	if err != nil {
+		t.Fatalf("ProcessKey(backspace) Fehler: %v", err)
+	}
+	if box.Text != "vor " {
+		t.Fatalf("Paste-Marker nach Backspace nicht atomar entfernt: %q", box.Text)
+	}
+
+	// Nicht von Paste behandelte Taste (f5) fällt an die keyHandler-Map durch.
+	_, _, err = inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
+	if err != nil {
+		t.Fatalf("ProcessKey(f5) Fehler: %v", err)
+	}
+	// Pass-through-Hook (f8) läuft vor der keyHandler-Map und reicht durch.
+	_, _, err = inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f8"}, 80)
+	if err != nil {
+		t.Fatalf("ProcessKey(f8) Fehler: %v", err)
+	}
+
+	want := []string{"map:f5", "hook:f8", "map:f8"}
+	if !slices.Equal(events, want) {
+		t.Fatalf("Event-Reihenfolge = %v, erwartet %v", events, want)
 	}
 }

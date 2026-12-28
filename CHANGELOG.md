@@ -3,6 +3,29 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.5] - 2026-12-28
+
+### Changed
+- **Explicit DI & removal of global mutable state (`cmd/s0lite/`, `internal/core/`, `internal/extensions/`, `internal/plugins/*`, `internal/tools/`):**
+  - Eliminated global extension/tool registries, goroutine-ID context fallback hacks, legacy `Plugin.Init` entry points, and unnecessary `init()` hooks in favor of explicit dependency injection in `cmd/s0lite/runtime.go`.
+  - Enforced via `TestArchitectureNoGlobalRegistriesOrGoroutineIDHack`.
+- **Canonical hook contract (`internal/core/hook_names.go`):**
+  - Centralized all 93 canonical hook names as typed `core.Hook*` constants and migrated all 78 production call sites; enforced via `TestArchitectureHookContract`.
+- **Layered `internal/extensions` modularization (`internal/extensions/{,tui,session,compact}`):**
+  - Split `internal/extensions` into four acyclic domain packages (`tui` leaf, `session -> tui`, root `extensions -> tui`, `compact -> root + tui`) with encapsulated `Box` and `SkillsExtension` methods.
+  - Enforced via `TestArchitectureExtensionsLayering`.
+- **Review plugin modularization (`internal/plugins/review/{,gitscope,shellguard}`):**
+  - Extracted acyclic `gitscope` and `shellguard` subpackages and slimmed `review.Extension` via `extension_state.go`.
+- **Provider hooks & shared helper consolidation (`internal/llm/provider_hooks.go`, `internal/core/helpers.go`, `internal/llm/retry.go`):**
+  - Consolidated duplicated provider lifecycle hooks and retry/helper logic across LLM providers.
+- **Complexity & error-handling ratchets (`.golangci.yml`):**
+  - Refactored all `gocognit >= 75` and `nestif >= 13` hotspots, resolved swallowed non-test errors, and enabled `errcheck`, `gocognit`, and `nestif` ratchets in `.golangci.yml`.
+
+### Documentation
+- Added five Architecture Decision Records (`docs/adr/0002` through `0006`) with measurable revisit triggers covering zero external dependencies, explicit DI, canonical hook contracts, review-plugin modularization, and architecture fitness functions / lint ratchets.
+- Updated `docs/architecture.md`, `docs/development.md`, `docs/plugins/review.md`, `docs/nfr/profil-und-szenarien.md`, `docs/a0lite-erweiterungen.md`, and `README.md` to reflect the refactored package structure and plugin counts.
+- Regenerated and browser-verified Archify diagrams (`docs/diagrams/architecture`, `docs/diagrams/a0lite-extensions`, `docs/diagrams/review-gate`).
+
 ## [0.3.4] - 2026-12-28
 
 ### Changed

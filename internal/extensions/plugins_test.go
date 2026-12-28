@@ -16,6 +16,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
@@ -325,14 +326,14 @@ func TestPluginsTTYToggleDialogAndChangedSkillRediscovery(t *testing.T) {
 		return nil
 	})
 
-	// Test 1: Real InputExtension + Pipe -> Enter schaltet acme/skillplug sofort um, Esc schließt und löst Changed aus.
+	// Test 1: Real tui.InputExtension + Pipe -> Enter schaltet acme/skillplug sofort um, Esc schließt und löst Changed aus.
 	pr, pw := io.Pipe()
 	defer pr.Close()
 	defer pw.Close()
 	var ttyOut bytes.Buffer
 	ttyUI := core.NewUI(pr, &ttyOut, io.Discard, func() bool { return true })
 	ttyUI.IsStdinTTY = func() bool { return true }
-	inpExt := NewInputExtension(cfg, hooks, cmds, kernel, nil, ttyUI)
+	inpExt := tui.NewInputExtension(cfg, hooks, cmds, kernel, nil, ttyUI)
 	inpExt.AskingFunc = func() bool { return true }
 	inpExt.Register(hooks, cmds)
 

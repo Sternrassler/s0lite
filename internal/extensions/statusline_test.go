@@ -1,4 +1,4 @@
-package extensions
+package extensions_test
 
 import (
 	"bytes"
@@ -12,6 +12,10 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/extensions/compact"
+	"github.com/Sternrassler/s0lite/internal/extensions/session"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/terminal"
 	"github.com/Sternrassler/s0lite/internal/testutil"
@@ -61,18 +65,18 @@ func TestStatuslineAllSevenStandardItemsInOrder(t *testing.T) {
 	mgr := terminal.NewManager(hooks, ui)
 	defer mgr.CloseAll()
 
-	cwdExt := NewCwdExtension(cfg, hooks, kernel, store, ui)
-	modelExt := NewModelExtension(cfg, hooks, client, ui)
-	ctxExt := NewContextExtension(cfg, hooks)
-	skillsExt := NewSkillsExtension(cfg, hooks, plugins)
-	compactExt := NewCompactExtension(cfg, hooks, store, client, nil, ui, ctxExt, skillsExt)
-	waitExt := NewWaitExtension(hooks, kernel, nil, ui)
+	cwdExt := extensions.NewCwdExtension(cfg, hooks, kernel, store, ui)
+	modelExt := extensions.NewModelExtension(cfg, hooks, client, ui)
+	ctxExt := extensions.NewContextExtension(cfg, hooks)
+	skillsExt := extensions.NewSkillsExtension(cfg, hooks, plugins)
+	compactExt := compact.NewCompactExtension(cfg, hooks, store, client, nil, ui, ctxExt, skillsExt)
+	waitExt := session.NewWaitExtension(hooks, kernel, nil, ui)
 	waitExt.Unit = time.Minute
 	defer waitExt.Stop()
-	bgExt := NewBackgroundExtension(mgr, hooks, kernel, ui)
-	cacheExt := NewCacheExtension(cfg, hooks)
-	titleExt := NewTitleExtension(store, ui)
-	statuslineExt := NewStatuslineExtension(cfg, hooks, ui)
+	bgExt := session.NewBackgroundExtension(mgr, hooks, kernel, ui)
+	cacheExt := compact.NewCacheExtension(cfg, hooks)
+	titleExt := session.NewTitleExtension(store, ui)
+	statuslineExt := extensions.NewStatuslineExtension(cfg, hooks, ui)
 
 	// Über PluginRegistry registrieren (lädt alphabetisch: background vor wait!).
 	for _, p := range []core.Plugin{
@@ -144,7 +148,7 @@ func TestStatuslinePackNoBreakAndHighlightFirstChar(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return true })
 	hooks := core.NewHookRegistry()
-	s := NewStatuslineExtension(nil, hooks, ui)
+	s := extensions.NewStatuslineExtension(nil, hooks, ui)
 
 	// Items: width 24 -> "~/work  ✻ sonnet-4-5" = 6 + 2 + 12 = 20 <= 24;
 	// + "  ⊞ 12k" = 20 + 2 + 5 = 27 > 24 -> Umbruch vor "⊞ 12k";
@@ -163,13 +167,13 @@ func TestStatuslinePackNoBreakAndHighlightFirstChar(t *testing.T) {
 		t.Fatalf("Zeile 1 = %q, erwartet %q", lines[1], wantSecond)
 	}
 
-	// Überlanges Einzel-Item wird niemals innerhalb des Items umgebrochen.
+	// Überlanges Einzel-extensions.Item wird niemals innerhalb des Items umgebrochen.
 	longLines := s.Pack([]string{"~/sehr/langer/pfad/ohne/umbruch", "T kurz"}, 15)
 	if len(longLines) != 2 {
-		t.Fatalf("Überlanges Item wurde umgebrochen oder falsch gepackt: %#v", longLines)
+		t.Fatalf("Überlanges extensions.Item wurde umgebrochen oder falsch gepackt: %#v", longLines)
 	}
 	if !strings.Contains(longLines[0], "/sehr/langer/pfad/ohne/umbruch") {
-		t.Fatalf("Einzel-Item-Inhalt nicht vollständig: %q", longLines[0])
+		t.Fatalf("Einzel-extensions.Item-Inhalt nicht vollständig: %q", longLines[0])
 	}
 }
 
@@ -189,19 +193,19 @@ func TestStatuslineCommandWithArgsAndPersistence(t *testing.T) {
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
 
 	hooks.After("statusline.items", -5, func(c *core.Call) error {
-		core.AppendStatusItem(c, Item{Title: "cwd", Text: "~/proj"})
+		core.AppendStatusItem(c, extensions.Item{Title: "cwd", Text: "~/proj"})
 		return nil
 	})
 	hooks.After("statusline.items", -4, func(c *core.Call) error {
-		core.AppendStatusItem(c, Item{Title: "model", Text: "✻ m1"})
+		core.AppendStatusItem(c, extensions.Item{Title: "model", Text: "✻ m1"})
 		return nil
 	})
 	hooks.After("statusline.items", -1, func(c *core.Call) error {
-		core.AppendStatusItem(c, Item{Title: "cache", Text: "↺ 40%", Off: true})
+		core.AppendStatusItem(c, extensions.Item{Title: "cache", Text: "↺ 40%", Off: true})
 		return nil
 	})
 
-	s := NewStatuslineExtension(cfg, hooks, ui)
+	s := extensions.NewStatuslineExtension(cfg, hooks, ui)
 	testutil.InitPlugin(s.Plugin(), hooks, cmds)
 
 	if code, err := cmds.Run(context.Background(), "/statusline cache model"); err != nil || code != 0 {
@@ -212,14 +216,14 @@ func TestStatuslineCommandWithArgsAndPersistence(t *testing.T) {
 	if !ok {
 		t.Fatalf("status.order nicht gespeichert")
 	}
-	if gotOrder := coerceConfigStringSlice(rawOrder); !slices.Equal(gotOrder, []string{"cache", "model"}) {
+	if gotOrder := testStringSlice(rawOrder); !slices.Equal(gotOrder, []string{"cache", "model"}) {
 		t.Fatalf("status.order = %#v, erwartet [cache model]", gotOrder)
 	}
 	rawOff, ok := cfg.Get("status.off")
 	if !ok {
 		t.Fatalf("status.off nicht gespeichert")
 	}
-	if gotOff := coerceConfigStringSlice(rawOff); !slices.Equal(gotOff, []string{"cwd"}) {
+	if gotOff := testStringSlice(rawOff); !slices.Equal(gotOff, []string{"cwd"}) {
 		t.Fatalf("status.off = %#v, erwartet [cwd]", gotOff)
 	}
 
@@ -228,7 +232,7 @@ func TestStatuslineCommandWithArgsAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sReloaded := NewStatuslineExtension(cfgReloaded, hooks, ui)
+	sReloaded := extensions.NewStatuslineExtension(cfgReloaded, hooks, ui)
 	lines := sReloaded.Lines(80)
 	if len(lines) != 1 || lines[0] != "↺ 40%  ✻ m1" {
 		t.Fatalf("Lines nach Reload = %#v, erwartet ['↺ 40%%  ✻ m1']", lines)
@@ -250,22 +254,22 @@ func TestStatuslineInteractiveDialogLeftRightEnterAndLivePreview(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return true })
 	store := chat.NewStore(cfg, hooks, cmds, ui)
-	inp := NewInputExtension(cfg, hooks, cmds, nil, store, ui)
+	inp := tui.NewInputExtension(cfg, hooks, cmds, nil, store, ui)
 
 	hooks.After("statusline.items", -5, func(c *core.Call) error {
-		core.AppendStatusItem(c, Item{Title: "cwd", Text: "~/proj"})
+		core.AppendStatusItem(c, extensions.Item{Title: "cwd", Text: "~/proj"})
 		return nil
 	})
 	hooks.After("statusline.items", -4, func(c *core.Call) error {
-		core.AppendStatusItem(c, Item{Title: "model", Text: "✻ m1"})
+		core.AppendStatusItem(c, extensions.Item{Title: "model", Text: "✻ m1"})
 		return nil
 	})
 	hooks.After("statusline.items", -1, func(c *core.Call) error {
-		core.AppendStatusItem(c, Item{Title: "cache", Text: "↺ 75%", Off: true})
+		core.AppendStatusItem(c, extensions.Item{Title: "cache", Text: "↺ 75%", Off: true})
 		return nil
 	})
 
-	s := NewStatuslineExtension(cfg, hooks, ui)
+	s := extensions.NewStatuslineExtension(cfg, hooks, ui)
 	testutil.InitPlugin(s.Plugin(), hooks, cmds)
 
 	hooks.Before("input.asking", 0, func(c *core.Call) error {
@@ -279,29 +283,29 @@ func TestStatuslineInteractiveDialogLeftRightEnterAndLivePreview(t *testing.T) {
 	var renderedLines []string
 
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		box := c.Args[0].(*Box)
+		box := c.Args[0].(*tui.Box)
 		ctx := context.Background()
 
 		// Initiale Live-Vorschau über dem Dialog: nur cwd und model aktiv.
 		previewBeforeMove = inp.Above(box)
-		renderedLines = inp.renderAllLines(box, 80, 24)
+		renderedLines = inp.RenderAllLines(box, 80, 24)
 
 		// Auswahl auf "cache" (nach unten über cwd -> model -> cache).
-		_, _, _ = inp.ProcessKey(ctx, box, KeyEvent{Name: "down"}, 80)
-		_, _, _ = inp.ProcessKey(ctx, box, KeyEvent{Name: "down"}, 80)
+		_, _, _ = inp.ProcessKey(ctx, box, tui.KeyEvent{Name: "down"}, 80)
+		_, _, _ = inp.ProcessKey(ctx, box, tui.KeyEvent{Name: "down"}, 80)
 		// Left schiebt "cache" über die Trennlinie in aktive Items.
-		_, _, _ = inp.ProcessKey(ctx, box, KeyEvent{Name: "left"}, 80)
+		_, _, _ = inp.ProcessKey(ctx, box, tui.KeyEvent{Name: "left"}, 80)
 		previewAfterEnable = inp.Above(box)
 
 		// Noch zweimal Left schiebt "cache" an den Anfang vor model und cwd.
-		_, _, _ = inp.ProcessKey(ctx, box, KeyEvent{Name: "left"}, 80)
-		_, _, _ = inp.ProcessKey(ctx, box, KeyEvent{Name: "left"}, 80)
+		_, _, _ = inp.ProcessKey(ctx, box, tui.KeyEvent{Name: "left"}, 80)
+		_, _, _ = inp.ProcessKey(ctx, box, tui.KeyEvent{Name: "left"}, 80)
 		previewAfterReorder = inp.Above(box)
 
 		// Right schiebt "cache" wieder eine Position nach rechts (nach cwd).
-		_, _, _ = inp.ProcessKey(ctx, box, KeyEvent{Name: "right"}, 80)
+		_, _, _ = inp.ProcessKey(ctx, box, tui.KeyEvent{Name: "right"}, 80)
 
-		done, _, kerr := inp.ProcessKey(ctx, box, KeyEvent{Name: "enter"}, 80)
+		done, _, kerr := inp.ProcessKey(ctx, box, tui.KeyEvent{Name: "enter"}, 80)
 		if !done || kerr != nil {
 			t.Fatalf("Enter im Dialog = (%v, %v), erwartet done=true, nil", done, kerr)
 		}
@@ -316,7 +320,7 @@ func TestStatuslineInteractiveDialogLeftRightEnterAndLivePreview(t *testing.T) {
 	if len(previewBeforeMove) != 1 || previewBeforeMove[0] != "~/proj  ✻ m1" {
 		t.Fatalf("Initiale Live-Vorschau = %#v", previewBeforeMove)
 	}
-	// Live-Vorschau steht über der Dialog-Box in renderAllLines.
+	// Live-Vorschau steht über der Dialog-tui.Box in RenderAllLines.
 	if len(renderedLines) == 0 || !strings.Contains(renderedLines[0], "~/proj  ✻ m1") {
 		t.Fatalf("Live-Vorschau nicht über Dialog gerendert: %#v", renderedLines)
 	}
@@ -328,14 +332,14 @@ func TestStatuslineInteractiveDialogLeftRightEnterAndLivePreview(t *testing.T) {
 	}
 
 	rawOrder, _ := cfg.Get("status.order")
-	if got := coerceConfigStringSlice(rawOrder); !slices.Equal(got, []string{"cwd", "cache", "model"}) {
+	if got := testStringSlice(rawOrder); !slices.Equal(got, []string{"cwd", "cache", "model"}) {
 		t.Fatalf("Gespeicherte status.order = %#v, erwartet [cwd cache model]", got)
 	}
 	rawOff, ok := cfg.Get("status.off")
 	if !ok {
 		t.Fatalf("status.off nach Speichern erwartet")
 	}
-	if gotOff := coerceConfigStringSlice(rawOff); len(gotOff) != 0 {
+	if gotOff := testStringSlice(rawOff); len(gotOff) != 0 {
 		t.Fatalf("Gespeicherte status.off = %#v, erwartet leer", gotOff)
 	}
 }
@@ -373,16 +377,35 @@ func TestStatuslineModelItemWithReasoningEffort(t *testing.T) {
 			}
 			hooks := core.NewHookRegistry()
 			ui := core.NewUI(nil, &bytes.Buffer{}, &bytes.Buffer{}, func() bool { return false })
-			testutil.InitPlugin((NewModelExtension(cfg, hooks, nil, ui)).Plugin(), hooks, nil)
-			sl := NewStatuslineExtension(cfg, hooks, ui)
+			testutil.InitPlugin((extensions.NewModelExtension(cfg, hooks, nil, ui)).Plugin(), hooks, nil)
+			sl := extensions.NewStatuslineExtension(cfg, hooks, ui)
 
 			items := sl.Items()
 			if len(items) != 1 {
-				t.Fatalf("erwartete 1 Item, bekam %#v", items)
+				t.Fatalf("erwartete 1 extensions.Item, bekam %#v", items)
 			}
 			if items[0].Text != tc.expect {
 				t.Fatalf("model item = %q, erwartet %q", items[0].Text, tc.expect)
 			}
 		})
+	}
+}
+
+func testStringSlice(v any) []string {
+	switch x := v.(type) {
+	case []string:
+		return append([]string(nil), x...)
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, item := range x {
+			if str, ok := item.(string); ok {
+				if t := strings.TrimSpace(str); t != "" {
+					out = append(out, t)
+				}
+			}
+		}
+		return out
+	default:
+		return nil
 	}
 }

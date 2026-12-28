@@ -15,8 +15,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
-	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/extensions/session"
 	mcpplugin "github.com/Sternrassler/s0lite/internal/plugins/mcp"
 	"github.com/Sternrassler/s0lite/internal/plugins/memory"
 	"github.com/Sternrassler/s0lite/internal/terminal"
@@ -63,7 +62,7 @@ func forwardTargetSession(ctx context.Context, opts launchOptions, ui *core.UI) 
 		ui.Fail(errors.New("--session=<id> erfordert einen Befehl"))
 		return true, 1
 	}
-	code, fwdErr := extensions.ForwardSessionCommand(ctx, targetSession, opts.rest, ui)
+	code, fwdErr := session.ForwardSessionCommand(ctx, targetSession, opts.rest, ui)
 	if fwdErr != nil {
 		ui.Fail(fwdErr)
 		if code == 0 {
@@ -98,7 +97,7 @@ func startMemoryAndMCP(initialCfg *core.Config, kernel *core.Kernel, store *chat
 		memCoreCfg, cfgErr = core.NewConfigWithHooks(memCwd, "", kernel.Hooks)
 		if cfgErr != nil {
 			_, stderr := ui.Writers()
-			fmt.Fprintf(stderr, "Warnung: Memory-Konfiguration konnte nicht geladen werden: %v\n", cfgErr)
+			_, _ = fmt.Fprintf(stderr, "Warnung: Memory-Konfiguration konnte nicht geladen werden: %v\n", cfgErr)
 		}
 	}
 	memCfg := memory.LoadConfig(memCoreCfg, memCwd)
@@ -107,11 +106,11 @@ func startMemoryAndMCP(initialCfg *core.Config, kernel *core.Kernel, store *chat
 	memExt.RegisterCommand(kernel.Commands)
 	if err := mcpExt.Start(); err != nil {
 		_, stderr := ui.Writers()
-		fmt.Fprintf(stderr, "Warnung: MCP-Bridge konnte nicht gestartet werden: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "Warnung: MCP-Bridge konnte nicht gestartet werden: %v\n", err)
 	}
 	if err := memExt.Start(context.Background()); err != nil {
 		_, stderr := ui.Writers()
-		fmt.Fprintf(stderr, "Warnung: Memory-Adapter konnte nicht gestartet werden: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "Warnung: Memory-Adapter konnte nicht gestartet werden: %v\n", err)
 	} else {
 		memExt.CwdFunc = func() string {
 			if d, ok := mgr.SessionCwd(0); ok && d != "" {
@@ -123,7 +122,7 @@ func startMemoryAndMCP(initialCfg *core.Config, kernel *core.Kernel, store *chat
 		memExt.RegisterHooks(kernel.Hooks)
 	}
 	var sessionToolCalls atomic.Int64
-	kernel.Hooks.After("tools.execute", 0, func(_ *core.Call) error {
+	kernel.Hooks.After(core.HookToolsExecute, 0, func(_ *core.Call) error {
 		sessionToolCalls.Add(1)
 		return nil
 	})
@@ -150,7 +149,7 @@ func startMemoryAndMCP(initialCfg *core.Config, kernel *core.Kernel, store *chat
 func registerPluginReloadHook(kernel *core.Kernel) {
 	var loadedPluginsMu sync.Mutex
 	lastLoadedPluginsKey := "__init__"
-	kernel.Hooks.After("kernel.configure", -80, func(_ *core.Call) error {
+	kernel.Hooks.After(core.HookKernelConfigure, -80, func(_ *core.Call) error {
 		loaded := kernel.Plugins.Loaded()
 		names := make([]string, len(loaded))
 		for i, p := range loaded {
@@ -253,7 +252,7 @@ func registerFallbackOutputHooks(kernel *core.Kernel, store *chat.Store, ag *age
 	// Bei aktivem Plugin "progress" übernimmt ProgressExtension (inkl. #13-Skip via progress.begin).
 	var stream fallbackStreamBuffer
 
-	kernel.Hooks.After("agent.stream", 20, func(c *core.Call) error {
+	kernel.Hooks.After(core.HookAgentStream, 20, func(c *core.Call) error {
 		if kernel.Plugins.IsLoaded("progress") || c == nil || len(c.Args) == 0 {
 			return nil
 		}
@@ -266,7 +265,7 @@ func registerFallbackOutputHooks(kernel *core.Kernel, store *chat.Store, ag *age
 		return nil
 	})
 
-	kernel.Hooks.After("agent.state", 20, func(c *core.Call) error {
+	kernel.Hooks.After(core.HookAgentState, 20, func(c *core.Call) error {
 		if kernel.Plugins.IsLoaded("progress") || c == nil || len(c.Args) == 0 {
 			return nil
 		}
@@ -274,7 +273,7 @@ func registerFallbackOutputHooks(kernel *core.Kernel, store *chat.Store, ag *age
 		return nil
 	})
 
-	kernel.Hooks.After("agent.say", 10, func(c *core.Call) error {
+	kernel.Hooks.After(core.HookAgentSay, 10, func(c *core.Call) error {
 		var text string
 		if c != nil && len(c.Args) > 0 {
 			text, _ = c.Args[0].(string)
@@ -283,8 +282,8 @@ func registerFallbackOutputHooks(kernel *core.Kernel, store *chat.Store, ag *age
 		return nil
 	})
 
-	kernel.Hooks.After("agent.turn", 50, func(c *core.Call) error {
-		if c != nil && c.Err != nil && !errors.Is(c.Err, context.Canceled) && !errors.Is(c.Err, extensions.ErrPaused) {
+	kernel.Hooks.After(core.HookAgentTurn, 50, func(c *core.Call) error {
+		if c != nil && c.Err != nil && !errors.Is(c.Err, context.Canceled) && !errors.Is(c.Err, core.ErrPaused) {
 			if err := store.AppendScrollback("err", c.Err.Error()); err != nil {
 				ui.Fail(err)
 			}
@@ -292,7 +291,7 @@ func registerFallbackOutputHooks(kernel *core.Kernel, store *chat.Store, ag *age
 		return nil
 	})
 
-	kernel.Hooks.After("kernel.message", 0, func(c *core.Call) error {
+	kernel.Hooks.After(core.HookKernelMessage, 0, func(c *core.Call) error {
 		if c == nil || c.Err != nil || len(c.Args) == 0 {
 			return nil
 		}
@@ -356,17 +355,14 @@ func executeWithSignalStop(
 	}
 
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	ui.Hooks = hooks
 	if cmds == nil {
-		cmds = core.Commands
+		cmds = core.NewCommandRegistry()
 	}
 	if plugins == nil {
-		plugins = core.Plugins
-	}
-	if hooks != core.Hooks {
-		llm.Presets.RegisterHooks(hooks)
+		plugins = core.NewPluginRegistry()
 	}
 
 	runArgv := launchOpts.rest
@@ -420,9 +416,9 @@ func main() {
 		os.Stderr,
 		sigCh,
 		func() { signal.Stop(sigCh) },
-		core.Hooks,
-		core.Commands,
-		core.Plugins,
+		core.NewHookRegistry(),
+		core.NewCommandRegistry(),
+		core.NewPluginRegistry(),
 	)
 	signal.Stop(sigCh)
 	os.Exit(code)

@@ -65,10 +65,10 @@ type mcpFileConfig struct {
 // NewExtension erzeugt eine konfigurierte s0lite/mcp-Extension.
 func NewExtension(cfg *core.Config, hooks *core.HookRegistry, cmds *core.CommandRegistry, ui *core.UI) *Extension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if cmds == nil {
-		cmds = core.Commands
+		cmds = core.NewCommandRegistry()
 	}
 	baseDir := core.Home()
 	if strings.TrimSpace(baseDir) == "" {
@@ -95,7 +95,7 @@ func NewExtension(cfg *core.Config, hooks *core.HookRegistry, cmds *core.Command
 	ext.Bridge.IsReserved = ext.IsReserved
 	ext.Bridge.RecordUsage = func(server, tool string, ok bool, dur time.Duration) {
 		if ext.Hooks != nil {
-			_, _ = ext.Hooks.Invoke("stats.record", nil, "mcp", server+"/"+tool, ok, dur)
+			_, _ = ext.Hooks.Invoke(core.HookStatsRecord, nil, "mcp", server+"/"+tool, ok, dur)
 		}
 	}
 	ext.registerHooks()
@@ -183,31 +183,10 @@ func (e *Extension) loadConfigsLocked() error {
 	cwd := e.effectiveCwd()
 	trusted := false
 	if cwd != "" {
-		localPath := filepath.Join(cwd, ".s0lite", "mcp.json")
-		trustedPtr, trustErr := core.Trust(cwd)
-		trusted = trustErr == nil && trustedPtr != nil && *trustedPtr
-		list, err := readMCPFile(localPath, true, trusted)
+		var err error
+		trusted, err = e.loadLocalMCPFile(cwd, addCfg)
 		if err != nil {
-			if trusted {
-				return err
-			}
-			// Untrusted Projektdatei darf Start und globale Server nicht blockieren.
-			e.writeLine(fmt.Sprintf("Warnung: untrusted %s ignoriert: %v", localPath, err))
-		} else {
-			for _, srv := range list {
-				if !trusted {
-					if err := srv.Validate(); err != nil {
-						e.writeLine(fmt.Sprintf("Warnung: ungültiger untrusted MCP-Eintrag ignoriert: %v", err))
-						continue
-					}
-				}
-				if err := addCfg(srv, trusted); err != nil {
-					if trusted {
-						return err
-					}
-					continue
-				}
-			}
+			return err
 		}
 	}
 
@@ -303,11 +282,11 @@ func (e *Extension) registerHooks() {
 	if e.Hooks == nil {
 		return
 	}
-	e.Hooks.After("kernel.configure", 0, func(_ *core.Call) error {
+	e.Hooks.After(core.HookKernelConfigure, 0, func(_ *core.Call) error {
 		return e.LoadConfigs()
 	})
-	e.Hooks.After("agent.sections", 0, e.onAgentSections)
-	e.Hooks.Before("terminal.spawn", 0, func(call *core.Call) error {
+	e.Hooks.After(core.HookAgentSections, 0, e.onAgentSections)
+	e.Hooks.Before(core.HookTerminalSpawn, 0, func(call *core.Call) error {
 		if call == nil || len(call.Args) == 0 || e.Bridge == nil {
 			return nil
 		}
@@ -427,6 +406,33 @@ func (e *Extension) ensureFresh() error {
 		return e.loadConfigsLocked()
 	}
 	return nil
+}
+
+func (e *Extension) loadLocalMCPFile(cwd string, addCfg func(mcpclient.ServerConfig, bool) error) (bool, error) {
+	localPath := filepath.Join(cwd, ".s0lite", "mcp.json")
+	trustedPtr, trustErr := core.Trust(cwd)
+	trusted := trustErr == nil && trustedPtr != nil && *trustedPtr
+	list, err := readMCPFile(localPath, true, trusted)
+	if err != nil {
+		if trusted {
+			return trusted, err
+		}
+		// Untrusted Projektdatei darf Start und globale Server nicht blockieren.
+		e.writeLine(fmt.Sprintf("Warnung: untrusted %s ignoriert: %v", localPath, err))
+		return trusted, nil
+	}
+	for _, srv := range list {
+		if !trusted {
+			if err := srv.Validate(); err != nil {
+				e.writeLine(fmt.Sprintf("Warnung: ungültiger untrusted MCP-Eintrag ignoriert: %v", err))
+				continue
+			}
+		}
+		if err := addCfg(srv, trusted); err != nil && trusted {
+			return trusted, err
+		}
+	}
+	return trusted, nil
 }
 
 func (e *Extension) effectiveCwd() string {

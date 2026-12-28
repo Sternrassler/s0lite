@@ -219,13 +219,13 @@ func Plugin(mgr *Manager, ui *core.UI) core.Plugin {
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
 			if mgr != nil {
-				reg.After("chat.end", 0, func(_ *core.Call) error {
+				reg.After(core.HookChatEnd, 0, func(_ *core.Call) error {
 					mgr.ResetSession()
 					return nil
 				})
-				reg.After("compact.summary", 0, onCompactSummary(mgr))
-				reg.After("terminal.cwd", 0, onTerminalCwd(mgr))
-				reg.After("terminal.running", 0, onTerminalRunning(mgr))
+				reg.After(core.HookCompactSummary, 0, onCompactSummary(mgr))
+				reg.After(core.HookTerminalCwd, 0, onTerminalCwd(mgr))
+				reg.After(core.HookTerminalRunning, 0, onTerminalRunning(mgr))
 			}
 			reg.RegisterCommand(buildTerminalsCommand(mgr, ui))
 		},

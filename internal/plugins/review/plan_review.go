@@ -316,7 +316,7 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 	if hooks != nil {
 		for _, u := range usages {
 			if u.hasUsage {
-				_, _ = hooks.InvokeContext(ctx, "review.usage", nil, u.provider, u.model, u.usage)
+				_, _ = hooks.InvokeContext(ctx, core.HookReviewUsage, nil, u.provider, u.model, u.usage)
 			}
 		}
 	}
@@ -451,7 +451,7 @@ func readRepoScopedFile(repoRoot, relPath string, maxBytes int64) (string, strin
 	if err != nil {
 		return "", "", err
 	}
-	defer root.Close()
+	defer func() { _ = root.Close() }()
 
 	linfo, err := root.Lstat(cleaned)
 	if err != nil {
@@ -468,7 +468,7 @@ func readRepoScopedFile(repoRoot, relPath string, maxBytes int64) (string, strin
 	if err != nil {
 		return "", "", err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
 	if err != nil {

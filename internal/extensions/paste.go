@@ -20,6 +20,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
@@ -62,7 +63,7 @@ type PasteExtension struct {
 // NewPasteExtension erzeugt eine konfigurierte PasteExtension.
 func NewPasteExtension(cfg *core.Config, hooks *core.HookRegistry, store *chat.Store, ag *agent.Agent, ui *core.UI) *PasteExtension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI
@@ -175,7 +176,7 @@ func readFileNoFollowLimited(path string, maxBytes int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
 		return nil, err
@@ -211,7 +212,7 @@ func (p *PasteExtension) ClipboardImage(ctx context.Context) ([]byte, error) {
 		}
 		tmpPath := tmp.Name()
 		_ = tmp.Close()
-		defer os.Remove(tmpPath)
+		defer func() { _ = os.Remove(tmpPath) }()
 
 		script := fmt.Sprintf(
 			`try
@@ -369,7 +370,7 @@ func (p *PasteExtension) knownMarkers() []string {
 }
 
 // BackspaceMarker löscht einen unmittelbar links vom Cursor stehenden Paste-/Bild-Marker atomar.
-func (p *PasteExtension) BackspaceMarker(box *Box) bool {
+func (p *PasteExtension) BackspaceMarker(box *tui.Box) bool {
 	if p == nil || box == nil {
 		return false
 	}
@@ -407,19 +408,12 @@ func (p *PasteExtension) BackspaceMarker(box *Box) bool {
 		return false
 	}
 
-	box.pushUndo("delete")
-	out := make([]rune, 0, len(rs)-bestLen)
-	out = append(out, rs[:box.Pos-bestLen]...)
-	out = append(out, rs[box.Pos:]...)
-	box.Text = string(out)
-	box.Pos -= bestLen
-	box.GoalCol = -1
-	box.histIdx = -1
+	box.DeleteRuneRange(box.Pos-bestLen, box.Pos)
 	return true
 }
 
 // DeleteMarker löscht einen unmittelbar rechts vom Cursor stehenden Paste-/Bild-Marker atomar.
-func (p *PasteExtension) DeleteMarker(box *Box) bool {
+func (p *PasteExtension) DeleteMarker(box *tui.Box) bool {
 	if p == nil || box == nil {
 		return false
 	}
@@ -456,18 +450,12 @@ func (p *PasteExtension) DeleteMarker(box *Box) bool {
 		return false
 	}
 
-	box.pushUndo("delete")
-	out := make([]rune, 0, len(rs)-bestLen)
-	out = append(out, rs[:box.Pos]...)
-	out = append(out, rs[box.Pos+bestLen:]...)
-	box.Text = string(out)
-	box.GoalCol = -1
-	box.histIdx = -1
+	box.DeleteRuneRange(box.Pos, box.Pos+bestLen)
 	return true
 }
 
 // HandleKey verarbeitet ctrl+v sowie atomares Backspace/Delete für Paste- und Bild-Marker.
-func (p *PasteExtension) HandleKey(ctx context.Context, box *Box, key KeyEvent) bool {
+func (p *PasteExtension) HandleKey(ctx context.Context, box *tui.Box, key tui.KeyEvent) bool {
 	if p == nil || box == nil || !box.Session {
 		return false
 	}
@@ -475,14 +463,14 @@ func (p *PasteExtension) HandleKey(ctx context.Context, box *Box, key KeyEvent) 
 	case "ctrl+v":
 		marker, _, err := p.SaveClipboardImage(ctx)
 		if err != nil {
-			box.setValidationNote("Zwischenablage-Bild fehlgeschlagen: " + err.Error())
+			box.SetValidationNote("Zwischenablage-Bild fehlgeschlagen: " + err.Error())
 			return true
 		}
 		if marker == "" {
-			box.setValidationNote("Kein Bild in der Zwischenablage")
+			box.SetValidationNote("Kein Bild in der Zwischenablage")
 			return true
 		}
-		box.clearValidationNote()
+		box.ClearValidationNote()
 		box.Paste(marker)
 		return true
 	case "backspace":
@@ -581,7 +569,7 @@ func (p *PasteExtension) Expand(ctx context.Context, text string) (string, error
 				return "", err
 			}
 		} else if p.Hooks != nil {
-			if _, err := p.Hooks.InvokeContext(ctx, "agent.attach", nil, part); err != nil {
+			if _, err := p.Hooks.InvokeContext(ctx, core.HookAgentAttach, nil, part); err != nil {
 				return "", err
 			}
 		}
@@ -618,11 +606,11 @@ func (p *PasteExtension) onInputKey(call *core.Call) error {
 	if call == nil || len(call.Args) < 2 {
 		return nil
 	}
-	box, ok := call.Args[0].(*Box)
+	box, ok := call.Args[0].(*tui.Box)
 	if !ok || box == nil {
 		return nil
 	}
-	key, ok := call.Args[1].(KeyEvent)
+	key, ok := call.Args[1].(tui.KeyEvent)
 	if !ok {
 		return nil
 	}
@@ -671,11 +659,11 @@ func (p *PasteExtension) Plugin() core.Plugin {
 			Description: "Langtext-Paste-Marker, Clipboard-Bilder und agent.content-Expansion",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.Before("input.paste", 0, p.onInputPaste)
-			reg.Before("input.key", 0, p.onInputKey)
-			reg.After("agent.content", 0, p.onAgentContent)
-			reg.After("chat.new", 0, p.onChatReset)
-			reg.After("chat.start", 0, p.onChatReset)
+			reg.Before(core.HookInputPaste, 0, p.onInputPaste)
+			reg.Before(core.HookInputKey, 0, p.onInputKey)
+			reg.After(core.HookAgentContent, 0, p.onAgentContent)
+			reg.After(core.HookChatNew, 0, p.onChatReset)
+			reg.After(core.HookChatStart, 0, p.onChatReset)
 		},
 	}
 }

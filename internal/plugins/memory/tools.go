@@ -525,63 +525,8 @@ func (e *Extension) StartupHints(ctx context.Context, nowFunc func() time.Time) 
 		return ""
 	}
 	var parts []string
-	if e.Config.Preload.Enabled {
-		var scopeArgs map[string]any
-		if !e.Isolate {
-			scopeArgs = map[string]any{"scope": ScopeAll}
-		}
-		scope, pid, err := e.resolveScope("recall", scopeArgs)
-		if err == nil {
-			lim := e.Config.Preload.Limit
-			if lim <= 0 {
-				lim = DefaultPreloadLimit
-			}
-			budget := e.Config.Preload.TokenBudget
-			if budget <= 0 {
-				budget = DefaultPreloadTokenBudget
-			}
-			maxRunes := budget * 4
-
-			var items []RecallItem
-			q := strings.TrimSpace(e.Config.Preload.Query)
-			if q == "" && e.Client.HasTool("recall") {
-				procArgs := map[string]any{
-					"query": "",
-					"scope": scope,
-					"kind":  "procedural",
-					"limit": lim,
-				}
-				if pid != "" {
-					procArgs["project_id"] = pid
-				}
-				if raw, err := e.Client.CallTool(ctx, "recall", procArgs); err == nil {
-					if res, err := UnmarshalResult[RecallResult](raw); err == nil && ValidateRecallResult(scope, pid, res) == nil {
-						items = res.Items
-					}
-				}
-			}
-			if len(items) == 0 && e.Client.HasTool("recall") {
-				if q == "" {
-					q = DefaultPreloadQuery
-				}
-				callArgs := map[string]any{
-					"query": q,
-					"scope": scope,
-					"limit": lim,
-				}
-				if pid != "" {
-					callArgs["project_id"] = pid
-				}
-				if raw, err := e.Client.CallTool(ctx, "recall", callArgs); err == nil {
-					if res, err := UnmarshalResult[RecallResult](raw); err == nil && ValidateRecallResult(scope, pid, res) == nil {
-						items = res.Items
-					}
-				}
-			}
-			if block := FormatPreload(items, maxRunes); block != "" {
-				parts = append(parts, block)
-			}
-		}
+	if block := e.preloadStartupBlock(ctx); block != "" {
+		parts = append(parts, block)
 	}
 	if reminder, ok := e.ShouldShowDreamReminder(ctx, nowFunc); ok {
 		parts = append(parts, reminder)
@@ -590,6 +535,64 @@ func (e *Extension) StartupHints(ctx context.Context, nowFunc func() time.Time) 
 		return ""
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+func (e *Extension) preloadStartupBlock(ctx context.Context) string {
+	if !e.Config.Preload.Enabled || !e.Client.HasTool("recall") {
+		return ""
+	}
+	var scopeArgs map[string]any
+	if !e.Isolate {
+		scopeArgs = map[string]any{"scope": ScopeAll}
+	}
+	scope, pid, err := e.resolveScope("recall", scopeArgs)
+	if err != nil {
+		return ""
+	}
+	lim := e.Config.Preload.Limit
+	if lim <= 0 {
+		lim = DefaultPreloadLimit
+	}
+	budget := e.Config.Preload.TokenBudget
+	if budget <= 0 {
+		budget = DefaultPreloadTokenBudget
+	}
+
+	q := strings.TrimSpace(e.Config.Preload.Query)
+	var items []RecallItem
+	if q == "" {
+		items = e.recallPreloadItems(ctx, scope, pid, "", "procedural", lim)
+	}
+	if len(items) == 0 {
+		if q == "" {
+			q = DefaultPreloadQuery
+		}
+		items = e.recallPreloadItems(ctx, scope, pid, q, "", lim)
+	}
+	return FormatPreload(items, budget*4)
+}
+
+func (e *Extension) recallPreloadItems(ctx context.Context, scope, pid, query, kind string, limit int) []RecallItem {
+	args := map[string]any{
+		"query": query,
+		"scope": scope,
+		"limit": limit,
+	}
+	if kind != "" {
+		args["kind"] = kind
+	}
+	if pid != "" {
+		args["project_id"] = pid
+	}
+	raw, err := e.Client.CallTool(ctx, "recall", args)
+	if err != nil {
+		return nil
+	}
+	res, err := UnmarshalResult[RecallResult](raw)
+	if err != nil || ValidateRecallResult(scope, pid, res) != nil {
+		return nil
+	}
+	return res.Items
 }
 
 // RegisterHooks registriert den Memory-Workflow-Harness sowie den optionalen,
@@ -601,7 +604,7 @@ func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
 	}
 	var once sync.Once
 	var cached string
-	hooks.After("agent.sections", 0, func(call *core.Call) error {
+	hooks.After(core.HookAgentSections, 0, func(call *core.Call) error {
 		if call == nil || len(call.Args) == 0 {
 			return nil
 		}
@@ -628,7 +631,7 @@ func (e *Extension) RegisterHooks(hooks *core.HookRegistry) {
 		})
 		return nil
 	})
-	hooks.After("extensions.info.info", 0, func(c *core.Call) error {
+	hooks.After(core.HookExtensionsInfo, 0, func(c *core.Call) error {
 		for _, arg := range c.Args {
 			if dst, ok := arg.(*[]core.InfoSection); ok && dst != nil {
 				*dst = append(*dst, e.infoSection())
@@ -730,10 +733,10 @@ func (e *Extension) RegisterCommand(cmds *core.CommandRegistry) {
 				return 0, nil
 			}
 			stdout, _ := out.Writers()
-			fmt.Fprintf(stdout, "memory: enabled=%v server=%s write_policy=%s isolate=%v\n",
+			_, _ = fmt.Fprintf(stdout, "memory: enabled=%v server=%s write_policy=%s isolate=%v\n",
 				e.Config.Enabled, e.Config.Server, e.Config.WritePolicy, e.Isolate)
 			if e.StartErr != nil {
-				fmt.Fprintf(stdout, "error: %v\n", e.StartErr)
+				_, _ = fmt.Fprintf(stdout, "error: %v\n", e.StartErr)
 				return 0, nil
 			}
 			if !e.Config.Enabled || e.Client == nil {
@@ -741,11 +744,11 @@ func (e *Extension) RegisterCommand(cmds *core.CommandRegistry) {
 			}
 			toolsList := e.activeToolNames()
 			if len(toolsList) > 0 {
-				fmt.Fprintf(stdout, "tools: %s\n", strings.Join(toolsList, ", "))
+				_, _ = fmt.Fprintf(stdout, "tools: %s\n", strings.Join(toolsList, ", "))
 			}
 			if e.Client.HasTool("health") {
 				if raw, err := e.Client.CallTool(ctx, "health", map[string]any{}); err == nil {
-					fmt.Fprintf(stdout, "health: %s\n", strings.TrimSpace(string(raw)))
+					_, _ = fmt.Fprintf(stdout, "health: %s\n", strings.TrimSpace(string(raw)))
 				}
 			}
 			return 0, nil

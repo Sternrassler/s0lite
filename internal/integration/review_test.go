@@ -22,8 +22,10 @@ import (
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/plugins/review"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"github.com/Sternrassler/s0lite/internal/terminal"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
@@ -47,7 +49,7 @@ type reviewE2EHarness struct {
 	toolsReg   *tools.Registry
 	ag         *agent.Agent
 	statusExt  *extensions.StatuslineExtension
-	inputExt   *extensions.InputExtension
+	inputExt   *tui.InputExtension
 	pluginsExt *extensions.PluginsExtension
 	reviewExt  *review.Extension
 }
@@ -61,7 +63,7 @@ func runReviewGit(t *testing.T, dir string, args ...string) string {
 	}, args...)
 	cmd := exec.Command("git", baseArgs...)
 	cmd.Dir = dir
-	cmd.Env = review.GitEnv()
+	cmd.Env = gitscope.GitEnv()
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %s in %s fehlgeschlagen: %v\n%s", strings.Join(args, " "), dir, err, string(out))
@@ -219,7 +221,6 @@ func newReviewE2EHarness(t *testing.T, initialCfg map[string]any, httpClient *ht
 	hooks := core.NewHookRegistry()
 	cmds := core.NewCommandRegistry()
 	plugins := core.NewPluginRegistry()
-	llm.Presets.RegisterHooks(hooks)
 
 	var stdout, stderr bytes.Buffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
@@ -250,7 +251,7 @@ func newReviewE2EHarness(t *testing.T, initialCfg map[string]any, httpClient *ht
 
 	ag := agent.NewAgent(store, client, toolsReg, hooks, cmds, cfg)
 	statusExt := extensions.NewStatuslineExtension(cfg, hooks, ui)
-	inputExt := extensions.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
+	inputExt := tui.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
 	pluginsExt := extensions.NewPluginsExtension(cfg, hooks, cmds, plugins, kernel, ag, ui, nil)
 	reviewExt := review.NewExtension(cfg, hooks, kernel, store, ag, client, toolsReg, inputExt, ui)
 	if withRealTerminal {
@@ -342,18 +343,18 @@ func TestReview429FallbackAndRateLimitEvidence(t *testing.T) {
 	defer srvSecondary.Close()
 
 	repoDir := setupReviewTempGitRepo(t)
-	baseSHA, err := review.ResolveCommitSHA(context.Background(), repoDir, "HEAD")
+	baseSHA, err := gitscope.ResolveCommitSHA(context.Background(), repoDir, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeReviewFile(t, filepath.Join(repoDir, "pkg", "app.go"), []byte("package pkg\n\nfunc Value() int {\n\treturn 2\n}\n"), 0o644)
 	runReviewGit(t, repoDir, "add", "pkg/app.go")
 	runReviewGit(t, repoDir, "commit", "-m", "update app")
-	headSHA, err := review.ResolveCommitSHA(context.Background(), repoDir, "HEAD")
+	headSHA, err := gitscope.ResolveCommitSHA(context.Background(), repoDir, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cov, err := review.CollectCommitCoverage(context.Background(), repoDir, baseSHA, headSHA)
+	cov, err := gitscope.CollectCommitCoverage(context.Background(), repoDir, baseSHA, headSHA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -663,14 +664,14 @@ func TestReviewVendorSeparationAndAggregatorResolution(t *testing.T) {
 		t.Fatalf("isolierter Call darf WriterVendors nicht verändern: %v", snapAfterIso.WriterVendors)
 	}
 
-	baseSHA, err := review.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
+	baseSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeReviewFile(t, filepath.Join(h.repoDir, "pkg", "app.go"), []byte("package pkg\n\nfunc Value() int {\n\treturn 42\n}\n"), 0o644)
 	runReviewGit(t, h.repoDir, "add", "pkg/app.go")
 	runReviewGit(t, h.repoDir, "commit", "-m", "feat: return 42")
-	headSHA, err := review.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
+	headSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -714,7 +715,7 @@ func TestReviewVendorSeparationAndAggregatorResolution(t *testing.T) {
 func TestReviewSymlinkDotS0liteAndAllowedReads(t *testing.T) {
 	t.Run("commit-mode-tools-diff-and-transport", func(t *testing.T) {
 		repoDir := setupReviewTempGitRepo(t)
-		baseSHA, err := review.ResolveCommitSHA(context.Background(), repoDir, "HEAD")
+		baseSHA, err := gitscope.ResolveCommitSHA(context.Background(), repoDir, "HEAD")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -728,12 +729,12 @@ func TestReviewSymlinkDotS0liteAndAllowedReads(t *testing.T) {
 		}
 		runReviewGit(t, repoDir, "add", "-A")
 		runReviewGit(t, repoDir, "commit", "-m", "commit with symlink and .s0lite")
-		headSHA, err := review.ResolveCommitSHA(context.Background(), repoDir, "HEAD")
+		headSHA, err := gitscope.ResolveCommitSHA(context.Background(), repoDir, "HEAD")
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		cov, err := review.CollectCommitCoverage(context.Background(), repoDir, baseSHA, headSHA)
+		cov, err := gitscope.CollectCommitCoverage(context.Background(), repoDir, baseSHA, headSHA)
 		if err != nil {
 			t.Fatalf("CollectCommitCoverage: %v", err)
 		}
@@ -931,7 +932,7 @@ func TestReviewSymlinkDotS0liteAndAllowedReads(t *testing.T) {
 		}
 
 		cfg := review.DefaultConfig()
-		snap, err := review.CreateWorkingTreeSnapshotWithOptions(context.Background(), repoDir, cfg.SnapshotOptions())
+		snap, err := gitscope.CreateWorkingTreeSnapshotWithOptions(context.Background(), repoDir, cfg.SnapshotOptions())
 		if err != nil {
 			t.Fatalf("CreateWorkingTreeSnapshotWithOptions: %v", err)
 		}
@@ -1077,7 +1078,7 @@ func TestReviewCoverageDeficitGate(t *testing.T) {
 			Model:    "gpt-5.4",
 		}, llm.Response{Provider: "openai", Model: "gpt-5.4"})
 
-		baseSHA, err := review.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
+		baseSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1085,7 +1086,7 @@ func TestReviewCoverageDeficitGate(t *testing.T) {
 		writeReviewFile(t, filepath.Join(h.repoDir, "pkg", "big.go"), []byte(largeBody), 0o644)
 		runReviewGit(t, h.repoDir, "add", "pkg/big.go")
 		runReviewGit(t, h.repoDir, "commit", "-m", "large diff")
-		headSHA, err := review.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
+		headSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1194,14 +1195,14 @@ func TestReviewCoverageDeficitGate(t *testing.T) {
 			Model:    "gpt-5.4",
 		}, llm.Response{Provider: "openai", Model: "gpt-5.4"})
 
-		baseSHA, err := review.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
+		baseSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
 		if err != nil {
 			t.Fatal(err)
 		}
 		writeReviewFile(t, filepath.Join(h.repoDir, "pkg", "small.go"), []byte("package pkg\nfunc Small() int { return 1 }\n"), 0o644)
 		runReviewGit(t, h.repoDir, "add", "pkg/small.go")
 		runReviewGit(t, h.repoDir, "commit", "-m", "small file")
-		headSHA, err := review.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
+		headSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1262,7 +1263,7 @@ func TestReviewGitConfigAndEnvNeutralization(t *testing.T) {
 	t.Setenv("GIT_CONFIG_PARAMETERS", "'diff.noprefix=true'")
 	t.Setenv("GIT_CONFIG_COUNT", "1")
 
-	env := review.GitEnv()
+	env := gitscope.GitEnv()
 	for _, entry := range env {
 		k, _, _ := strings.Cut(entry, "=")
 		if k == "GIT_DIFF_OPTS" || k == "GIT_EXTERNAL_DIFF" || k == "GIT_CONFIG_PARAMETERS" || k == "GIT_CONFIG_COUNT" {
@@ -1275,13 +1276,13 @@ func TestReviewGitConfigAndEnvNeutralization(t *testing.T) {
 		}
 	}
 
-	cfgArgs := strings.Join(review.CanonicalGitConfigArgs(), " ")
+	cfgArgs := strings.Join(gitscope.CanonicalGitConfigArgs(), " ")
 	for _, want := range []string{"color.diff=false", "diff.noprefix=false", "diff.srcPrefix=a/", "diff.dstPrefix=b/", "diff.external="} {
 		if !strings.Contains(cfgArgs, want) {
 			t.Fatalf("CanonicalGitConfigArgs() fehlt %q: %s", want, cfgArgs)
 		}
 	}
-	diffArgs := review.CanonicalDiffArgs()
+	diffArgs := gitscope.CanonicalDiffArgs()
 	for _, want := range []string{"--no-color", "--no-ext-diff", "--no-textconv"} {
 		if !slices.Contains(diffArgs, want) {
 			t.Fatalf("CanonicalDiffArgs() fehlt %q: %v", want, diffArgs)
@@ -1317,7 +1318,7 @@ func TestReviewGitConfigAndEnvNeutralization(t *testing.T) {
 	}, llm.Response{Provider: "openai", Model: "gpt-5.4"})
 
 	// Commit-Änderung erzeugen.
-	baseSHA, err := review.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
+	baseSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1325,7 +1326,7 @@ func TestReviewGitConfigAndEnvNeutralization(t *testing.T) {
 	writeReviewFile(t, filepath.Join(h.repoDir, ".gitattributes"), []byte("*.go diff=evil\n"), 0o644)
 	runReviewGit(t, h.repoDir, "add", "pkg/app.go", ".gitattributes")
 	runReviewGit(t, h.repoDir, "commit", "-m", "update app and gitattributes")
-	headSHA, err := review.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
+	headSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1342,7 +1343,7 @@ func TestReviewGitConfigAndEnvNeutralization(t *testing.T) {
 	}
 
 	// 1. CollectCommitCoverage liefert kanonische a/-/b/-Diffs ohne ANSI-Farben und ohne externen Diff-Treiber.
-	cov, err := review.CollectCommitCoverage(context.Background(), h.repoDir, baseSHA, headSHA)
+	cov, err := gitscope.CollectCommitCoverage(context.Background(), h.repoDir, baseSHA, headSHA)
 	if err != nil {
 		t.Fatalf("CollectCommitCoverage trotz manipulierter .git/config fehlgeschlagen: %v", err)
 	}
@@ -1443,14 +1444,14 @@ func TestReviewStage3SecondReviewerApprovalAndVerdictAggregation(t *testing.T) {
 		Model:    "gpt-5.4",
 	}, llm.Response{Provider: "openai", Model: "gpt-5.4"})
 
-	baseSHA, err := review.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
+	baseSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeReviewFile(t, filepath.Join(h.repoDir, "critical", "auth.go"), []byte("package critical\n\nfunc Check() bool { return true }\n"), 0o644)
 	runReviewGit(t, h.repoDir, "add", "critical/auth.go")
 	runReviewGit(t, h.repoDir, "commit", "-m", "add critical auth")
-	headSHA, err := review.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
+	headSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1505,7 +1506,7 @@ func TestReviewStage3SecondReviewerApprovalAndVerdictAggregation(t *testing.T) {
 	}
 
 	// 3. Fehlendes/negatives Signal erzwingt zwei unabhängige Reviewer (distinctReviewerCount >= 2 && SecondReviewerVerified == true).
-	cov, err := review.CollectCommitCoverage(context.Background(), h.repoDir, baseSHA, headSHA)
+	cov, err := gitscope.CollectCommitCoverage(context.Background(), h.repoDir, baseSHA, headSHA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1645,18 +1646,18 @@ func TestReviewLimitSelfReview(t *testing.T) {
 	srvClosed.Close()
 
 	repoDir := setupReviewTempGitRepo(t)
-	baseSHA, err := review.ResolveCommitSHA(context.Background(), repoDir, "HEAD")
+	baseSHA, err := gitscope.ResolveCommitSHA(context.Background(), repoDir, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeReviewFile(t, filepath.Join(repoDir, "pkg", "app.go"), []byte("package pkg\nfunc Value() int { return 5 }\n"), 0o644)
 	runReviewGit(t, repoDir, "add", "pkg/app.go")
 	runReviewGit(t, repoDir, "commit", "-m", "change value")
-	headSHA, err := review.ResolveCommitSHA(context.Background(), repoDir, "HEAD")
+	headSHA, err := gitscope.ResolveCommitSHA(context.Background(), repoDir, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cov, err := review.CollectCommitCoverage(context.Background(), repoDir, baseSHA, headSHA)
+	cov, err := gitscope.CollectCommitCoverage(context.Background(), repoDir, baseSHA, headSHA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1895,7 +1896,7 @@ func TestReviewDeliveryGuardEnforceWithLocalBareRemote(t *testing.T) {
 		runReviewGit(t, h.repoDir, "remote", "add", "origin", bareDir)
 
 		curBranch := strings.TrimSpace(runReviewGit(t, h.repoDir, "rev-parse", "--abbrev-ref", "HEAD"))
-		initSHA, err := review.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
+		initSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1905,7 +1906,7 @@ func TestReviewDeliveryGuardEnforceWithLocalBareRemote(t *testing.T) {
 		writeReviewFile(t, filepath.Join(h.repoDir, "pkg", "feature.go"), []byte("package pkg\n\nfunc Feature() int { return 10 }\n"), 0o644)
 		runReviewGit(t, h.repoDir, "add", "pkg/feature.go")
 		runReviewGit(t, h.repoDir, "commit", "-m", "add feature")
-		featSHA, err := review.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
+		featSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1983,14 +1984,14 @@ func TestReviewDeliveryGuardEnforceWithLocalBareRemote(t *testing.T) {
 		runReviewGit(t, h.repoDir, "remote", "add", "origin", bareDir)
 		curBranch := strings.TrimSpace(runReviewGit(t, h.repoDir, "rev-parse", "--abbrev-ref", "HEAD"))
 
-		baseSHA, err := review.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
+		baseSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
 		if err != nil {
 			t.Fatal(err)
 		}
 		writeReviewFile(t, filepath.Join(h.repoDir, "pkg", "repo_feat.go"), []byte("package pkg\n\nfunc RepoFeat() int { return 33 }\n"), 0o644)
 		runReviewGit(t, h.repoDir, "add", "pkg/repo_feat.go")
 		runReviewGit(t, h.repoDir, "commit", "-m", "add repo feature")
-		codeSHA, err := review.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
+		codeSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2011,7 +2012,7 @@ func TestReviewDeliveryGuardEnforceWithLocalBareRemote(t *testing.T) {
 		relArtifactDir := filepath.Join("docs", "reviews", runRep.TaskID, "runs", runRep.RunID)
 		runReviewGit(t, h.repoDir, "add", relArtifactDir)
 		runReviewGit(t, h.repoDir, "commit", "-m", "commit review artifacts")
-		artifactHeadSHA, err := review.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
+		artifactHeadSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
 		if err != nil {
 			t.Fatal(err)
 		}

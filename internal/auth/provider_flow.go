@@ -266,7 +266,9 @@ func HandleAPIKeyAuth(ctx context.Context, call *core.Call, cfg *core.Config, ho
 				return err
 			}
 			if resolved != "" && !strings.HasPrefix(keyExpr, "$") {
-				_ = cfg.Save(map[string]any{"providers": map[string]any{presetName: map[string]any{"key": "$" + envName}}}, true)
+				if err := cfg.Save(map[string]any{"providers": map[string]any{presetName: map[string]any{"key": "$" + envName}}}, true); err != nil {
+					return err
+				}
 			}
 		}
 	}

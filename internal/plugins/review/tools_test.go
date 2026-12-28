@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,9 +16,9 @@ import (
 
 func TestReviewToolsAllowlistAndHardBlocksCommitAndWorkingTree(t *testing.T) {
 	repoDir := setupTempGitRepo(t)
-	baseSHA, err := ResolveCommitSHA(context.Background(), repoDir, "HEAD")
+	baseSHA, err := gitscope.ResolveCommitSHA(context.Background(), repoDir, "HEAD")
 	if err != nil {
-		t.Fatalf("ResolveCommitSHA base: %v", err)
+		t.Fatalf("gitscope.ResolveCommitSHA base: %v", err)
 	}
 
 	// Commit 2: Rename old_name.go -> new_name.go, neue Datei allowed/ok.go,
@@ -38,14 +39,14 @@ func TestReviewToolsAllowlistAndHardBlocksCommitAndWorkingTree(t *testing.T) {
 	runTestGit(t, repoDir, "add", "-A")
 	runTestGit(t, repoDir, "commit", "-m", "second")
 
-	headSHA, err := ResolveCommitSHA(context.Background(), repoDir, "HEAD")
+	headSHA, err := gitscope.ResolveCommitSHA(context.Background(), repoDir, "HEAD")
 	if err != nil {
-		t.Fatalf("ResolveCommitSHA head: %v", err)
+		t.Fatalf("gitscope.ResolveCommitSHA head: %v", err)
 	}
 
-	cov, err := CollectCommitCoverage(context.Background(), repoDir, baseSHA, headSHA)
+	cov, err := gitscope.CollectCommitCoverage(context.Background(), repoDir, baseSHA, headSHA)
 	if err != nil {
-		t.Fatalf("CollectCommitCoverage: %v", err)
+		t.Fatalf("gitscope.CollectCommitCoverage: %v", err)
 	}
 
 	cfg := DefaultConfig()
@@ -164,9 +165,9 @@ func TestPrepareDiffForReviewBlocksDisallowedSymlinkAndRealFIFOWithoutBlocking(t
 	cfg.ExcludeGlobs = []string{"*.env"}
 	cfg.AllowedReadGlobs = []string{"**"} // Selbst bei breitem Glob müssen harte Sperren (Symlink, FIFO, .git, .s0lite, excludeGlobs, Traversal) greifen!
 
-	snap, err := CreateWorkingTreeSnapshotWithOptions(context.Background(), repoDir, cfg.SnapshotOptions())
+	snap, err := gitscope.CreateWorkingTreeSnapshotWithOptions(context.Background(), repoDir, cfg.SnapshotOptions())
 	if err != nil {
-		t.Fatalf("CreateWorkingTreeSnapshotWithOptions: %v", err)
+		t.Fatalf("gitscope.CreateWorkingTreeSnapshotWithOptions: %v", err)
 	}
 
 	policy, err := NewReadPolicy(cfg, snap.Manifest, nil)
@@ -300,18 +301,18 @@ func TestCommitAndWorkingTreeSourceConsistencyAgainstLiveDiskMutations(t *testin
 	repoDir := setupTempGitRepo(t)
 	manipulateRepoGitConfig(t, repoDir)
 
-	baseSHA, err := ResolveCommitSHA(context.Background(), repoDir, "HEAD")
+	baseSHA, err := gitscope.ResolveCommitSHA(context.Background(), repoDir, "HEAD")
 	if err != nil {
-		t.Fatalf("ResolveCommitSHA base: %v", err)
+		t.Fatalf("gitscope.ResolveCommitSHA base: %v", err)
 	}
 
 	// Commit 2 ändert README.md, lässt script.sh unverändert (wird im WorkingTreeSnapshot via BlobSHA eingefroren).
 	writeTestFile(t, filepath.Join(repoDir, "README.md"), []byte("head-line1\nhead-line2\n"), 0o644)
 	runTestGit(t, repoDir, "add", "README.md")
 	runTestGit(t, repoDir, "commit", "-m", "update readme")
-	headSHA, err := ResolveCommitSHA(context.Background(), repoDir, "HEAD")
+	headSHA, err := gitscope.ResolveCommitSHA(context.Background(), repoDir, "HEAD")
 	if err != nil {
-		t.Fatalf("ResolveCommitSHA head: %v", err)
+		t.Fatalf("gitscope.ResolveCommitSHA head: %v", err)
 	}
 
 	// 1. Commit-Modus: mutiere Live-Disk nach Commit und prüfe base vs. head.
@@ -354,9 +355,9 @@ func TestCommitAndWorkingTreeSourceConsistencyAgainstLiveDiskMutations(t *testin
 
 	// 2. Arbeitsbaum-Modus: Snapshot einfrieren (README.md geändert, script.sh unverändert via BlobSHA),
 	// danach beide Dateien auf Disk mutieren/löschen und prüfen, dass Snapshot unverändert gelesen wird.
-	snap, err := CreateWorkingTreeSnapshotWithOptions(context.Background(), repoDir, cfg.SnapshotOptions())
+	snap, err := gitscope.CreateWorkingTreeSnapshotWithOptions(context.Background(), repoDir, cfg.SnapshotOptions())
 	if err != nil {
-		t.Fatalf("CreateWorkingTreeSnapshotWithOptions: %v", err)
+		t.Fatalf("gitscope.CreateWorkingTreeSnapshotWithOptions: %v", err)
 	}
 	scriptSF, ok := snap.File("script.sh")
 	if !ok || scriptSF.BlobSHA == "" {
@@ -409,9 +410,9 @@ func TestToolBudgetsAndOutputSanitizationTriggerCoverageDeficit(t *testing.T) {
 	writeTestFile(t, filepath.Join(repoDir, "c.txt"), []byte(strings.Repeat("C", 200)), 0o644)
 
 	snapCfg := DefaultConfig()
-	snap, err := CreateWorkingTreeSnapshotWithOptions(context.Background(), repoDir, snapCfg.SnapshotOptions())
+	snap, err := gitscope.CreateWorkingTreeSnapshotWithOptions(context.Background(), repoDir, snapCfg.SnapshotOptions())
 	if err != nil {
-		t.Fatalf("CreateWorkingTreeSnapshotWithOptions: %v", err)
+		t.Fatalf("gitscope.CreateWorkingTreeSnapshotWithOptions: %v", err)
 	}
 
 	// 1. maxToolOutputBytes + SanitizeAndScan.
@@ -529,7 +530,7 @@ func TestToolBudgetsAndOutputSanitizationTriggerCoverageDeficit(t *testing.T) {
 
 func TestReviewReadFileDefaultCapAndDeduplication(t *testing.T) {
 	repoDir := t.TempDir()
-	if _, err := runGit(context.Background(), repoDir, "init"); err != nil {
+	if _, err := gitscope.RunGit(context.Background(), repoDir, "init"); err != nil {
 		t.Fatalf("git init: %v", err)
 	}
 	var lines []string
@@ -539,7 +540,7 @@ func TestReviewReadFileDefaultCapAndDeduplication(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repoDir, "big.txt"), []byte(strings.Join(lines, "\n")), 0o644); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	snap, err := CreateWorkingTreeSnapshot(context.Background(), repoDir, nil)
+	snap, err := gitscope.CreateWorkingTreeSnapshotWithOptions(context.Background(), repoDir, SnapshotOptions{})
 	if err != nil {
 		t.Fatalf("CreateWorkingTreeSnapshot: %v", err)
 	}
