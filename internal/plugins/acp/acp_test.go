@@ -137,7 +137,9 @@ func runACPTestWorkerCLI(argv []string, stdin io.Reader, stdout, stderr io.Write
 	})
 
 	if probePath := os.Getenv("S0LITE_ACP_TEST_ENV_OUT"); probePath != "" {
-		hooks.After(core.HookSessionReceive, 100, func(_ *core.Call) error {
+		// Vor acpExt.onSessionReceive (Priorität 0) atomar schreiben, damit die Datei
+		// garantiert existiert, bevor session/new auf dem Socket beantwortet wird.
+		hooks.Before(core.HookSessionReceive, -10, func(_ *core.Call) error {
 			wd, _ := os.Getwd()
 			raw, err := json.Marshal(map[string]any{
 				"cwd":                     wd,
@@ -149,7 +151,7 @@ func runACPTestWorkerCLI(argv []string, stdin io.Reader, stdout, stderr io.Write
 				"fromDotEnv":              os.Getenv("ACP_DOTENV_LEAK"),
 			})
 			if err == nil {
-				_ = os.WriteFile(probePath, raw, 0o600)
+				_ = core.AtomicWriteFileFixedMode(probePath, raw, 0o600)
 			}
 			return nil
 		})
