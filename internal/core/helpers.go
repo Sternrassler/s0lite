@@ -57,30 +57,38 @@ func IsolateProtocolStdout(u *UI) (protoOut io.Writer, restoreFD func()) {
 	restoreFD = func() {}
 
 	if outFile, ok := u.StdoutFile(); ok && outFile == os.Stdout {
-		outFD := int(outFile.Fd())
 		errFD := int(os.Stderr.Fd())
 		if errFile, errOk := UnwrapWriterFile(origErr); errOk {
 			errFD = int(errFile.Fd())
 		}
-		if errFD != outFD {
-			if dupFD, err := syscall.Dup(outFD); err == nil {
-				syscall.CloseOnExec(dupFD)
-				protoFile := os.NewFile(uintptr(dupFD), "protocol-stdout")
-				if dupErr := DupFD(errFD, outFD); dupErr == nil {
-					protoOut = protoFile
-					restoreFD = func() {
-						_ = DupFD(dupFD, outFD)
-						_ = protoFile.Close()
-					}
-				} else {
-					_ = protoFile.Close()
-				}
-			}
+		if file, restore, redirected := redirectStdoutFD(int(outFile.Fd()), errFD); redirected {
+			protoOut = file
+			restoreFD = restore
 		}
 	}
 
 	u.SwapWriters(origErr, nil)
 	return protoOut, restoreFD
+}
+
+func redirectStdoutFD(outFD, errFD int) (*os.File, func(), bool) {
+	if errFD == outFD {
+		return nil, nil, false
+	}
+	dupFD, err := syscall.Dup(outFD)
+	if err != nil {
+		return nil, nil, false
+	}
+	syscall.CloseOnExec(dupFD)
+	protoFile := os.NewFile(uintptr(dupFD), "protocol-stdout")
+	if err := DupFD(errFD, outFD); err != nil {
+		_ = protoFile.Close()
+		return nil, nil, false
+	}
+	return protoFile, func() {
+		_ = DupFD(dupFD, outFD)
+		_ = protoFile.Close()
+	}, true
 }
 
 // MatchGlobSegments vergleicht Pfadsegmente gegen Glob-Segmente inklusive "**".

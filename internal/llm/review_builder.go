@@ -6,6 +6,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/Sternrassler/s0lite/internal/core"
 )
 
 const defaultReviewReasoningField = "reasoning_effort"
@@ -100,19 +102,19 @@ func (b *ReviewRequestBuilder) Build() (Request, error) {
 	// Stufe 1: Provider.Body
 	body := make(map[string]any)
 	if len(prov.Body) > 0 {
-		body = deepMergeBody(body, prov.Body)
+		body = core.DeepMerge(body, prov.Body)
 	}
 
 	// Stufe 2: Provider.Models[model].Body
 	if modelBody := modelBodyForProvider(prov, model); len(modelBody) > 0 {
-		body = deepMergeBody(body, modelBody)
+		body = core.DeepMerge(body, modelBody)
 	}
 
 	// Stufe 3: triggerBody
 	if len(b.TriggerBody) > 0 {
-		body = deepMergeBody(body, b.TriggerBody)
+		body = core.DeepMerge(body, b.TriggerBody)
 	}
-	body = cleanBodyMap(body)
+	body = core.CleanParams(body)
 
 	// Stufe 4: Reasoning-Mapping via Provider.Reasoning.Field (Fallback reasoning_effort)
 	reasoning := strings.ToLower(strings.TrimSpace(b.Reasoning))
@@ -128,7 +130,7 @@ func (b *ReviewRequestBuilder) Build() (Request, error) {
 		if reasoning != "default" {
 			setNestedBodyValue(body, fieldPath, reasoning)
 		}
-		body = cleanBodyMap(body)
+		body = core.CleanParams(body)
 	}
 
 	// Stufe 5: Isolations-Sperren
@@ -187,57 +189,6 @@ func modelBodyForProvider(prov Provider, model string) map[string]any {
 		return nil
 	}
 	return body
-}
-
-func deepMergeBody(dst, src map[string]any) map[string]any {
-	if dst == nil {
-		dst = make(map[string]any)
-	}
-	for k, v := range src {
-		if srcMap, ok := v.(map[string]any); ok {
-			if dstMap, exists := dst[k].(map[string]any); exists {
-				dst[k] = deepMergeBody(dstMap, srcMap)
-				continue
-			}
-			dst[k] = deepMergeBody(nil, srcMap)
-			continue
-		}
-		dst[k] = cloneAnyValue(v)
-	}
-	return dst
-}
-
-func cleanBodyMap(m map[string]any) map[string]any {
-	cleaned := cleanBodyMapRec(m)
-	if cleaned == nil {
-		return make(map[string]any)
-	}
-	return cleaned
-}
-
-func cleanBodyMapRec(m map[string]any) map[string]any {
-	if len(m) == 0 {
-		return nil
-	}
-	out := make(map[string]any, len(m))
-	for k, v := range m {
-		if v == nil {
-			continue
-		}
-		if sub, ok := v.(map[string]any); ok {
-			cleaned := cleanBodyMapRec(sub)
-			if len(cleaned) == 0 {
-				continue
-			}
-			out[k] = cleaned
-			continue
-		}
-		out[k] = cloneAnyValue(v)
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
 }
 
 func parseReasoningFieldPath(field string) ([]string, error) {

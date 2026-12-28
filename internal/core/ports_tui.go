@@ -258,23 +258,9 @@ func ReloadProcess(
 		}
 	}
 
-	argv := []string{exe}
-	if !isNilInterfaceValue(session) {
-		if !hasMessages {
-			if hm, ok := session.(interface{ HasMessages() bool }); ok {
-				hasMessages = hm.HasMessages()
-			}
-		}
-		if turnActive || hasMessages || session.Persisted() {
-			if err := session.Persist(); err != nil {
-				return err
-			}
-			argv = append(argv, "resume", session.ID())
-			if turnActive {
-				argv = append(argv, "continue", "reloaded")
-			}
-		}
-		session.End()
+	argv, err := prepareReloadArgv(exe, session, turnActive, hasMessages)
+	if err != nil {
+		return err
 	}
 
 	envv := StartedEnvSlice(cfg)
@@ -289,4 +275,27 @@ func ReloadProcess(
 		return fmt.Errorf("Reload fehlgeschlagen; Sitzung wurde wiederhergestellt (beendete Hintergrund-Tasks wie Terminal-Sessions müssen bei Bedarf neu gestartet werden): %w", err)
 	}
 	return nil
+}
+
+func prepareReloadArgv(exe string, session ReloadSession, turnActive, hasMessages bool) ([]string, error) {
+	argv := []string{exe}
+	if isNilInterfaceValue(session) {
+		return argv, nil
+	}
+	if !hasMessages {
+		if hm, ok := session.(interface{ HasMessages() bool }); ok {
+			hasMessages = hm.HasMessages()
+		}
+	}
+	if turnActive || hasMessages || session.Persisted() {
+		if err := session.Persist(); err != nil {
+			return nil, err
+		}
+		argv = append(argv, "resume", session.ID())
+		if turnActive {
+			argv = append(argv, "continue", "reloaded")
+		}
+	}
+	session.End()
+	return argv, nil
 }

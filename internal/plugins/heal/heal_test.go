@@ -3,6 +3,7 @@ package heal
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -206,7 +207,7 @@ func TestHealTypedHookErrorsResultOverrideAndPluginRegistrar(t *testing.T) {
 		origErr := io.EOF
 		if _, err := hooks.Invoke("llm.complete", func(_ *core.Call) (any, error) {
 			return llm.Response{}, origErr
-		}, llm.Response{}, req, client); err != origErr {
+		}, llm.Response{}, req, client); !errors.Is(err, origErr) || err.Error() != origErr.Error() {
 			t.Fatalf("erwartete origErr=%v, bekam %v", origErr, err)
 		}
 

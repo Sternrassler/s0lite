@@ -158,48 +158,7 @@ func (s *Store) runResumeCommand(ctx context.Context, args string) (int, error) 
 	}
 
 	if len(fields) == 0 {
-		chats, err := s.ListChats()
-		if err != nil {
-			return 1, err
-		}
-		if len(chats) == 0 {
-			ui.Write("No saved chats\n", core.WriteOptions{})
-			return 0, nil
-		}
-
-		chosen, aborted, err := s.chooseChat(ctx, chats)
-		if err != nil {
-			return 1, err
-		}
-		if aborted {
-			return 0, nil
-		}
-		if chosen != "" {
-			if err := s.Resume(ctx, chosen); err != nil {
-				return 1, err
-			}
-			s.Redraw()
-			return 0, nil
-		}
-
-		now := s.now()
-		maxLabelWidth := max(ui.Columns()-26, 20)
-		ui.Write(fmt.Sprintf("%-12s %-12s %s\n", "ID", "Alter", "Titel"), core.WriteOptions{Color: "muted"})
-		for _, c := range chats {
-			ageStr := Age(now.Sub(c.Updated))
-			label := strings.TrimSpace(c.Title)
-			if label == "" {
-				label = strings.TrimSpace(c.LastInput)
-			}
-			if label == "" {
-				label = c.Cwd
-			}
-			label = sanitizeSingleLine(label)
-			label = ui.Cut(label, maxLabelWidth)
-			ui.Write(fmt.Sprintf("%-12s %-12s %s\n", c.ID, ageStr, label), core.WriteOptions{})
-		}
-		ui.Write("Fortsetzen mit: /resume <id>\n", core.WriteOptions{Color: "muted"})
-		return 0, nil
+		return s.listOrChooseChat(ctx, ui)
 	}
 
 	id := strings.TrimSpace(fields[0])
@@ -567,4 +526,49 @@ func (s *Store) shouldRedactSecrets() bool {
 		}
 	}
 	return true
+}
+
+func (s *Store) listOrChooseChat(ctx context.Context, ui *core.UI) (int, error) {
+	chats, err := s.ListChats()
+	if err != nil {
+		return 1, err
+	}
+	if len(chats) == 0 {
+		ui.Write("No saved chats\n", core.WriteOptions{})
+		return 0, nil
+	}
+
+	chosen, aborted, err := s.chooseChat(ctx, chats)
+	if err != nil {
+		return 1, err
+	}
+	if aborted {
+		return 0, nil
+	}
+	if chosen != "" {
+		if err := s.Resume(ctx, chosen); err != nil {
+			return 1, err
+		}
+		s.Redraw()
+		return 0, nil
+	}
+
+	now := s.now()
+	maxLabelWidth := max(ui.Columns()-26, 20)
+	ui.Write(fmt.Sprintf("%-12s %-12s %s\n", "ID", "Alter", "Titel"), core.WriteOptions{Color: "muted"})
+	for _, c := range chats {
+		ageStr := Age(now.Sub(c.Updated))
+		label := strings.TrimSpace(c.Title)
+		if label == "" {
+			label = strings.TrimSpace(c.LastInput)
+		}
+		if label == "" {
+			label = c.Cwd
+		}
+		label = sanitizeSingleLine(label)
+		label = ui.Cut(label, maxLabelWidth)
+		ui.Write(fmt.Sprintf("%-12s %-12s %s\n", c.ID, ageStr, label), core.WriteOptions{})
+	}
+	ui.Write("Fortsetzen mit: /resume <id>\n", core.WriteOptions{Color: "muted"})
+	return 0, nil
 }

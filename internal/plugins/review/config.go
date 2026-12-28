@@ -228,30 +228,29 @@ func rejectUnknownKeys(m map[string]any, prefix string, allowed map[string]struc
 	}
 }
 
+func parseReviewEnumField[T ~string](m map[string]any, key, label, invalidFmt string, parse func(string) (T, bool), dst *T, errs *[]string) {
+	raw, exists := m[key]
+	if !exists || raw == nil {
+		return
+	}
+	s, ok := raw.(string)
+	if !ok {
+		*errs = append(*errs, fmt.Sprintf("%s: Zeichenkette erwartet (bekam %T)", label, raw))
+		return
+	}
+	norm, valid := parse(s)
+	if !valid {
+		*errs = append(*errs, fmt.Sprintf(label+": "+invalidFmt, s))
+		return
+	}
+	*dst = norm
+}
+
 func parseReviewMap(m map[string]any, out *Config, errs *[]string) {
 	rejectUnknownKeys(m, "review.", knownReviewKeys, errs)
 
-	if rawMode, exists := m["mode"]; exists && rawMode != nil {
-		s, ok := rawMode.(string)
-		if !ok {
-			*errs = append(*errs, fmt.Sprintf("review.mode: Zeichenkette erwartet (bekam %T)", rawMode))
-		} else if norm, valid := parseReviewMode(s); valid {
-			out.Mode = norm
-		} else {
-			*errs = append(*errs, fmt.Sprintf("review.mode: ungültiger Modus %q (erlaubt: assist, enforce, off)", s))
-		}
-	}
-
-	if rawRecordDir, exists := m["recordDir"]; exists && rawRecordDir != nil {
-		s, ok := rawRecordDir.(string)
-		if !ok {
-			*errs = append(*errs, fmt.Sprintf("review.recordDir: Zeichenkette erwartet (bekam %T)", rawRecordDir))
-		} else if norm, valid := parseRecordDir(s); valid {
-			out.RecordDir = norm
-		} else {
-			*errs = append(*errs, fmt.Sprintf("review.recordDir: ungültiger Wert %q (erlaubt: home, repo)", s))
-		}
-	}
+	parseReviewEnumField(m, "mode", "review.mode", "ungültiger Modus %q (erlaubt: assist, enforce, off)", parseReviewMode, &out.Mode, errs)
+	parseReviewEnumField(m, "recordDir", "review.recordDir", "ungültiger Wert %q (erlaubt: home, repo)", parseRecordDir, &out.RecordDir, errs)
 
 	if rawCascade, exists := m["cascade"]; exists && rawCascade != nil {
 		list, err := parseNonEmptyStringSlice(rawCascade, "review.cascade")

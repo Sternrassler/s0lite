@@ -119,23 +119,9 @@ func (c *Client) computePatientWait(attempt int, localTimeout bool, localTimeout
 	// Bei Zeitfenster-Quotas mit angekündigtem Reset (Retry-After > 0) gilt der ungekürzte
 	// Headerwert (auch bei unbegrenztem Zeitbudget) bereits ab attempt==0 als Untergrenze,
 	// damit der letzte Versuch nicht vor dem Reset verbraucht wird.
-	quotaWindow := isQuotaWindowError(httpErr)
-	if httpErr != nil && (attempt >= 1 || quotaWindow) {
-		retryAfter := httpErr.RetryAfter
-		if quotaWindow {
-			retryAfter = requestedRetryAfter(httpErr)
-		}
-		if retryAfter > 0 {
-			if !quotaWindow {
-				if maxWait := maxWaitDuration(); maxWait > 0 && retryAfter > maxWait {
-					retryAfter = maxWait
-				}
-			}
-			minWait = retryAfter
-			if retryAfter > wait {
-				wait = retryAfter
-			}
-		}
+	if retryAfter := effectiveRetryAfter(httpErr, attempt); retryAfter > 0 {
+		minWait = retryAfter
+		wait = max(wait, retryAfter)
 	}
 	baseWait := wait
 	wait = c.applyRetryJitter(wait, minWait)
@@ -146,6 +132,34 @@ func (c *Client) computePatientWait(attempt int, localTimeout bool, localTimeout
 	}
 
 	return wait, minWait
+}
+
+func effectiveRetryAfter(httpErr *HTTPError, attempt int) time.Duration {
+	if httpErr == nil {
+		return 0
+	}
+	quotaWindow := isQuotaWindowError(httpErr)
+	if attempt < 1 && !quotaWindow {
+		return 0
+	}
+	retryAfter := httpErr.RetryAfter
+	if quotaWindow {
+		retryAfter = requestedRetryAfter(httpErr)
+	}
+	if retryAfter <= 0 {
+		return 0
+	}
+	if !quotaWindow {
+		return clampToMaxWait(retryAfter)
+	}
+	return retryAfter
+}
+
+func clampToMaxWait(d time.Duration) time.Duration {
+	if maxWait := maxWaitDuration(); maxWait > 0 && d > maxWait {
+		return maxWait
+	}
+	return d
 }
 
 func effectiveMaxRetries(maxRetries int) int {
@@ -239,54 +253,43 @@ func (c *Client) isolatedRetry(ctx context.Context, req Request, fn func(context
 		wait := isolatedRetryWait(attempt)
 		minWait := time.Duration(0)
 		if httpErr != nil && httpErr.RetryAfter > 0 && attempt >= 1 {
-			retryAfter := httpErr.RetryAfter
-			if maxWait := maxWaitDuration(); maxWait > 0 && retryAfter > maxWait {
-				retryAfter = maxWait
-			}
-			minWait = retryAfter
-			if retryAfter > wait {
-				wait = retryAfter
-			}
+			minWait = clampToMaxWait(httpErr.RetryAfter)
+			wait = max(wait, minWait)
 		}
 		wait = c.applyRetryJitter(wait, minWait)
 		paceRes, paceErr := c.hooks().InvokeContext(ctx, core.HookLLMPace, func(_ context.Context, _ *core.Call) (any, error) {
 			return true, nil
 		}, attempt+1, wait, err)
 		if paceErr != nil {
-			if resolved, done := resolveIsolatedContextError(ctx.Err(), paceErr, lastHTTPError); done {
-				return Response{}, resolved
-			}
-			return Response{}, paceErr
+			return Response{}, resolveOrKeepIsolatedError(ctx.Err(), paceErr, lastHTTPError)
 		}
 		if cont, ok := paceRes.(bool); ok && !cont {
 			return Response{}, err
 		}
 		if customWait, ok := paceRes.(time.Duration); ok && customWait >= 0 {
-			wait = customWait
-			if minWait > 0 && wait < minWait {
-				wait = minWait
-			}
+			wait = max(customWait, minWait)
 		}
 
 		_, waitErr := c.hooks().InvokeContext(ctx, core.HookLLMWaiting, func(_ context.Context, _ *core.Call) (any, error) {
 			return nil, nil
 		}, wait, err, attempt+1)
 		if waitErr != nil {
-			if resolved, done := resolveIsolatedContextError(ctx.Err(), waitErr, lastHTTPError); done {
-				return Response{}, resolved
-			}
-			return Response{}, waitErr
+			return Response{}, resolveOrKeepIsolatedError(ctx.Err(), waitErr, lastHTTPError)
 		}
 
 		if wait > 0 {
 			if sleepErr := c.sleep(ctx, wait); sleepErr != nil {
-				if resolved, done := resolveIsolatedContextError(ctx.Err(), sleepErr, lastHTTPError); done {
-					return Response{}, resolved
-				}
-				return Response{}, sleepErr
+				return Response{}, resolveOrKeepIsolatedError(ctx.Err(), sleepErr, lastHTTPError)
 			}
 		}
 	}
+}
+
+func resolveOrKeepIsolatedError(ctxErr, fallback error, lastHTTPError *HTTPError) error {
+	if resolved, done := resolveIsolatedContextError(ctxErr, fallback, lastHTTPError); done {
+		return resolved
+	}
+	return fallback
 }
 
 func mapRetryBudgetErr(parentCtx, retryCtx context.Context, hasBudget bool, err error) error {

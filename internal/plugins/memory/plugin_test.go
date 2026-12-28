@@ -138,7 +138,7 @@ func TestExtensionStart(t *testing.T) {
 		if !errors.As(err, &merr) || merr.Code != ErrUnavailable {
 			t.Fatalf("expected ErrUnavailable, got %v", err)
 		}
-		if ext.StartErr != err {
+		if !errors.Is(ext.StartErr, err) || ext.StartErr.Error() != err.Error() {
 			t.Fatalf("expected StartErr to be recorded, got %v", ext.StartErr)
 		}
 	})
@@ -154,7 +154,7 @@ func TestExtensionStart(t *testing.T) {
 		if !errors.As(err, &merr) || merr.Code != ErrUnavailable {
 			t.Fatalf("expected ErrUnavailable, got %v", err)
 		}
-		if ext.StartErr != err {
+		if !errors.Is(ext.StartErr, err) || ext.StartErr.Error() != err.Error() {
 			t.Fatalf("expected StartErr to be recorded, got %v", ext.StartErr)
 		}
 	})
@@ -173,7 +173,7 @@ func TestExtensionStart(t *testing.T) {
 		if !errors.As(err, &merr) || merr.Code != ErrUnavailable {
 			t.Fatalf("expected ErrUnavailable, got %v", err)
 		}
-		if ext.StartErr != err {
+		if !errors.Is(ext.StartErr, err) || ext.StartErr.Error() != err.Error() {
 			t.Fatalf("expected StartErr to be recorded, got %v", ext.StartErr)
 		}
 	})
@@ -192,7 +192,7 @@ func TestExtensionStart(t *testing.T) {
 		if !errors.As(err, &merr) || merr.Code != ErrUnavailable {
 			t.Fatalf("expected ErrUnavailable, got %v", err)
 		}
-		if ext.StartErr != err {
+		if !errors.Is(ext.StartErr, err) || ext.StartErr.Error() != err.Error() {
 			t.Fatalf("expected StartErr to be recorded, got %v", ext.StartErr)
 		}
 	})
@@ -219,7 +219,7 @@ func TestExtensionStart(t *testing.T) {
 		if !errors.As(err, &merr) || merr.Code != ErrPermissionDenied {
 			t.Fatalf("expected ErrPermissionDenied, got %v", err)
 		}
-		if ext.StartErr != err {
+		if !errors.Is(ext.StartErr, err) || ext.StartErr.Error() != err.Error() {
 			t.Fatalf("expected StartErr to be recorded, got %v", ext.StartErr)
 		}
 	})

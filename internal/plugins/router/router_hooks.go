@@ -151,28 +151,27 @@ func normalizeKey(s string) string {
 
 func resolveProviderFromConfig(cfg *core.Config, name string) (llm.Provider, bool) {
 	trimmed := strings.TrimSpace(name)
-	if trimmed == "" {
+	if trimmed == "" || cfg == nil {
 		return llm.Provider{}, false
 	}
-	if cfg != nil {
-		if canonical, ok := core.ResolveProviderKey(cfg, trimmed); ok {
-			if prov, ok := llm.ProviderFromConfig(cfg, canonical); ok {
-				return prov, true
-			}
+	if canonical, ok := core.ResolveProviderKey(cfg, trimmed); ok {
+		if prov, ok := llm.ProviderFromConfig(cfg, canonical); ok {
+			return prov, true
 		}
-		normWant := normalizeKey(trimmed)
-		if normWant != "" {
-			names := make([]string, 0, len(cfg.Providers()))
-			for k := range cfg.Providers() {
-				names = append(names, k)
-			}
-			slices.Sort(names)
-			for _, k := range names {
-				if normalizeKey(k) == normWant {
-					if prov, ok := llm.ProviderFromConfig(cfg, k); ok {
-						return prov, true
-					}
-				}
+	}
+	normWant := normalizeKey(trimmed)
+	if normWant == "" {
+		return llm.Provider{}, false
+	}
+	names := make([]string, 0, len(cfg.Providers()))
+	for k := range cfg.Providers() {
+		names = append(names, k)
+	}
+	slices.Sort(names)
+	for _, k := range names {
+		if normalizeKey(k) == normWant {
+			if prov, ok := llm.ProviderFromConfig(cfg, k); ok {
+				return prov, true
 			}
 		}
 	}
@@ -709,26 +708,19 @@ func (e *Extension) switchTierTool() tools.Tool {
 	return tools.Tool{
 		Name:        ToolSwitchModelTier,
 		Description: "Switch the active model/reasoning tier for subsequent LLM steps in this turn (or recommend a tier in hint mode).",
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"tier": map[string]any{
-					"type":        "string",
-					"description": "Name of a configured router tier",
-				},
-				"reason": map[string]any{
-					"type":        "string",
-					"description": "Short reason for switching to this tier",
-				},
-			},
-			"required": []string{"tier", "reason"},
-		},
+		Parameters: tools.ObjectSchema(map[string]tools.Prop{
+			"tier":   tools.StringProp("Name of a configured router tier"),
+			"reason": tools.StringProp("Short reason for switching to this tier"),
+		}, "tier", "reason"),
 		Run: e.runSwitchModelTier,
 	}
 }
 
 func (e *Extension) syncTools() {
-	reg := e.toolsRegistry()
+	var reg *tools.Registry
+	if e != nil {
+		reg = e.Tools
+	}
 	if reg == nil {
 		return
 	}
@@ -742,10 +734,7 @@ func (e *Extension) syncTools() {
 }
 
 func (e *Extension) onToolsList(call *core.Call) error {
-	if call == nil {
-		return nil
-	}
-	list, ok := call.Result.([]tools.Tool)
+	list, ok := core.CallResult[[]tools.Tool](call)
 	if !ok {
 		return nil
 	}
@@ -781,10 +770,8 @@ func (e *Extension) runSwitchModelTier(_ context.Context, args map[string]any) (
 		}, nil
 	}
 
-	rawTier, _ := args["tier"].(string)
-	rawReason, _ := args["reason"].(string)
-	tierName := strings.TrimSpace(rawTier)
-	reason := strings.TrimSpace(rawReason)
+	tierName := tools.StringArg(args, "tier")
+	reason := tools.StringArg(args, "reason")
 	if tierName == "" {
 		return tools.Result{
 			Text: "Error: parameter 'tier' is required.",

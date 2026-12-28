@@ -24,13 +24,10 @@ func NewParamsExtension(cfg *core.Config, hooks *core.HookRegistry, ui *core.UI)
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
 	return &ParamsExtension{
 		Config: cfg,
 		Hooks:  hooks,
-		UI:     ui,
+		UI:     core.ResolveUI(ui),
 	}
 }
 

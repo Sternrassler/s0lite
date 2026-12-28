@@ -263,59 +263,20 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 		return ScopeReport{}, err
 	}
 
-	var (
-		snapshotMode string
-		baseRef      string
-		headRef      string
-		baseSHA      string
-		headSHA      string
-		snapSHA      string
-		manifest     []ManifestEntry
-		bundles      []Bundle
-		diffBytes    int
-		diffSizeErr  error
-	)
-
-	if strings.TrimSpace(input.BaseRef) != "" {
-		baseRef = strings.TrimSpace(input.BaseRef)
-		headRef = strings.TrimSpace(input.HeadRef)
-		if headRef == "" {
-			headRef = "HEAD"
-		}
-		cov, covErr := gitscope.CollectCommitCoverage(ctx, repoRoot, baseRef, headRef)
-		if covErr != nil {
-			return ScopeReport{}, covErr
-		}
-		snapshotMode = SnapshotModeCommit
-		baseRef = cov.BaseRef
-		headRef = cov.HeadRef
-		baseSHA = cov.BaseSHA
-		headSHA = cov.HeadSHA
-		manifest = cov.Manifest
-		diffBytes = len(cov.Patch)
-		bundles = cov.Bundles
-	} else {
-		snap, snapErr := gitscope.CreateWorkingTreeSnapshotWithOptions(ctx, repoRoot, rc.SnapshotOptions())
-		if snapErr != nil {
-			return ScopeReport{}, snapErr
-		}
-		snapshotMode = SnapshotModeWorkingTree
-		headSHA = snap.HeadSHA
-		snapSHA = snap.SnapshotSHA256
-		manifest = snap.Manifest
-		if headSHA != "" {
-			if rawDiff, dErr := gitscope.RunGit(ctx, repoRoot, gitscope.BuildDiffArgs(headSHA)...); dErr == nil {
-				diffBytes = len(rawDiff)
-			} else {
-				diffSizeErr = dErr
-			}
-		} else {
-			for _, sf := range snap.Files {
-				diffBytes += len(sf.Content)
-			}
-		}
-		bundles = snap.Bundles
+	covState, err := collectScopeCoverageState(ctx, repoRoot, rc, input)
+	if err != nil {
+		return ScopeReport{}, err
 	}
+	snapshotMode := covState.snapshotMode
+	baseRef := covState.baseRef
+	headRef := covState.headRef
+	baseSHA := covState.baseSHA
+	headSHA := covState.headSHA
+	snapSHA := covState.snapSHA
+	manifest := covState.manifest
+	bundles := covState.bundles
+	diffBytes := covState.diffBytes
+	diffSizeErr := covState.diffSizeErr
 
 	existingSelfChk, existingApproval, existingSignals, secondVerified, hasValidRun := loadExistingScopeRunState(rc, repoRoot, repoID, taskID, snapshotMode, headSHA, snapSHA, input.SelfCheck)
 
@@ -479,4 +440,65 @@ func collectScopeMissing(stageDec StageDecision, hasValidRun bool, snapshotMode 
 	}
 
 	return missing
+}
+
+type scopeCoverageState struct {
+	snapshotMode string
+	baseRef      string
+	headRef      string
+	baseSHA      string
+	headSHA      string
+	snapSHA      string
+	manifest     []ManifestEntry
+	bundles      []Bundle
+	diffBytes    int
+	diffSizeErr  error
+}
+
+func collectScopeCoverageState(ctx context.Context, repoRoot string, rc Config, input ScopeInput) (scopeCoverageState, error) {
+	if strings.TrimSpace(input.BaseRef) != "" {
+		baseRef := strings.TrimSpace(input.BaseRef)
+		headRef := strings.TrimSpace(input.HeadRef)
+		if headRef == "" {
+			headRef = "HEAD"
+		}
+		cov, err := gitscope.CollectCommitCoverage(ctx, repoRoot, baseRef, headRef)
+		if err != nil {
+			return scopeCoverageState{}, err
+		}
+		return scopeCoverageState{
+			snapshotMode: SnapshotModeCommit,
+			baseRef:      cov.BaseRef,
+			headRef:      cov.HeadRef,
+			baseSHA:      cov.BaseSHA,
+			headSHA:      cov.HeadSHA,
+			manifest:     cov.Manifest,
+			bundles:      cov.Bundles,
+			diffBytes:    len(cov.Patch),
+		}, nil
+	}
+
+	snap, err := gitscope.CreateWorkingTreeSnapshotWithOptions(ctx, repoRoot, rc.SnapshotOptions())
+	if err != nil {
+		return scopeCoverageState{}, err
+	}
+	state := scopeCoverageState{
+		snapshotMode: SnapshotModeWorkingTree,
+		headSHA:      snap.HeadSHA,
+		snapSHA:      snap.SnapshotSHA256,
+		manifest:     snap.Manifest,
+		bundles:      snap.Bundles,
+	}
+	if snap.HeadSHA != "" {
+		if rawDiff, dErr := gitscope.RunGit(ctx, repoRoot, gitscope.BuildDiffArgs(snap.HeadSHA)...); dErr == nil {
+			state.diffBytes = len(rawDiff)
+		} else {
+			state.diffSizeErr = dErr
+		}
+		return state, nil
+	}
+	for _, sf := range snap.Files {
+		state.diffBytes += len(sf.Content)
+	}
+	return state, nil
 }

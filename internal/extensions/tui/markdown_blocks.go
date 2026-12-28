@@ -493,43 +493,9 @@ func renderMarkdownBlocks(u *core.UI, text string, width int) string {
 
 		// 6. Liste (ungeordnet / nummeriert)
 		if indentCols, marker, itemText, ok := parseListItem(line); ok {
-			var parts []string
-			parts = append(parts, itemText)
-			idx++
-			for idx < len(lines) {
-				next := lines[idx]
-				if strings.TrimSpace(next) == "" || startsBlockSpecial(lines, idx) {
-					break
-				}
-				if len(next)-len(strings.TrimLeft(next, " \t")) == 0 && len(parts) > 0 {
-					// Eingerückte oder direkt anschließende Fortsetzungszeile im selben Listenpunkt
-					parts = append(parts, strings.TrimSpace(next))
-					idx++
-					continue
-				}
-				parts = append(parts, strings.TrimSpace(next))
-				idx++
-			}
-			maxIndent := max(0, width/3)
-			if indentCols > maxIndent {
-				indentCols = maxIndent
-			}
-			markerStyled := u.Paint(marker, "highlight", false) + " "
-			markerW := core.Cells(markerStyled)
-			if indentCols+markerW >= width {
-				indentCols = 0
-			}
-			textW := max(1, width-indentCols-markerW)
-			wrapped := core.WrapText(renderInlineTop(u, strings.Join(parts, " ")), textW)
-			indentStr := strings.Repeat(" ", indentCols)
-			contStr := strings.Repeat(" ", indentCols+markerW)
-			for wi, wl := range wrapped {
-				if wi == 0 {
-					outLines = append(outLines, indentStr+markerStyled+wl)
-				} else {
-					outLines = append(outLines, contStr+wl)
-				}
-			}
+			var blockLines []string
+			blockLines, idx = renderMarkdownListItem(u, lines, idx+1, indentCols, marker, itemText, width)
+			outLines = append(outLines, blockLines...)
 			continue
 		}
 
@@ -552,6 +518,37 @@ func renderMarkdownBlocks(u *core.UI, text string, width int) string {
 		res += "\n"
 	}
 	return res
+}
+
+func renderMarkdownListItem(u *core.UI, lines []string, idx, indentCols int, marker, itemText string, width int) ([]string, int) {
+	parts := []string{itemText}
+	for idx < len(lines) {
+		next := lines[idx]
+		if strings.TrimSpace(next) == "" || startsBlockSpecial(lines, idx) {
+			break
+		}
+		parts = append(parts, strings.TrimSpace(next))
+		idx++
+	}
+	indentCols = min(indentCols, max(0, width/3))
+	markerStyled := u.Paint(marker, "highlight", false) + " "
+	markerW := core.Cells(markerStyled)
+	if indentCols+markerW >= width {
+		indentCols = 0
+	}
+	textW := max(1, width-indentCols-markerW)
+	wrapped := core.WrapText(renderInlineTop(u, strings.Join(parts, " ")), textW)
+	indentStr := strings.Repeat(" ", indentCols)
+	contStr := strings.Repeat(" ", indentCols+markerW)
+	out := make([]string, 0, len(wrapped))
+	for wi, wl := range wrapped {
+		if wi == 0 {
+			out = append(out, indentStr+markerStyled+wl)
+		} else {
+			out = append(out, contStr+wl)
+		}
+	}
+	return out, idx
 }
 
 func renderFencedCodeBlock(u *core.UI, lines []string, idx int, fChar byte, fLen, width int) ([]string, int) {

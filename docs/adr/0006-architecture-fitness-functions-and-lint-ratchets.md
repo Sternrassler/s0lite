@@ -1,6 +1,6 @@
 # ADR-0006: Automatisierte Architektur-Fitness-Functions und Linter-Ratchets
 
-- **Status:** Angenommen (aktualisiert nach Slop-Remediation Stufen 1–3)
+- **Status:** Angenommen (aktualisiert nach Slop-Remediation Stufen 1–4 / v0.3.7)
 - **Datum:** 2026-12-28
 
 ## Kontext & Treiber
@@ -20,13 +20,15 @@ Architekturregeln, die nur in Prosa dokumentiert sind, erodieren unter KI-gestü
      - `TestArchitectureProductionFileLineBudget` (`<= 1000` LOC pro Produktionsdatei)
      - `TestArchitectureNoGlobalRegistriesOrGoroutineIDHack` (verbietet Goroutine-ID-Hacks sowie neue globale `sync.Mutex`/`sync.RWMutex`-Locks und exportierte globale `map`-Registries via `frozenGlobalSyncLocks` / `frozenExportedGlobalMaps`)
      - `TestArchitectureHookContract` (typgeprüfte Hook-Konstanten)
-     - `TestArchitectureExtensionsLayering` (Schichtentrennung in `internal/extensions`)
+     - `TestArchitectureExtensionsLayering` (Schichtentrennung in `internal/extensions` und `internal/plugins/review`)
+     - `TestArchitectureProductionFuncLineRatchet` (Shrinking-Ratchet für Produktionsfunktionen `> 120` Zeilen)
+     - `TestArchitectureTestHygiene` (`<= 3000` Zeilen pro `*_test.go`-Datei; Verbot chronologischer `Test*RoundN*`-Namen)
    - `.golangci.yml`:
-     - `gocognit` (`min-complexity: 60`, abgesenkt von `75`)
-     - `nestif` (`min-complexity: 10`, abgesenkt von `13`)
-     - `dupl` (`threshold: 75`, explizit verschärft vom Standardwert `150`)
-     - `staticcheck` (aktiv für Produktions- **und** `_test.go`-Dateien; keine `_test.go`-Ausnahme)
-     - `errcheck`, `errorlint`, `bodyclose`, `noctx`, `govet`, `ineffassign`, `unused`, `unparam`, `unconvert`, `modernize`
+     - `gocognit` (`min-complexity: 58`, abgesenkt von `75` -> `60` -> `58`)
+     - `nestif` (`min-complexity: 9`, abgesenkt von `13` -> `10` -> `9`)
+     - `dupl` (`threshold: 60`, abgesenkt von `150` -> `75` -> `60`)
+     - `staticcheck`, `bodyclose`, `errorlint` (aktiv für Produktions- **und** `_test.go`-Dateien)
+     - `errcheck`, `noctx`, `govet`, `ineffassign`, `unused`, `unparam`, `unconvert`, `modernize`
    - `scripts/quality-gate.sh` (`--merge` und `--release`) sowie `.github/workflows/ci.yml`:
      - `deadcode ./cmd/s0lite` (`0` unerreichbare Produktionsfunktionen; Zombie-Code inklusive reiner Zombie-Tests wird entfernt statt künstlich referenziert)
      - `staticcheck` (eigenständiger Lauf über `./...` inklusive Tests)
@@ -40,7 +42,7 @@ Wir wählen **Option 1**: Alle Architektur-Fitness-Functions laufen automatisch 
 
 ## Bewusste Trade-offs & verworfene Alternativen
 
-- **Akzeptierter Nachteil:** `gocognit: 60`, `nestif: 10` und `dupl: 75` sind als verschärfte Ratchet-Oberkante kalibriert und noch kein Idealziel für neue Funktionen. Testdateien (`_test.go`) bleiben für `errcheck`/`gocognit`/`nestif`/`dupl`/`bodyclose`/`errorlint`/`noctx`/`unparam` ausgenommen, um lesbare Integrationstests nicht künstlich aufzublähen — unterliegen aber bewusst `staticcheck`, `govet`, `unused` und `ineffassign`.
+- **Akzeptierter Nachteil:** `gocognit: 58`, `nestif: 9` und `dupl: 60` sind als verschärfte Ratchet-Oberkante kalibriert und werden durch das AST-Funktionslängen-Ratchet (`<= 120` Zeilen) ergänzt. Testdateien (`_test.go`) bleiben für `errcheck`/`gocognit`/`nestif`/`dupl`/`noctx`/`unparam` ausgenommen, um lesbare Integrationstests nicht künstlich aufzublähen — unterliegen aber bewusst `staticcheck`, `bodyclose`, `errorlint`, `govet`, `unused`, `ineffassign` sowie `TestArchitectureTestHygiene` (`<= 3000` Zeilen, keine `RoundN`-Namen).
 - **Verworfene Optionen:** Option 2 verhindert Drift nicht reproduzierbar; Option 3 hätte unverhältnismäßig große Risiko-Refactorings in stabilen Streaming-/Parser-/TUI-Pfaden erzwungen.
 
 ## Revisit-Trigger (Wann wird neu entschieden?)

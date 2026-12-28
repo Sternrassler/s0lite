@@ -464,7 +464,7 @@ func TestDialogsReasoningTitleCleanupResumeAndTrust(t *testing.T) {
 	}
 }
 
-func TestDialogsReviewRound2SecurityAndUXFixes(t *testing.T) {
+func TestDialogsProviderSecretMaskingAndSelectionUX(t *testing.T) {
 	// 1. /provider maskiert literale API-Keys in Labels und tui.Choice-Descriptions (ID 094710df50f3)
 	cfg, hooks, cmds, _, ui, _, _ := setupDialogTestEnv(t)
 	const literalSecret = "sk-super-secret-literal-999"

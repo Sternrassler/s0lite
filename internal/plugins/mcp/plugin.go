@@ -472,38 +472,7 @@ func (e *Extension) runCommand(ctx context.Context, args string) (int, error) {
 		return 0, nil
 
 	case "servers":
-		var list []mcpclient.ServerConfig
-		if e.MCP != nil {
-			list = e.MCP.ListServers()
-		}
-		reserved := e.reservedEntries()
-		if len(list) == 0 && len(reserved) == 0 {
-			e.writeLine("Keine MCP-Server konfiguriert.")
-			return 0, nil
-		}
-		seen := make(map[string]bool, len(list))
-		for _, s := range list {
-			seen[s.Name] = true
-			trustLabel := "trusted"
-			if s.ProjectLocal && !s.Trusted {
-				trustLabel = "untrusted (/trust erforderlich)"
-			}
-			e.writeLine(fmt.Sprintf("- %s (%s, %s)", s.Name, s.Transport, trustLabel))
-		}
-		for _, r := range reserved {
-			if seen[r.name] {
-				continue
-			}
-			label := "reserved"
-			if r.owner != "" && r.owner != "reserved" {
-				label = "reserved: " + r.owner
-			}
-			if scfg, ok, _ := e.ResolveReservedServer(r.name); ok && scfg.Transport != "" {
-				e.writeLine(fmt.Sprintf("- %s (%s, %s)", r.name, scfg.Transport, label))
-			} else {
-				e.writeLine(fmt.Sprintf("- %s (%s)", r.name, label))
-			}
-		}
+		e.writeServersList()
 		return 0, nil
 
 	case "tools":
@@ -520,18 +489,9 @@ func (e *Extension) runCommand(ctx context.Context, args string) (int, error) {
 		return 0, nil
 
 	case "login":
-		if len(fields) < 2 {
-			return 1, errors.New("Verwendung: /mcp login <server>")
-		}
-		srv, ok := e.MCP.GetConfig(fields[1])
-		if !ok {
-			return 1, fmt.Errorf("mcp: unbekannter Server %q", fields[1])
-		}
-		if srv.ProjectLocal && !srv.Trusted {
-			return 1, mcpclient.ErrUntrustedServer
-		}
-		if srv.OAuth == nil {
-			return 1, fmt.Errorf("mcp: Server %q hat keine OAuth-Konfiguration", fields[1])
+		srv, err := e.resolveOAuthServer(fields, "login")
+		if err != nil {
+			return 1, err
 		}
 		if _, err := e.Auth.StartLoopbackLogin(ctx, *srv.OAuth, e.BrowserOpener); err != nil {
 			return 1, err
@@ -540,18 +500,9 @@ func (e *Extension) runCommand(ctx context.Context, args string) (int, error) {
 		return 0, nil
 
 	case "logout":
-		if len(fields) < 2 {
-			return 1, errors.New("Verwendung: /mcp logout <server>")
-		}
-		srv, ok := e.MCP.GetConfig(fields[1])
-		if !ok {
-			return 1, fmt.Errorf("mcp: unbekannter Server %q", fields[1])
-		}
-		if srv.ProjectLocal && !srv.Trusted {
-			return 1, mcpclient.ErrUntrustedServer
-		}
-		if srv.OAuth == nil {
-			return 1, fmt.Errorf("mcp: Server %q hat keine OAuth-Konfiguration", fields[1])
+		srv, err := e.resolveOAuthServer(fields, "logout")
+		if err != nil {
+			return 1, err
 		}
 		if err := e.Auth.Store.Delete(ctx, srv.OAuth.ProviderID); err != nil {
 			return 1, err
@@ -562,6 +513,58 @@ func (e *Extension) runCommand(ctx context.Context, args string) (int, error) {
 	default:
 		return 1, fmt.Errorf("unbekannter /mcp-Unterbefehl %q (erlaubt: status, servers, tools, login, logout)", sub)
 	}
+}
+
+func (e *Extension) writeServersList() {
+	var list []mcpclient.ServerConfig
+	if e.MCP != nil {
+		list = e.MCP.ListServers()
+	}
+	reserved := e.reservedEntries()
+	if len(list) == 0 && len(reserved) == 0 {
+		e.writeLine("Keine MCP-Server konfiguriert.")
+		return
+	}
+	seen := make(map[string]bool, len(list))
+	for _, s := range list {
+		seen[s.Name] = true
+		trustLabel := "trusted"
+		if s.ProjectLocal && !s.Trusted {
+			trustLabel = "untrusted (/trust erforderlich)"
+		}
+		e.writeLine(fmt.Sprintf("- %s (%s, %s)", s.Name, s.Transport, trustLabel))
+	}
+	for _, r := range reserved {
+		if seen[r.name] {
+			continue
+		}
+		label := "reserved"
+		if r.owner != "" && r.owner != "reserved" {
+			label = "reserved: " + r.owner
+		}
+		if scfg, ok, _ := e.ResolveReservedServer(r.name); ok && scfg.Transport != "" {
+			e.writeLine(fmt.Sprintf("- %s (%s, %s)", r.name, scfg.Transport, label))
+		} else {
+			e.writeLine(fmt.Sprintf("- %s (%s)", r.name, label))
+		}
+	}
+}
+
+func (e *Extension) resolveOAuthServer(fields []string, sub string) (mcpclient.ServerConfig, error) {
+	if len(fields) < 2 {
+		return mcpclient.ServerConfig{}, fmt.Errorf("Verwendung: /mcp %s <server>", sub)
+	}
+	srv, ok := e.MCP.GetConfig(fields[1])
+	if !ok {
+		return mcpclient.ServerConfig{}, fmt.Errorf("mcp: unbekannter Server %q", fields[1])
+	}
+	if srv.ProjectLocal && !srv.Trusted {
+		return mcpclient.ServerConfig{}, mcpclient.ErrUntrustedServer
+	}
+	if srv.OAuth == nil {
+		return mcpclient.ServerConfig{}, fmt.Errorf("mcp: Server %q hat keine OAuth-Konfiguration", fields[1])
+	}
+	return srv, nil
 }
 
 func (e *Extension) writeLine(msg string) {

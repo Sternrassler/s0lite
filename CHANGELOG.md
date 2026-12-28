@@ -3,6 +3,24 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.7] - 2026-12-28
+
+### Added
+- **Typed Tool Schema & Hook Result Helpers (`internal/tools/args_schema.go`, `internal/core/hooks_typed.go`):**
+  - Declarative JSON-Schema builders (`ObjectSchema`, `StringProp`, `BoolProp`, `IntProp`, `IntMinProp`, `IntRangeProp`, `EnumProp`, `StringArrayProp`, `ObjectProp`) and canonical tool argument extractors (`StringArg`, `BoolArg`, `IntArg`, `ClampedIntArg`, `StringSliceArg`).
+  - Generic hook result extractor `core.CallResult[T](call)` complementing `core.CallArg[T]` and `core.FindCallArg[T]`.
+- **Anti-Slop Architecture Fitness Functions (`internal/integration/architecture_test.go`):**
+  - `TestArchitectureProductionFuncLineRatchet`: Shrinking AST ratchet capping production functions at `<= 120` lines (blocking new oversized functions and stale allowlist entries).
+  - `TestArchitectureTestHygiene`: Enforces a `<= 3000`-line budget per `*_test.go` file and bans chronological `Test*Round<digit>*` test names.
+
+### Changed
+- **Cross-Package Deduplication & Dead-State Cleanup (`internal/core/`, `internal/auth/`, `internal/llm/`, `internal/extensions/`, `internal/plugins/*`):**
+  - Replaced duplicate body merge/clean helpers in `internal/llm/review_builder.go` with `core.DeepMerge` and `core.CleanParams`; consolidated OAuth provider URL validation into `auth.ValidateOAuthProviderURL`; removed redundant `toolsRegistry()` fallback wrappers, dead `discoveredPlugins` state in `s0lite/review`, and unreachable duplicate branches.
+  - Migrated tool schemas and argument parsing across `s0lite/memory`, `s0lite/review`, `s0lite/router`, and `s0lite/websearch` to `internal/tools` and `internal/core/hooks_typed.go`.
+  - Split the 4,302-line `internal/plugins/review/delivery_guard_test.go` monolith into four domain-focused test suites (`delivery_guard_test.go`, `delivery_guard_git_gh_test.go`, `delivery_guard_shell_test.go`, `delivery_guard_transport_path_test.go`) with domain specification test names.
+- **Tightened Linter Ratchets (`.golangci.yml`, `docs/`):**
+  - Lowered `dupl.threshold` (`75` -> `60`), `gocognit.min-complexity` (`60` -> `58`), and `nestif.min-complexity` (`10` -> `9`), and enabled `bodyclose` and `errorlint` across all `_test.go` files after flattening complexity hotspots.
+
 ## [0.3.6] - 2026-12-28
 
 ### Changed

@@ -206,47 +206,7 @@ func (p *PasteExtension) ClipboardImage(ctx context.Context) ([]byte, error) {
 	}
 
 	if osName == "darwin" {
-		tmp, err := os.CreateTemp("", "s0lite-clip-*.png")
-		if err != nil {
-			return nil, err
-		}
-		tmpPath := tmp.Name()
-		_ = tmp.Close()
-		defer func() { _ = os.Remove(tmpPath) }()
-
-		script := fmt.Sprintf(
-			`try
-set f to open for access POSIX file %q with write permission
-set eof of f to 0
-write (the clipboard as «class PNGf») to f
-close access f
-on error
-try
-close access POSIX file %q
-end try
-error "no png"
-end try`, tmpPath, tmpPath)
-		out, err := p.execCmd(ctx, "osascript", "-e", script)
-		if err != nil {
-			if errors.Is(err, errClipboardTooLarge) {
-				return nil, err
-			}
-			return nil, nil
-		}
-		if isPNGBytes(out) {
-			return out, nil
-		}
-		data, readErr := readFileNoFollowLimited(tmpPath, maxClipboardImageBytes)
-		if readErr != nil {
-			if errors.Is(readErr, errClipboardTooLarge) {
-				return nil, readErr
-			}
-			return nil, nil
-		}
-		if isPNGBytes(data) {
-			return data, nil
-		}
-		return nil, nil
+		return p.readDarwinClipboardPNG(ctx)
 	}
 
 	for _, candidate := range []struct {
@@ -666,4 +626,48 @@ func (p *PasteExtension) Plugin() core.Plugin {
 			reg.After(core.HookChatStart, 0, p.onChatReset)
 		},
 	}
+}
+
+func (p *PasteExtension) readDarwinClipboardPNG(ctx context.Context) ([]byte, error) {
+	tmp, err := os.CreateTemp("", "s0lite-clip-*.png")
+	if err != nil {
+		return nil, err
+	}
+	tmpPath := tmp.Name()
+	_ = tmp.Close()
+	defer func() { _ = os.Remove(tmpPath) }()
+
+	script := fmt.Sprintf(
+		`try
+set f to open for access POSIX file %q with write permission
+set eof of f to 0
+write (the clipboard as «class PNGf») to f
+close access f
+on error
+try
+close access POSIX file %q
+end try
+error "no png"
+end try`, tmpPath, tmpPath)
+	out, err := p.execCmd(ctx, "osascript", "-e", script)
+	if err != nil {
+		if errors.Is(err, errClipboardTooLarge) {
+			return nil, err
+		}
+		return nil, nil
+	}
+	if isPNGBytes(out) {
+		return out, nil
+	}
+	data, readErr := readFileNoFollowLimited(tmpPath, maxClipboardImageBytes)
+	if readErr != nil {
+		if errors.Is(readErr, errClipboardTooLarge) {
+			return nil, readErr
+		}
+		return nil, nil
+	}
+	if isPNGBytes(data) {
+		return data, nil
+	}
+	return nil, nil
 }

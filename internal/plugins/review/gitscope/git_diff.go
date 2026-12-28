@@ -371,14 +371,10 @@ func ParseDiffGitQuotedPair(line string) (oldPath, newPath string, ok bool) {
 		if !okA {
 			return "", "", false
 		}
-		if strings.HasPrefix(bRaw, "\"") {
-			var okB bool
-			bUnq, okB = unquoteGitCPath(bRaw)
-			if !okB {
-				return "", "", false
-			}
-		} else {
-			bUnq = bRaw
+		var okB bool
+		bUnq, okB = unquoteOptionalGitCPath(bRaw)
+		if !okB {
+			return "", "", false
 		}
 	} else if idx := strings.Index(rest, " \"b/"); idx >= 0 {
 		aUnq = rest[:idx]
@@ -398,6 +394,13 @@ func ParseDiffGitQuotedPair(line string) (oldPath, newPath string, ok bool) {
 		return "", "", false
 	}
 	return aStripped, bStripped, true
+}
+
+func unquoteOptionalGitCPath(raw string) (string, bool) {
+	if strings.HasPrefix(raw, "\"") {
+		return unquoteGitCPath(raw)
+	}
+	return raw, true
 }
 
 func extractDiffHeaderPath(raw, prefix string) string {

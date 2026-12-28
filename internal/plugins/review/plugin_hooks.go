@@ -433,7 +433,7 @@ func (e *Extension) RegisterTools(reg *tools.Registry) {
 func (e *Extension) Register(hooks *core.HookRegistry, cmds *core.CommandRegistry) {
 	e.RegisterHooks(hooks)
 	e.RegisterCommands(cmds)
-	e.RegisterTools(e.toolsRegistry())
+	e.RegisterTools(e.Tools)
 }
 
 // Plugin liefert das gebündelte Plugin s0lite/review für die PluginRegistry.

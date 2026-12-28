@@ -37,55 +37,7 @@ func ApplyPhysicalDirChanges(baseCwd string, changes []DirChange, label string) 
 
 func ResolvePendingDeliveryIntent(ctx context.Context, effectiveCwd string, intent *DeliveryIntent) (*DeliveryIntent, string, bool, string) {
 	if len(intent.PendingAliases) > 0 {
-		var resolvedDelivery *DeliveryIntent
-		var resolvedCwd string
-		for _, pa := range intent.PendingAliases {
-			if pa.DirErr != "" {
-				return nil, "", false, pa.DirErr
-			}
-			aliasCwd, dirErr := ApplyPhysicalDirChanges(effectiveCwd, pa.DirChanges, "git "+pa.Subcommand)
-			if dirErr != "" {
-				return nil, "", false, dirErr
-			}
-			aliasIntent := &DeliveryIntent{
-				CommandLabel:     "git " + pa.Subcommand,
-				DirChanges:       pa.DirChanges,
-				PendingGitAlias:  true,
-				GitSubcommand:    pa.Subcommand,
-				GitSubArgs:       pa.Args,
-				GitAssigns:       pa.Assigns,
-				GitForbiddenOpt:  pa.ForbiddenOpt,
-				GitInlineAliases: pa.InlineAliases,
-				GitAliasVisited:  pa.AliasVisited,
-				GitAliasDepth:    pa.AliasDepth,
-			}
-			resolved, isDeliv, extraDirs, aliasErr := resolveConfiguredGitAlias(ctx, aliasCwd, aliasIntent)
-			if aliasErr != "" {
-				return nil, "", false, aliasErr
-			}
-			if pa.PreCmdErr != "" {
-				return nil, "", false, pa.PreCmdErr
-			}
-			if !isDeliv {
-				continue
-			}
-			if pa.ChainErr != "" {
-				return nil, "", false, pa.ChainErr
-			}
-			if resolvedDelivery != nil {
-				return nil, "", false, "mehrere verkettete Delivery-Kommandos sind im Modus enforce blockiert"
-			}
-			finalCwd, extraErr := ApplyPhysicalDirChanges(aliasCwd, extraDirs, resolved.CommandLabel)
-			if extraErr != "" {
-				return nil, "", false, extraErr
-			}
-			resolvedDelivery = resolved
-			resolvedCwd = finalCwd
-		}
-		if resolvedDelivery == nil {
-			return nil, "", false, ""
-		}
-		return resolvedDelivery, resolvedCwd, true, ""
+		return resolvePendingAliasChain(ctx, effectiveCwd, intent.PendingAliases)
 	}
 
 	cwd, dirErr := ApplyPhysicalDirChanges(effectiveCwd, intent.DirChanges, intent.CommandLabel)
@@ -107,6 +59,58 @@ func ResolvePendingDeliveryIntent(ctx context.Context, effectiveCwd string, inte
 		return nil, "", false, extraErr
 	}
 	return resolved, finalCwd, true, ""
+}
+
+func resolvePendingAliasChain(ctx context.Context, effectiveCwd string, aliases []pendingGitAliasRef) (*DeliveryIntent, string, bool, string) {
+	var resolvedDelivery *DeliveryIntent
+	var resolvedCwd string
+	for _, pa := range aliases {
+		if pa.DirErr != "" {
+			return nil, "", false, pa.DirErr
+		}
+		aliasCwd, dirErr := ApplyPhysicalDirChanges(effectiveCwd, pa.DirChanges, "git "+pa.Subcommand)
+		if dirErr != "" {
+			return nil, "", false, dirErr
+		}
+		aliasIntent := &DeliveryIntent{
+			CommandLabel:     "git " + pa.Subcommand,
+			DirChanges:       pa.DirChanges,
+			PendingGitAlias:  true,
+			GitSubcommand:    pa.Subcommand,
+			GitSubArgs:       pa.Args,
+			GitAssigns:       pa.Assigns,
+			GitForbiddenOpt:  pa.ForbiddenOpt,
+			GitInlineAliases: pa.InlineAliases,
+			GitAliasVisited:  pa.AliasVisited,
+			GitAliasDepth:    pa.AliasDepth,
+		}
+		resolved, isDeliv, extraDirs, aliasErr := resolveConfiguredGitAlias(ctx, aliasCwd, aliasIntent)
+		if aliasErr != "" {
+			return nil, "", false, aliasErr
+		}
+		if pa.PreCmdErr != "" {
+			return nil, "", false, pa.PreCmdErr
+		}
+		if !isDeliv {
+			continue
+		}
+		if pa.ChainErr != "" {
+			return nil, "", false, pa.ChainErr
+		}
+		if resolvedDelivery != nil {
+			return nil, "", false, "mehrere verkettete Delivery-Kommandos sind im Modus enforce blockiert"
+		}
+		finalCwd, extraErr := ApplyPhysicalDirChanges(aliasCwd, extraDirs, resolved.CommandLabel)
+		if extraErr != "" {
+			return nil, "", false, extraErr
+		}
+		resolvedDelivery = resolved
+		resolvedCwd = finalCwd
+	}
+	if resolvedDelivery == nil {
+		return nil, "", false, ""
+	}
+	return resolvedDelivery, resolvedCwd, true, ""
 }
 
 func ResolveTargetRef(ctx context.Context, repoRoot string, intent *DeliveryIntent) (string, string) {

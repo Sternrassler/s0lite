@@ -447,21 +447,7 @@ func (u *UI) StdoutFile() (*os.File, bool) {
 	u.mu.Lock()
 	w := u.Stdout
 	u.mu.Unlock()
-	for w != nil {
-		if f, ok := w.(*os.File); ok {
-			return f, true
-		}
-		unwrapper, ok := w.(interface{ Unwrap() io.Writer })
-		if !ok {
-			return nil, false
-		}
-		next := unwrapper.Unwrap()
-		if next == w {
-			return nil, false
-		}
-		w = next
-	}
-	return nil, false
+	return UnwrapWriterFile(w)
 }
 
 // Writers liefert die aktuellen Ausgabe-Streams (Stdout, Stderr) threadsicher.

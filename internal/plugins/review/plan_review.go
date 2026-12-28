@@ -529,17 +529,13 @@ func (e *Extension) reviewPlanTool() tools.Tool {
 	return tools.Tool{
 		Name:        ToolReviewPlan,
 		Description: "Prüft eine Plan-Datei parallel durch isolierte Goldfish-Linsen (comprehension, facts_risk, readiness) ohne Chat-Historie.",
-		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"plan_path":                         map[string]any{"type": "string", "description": "Relativer Pfad zur Plan-Datei im Repo."},
-				"context_paths":                     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optionale relative Pfade referenzierter Dateien."},
-				"objective":                         map[string]any{"type": "string", "description": "Optionale kurze Zielsetzung."},
-				"lenses":                            map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Optionale Auswahl von Linsen-IDs (Standard: comprehension, facts_risk, readiness)."},
-				"allow_same_vendor_different_model": map[string]any{"type": "boolean", "description": "Erlaubt Same-Vendor-Different-Model-Fallback für das Plan-Review."},
-			},
-			"required": []string{"plan_path"},
-		},
+		Parameters: tools.ObjectSchema(map[string]tools.Prop{
+			"plan_path":                         tools.StringProp("Relativer Pfad zur Plan-Datei im Repo."),
+			"context_paths":                     tools.StringArrayProp("Optionale relative Pfade referenzierter Dateien."),
+			"objective":                         tools.StringProp("Optionale kurze Zielsetzung."),
+			"lenses":                            tools.StringArrayProp("Optionale Auswahl von Linsen-IDs (Standard: comprehension, facts_risk, readiness)."),
+			"allow_same_vendor_different_model": tools.BoolProp("Erlaubt Same-Vendor-Different-Model-Fallback für das Plan-Review."),
+		}, "plan_path"),
 		Run: e.runReviewPlanTool,
 	}
 }
@@ -548,24 +544,11 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 	if failRes, ok := e.guardToolActive(); !ok {
 		return failRes, nil
 	}
-	planPath := argString(args, "plan_path")
-	objective := argString(args, "objective")
-	allowSameVendor := argBool(args, "allow_same_vendor_different_model")
-	var ctxPaths, lensIDs []string
-	if raw, ok := args["context_paths"].([]any); ok {
-		for _, item := range raw {
-			if s, ok := item.(string); ok {
-				ctxPaths = append(ctxPaths, s)
-			}
-		}
-	}
-	if raw, ok := args["lenses"].([]any); ok {
-		for _, item := range raw {
-			if s, ok := item.(string); ok {
-				lensIDs = append(lensIDs, s)
-			}
-		}
-	}
+	planPath := tools.StringArg(args, "plan_path")
+	objective := tools.StringArg(args, "objective")
+	allowSameVendor := tools.BoolArg(args, "allow_same_vendor_different_model")
+	ctxPaths, _ := tools.StringSliceArg(args, "context_paths", false)
+	lensIDs, _ := tools.StringSliceArg(args, "lenses", false)
 	rc, _, err := e.effectiveConfig()
 	if err != nil {
 		return failToolResult(err), nil
