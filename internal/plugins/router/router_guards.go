@@ -349,18 +349,18 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 
 		if core.Asking(call.Context, e.hooks(), e.ui()) {
 			box := core.NewBox()
-			box.Label = fmt.Sprintf("Router Guard (%s)", singleLineSanitized(tool.Name))
+			box.Label = fmt.Sprintf("Router Guard (%s)", core.SanitizeSingleLineTrimmed(tool.Name))
 			box.Note = core.SanitizeTerminalText(detail)
 			box.Choices = []core.Choice{
 				{
 					Value:       "allow",
 					Label:       "allow",
-					Description: singleLineSanitized(fmt.Sprintf("Tool %s trotz Tier %s einmalig ausführen", tool.Name, curLabel)),
+					Description: core.SanitizeSingleLineTrimmed(fmt.Sprintf("Tool %s trotz Tier %s einmalig ausführen", tool.Name, curLabel)),
 				},
 				{
 					Value:       "block",
 					Label:       "block",
-					Description: singleLineSanitized(fmt.Sprintf("Ausführung blockieren (erfordert %s)", minLabel)),
+					Description: core.SanitizeSingleLineTrimmed(fmt.Sprintf("Ausführung blockieren (erfordert %s)", minLabel)),
 				},
 			}
 			chosen, cancelled, err := core.RunDialog(call.Context, e.hooks(), e.ui(), box)

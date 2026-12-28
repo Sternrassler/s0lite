@@ -88,7 +88,11 @@ func (e *Extension) updateStateCommandLocked(newState, msg string) (int, error) 
 }
 
 func (e *Extension) runGoalCommand(ctx context.Context, args string) (int, error) {
-	if h := core.ResolveHooks(e.Hooks, nil); h != nil {
+	var extHooks *core.HookRegistry
+	if e != nil {
+		extHooks = e.Hooks
+	}
+	if h := core.ResolveHooks(extHooks, nil); h != nil {
 		_, _ = h.Invoke(core.HookStatsRecord, nil, "plugin", PluginName, true, 0)
 	}
 	if e == nil || e.Store == nil {

@@ -215,10 +215,10 @@ func (s *Store) commands() *core.CommandRegistry {
 }
 
 func (s *Store) ui() *core.UI {
-	if s != nil && s.UI != nil {
-		return s.UI
+	if s == nil {
+		return core.DefaultUI
 	}
-	return core.DefaultUI
+	return core.ResolveUI(s.UI)
 }
 
 func (s *Store) currentCwdLocked() string {
@@ -489,7 +489,7 @@ func isValidMessage(msg llm.Message) bool {
 	if strings.TrimSpace(msg.Role) == "" {
 		return false
 	}
-	if msg.Role == "tool" || len(msg.ToolCalls) > 0 || msg.ToolCallID != "" {
+	if msg.Role == llm.RoleTool || len(msg.ToolCalls) > 0 || msg.ToolCallID != "" {
 		return true
 	}
 	if strings.TrimSpace(msg.Text()) != "" {

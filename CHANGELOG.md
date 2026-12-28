@@ -3,6 +3,22 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.6] - 2026-12-28
+
+### Changed
+- **Zero unreachable production code & global registry cleanup (`internal/llm/`, `internal/core/`, `internal/extensions/`, `internal/plugins/*`, `internal/terminal/`, `internal/usage/`):**
+  - Removed 29 unreachable production symbols and zombie tests (including legacy global mutable registries `llm.PresetRegistry`, `llm.APIs`, `acp.METHODS`, and `tui.KEYS`), relocating test-only inspectors into `*_test.go` (`deadcode ./cmd/s0lite ./examples/...` = `0`).
+  - Added AST global-state ratchets (`frozenGlobalSyncLocks` and `frozenExportedGlobalMaps = 0`) in `internal/integration/architecture_test.go`.
+- **Complexity decomposition, clone deduplication & tightened quality gates (`.golangci.yml`, `scripts/quality-gate.sh`, `.github/workflows/ci.yml`, `docs/adr/0006-architecture-fitness-functions-and-lint-ratchets.md`):**
+  - Decomposed 11 cognitive-complexity and 17 deep-nesting hotspots and deduplicated structural AST clones across `internal/agent`, `internal/tools`, `internal/auth`, `internal/chat`, `internal/core`, `internal/llm`, `internal/terminal`, `internal/extensions/{tui,session}`, and `internal/plugins/{codex,gemini,router,review}`.
+  - Tightened `.golangci.yml` ratchets to `gocognit: 60` (from `75`), `nestif: 10` (from `13`), and `dupl: 75` (from `150`), removed the `_test.go` `staticcheck` exclusion, and enforced `deadcode ./cmd/s0lite` and `staticcheck ./...` in `scripts/quality-gate.sh` (`--merge` / `--release`) and CI (`merge-gate` & `macos-gate`).
+- **Hexagonal cross-adapter consolidation (`internal/core/`, `internal/tools/`, `internal/auth/`, `internal/llm/`, `internal/extensions/`, `internal/plugins/*`):**
+  - Consolidated single-line/control-rune terminal sanitizers (`core.SanitizeSingleLineTrimmed`, `tools.WriteVisibleControlRune`), 43 `config()`/`ui()` resolvers (`core.ResolveConfig`, `core.ResolveUI`), `ResolveExtensionCwd`, OAuth hook/refresh helpers (`llm.HandleAuthHook`, `auth.ExchangeRefreshTokenForm`), and canonical `llm.Role*` / `llm.ContentType*` constants.
+
+### Fixed
+- **Nil-pointer guards & test staticcheck hygiene (`internal/plugins/goal/`, `internal/plugins/kimi/`, `internal/core/`, `internal/extensions/tui/`, `internal/llm/`):**
+  - Fixed `SA5011` nil-dereference paths in `goal_commands.go` and `kimi/{oauth_flow,usages}.go` and resolved all `staticcheck` findings across `_test.go` suites.
+
 ## [0.3.5] - 2026-12-28
 
 ### Changed

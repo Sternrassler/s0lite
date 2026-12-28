@@ -133,13 +133,6 @@ func (m *Manager) SessionCwd(session int) (string, bool) {
 	return "", false
 }
 
-// SetMaxOutput setzt das Ausgabelimit in Zeichen (Default 20000).
-func (m *Manager) SetMaxOutput(maxChars int) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.maxOutput = maxChars
-}
-
 // MaxOutput liefert das konfigurierte Ausgabelimit in Zeichen.
 func (m *Manager) MaxOutput() int {
 	m.mu.Lock()
@@ -266,64 +259,8 @@ func (m *Manager) executeRaw(ctx context.Context, req Request) Result {
 	}
 
 	sh.mu.Lock()
-	running := sh.running
-	if running {
-		if req.Input != "" {
-			pty := sh.pty
-			if pty == nil || pty.Master == nil {
-				sh.mu.Unlock()
-				return Result{
-					Output:   "[session closed]",
-					OK:       new(false),
-					ExitCode: 1,
-				}
-			}
-			sh.fgWaiting = true
-			if sh.notifyCh != nil {
-				select {
-				case <-sh.notifyCh:
-				default:
-				}
-			}
-			sh.mu.Unlock()
-			payload := formatInputPayload(req.Input)
-			if _, err := pty.Master.Write([]byte(payload)); err != nil {
-				sh.mu.Lock()
-				closed := sh.retired || sh.killed || sh.pty == nil
-				sh.fgWaiting = false
-				sh.mu.Unlock()
-				if closed {
-					return Result{
-						Output:   "[session closed]",
-						OK:       new(false),
-						ExitCode: 1,
-					}
-				}
-				return Result{
-					Output:   err.Error(),
-					OK:       new(false),
-					ExitCode: 1,
-				}
-			}
-			return sh.waitForCommand(ctx, times.Run, req.Background, times.Grace)
-		}
-		if req.Command != "" {
-			sh.mu.Unlock()
-			return Result{
-				Output:   fmt.Sprintf("Command already running in session %d. %s", req.Session, TimeoutHint),
-				OK:       new(false),
-				ExitCode: 1,
-			}
-		}
-		sh.fgWaiting = true
-		if sh.notifyCh != nil {
-			select {
-			case <-sh.notifyCh:
-			default:
-			}
-		}
-		sh.mu.Unlock()
-		return sh.waitForCommand(ctx, times.Wait, req.Background, times.Grace)
+	if sh.running {
+		return sh.handleRunningRequestLocked(ctx, req, times)
 	}
 
 	// Keine laufende Ausführung in dieser Session.
@@ -539,4 +476,63 @@ func (m *Manager) closeShells(permanent bool) {
 		sh.retire()
 	}
 	drainAndRemoveSpillDir(oldSpillDir, retiredBucket, spillWait)
+}
+
+func (sh *Shell) drainNotifyLocked() {
+	if sh.notifyCh == nil {
+		return
+	}
+	select {
+	case <-sh.notifyCh:
+	default:
+	}
+}
+
+func (sh *Shell) handleRunningRequestLocked(ctx context.Context, req Request, times TimesConfig) Result {
+	if req.Input != "" {
+		pty := sh.pty
+		if pty == nil || pty.Master == nil {
+			sh.mu.Unlock()
+			return Result{
+				Output:   "[session closed]",
+				OK:       new(false),
+				ExitCode: 1,
+			}
+		}
+		sh.fgWaiting = true
+		sh.drainNotifyLocked()
+		sh.mu.Unlock()
+		payload := formatInputPayload(req.Input)
+		if _, err := pty.Master.Write([]byte(payload)); err != nil {
+			sh.mu.Lock()
+			closed := sh.retired || sh.killed || sh.pty == nil
+			sh.fgWaiting = false
+			sh.mu.Unlock()
+			if closed {
+				return Result{
+					Output:   "[session closed]",
+					OK:       new(false),
+					ExitCode: 1,
+				}
+			}
+			return Result{
+				Output:   err.Error(),
+				OK:       new(false),
+				ExitCode: 1,
+			}
+		}
+		return sh.waitForCommand(ctx, times.Run, req.Background, times.Grace)
+	}
+	if req.Command != "" {
+		sh.mu.Unlock()
+		return Result{
+			Output:   fmt.Sprintf("Command already running in session %d. %s", req.Session, TimeoutHint),
+			OK:       new(false),
+			ExitCode: 1,
+		}
+	}
+	sh.fgWaiting = true
+	sh.drainNotifyLocked()
+	sh.mu.Unlock()
+	return sh.waitForCommand(ctx, times.Wait, req.Background, times.Grace)
 }

@@ -132,7 +132,7 @@ func (a *Agent) Opening(ctx context.Context) error {
 		return err
 	}
 	return a.Keep(ctx, llm.Message{
-		Role:    "system",
+		Role:    llm.RoleSystem,
 		Content: sysText,
 	})
 }
@@ -166,7 +166,7 @@ func (a *Agent) Renew(ctx context.Context) error {
 				sec.Name,
 				FormatSection(sec.Name, sec.Text),
 			)
-			if err := a.Attach(ctx, llm.ContentPart{Type: "text", Text: msg}); err != nil {
+			if err := a.Attach(ctx, llm.ContentPart{Type: llm.ContentTypeText, Text: msg}); err != nil {
 				return err
 			}
 		}
@@ -183,7 +183,7 @@ func (a *Agent) Renew(ctx context.Context) error {
 		slices.Sort(removed)
 		for _, name := range removed {
 			msg := fmt.Sprintf("The %s section of your system prompt no longer applies.", name)
-			if err := a.Attach(ctx, llm.ContentPart{Type: "text", Text: msg}); err != nil {
+			if err := a.Attach(ctx, llm.ContentPart{Type: llm.ContentTypeText, Text: msg}); err != nil {
 				return err
 			}
 		}

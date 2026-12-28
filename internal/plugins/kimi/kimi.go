@@ -92,50 +92,28 @@ func (a *Adapter) onConfigLoad(call *core.Call) error {
 }
 
 func (a *Adapter) onLLMAuth(call *core.Call) error {
-	if call == nil || len(call.Args) < 2 {
-		return nil
-	}
-	req, ok := call.Args[0].(*http.Request)
-	if !ok || req == nil {
-		return nil
-	}
-	prov, ok := call.Args[1].(llm.Provider)
-	if !ok || !isKimiProviderRequest(prov, req) {
-		return nil
-	}
-
-	var resolvedKey string
-	if len(call.Args) > 2 {
-		resolvedKey, _ = call.Args[2].(string)
-	}
-
-	cfg := a.config()
-	toks := auth.ReadEnvTokens(cfg, tokenSpec)
-	if isSubscriptionAuthActive(prov, cfg, req, resolvedKey, toks) {
-		if err := auth.ValidateOAuthTargetURL(req.URL, isKimiAPIURL, "Kimi", "*.kimi.com, *.moonshot.ai oder *.moonshot.cn"); err != nil {
-			return err
+	return llm.HandleAuthHook(call, isKimiProviderRequest, func(ctx context.Context, req *http.Request, prov llm.Provider, resolvedKey string) error {
+		cfg := a.config()
+		toks := auth.ReadEnvTokens(cfg, tokenSpec)
+		if isSubscriptionAuthActive(prov, cfg, req, resolvedKey, toks) {
+			if err := auth.ValidateOAuthTargetURL(req.URL, isKimiAPIURL, "Kimi", "*.kimi.com, *.moonshot.ai oder *.moonshot.cn"); err != nil {
+				return err
+			}
+			accessToken, err := a.ensureFreshToken(ctx, cfg)
+			if err != nil {
+				return err
+			}
+			if accessToken == "" {
+				return errors.New("nicht bei Kimi angemeldet (keine Kimi-OAuth-Tokens gefunden) – wähle kimi → Kimi-Subscription-OAuth im interaktiven /provider-Dialog zur Anmeldung")
+			}
+			req.Header.Set("Authorization", "Bearer "+accessToken)
+			return nil
 		}
-		ctx := call.Context
-		if ctx == nil {
-			ctx = context.Background()
+		if resolvedKey != "" && req.Header.Get("Authorization") == "" {
+			req.Header.Set("Authorization", "Bearer "+resolvedKey)
 		}
-		accessToken, err := a.ensureFreshToken(ctx, cfg)
-		if err != nil {
-			return err
-		}
-		if accessToken == "" {
-			return errors.New("nicht bei Kimi angemeldet (keine Kimi-OAuth-Tokens gefunden) – wähle kimi → Kimi-Subscription-OAuth im interaktiven /provider-Dialog zur Anmeldung")
-		}
-		req.Header.Set("Authorization", "Bearer "+accessToken)
-		call.SetResult(req)
 		return nil
-	}
-
-	if resolvedKey != "" && req.Header.Get("Authorization") == "" {
-		req.Header.Set("Authorization", "Bearer "+resolvedKey)
-	}
-	call.SetResult(req)
-	return nil
+	})
 }
 
 func isKimiProvider(prov llm.Provider) bool {

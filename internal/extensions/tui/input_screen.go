@@ -72,17 +72,6 @@ func (s *Screen) DiscardTrace() {
 	s.mu.Unlock()
 }
 
-// HasTrace meldet, ob aktuell ein Trace aussteht.
-func (s *Screen) HasTrace() bool {
-	if s == nil {
-		return false
-	}
-	s.mu.Lock()
-	has := len(s.trace) > 0
-	s.mu.Unlock()
-	return has
-}
-
 func (s *Screen) flushTraceLocked() {
 	if len(s.trace) == 0 {
 		return

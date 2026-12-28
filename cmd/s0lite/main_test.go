@@ -294,15 +294,14 @@ func TestExecuteNonGlobalHooksRunConfigLoadAndPresetsMerge(t *testing.T) {
 	t.Setenv("S0LITE_HOME", home)
 
 	const presetName = "isolated-preset-test"
-	presets := llm.NewPresetRegistry()
-	t.Cleanup(presets.Register(llm.Provider{
-		Name:  presetName,
-		Title: "Isolated Preset",
-		URL:   "https://isolated.example/v1",
-	}))
-
 	hooks := core.NewHookRegistry()
-	presets.RegisterHooks(hooks)
+	hooks.After(core.HookCoreConfigLoad, 0, func(c *core.Call) error {
+		return llm.MergePresetOnConfigLoad(c, nil, llm.Provider{
+			Name:  presetName,
+			Title: "Isolated Preset",
+			URL:   "https://isolated.example/v1",
+		})
+	})
 	cmds := core.NewCommandRegistry()
 	plugins := core.NewPluginRegistry()
 

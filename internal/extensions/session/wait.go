@@ -60,10 +60,10 @@ func (w *WaitExtension) hooks() *core.HookRegistry {
 }
 
 func (w *WaitExtension) ui() *core.UI {
-	if w != nil && w.UI != nil {
-		return w.UI
+	if w == nil {
+		return core.DefaultUI
 	}
-	return core.DefaultUI
+	return core.ResolveUI(w.UI)
 }
 
 func (w *WaitExtension) unit() time.Duration {
@@ -129,34 +129,12 @@ func (w *WaitExtension) waitReady(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if w.Agent != nil {
-			if err := w.Agent.Ready(ctx); err != nil {
-				return err
-			}
-			if w.Kernel == nil || !w.Kernel.Busy() {
-				return nil
-			}
-		} else {
-			ready := true
-			if hooks := w.hooks(); hooks != nil {
-				res, err := hooks.InvokeContext(ctx, core.HookAgentReady, func(_ context.Context, _ *core.Call) (any, error) {
-					if w.Kernel != nil && w.Kernel.Busy() {
-						return false, nil
-					}
-					return true, nil
-				})
-				if err != nil {
-					return err
-				}
-				if b, ok := res.(bool); ok {
-					ready = b
-				}
-			} else if w.Kernel != nil && w.Kernel.Busy() {
-				ready = false
-			}
-			if ready {
-				return nil
-			}
+		ready, err := w.checkReadyOnce(ctx)
+		if err != nil {
+			return err
+		}
+		if ready {
+			return nil
 		}
 
 		t := time.NewTimer(25 * time.Millisecond)
@@ -167,6 +145,29 @@ func (w *WaitExtension) waitReady(ctx context.Context) error {
 		case <-t.C:
 		}
 	}
+}
+
+func (w *WaitExtension) checkReadyOnce(ctx context.Context) (bool, error) {
+	if w.Agent != nil {
+		if err := w.Agent.Ready(ctx); err != nil {
+			return false, err
+		}
+		return w.Kernel == nil || !w.Kernel.Busy(), nil
+	}
+	hooks := w.hooks()
+	if hooks == nil {
+		return w.Kernel == nil || !w.Kernel.Busy(), nil
+	}
+	res, err := hooks.InvokeContext(ctx, core.HookAgentReady, func(_ context.Context, _ *core.Call) (any, error) {
+		return w.Kernel == nil || !w.Kernel.Busy(), nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if b, ok := res.(bool); ok {
+		return b, nil
+	}
+	return true, nil
 }
 
 func (w *WaitExtension) triggerTurn(ctx context.Context, msg string) error {

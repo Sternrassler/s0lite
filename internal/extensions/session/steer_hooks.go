@@ -486,30 +486,23 @@ func (s *SteerExtension) onInputNotes(call *core.Call) error {
 		*dst = append(*dst, u.Paint("‖ Paused (F6 Resume / /continue)", "warning", false))
 	}
 
-	if len(waiting) > 0 {
-		*dst = append(*dst, u.Paint("Next (F2 Send now  F3 Edit)", "muted", false))
-		for idx, msg := range waiting {
-			branch := "├"
-			if idx == len(waiting)-1 {
-				branch = "└"
-			}
-			clean := core.SanitizeSingleLine(msg)
-			*dst = append(*dst, u.Paint("  "+branch+" ", "muted", false)+clean)
-		}
-	}
-
-	if len(queued) > 0 {
-		*dst = append(*dst, u.Paint("Queued (F4 Move to next  F5 Edit)", "muted", false))
-		for idx, msg := range queued {
-			branch := "├"
-			if idx == len(queued)-1 {
-				branch = "└"
-			}
-			clean := core.SanitizeSingleLine(msg)
-			*dst = append(*dst, u.Paint("  "+branch+" ", "muted", false)+clean)
-		}
-	}
+	appendSteerQueueSection(dst, u, "Next (F2 Send now  F3 Edit)", waiting)
+	appendSteerQueueSection(dst, u, "Queued (F4 Move to next  F5 Edit)", queued)
 	return nil
+}
+
+func appendSteerQueueSection(dst *[]string, u *core.UI, header string, items []string) {
+	if len(items) == 0 {
+		return
+	}
+	*dst = append(*dst, u.Paint(header, "muted", false))
+	for idx, msg := range items {
+		branch := "├"
+		if idx == len(items)-1 {
+			branch = "└"
+		}
+		*dst = append(*dst, u.Paint("  "+branch+" ", "muted", false)+core.SanitizeSingleLine(msg))
+	}
 }
 
 func (s *SteerExtension) onInputHints(call *core.Call) error {

@@ -10,7 +10,6 @@ import (
 	"io"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
@@ -18,7 +17,7 @@ import (
 )
 
 // MethodContext kapselt Kontext, Extension, Request-Felder und Notification-Helfer
-// für einen Eintrag in METHODS.
+// für eine ACP-Worker-Methode.
 type MethodContext struct {
 	Context   context.Context
 	Extension *Extension
@@ -33,35 +32,19 @@ type MethodContext struct {
 // MethodHandler verarbeitet eine einzelne ACP-JSON-RPC-Methode im Worker.
 type MethodHandler func(ctx *MethodContext) (any, error)
 
-var (
-	methodsMu sync.RWMutex
-	// METHODS bildet JSON-RPC-Methodennamen auf ACP-Worker-Handler ab und ist
-	// durch Plugins oder Tests erweiterbar.
-	METHODS = map[string]MethodHandler{
-		"session/new":               opened,
-		"session/resume":            opened,
-		"session/set_config_option": setOption,
-		"session/prompt":            prompt,
-		"session/cancel":            cancel,
-	}
-)
-
-// RegisterMethod registriert oder überschreibt einen ACP-Worker-Handler in METHODS threadsicher.
-func RegisterMethod(name string, fn MethodHandler) {
-	trimmed := strings.TrimSpace(name)
-	if trimmed == "" || fn == nil {
-		return
-	}
-	methodsMu.Lock()
-	METHODS[trimmed] = fn
-	methodsMu.Unlock()
-}
-
 func lookupMethod(name string) MethodHandler {
-	methodsMu.RLock()
-	fn := METHODS[strings.TrimSpace(name)]
-	methodsMu.RUnlock()
-	return fn
+	switch strings.TrimSpace(name) {
+	case "session/new", "session/resume":
+		return opened
+	case "session/set_config_option":
+		return setOption
+	case "session/prompt":
+		return prompt
+	case "session/cancel":
+		return cancel
+	default:
+		return nil
+	}
 }
 
 func (e *Extension) currentWorkerCtx() context.Context {

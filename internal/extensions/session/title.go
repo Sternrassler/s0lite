@@ -31,10 +31,10 @@ func NewTitleExtension(store *chat.Store, ui *core.UI) *TitleExtension {
 }
 
 func (t *TitleExtension) ui() *core.UI {
-	if t != nil && t.UI != nil {
-		return t.UI
+	if t == nil {
+		return core.DefaultUI
 	}
-	return core.DefaultUI
+	return core.ResolveUI(t.UI)
 }
 
 func (t *TitleExtension) hooks() *core.HookRegistry {

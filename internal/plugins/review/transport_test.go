@@ -23,8 +23,6 @@ import (
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
-var _ ReviewerTransport = (*NativeTransport)(nil)
-
 func writeSSETextResponse(w http.ResponseWriter, content string) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	chunk := map[string]any{

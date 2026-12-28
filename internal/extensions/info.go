@@ -83,18 +83,17 @@ func (i *InfoExtension) plugins() *core.PluginRegistry {
 }
 
 func (i *InfoExtension) ui() *core.UI {
-	if i != nil && i.UI != nil {
-		return i.UI
+	if i == nil {
+		return core.DefaultUI
 	}
-	return core.DefaultUI
+	return core.ResolveUI(i.UI)
 }
 
 func (i *InfoExtension) config() *core.Config {
-	if i != nil && i.Config != nil {
-		return i.Config
+	if i == nil {
+		return core.ResolveConfig(nil, nil)
 	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(i.Config, nil)
 }
 
 func (i *InfoExtension) currentCwd() string {

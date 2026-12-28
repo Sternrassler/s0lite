@@ -122,7 +122,7 @@ func (st *codexSSEState) getOrCreateCall(itemID string) *codexPendingCall {
 	return pc
 }
 
-func (st *codexSSEState) appendText(txt string) error {
+func (st *codexSSEState) appendStreamChunk(txt string, dst *strings.Builder, cb func(string)) error {
 	if txt == "" {
 		return nil
 	}
@@ -130,26 +130,19 @@ func (st *codexSSEState) appendText(txt string) error {
 		return err
 	}
 	st.receivedToken = true
-	st.contentBuf.WriteString(txt)
-	if st.req.OnText != nil {
-		st.req.OnText(txt)
+	dst.WriteString(txt)
+	if cb != nil {
+		cb(txt)
 	}
 	return nil
 }
 
+func (st *codexSSEState) appendText(txt string) error {
+	return st.appendStreamChunk(txt, &st.contentBuf, st.req.OnText)
+}
+
 func (st *codexSSEState) appendReasoning(txt string) error {
-	if txt == "" {
-		return nil
-	}
-	if err := st.bufferBudget.Add(len(txt)); err != nil {
-		return err
-	}
-	st.receivedToken = true
-	st.reasoningBuf.WriteString(txt)
-	if st.req.OnThink != nil {
-		st.req.OnThink(txt)
-	}
-	return nil
+	return st.appendStreamChunk(txt, &st.reasoningBuf, st.req.OnThink)
 }
 
 func (st *codexSSEState) wrapSSEError(errPayload *llm.SSEErrorPayload) error {
@@ -410,7 +403,7 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 
 	st.flushPendingCalls()
 	msg := llm.Message{
-		Role:      "assistant",
+		Role:      llm.RoleAssistant,
 		Content:   st.contentBuf.String(),
 		ToolCalls: st.toolCalls,
 	}

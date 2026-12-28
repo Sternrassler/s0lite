@@ -111,27 +111,30 @@ func (e *Extension) resolveDeliveryGuardMode() (string, error) {
 	}
 
 	coreCfg := e.config()
-	if coreCfg != nil {
-		if rawReview, exists := coreCfg.Get("review"); exists && rawReview != nil {
-			reviewMap, ok := rawReview.(map[string]any)
-			if !ok {
-				return "", fmt.Errorf("review: Objekt erwartet (bekam %T)", rawReview)
-			}
-			if rawMode, hasMode := reviewMap["mode"]; hasMode && rawMode != nil {
-				s, ok := rawMode.(string)
-				if !ok {
-					return "", fmt.Errorf("review.mode: Zeichenkette erwartet (bekam %T)", rawMode)
-				}
-				norm, valid := parseReviewMode(s)
-				if !valid {
-					return "", fmt.Errorf("review.mode: ungültiger Modus %q (erlaubt: assist, enforce, off)", s)
-				}
-				return norm, nil
-			}
-		}
+	if coreCfg == nil {
+		return DefaultMode, nil
 	}
-
-	return DefaultMode, nil
+	rawReview, exists := coreCfg.Get("review")
+	if !exists || rawReview == nil {
+		return DefaultMode, nil
+	}
+	reviewMap, ok := rawReview.(map[string]any)
+	if !ok {
+		return "", fmt.Errorf("review: Objekt erwartet (bekam %T)", rawReview)
+	}
+	rawMode, hasMode := reviewMap["mode"]
+	if !hasMode || rawMode == nil {
+		return DefaultMode, nil
+	}
+	s, ok := rawMode.(string)
+	if !ok {
+		return "", fmt.Errorf("review.mode: Zeichenkette erwartet (bekam %T)", rawMode)
+	}
+	norm, valid := parseReviewMode(s)
+	if !valid {
+		return "", fmt.Errorf("review.mode: ungültiger Modus %q (erlaubt: assist, enforce, off)", s)
+	}
+	return norm, nil
 }
 
 func (e *Extension) onToolsInvoke(call *core.Call) error {

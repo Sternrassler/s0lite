@@ -51,10 +51,11 @@ func TestAppendStatusItemAndRemoteSession(t *testing.T) {
 		t.Fatalf("AppendStatusItem() = %#v", items)
 	}
 
-	if IsRemoteSession(nil) || IsRemoteSession(context.Background()) {
+	var nilCtx context.Context
+	if IsRemoteSession(nilCtx) || IsRemoteSession(context.Background()) {
 		t.Fatal("IsRemoteSession() sollte ohne Markierung false liefern")
 	}
-	if !IsRemoteSession(WithRemoteSession(nil)) {
+	if !IsRemoteSession(WithRemoteSession(nilCtx)) {
 		t.Fatal("IsRemoteSession(WithRemoteSession(nil)) sollte true liefern")
 	}
 	if !IsRemoteSession(WithRemoteSession(context.Background())) {
@@ -121,8 +122,9 @@ func TestReloadProcessContractsAndRecovery(t *testing.T) {
 	// 2. Aktiver Turn + hasMessages -> NoteWriter, Persist, End, resume <id> continue reloaded.
 	sessActive := &fakeReloadSession{id: "chat-42"}
 	notes := &fakeNoteWriter{}
+	var nilCtx context.Context
 	err = ReloadProcess(
-		nil,
+		nilCtx,
 		cfg,
 		nil,
 		sessActive,

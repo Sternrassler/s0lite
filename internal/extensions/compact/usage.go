@@ -72,11 +72,10 @@ func (u *UsageExtension) hooks() *core.HookRegistry {
 }
 
 func (u *UsageExtension) config() *core.Config {
-	if u != nil && u.Config != nil {
-		return u.Config
+	if u == nil {
+		return core.ResolveConfig(nil, nil)
 	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(u.Config, nil)
 }
 
 func (u *UsageExtension) now() time.Time {

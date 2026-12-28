@@ -177,23 +177,9 @@ func checkGitSubmoduleArgs(args []shellWord) string {
 			return fmt.Sprintf("git submodule mit gefährlichem Transport-Präfix (%s) ist im Modus enforce blockiert", strings.TrimSpace(w.value))
 		}
 	}
-	i := 0
-	for i < len(args) {
-		w := args[i]
-		if !w.isDynamic() && w.value == "--" {
-			i++
-			break
-		}
-		if w.isDynamic() && strings.HasPrefix(w.value, "-") {
-			return "dynamische Option bei git submodule ist im Modus enforce blockiert"
-		}
-		if !strings.HasPrefix(w.value, "-") || w.value == "-" {
-			break
-		}
-		i++
-	}
-	if i >= len(args) {
-		return ""
+	i, reason := skipStaticSubmoduleFlags(args, 0, "git submodule")
+	if reason != "" || i >= len(args) {
+		return reason
 	}
 	sub := args[i]
 	if sub.isDynamic() {
@@ -202,20 +188,9 @@ func checkGitSubmoduleArgs(args []shellWord) string {
 	if sub.value != "foreach" {
 		return ""
 	}
-	j := i + 1
-	for j < len(args) {
-		w := args[j]
-		if !w.isDynamic() && w.value == "--" {
-			j++
-			break
-		}
-		if w.isDynamic() && strings.HasPrefix(w.value, "-") {
-			return "dynamische Option bei git submodule foreach ist im Modus enforce blockiert"
-		}
-		if !strings.HasPrefix(w.value, "-") || w.value == "-" {
-			break
-		}
-		j++
+	j, reason := skipStaticSubmoduleFlags(args, i+1, "git submodule foreach")
+	if reason != "" {
+		return reason
 	}
 	if j >= len(args) {
 		return ""
@@ -641,4 +616,22 @@ func validateDeliveryTargetRef(ref string) (string, error) {
 		return "", fmt.Errorf("Ziel-Ref %q enthält nicht eindeutige Muster oder Bereichsoperatoren", ref)
 	}
 	return clean, nil
+}
+
+func skipStaticSubmoduleFlags(args []shellWord, start int, label string) (int, string) {
+	i := start
+	for i < len(args) {
+		w := args[i]
+		if !w.isDynamic() && w.value == "--" {
+			return i + 1, ""
+		}
+		if w.isDynamic() && strings.HasPrefix(w.value, "-") {
+			return 0, fmt.Sprintf("dynamische Option bei %s ist im Modus enforce blockiert", label)
+		}
+		if !strings.HasPrefix(w.value, "-") || w.value == "-" {
+			break
+		}
+		i++
+	}
+	return i, ""
 }

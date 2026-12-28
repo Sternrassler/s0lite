@@ -614,13 +614,6 @@ func (e *Extension) reservedEntries() []reservedEntry {
 	return out
 }
 
-// ReserveServer schließt einen Servernamen aus dem generischen MCP-Lifecycle und
-// der Code-Mode-Bridge aus, sodass er exklusiv von einem Spezial-Plugin (z. B. memory)
-// verwaltet werden kann.
-func (e *Extension) ReserveServer(name string) {
-	e.ReserveServerFor(name, "reserved")
-}
-
 // ReserveServerFor schließt einen Servernamen für einen benannten Eigentümer (z. B. "memory")
 // aus dem generischen MCP-Lifecycle aus und macht die Zuordnung in /mcp servers sichtbar.
 func (e *Extension) ReserveServerFor(name, owner string) {

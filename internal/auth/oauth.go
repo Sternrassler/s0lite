@@ -326,13 +326,7 @@ func (m *Manager) Refresh(ctx context.Context, cfg OAuthConfig, refreshToken str
 }
 
 func (m *Manager) refreshLocked(ctx context.Context, cfg OAuthConfig, refreshToken string) (TokenSet, error) {
-	form := url.Values{}
-	form.Set("grant_type", "refresh_token")
-	form.Set("refresh_token", refreshToken)
-	form.Set("client_id", cfg.ClientID)
-	if strings.TrimSpace(cfg.ClientSecret) != "" {
-		form.Set("client_secret", cfg.ClientSecret)
-	}
+	form := buildRefreshTokenForm(cfg.ClientID, cfg.ClientSecret, refreshToken)
 
 	next, err := m.exchangeTokenForm(ctx, cfg.TokenURL, form)
 	if err != nil {

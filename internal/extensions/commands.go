@@ -105,16 +105,6 @@ func NewCommandsExtension(
 	}
 }
 
-func (c *CommandsExtension) currentCwd() string {
-	if cfg := c.config(); cfg != nil && strings.TrimSpace(cfg.Cwd) != "" {
-		return cfg.Cwd
-	}
-	if wd, err := os.Getwd(); err == nil && strings.TrimSpace(wd) != "" {
-		return wd
-	}
-	return "."
-}
-
 func isSamePath(a, b string) bool {
 	ca := filepath.Clean(a)
 	cb := filepath.Clean(b)
@@ -235,7 +225,7 @@ func (c *CommandsExtension) runHelpCommand(ctx context.Context, args string) (in
 func (c *CommandsExtension) runInitCommand(ctx context.Context, args string) (int, error) {
 	ui := c.ui()
 	fields := core.CommandFieldArgs(ctx, args)
-	cwd := c.currentCwd()
+	cwd := ResolveExtensionCwd(c.Config, c.Kernel)
 
 	shared := false
 	if len(fields) > 0 {

@@ -209,7 +209,7 @@ func (a *chatStreamAccumulator) buildResponse() (Response, error) {
 	}
 	role := a.role
 	if role == "" {
-		role = "assistant"
+		role = RoleAssistant
 	}
 
 	finalCalls := make([]ToolCall, 0, len(a.toolCalls))

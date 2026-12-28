@@ -119,33 +119,8 @@ func skipFlockFlags(args []shellWord) (int, string) {
 				i++
 			}
 		case !strings.HasPrefix(val, "--") && len(val) > 1:
-			flags := val[1:]
-			for j := 0; j < len(flags); j++ {
-				switch flags[j] {
-				case 'c':
-					var cmdStr string
-					if j+1 < len(flags) {
-						cmdStr = flags[j+1:]
-					} else {
-						if i+1 >= len(args) {
-							return 0, "flock -c ohne Kommando ist im Modus enforce blockiert"
-						}
-						if args[i+1].isDynamic() {
-							return 0, "dynamisches Kommando bei flock -c ist im Modus enforce blockiert"
-						}
-						cmdStr = args[i+1].value
-						i++
-					}
-					if reason := analyzeFlockCmd(cmdStr); reason != "" {
-						return 0, reason
-					}
-					j = len(flags)
-				case 'w', 'E':
-					if j+1 >= len(flags) && i+1 < len(args) {
-						i++
-					}
-					j = len(flags)
-				}
+			if reason := scanFlockShortFlags(val[1:], args, &i); reason != "" {
+				return 0, reason
 			}
 			i++
 		default:
@@ -153,6 +128,34 @@ func skipFlockFlags(args []shellWord) (int, string) {
 		}
 	}
 	return i, ""
+}
+
+func scanFlockShortFlags(flags string, args []shellWord, i *int) string {
+	for j := 0; j < len(flags); j++ {
+		switch flags[j] {
+		case 'c':
+			var cmdStr string
+			if j+1 < len(flags) {
+				cmdStr = flags[j+1:]
+			} else {
+				if *i+1 >= len(args) {
+					return "flock -c ohne Kommando ist im Modus enforce blockiert"
+				}
+				if args[*i+1].isDynamic() {
+					return "dynamisches Kommando bei flock -c ist im Modus enforce blockiert"
+				}
+				cmdStr = args[*i+1].value
+				*i++
+			}
+			return analyzeFlockCmdString(cmdStr)
+		case 'w', 'E':
+			if j+1 >= len(flags) && *i+1 < len(args) {
+				*i++
+			}
+			return ""
+		}
+	}
+	return ""
 }
 
 func checkFlockInvocation(assigns []envAssign, args []shellWord, depth int) string {
@@ -211,31 +214,8 @@ func checkSshInvocation(assigns []envAssign, args []shellWord, depth int) string
 			break
 		}
 		if !strings.HasPrefix(val, "--") && len(val) > 1 {
-			flags := val[1:]
-			for j := 0; j < len(flags); j++ {
-				ch := flags[j]
-				if strings.ContainsRune("BbcDEeFIiJLlmOopQRSWw", rune(ch)) {
-					var optVal string
-					optDyn := false
-					if j+1 < len(flags) {
-						optVal = flags[j+1:]
-						optDyn = w.isDynamic()
-					} else if i+1 < len(args) {
-						optVal = args[i+1].value
-						optDyn = args[i+1].isDynamic()
-						i++
-					}
-					if ch == 'o' {
-						if optDyn {
-							return "dynamische ssh -o Option ist im Modus enforce blockiert"
-						}
-						optLower := strings.ToLower(strings.TrimSpace(optVal))
-						if strings.HasPrefix(optLower, "proxycommand") || strings.HasPrefix(optLower, "localcommand") {
-							return fmt.Sprintf("ssh -o %s ist im Modus enforce blockiert", optVal)
-						}
-					}
-					j = len(flags)
-				}
+			if reason := scanSshShortFlags(w, val[1:], args, &i); reason != "" {
+				return reason
 			}
 		}
 		i++
@@ -477,6 +457,36 @@ func checkFlagInlineScript(flags string, j int, args []shellWord, i *int, label 
 		return reason
 	} else if subIntent != nil {
 		return fmt.Sprintf("Delivery-Konstrukt über %s (%s) ist im Modus enforce blockiert", label, subIntent.CommandLabel)
+	}
+	return ""
+}
+
+func scanSshShortFlags(w shellWord, flags string, args []shellWord, i *int) string {
+	for j := 0; j < len(flags); j++ {
+		ch := flags[j]
+		if !strings.ContainsRune("BbcDEeFIiJLlmOopQRSWw", rune(ch)) {
+			continue
+		}
+		var optVal string
+		optDyn := false
+		if j+1 < len(flags) {
+			optVal = flags[j+1:]
+			optDyn = w.isDynamic()
+		} else if *i+1 < len(args) {
+			optVal = args[*i+1].value
+			optDyn = args[*i+1].isDynamic()
+			*i++
+		}
+		if ch == 'o' {
+			if optDyn {
+				return "dynamische ssh -o Option ist im Modus enforce blockiert"
+			}
+			optLower := strings.ToLower(strings.TrimSpace(optVal))
+			if strings.HasPrefix(optLower, "proxycommand") || strings.HasPrefix(optLower, "localcommand") {
+				return fmt.Sprintf("ssh -o %s ist im Modus enforce blockiert", optVal)
+			}
+		}
+		return ""
 	}
 	return ""
 }

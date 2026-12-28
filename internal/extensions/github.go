@@ -144,10 +144,10 @@ func (g *GitHubExtension) hooks() *core.HookRegistry {
 }
 
 func (g *GitHubExtension) ui() *core.UI {
-	if g != nil && g.UI != nil {
-		return g.UI
+	if g == nil {
+		return core.DefaultUI
 	}
-	return core.DefaultUI
+	return core.ResolveUI(g.UI)
 }
 
 func (g *GitHubExtension) httpClient() *http.Client {

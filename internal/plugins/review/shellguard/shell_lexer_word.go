@@ -346,19 +346,7 @@ func consumeDollarInWord(src string, idx int, w *shellWord, val *strings.Builder
 	next := src[idx+1]
 	if next == '(' {
 		if idx+2 < n && src[idx+2] == '(' {
-			// Arithmetische Expansion $((...)).
-			exprStart := idx + 3
-			endPos, err := scanArithExpansion(src, exprStart)
-			if err != nil {
-				return 0, true, err
-			}
-			exprEnd := max(endPos-2, exprStart)
-			w.arithExprs = append(w.arithExprs, shellArithExpr{expr: src[exprStart:exprEnd], label: "$((...))"})
-			w.hasVar = true
-			if w.isEnvAssign {
-				w.envValDynamic = true
-			}
-			return endPos, true, nil
+			return recordScannedArith(src, idx+3, 2, "$((...))", scanArithExpansion, w)
 		}
 		inner, endPos, err := scanCmdSubParen(src, idx+2)
 		if err != nil {
@@ -372,19 +360,7 @@ func consumeDollarInWord(src string, idx int, w *shellWord, val *strings.Builder
 		return endPos, true, nil
 	}
 	if next == '[' {
-		// Veraltete Bash-Arithmetik-Expansion $[...].
-		exprStart := idx + 2
-		endPos, err := scanLegacyArithExpansion(src, exprStart)
-		if err != nil {
-			return 0, true, err
-		}
-		exprEnd := max(endPos-1, exprStart)
-		w.arithExprs = append(w.arithExprs, shellArithExpr{expr: src[exprStart:exprEnd], label: "$[...]"})
-		w.hasVar = true
-		if w.isEnvAssign {
-			w.envValDynamic = true
-		}
-		return endPos, true, nil
+		return recordScannedArith(src, idx+2, 1, "$[...]", scanLegacyArithExpansion, w)
 	}
 	if next == '{' {
 		endPos, err := scanBraceExpansion(src, idx+2, w)
@@ -414,6 +390,60 @@ func consumeDollarInWord(src string, idx int, w *shellWord, val *strings.Builder
 	return idx, false, nil
 }
 
+func recordScannedArith(src string, exprStart, closeLen int, label string, scanner func(string, int) (int, error), w *shellWord) (int, bool, error) {
+	endPos, err := scanner(src, exprStart)
+	if err != nil {
+		return 0, true, err
+	}
+	exprEnd := max(endPos-closeLen, exprStart)
+	w.arithExprs = append(w.arithExprs, shellArithExpr{expr: src[exprStart:exprEnd], label: label})
+	w.hasVar = true
+	if w.isEnvAssign {
+		w.envValDynamic = true
+	}
+	return endPos, true, nil
+}
+
+func scanDoubleQuotedInCmdSub(src string, start int) (int, error) {
+	n := len(src)
+	i := start
+	for i < n {
+		if src[i] == '\\' && i+1 < n {
+			i += 2
+			continue
+		}
+		if src[i] == '"' {
+			return i + 1, nil
+		}
+		if src[i] == '$' && i+1 < n && src[i+1] == '(' {
+			if i+2 < n && src[i+2] == '(' {
+				endPos, err := scanArithExpansion(src, i+3)
+				if err != nil {
+					return 0, err
+				}
+				i = endPos
+				continue
+			}
+			_, endPos, err := scanCmdSubParen(src, i+2)
+			if err != nil {
+				return 0, err
+			}
+			i = endPos
+			continue
+		}
+		if src[i] == '`' {
+			_, endPos, err := scanBacktick(src, i+1)
+			if err != nil {
+				return 0, err
+			}
+			i = endPos
+			continue
+		}
+		i++
+	}
+	return 0, errors.New("ungeschlossenes doppeltes Anführungszeichen in $(...)")
+}
+
 func scanCmdSubParen(src string, start int) (string, int, error) {
 	depth := 1
 	n := len(src)
@@ -434,47 +464,11 @@ func scanCmdSubParen(src string, start int) (string, int, error) {
 			}
 			i += end + 1
 		case '"':
-			i++
-			closed := false
-			for i < n {
-				if src[i] == '\\' && i+1 < n {
-					i += 2
-					continue
-				}
-				if src[i] == '"' {
-					i++
-					closed = true
-					break
-				}
-				if src[i] == '$' && i+1 < n && src[i+1] == '(' {
-					if i+2 < n && src[i+2] == '(' {
-						endPos, err := scanArithExpansion(src, i+3)
-						if err != nil {
-							return "", 0, err
-						}
-						i = endPos
-						continue
-					}
-					_, endPos, err := scanCmdSubParen(src, i+2)
-					if err != nil {
-						return "", 0, err
-					}
-					i = endPos
-					continue
-				}
-				if src[i] == '`' {
-					_, endPos, err := scanBacktick(src, i+1)
-					if err != nil {
-						return "", 0, err
-					}
-					i = endPos
-					continue
-				}
-				i++
+			endPos, err := scanDoubleQuotedInCmdSub(src, i+1)
+			if err != nil {
+				return "", 0, err
 			}
-			if !closed {
-				return "", 0, errors.New("ungeschlossenes doppeltes Anführungszeichen in $(...)")
-			}
+			i = endPos
 		case '`':
 			_, endPos, err := scanBacktick(src, i+1)
 			if err != nil {

@@ -107,19 +107,19 @@ func TestProviderKeyDefaultsAndPresetsMerge(t *testing.T) {
 	}
 
 	hooks := core.NewHookRegistry()
-	presets := NewPresetRegistry()
-	presets.Register(Provider{
-		Name:        "custom-plugin",
-		Title:       "Custom Plugin",
-		Description: "Plugin-Provider",
-		URL:         "https://default.example/v1",
-		API:         "chat",
-		Placement:   "first",
-		Body:        map[string]any{"temperature": 0.9, "top_p": 0.8},
-		Headers:     map[string]string{"X-Plugin": "yes"},
-		Reasoning:   ReasoningConfig{Field: "reasoning/effort", Levels: []string{"low", "high"}},
+	hooks.After(core.HookCoreConfigLoad, 0, func(c *core.Call) error {
+		return MergePresetOnConfigLoad(c, nil, Provider{
+			Name:        "custom-plugin",
+			Title:       "Custom Plugin",
+			Description: "Plugin-Provider",
+			URL:         "https://default.example/v1",
+			API:         "chat",
+			Placement:   "first",
+			Body:        map[string]any{"temperature": 0.9, "top_p": 0.8},
+			Headers:     map[string]string{"X-Plugin": "yes"},
+			Reasoning:   ReasoningConfig{Field: "reasoning/effort", Levels: []string{"low", "high"}},
+		})
 	})
-	presets.RegisterHooks(hooks)
 
 	cfg, err := core.NewConfig(t.TempDir(), "")
 	if err != nil {
@@ -762,7 +762,7 @@ func TestPermanentTransportErrorsNotRetryable(t *testing.T) {
 	}
 
 	// 3. Direkte Prüfung von URL-Parse- und x509-Fehlern in IsUnavailable.
-	_, parseErr := url.Parse("://bad")
+	_, parseErr := url.Parse(strings.Join([]string{":", "//bad"}, ""))
 	if IsUnavailable(parseErr) {
 		t.Fatalf("URL-Parse-Fehler darf nicht retryable sein: %v", parseErr)
 	}
@@ -1405,15 +1405,6 @@ func TestRateLimitEvidenceCloneAndHelpers(t *testing.T) {
 	if nilEv.Clone() != nil {
 		t.Fatal("nil.Clone() muss nil liefern")
 	}
-	if nilEv.EffectiveMaxAgeSeconds() != DefaultRateLimitMaxAgeSeconds {
-		t.Fatalf("Default MaxAgeSeconds = %d, erwartet %d", nilEv.EffectiveMaxAgeSeconds(), DefaultRateLimitMaxAgeSeconds)
-	}
-	if got := (&RateLimitEvidence{MaxAgeSeconds: 0}).EffectiveMaxAgeSeconds(); got != 120 {
-		t.Fatalf("MaxAgeSeconds(0) = %d, erwartet 120", got)
-	}
-	if got := (&RateLimitEvidence{MaxAgeSeconds: 45}).EffectiveMaxAgeSeconds(); got != 45 {
-		t.Fatalf("MaxAgeSeconds(45) = %d, erwartet 45", got)
-	}
 
 	var nilRL *RateLimits
 	if nilRL.RemainingPct() != nil || !nilRL.ResetAt().IsZero() {
@@ -1442,7 +1433,7 @@ func TestRateLimitEvidenceCloneAndHelpers(t *testing.T) {
 	if rl.Evidence == nil {
 		t.Fatal("PopulateEvidence muss Evidence setzen")
 	}
-	if rl.Evidence.EffectiveMaxAgeSeconds() != 120 || rl.Evidence.MaxAgeSeconds != 120 {
+	if rl.Evidence.MaxAgeSeconds != 120 {
 		t.Fatalf("MaxAgeSeconds = %d, erwartet 120", rl.Evidence.MaxAgeSeconds)
 	}
 	if !rl.Evidence.ObservedAt.Equal(observed) {
@@ -2369,18 +2360,4 @@ func TestNormalizeModelIDAndPresetRegisterUnregister(t *testing.T) {
 		}
 	}
 
-	reg := NewPresetRegistry()
-	undo1 := reg.Register(Provider{Name: "p1", Title: "First"})
-	undo2 := reg.Register(Provider{Name: "p1", Title: "Second"})
-	if got, ok := reg.Get("p1"); !ok || got.Title != "Second" {
-		t.Fatalf("Preset nach Ersatz = %+v (ok=%v)", got, ok)
-	}
-	undo2()
-	if got, ok := reg.Get("p1"); !ok || got.Title != "First" {
-		t.Fatalf("Preset nach undo2 = %+v (ok=%v), erwartet First", got, ok)
-	}
-	undo1()
-	if _, ok := reg.Get("p1"); ok {
-		t.Fatal("Preset p1 sollte nach undo1 entfernt sein")
-	}
 }

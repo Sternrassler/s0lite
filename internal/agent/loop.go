@@ -108,11 +108,10 @@ func (a *Agent) client() *llm.Client {
 }
 
 func (a *Agent) config() *core.Config {
-	if a != nil && a.Config != nil {
-		return a.Config
+	if a == nil {
+		return core.ResolveConfig(nil, nil)
 	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(a.Config, nil)
 }
 
 func (a *Agent) ensureTurnSem() chan struct{} {
@@ -338,7 +337,7 @@ func (a *Agent) Attach(ctx context.Context, part any) error {
 		}
 		cp = *v
 	case string:
-		cp = llm.ContentPart{Type: "text", Text: v}
+		cp = llm.ContentPart{Type: llm.ContentTypeText, Text: v}
 	default:
 		return fmt.Errorf("nicht unterstützter Attach-Typ %T", part)
 	}
@@ -361,7 +360,7 @@ func (a *Agent) Attach(ctx context.Context, part any) error {
 		}
 		cp = *out
 	case string:
-		cp = llm.ContentPart{Type: "text", Text: out}
+		cp = llm.ContentPart{Type: llm.ContentTypeText, Text: out}
 	}
 
 	a.mu.Lock()

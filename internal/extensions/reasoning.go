@@ -57,18 +57,17 @@ func (r *ReasoningExtension) hooks() *core.HookRegistry {
 }
 
 func (r *ReasoningExtension) ui() *core.UI {
-	if r != nil && r.UI != nil {
-		return r.UI
+	if r == nil {
+		return core.DefaultUI
 	}
-	return core.DefaultUI
+	return core.ResolveUI(r.UI)
 }
 
 func (r *ReasoningExtension) config() *core.Config {
-	if r != nil && r.Config != nil {
-		return r.Config
+	if r == nil {
+		return core.ResolveConfig(nil, nil)
 	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(r.Config, nil)
 }
 
 func (r *ReasoningExtension) resolveCurrentProviderAndModel(ctx context.Context) (llm.Provider, string, error) {

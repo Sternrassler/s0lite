@@ -254,13 +254,13 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 			userPrompt := buildPlanLensUserPrompt(cleanPlanPath, numberedPlan, contextBlocks, sanObjective, l)
 			msgs := []llm.Message{
 				{
-					Role: "system",
+					Role: llm.RoleSystem,
 					Content: "Du bist ein unabhängiger, kontextloser Plan-Reviewer (Goldfish). " +
 						"Du arbeitest read-only und hast keinen Zugriff auf den früheren Chat. " +
 						"Antworte auf Deutsch, knapp, präzise und belegt. " +
 						"Schließe zwingend mit genau einer Zeile im Format `Urteil: pass`, `Urteil: blocker` oder `Urteil: open` ab.",
 				},
-				{Role: "user", Content: userPrompt},
+				{Role: llm.RoleUser, Content: userPrompt},
 			}
 			builder := llm.NewReviewRequestBuilder(req.Provider, req.Model).
 				WithMessages(msgs).

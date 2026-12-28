@@ -29,8 +29,8 @@ Before every commit or review:
 # Fast gate (gofmt, zero-dependency check, go vet, go test ./...):
 ./scripts/quality-gate.sh --fast
 
-# Full gate (including race detector & govulncheck):
-./scripts/quality-gate.sh
+# Merge gate (race detector, golangci-lint, deadcode, staticcheck & govulncheck):
+./scripts/quality-gate.sh --merge
 ```
 
 - **Targeted package tests:** `go test -v ./internal/extensions/...` or `go test -v ./internal/plugins/review/...`
@@ -60,7 +60,7 @@ Overall architecture and hook lifecycle are documented in [docs/architecture.md]
 2. **Strict package boundaries (AST-enforced in `internal/integration/architecture_test.go`):**
    - Never import `internal/extensions/...` or another `internal/plugins/*` package (`0` allowed edges).
    - Always use canonical `core.Hook*` constants (`internal/core/hook_names.go`) and explicit DI without global registries or production `init()` side effects.
-   - Keep production files `<= 1000` lines and within `.golangci.yml` ratchets (`errcheck`, `gocognit: 75`, `nestif: 13`; see [ADR 0006](adr/0006-architecture-fitness-functions-and-lint-ratchets.md)).
+   - Keep production files `<= 1000` lines, free of unreachable code (`deadcode ./cmd/s0lite`), and within `.golangci.yml` ratchets (`errcheck`, `gocognit: 60`, `nestif: 10`, `dupl: 75`, `staticcheck` including `_test.go`; see [ADR 0006](adr/0006-architecture-fitness-functions-and-lint-ratchets.md)).
    - Use `internal/core` contracts for dialogs (`ui_dialog.go`), info tables (`ui_info.go`), statusline/input/reload ports (`ports_tui.go`), session IPC (`ports_session.go`), model/reasoning resolution (`model_config.go`), and typed call argument extraction (`CallArg[T]` in `hooks_typed.go`), or domain ports such as `mcp.ServerReserver`.
    - Inject dependencies (`HookRegistry`, `CommandRegistry`, `tools.Registry`, `llm.Client`) explicitly; do not rely on global `nil` fallbacks. Keep production `.go` files within the `1000`-line file budget.
 3. Wire tools (with JSON-Schema `Parameters` validated automatically via `tools.ValidateArgs` prior to hooks/handlers) or slash commands via `PluginRegistrar` (`RegisterCommand`, `Before`/`After`/`Wrap` with `core.CallArg[T]`).

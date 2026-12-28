@@ -98,10 +98,10 @@ func (i *InputExtension) commands() *core.CommandRegistry {
 }
 
 func (i *InputExtension) ui() *core.UI {
-	if i != nil && i.UI != nil {
-		return i.UI
+	if i == nil {
+		return core.DefaultUI
 	}
-	return core.DefaultUI
+	return core.ResolveUI(i.UI)
 }
 
 var _ core.InputPort = (*InputExtension)(nil)
@@ -138,15 +138,13 @@ func (i *InputExtension) keyHandler(keyName string) KeyHandler {
 	if name == "" {
 		return nil
 	}
-	if i != nil {
-		i.mu.Lock()
-		fn := i.Keys[name]
-		i.mu.Unlock()
-		if fn != nil {
-			return fn
-		}
+	if i == nil {
+		return nil
 	}
-	return getGlobalKeyHandler(name)
+	i.mu.Lock()
+	fn := i.Keys[name]
+	i.mu.Unlock()
+	return fn
 }
 
 // SuppressAsking unterdrückt Asking() referenzgezählt (z. B. während Remote-IPC-Befehlen)
@@ -286,21 +284,6 @@ func (i *InputExtension) SetLive(lines []string) {
 // ClearLive leert die Live-Zeilen threadsicher und stößt ein Refresh an.
 func (i *InputExtension) ClearLive() {
 	i.SetLive(nil)
-}
-
-// LiveLines liefert eine threadsichere Kopie der aktuellen Live-Zeilen.
-func (i *InputExtension) LiveLines() []string {
-	if i == nil {
-		return nil
-	}
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	if len(i.Live) == 0 {
-		return nil
-	}
-	cp := make([]string, len(i.Live))
-	copy(cp, i.Live)
-	return cp
 }
 
 // Above sammelt optionale Zeilen über der Box über den Hook core.HookInputAbove.

@@ -214,8 +214,10 @@ func TestBoxEditingSelectionGoalColUndoRedoAndSecret(t *testing.T) {
 	if !bNav.MoveDown(20, false) || bNav.Pos != 14 {
 		t.Fatalf("MoveDown mit GoalCol = Pos %d, erwartet 14 (Spalte 4 in \"123456\")", bNav.Pos)
 	}
-	if !bNav.MoveUp(20, false) || !bNav.MoveUp(20, false) || bNav.Pos != 4 {
-		t.Fatalf("MoveUp zurück zu Zeile 0 = Pos %d, erwartet 4", bNav.Pos)
+	up1 := bNav.MoveUp(20, false)
+	up2 := bNav.MoveUp(20, false)
+	if !up1 || !up2 || bNav.Pos != 4 {
+		t.Fatalf("MoveUp zurück zu Zeile 0 = (up1=%v, up2=%v, Pos=%d), erwartet (true, true, 4)", up1, up2, bNav.Pos)
 	}
 }
 
@@ -339,7 +341,7 @@ func TestInputExtensionHistoryMenuScrollbarAndHandlers(t *testing.T) {
 		t.Fatalf("Umgebrochene Beschreibung fehlt in Menü:\n%s", joined)
 	}
 
-	// Erweiterbarer Key-Handler via On() und global KEYS
+	// Erweiterbarer Key-Handler via On() und OnKey()
 	var customHandled atomic.Bool
 	inp.On("f9", func(_ context.Context, b *Box, _ KeyEvent) bool {
 		customHandled.Store(true)
@@ -363,22 +365,6 @@ func TestInputExtensionHistoryMenuScrollbarAndHandlers(t *testing.T) {
 		t.Fatal("OnKey('f11', ...) Handler wurde nicht aufgerufen")
 	}
 
-	var globalHandled atomic.Bool
-	keysMu.Lock()
-	KEYS["f10"] = func(_ context.Context, _ *Box, _ KeyEvent) bool {
-		globalHandled.Store(true)
-		return true
-	}
-	keysMu.Unlock()
-	t.Cleanup(func() {
-		keysMu.Lock()
-		delete(KEYS, "f10")
-		keysMu.Unlock()
-	})
-	_, _, _ = inp.ProcessKey(context.Background(), NewBox(), KeyEvent{Name: "f10"}, 80)
-	if !globalHandled.Load() {
-		t.Fatal("Globales On('f10', ...) in KEYS wurde nicht aufgerufen")
-	}
 }
 
 func TestScreenScrollbackELTraceSlotsRunDialogResizeAndNonTTYFallback(t *testing.T) {
@@ -1560,4 +1546,15 @@ func TestInputExtensionCoreDialogBoxCompatibility(t *testing.T) {
 	if resizedToCore != [2]int{110, 35} {
 		t.Fatalf("toCoreDialog OnResize unerwartet: %v", resizedToCore)
 	}
+}
+
+// HasTrace meldet, ob aktuell ein Trace aussteht.
+func (s *Screen) HasTrace() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	has := len(s.trace) > 0
+	s.mu.Unlock()
+	return has
 }

@@ -66,13 +66,6 @@ type RecallResult struct {
 	Items []RecallItem `json:"items"`
 }
 
-type RememberResult struct {
-	ID        string `json:"id"`
-	Scope     string `json:"scope"`
-	ProjectID string `json:"project_id,omitempty"`
-	CreatedAt string `json:"created_at"`
-}
-
 type ForgetResult struct {
 	Deleted         bool   `json:"deleted"`
 	ID              string `json:"id"`

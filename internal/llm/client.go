@@ -268,11 +268,6 @@ func IsUnavailable(err error) bool {
 // APIFunc implementiert einen konkreten Provider-API-Adapter (z. B. "chat").
 type APIFunc func(ctx context.Context, client *Client, req Request) (Response, error)
 
-// APIs ist die globale Registry aller unterstützten LLM-API-Adapter.
-var APIs = map[string]APIFunc{
-	"chat": ChatAPI,
-}
-
 // Client kapselt HTTP-Aufrufe, API-Dispatch, Retry-Strategie und Session-Fallback-Zustand.
 type Client struct {
 	HTTPClient            *http.Client
@@ -325,11 +320,10 @@ func (c *Client) hooks() *core.HookRegistry {
 }
 
 func (c *Client) config() *core.Config {
-	if c != nil && c.Config != nil {
-		return c.Config
+	if c == nil {
+		return core.ResolveConfig(nil, nil)
 	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(c.Config, nil)
 }
 
 func checkSafeRedirect(req *http.Request, via []*http.Request) error {
@@ -457,8 +451,10 @@ func (c *Client) apiFunc(name string) (APIFunc, bool) {
 			return fn, true
 		}
 	}
-	fn, ok := APIs[key]
-	return fn, ok && fn != nil
+	if key == "chat" {
+		return ChatAPI, true
+	}
+	return nil, false
 }
 
 func providerSessionKey(p Provider) string {

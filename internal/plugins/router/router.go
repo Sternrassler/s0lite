@@ -206,10 +206,10 @@ func (e *Extension) hooks() *core.HookRegistry {
 }
 
 func (e *Extension) ui() *core.UI {
-	if e != nil && e.UI != nil {
-		return e.UI
+	if e == nil {
+		return core.DefaultUI
 	}
-	return core.DefaultUI
+	return core.ResolveUI(e.UI)
 }
 
 func (e *Extension) persistentConfig() *core.Config {
@@ -507,8 +507,8 @@ func (e *Extension) LoadConfig() RouterConfig {
 			out.Errors = append(out.Errors, fmt.Sprintf(
 				"router.tests[%d].expectTier: Tier %q für Provider %q nicht definiert",
 				testConfigIndex(*test, idx),
-				singleLineSanitized(test.ExpectTier),
-				singleLineSanitized(emptyDash(baseProv)),
+				core.SanitizeSingleLineTrimmed(test.ExpectTier),
+				core.SanitizeSingleLineTrimmed(emptyDash(baseProv)),
 			))
 			test.invalid = true
 		}

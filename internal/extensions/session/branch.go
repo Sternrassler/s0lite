@@ -34,11 +34,10 @@ func NewBranchExtension(cfg *core.Config, hooks *core.HookRegistry) *BranchExten
 }
 
 func (b *BranchExtension) config() *core.Config {
-	if b != nil && b.Config != nil {
-		return b.Config
+	if b == nil {
+		return core.ResolveConfig(nil, nil)
 	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(b.Config, nil)
 }
 
 func resolveTrustedWorkDir(dir string) string {

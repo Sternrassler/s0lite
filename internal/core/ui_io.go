@@ -119,12 +119,6 @@ func (u *UI) Columns() int {
 	return cols
 }
 
-// Rows ermittelt die aktuelle Terminal-Höhe (TIOCGWINSZ, LINES oder Fallback 24).
-func (u *UI) Rows() int {
-	_, rows := u.Size()
-	return rows
-}
-
 // Cut kürzt jede Zeile von text unter Erhalt von ANSI-Sequenzen auf höchstens width sichtbare Zeichen
 // (bei width <= 0 wird die ermittelte Terminal-Breite genutzt) und schließt offene SGR-Farben ab.
 func (u *UI) Cut(text string, width int) string {

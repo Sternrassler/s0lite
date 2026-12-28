@@ -526,21 +526,6 @@ func (c *Config) Save(values map[string]any, persist bool) error {
 	})
 }
 
-func deleteKeyPath(m map[string]any, key string) bool {
-	if m == nil || key == "" {
-		return false
-	}
-	if _, direct := m[key]; direct {
-		delete(m, key)
-		return true
-	}
-	if !strings.Contains(key, ".") {
-		return false
-	}
-	parts := strings.Split(key, ".")
-	return deleteNestedPath(m, parts)
-}
-
 func deleteNestedPath(m map[string]any, parts []string) bool {
 	if len(parts) == 0 || m == nil {
 		return false
@@ -563,25 +548,6 @@ func deleteNestedPath(m map[string]any, parts []string) bool {
 		delete(m, parts[0])
 	}
 	return true
-}
-
-// Forget entfernt Schlüssel aus Closest()/config.json (unter exklusivem flock und
-// atomarem Schreiben) sowie aus dem nicht-persistenten In-Memory-Overlay und
-// berechnet den zusammengeführten Speicherstand neu, sodass eingebettete Defaults
-// und übergeordnete Roots konsistent mit einem Reload erhalten bleiben.
-func (c *Config) Forget(keys ...string) error {
-	if len(keys) == 0 {
-		return nil
-	}
-	return c.forgetWith(c.Closest(), func(m map[string]any) bool {
-		changed := false
-		for _, k := range keys {
-			if deleteKeyPath(m, k) {
-				changed = true
-			}
-		}
-		return changed
-	})
 }
 
 // ForgetPath entfernt einen expliziten verschachtelten Pfad (ohne Punkt-Aufspaltung)

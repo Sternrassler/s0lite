@@ -250,30 +250,43 @@ func HandleAPIKeyAuth(ctx context.Context, call *core.Call, cfg *core.Config, ho
 	}
 
 	if needNewKey {
-		secBox := core.NewBox()
-		secBox.Label = fmt.Sprintf("API Key (%s)", keyDisplay)
-		secBox.Secret = true
-		newKey, secCancelled, secErr := core.RunDialog(ctx, hooks, ui, secBox)
-		if secErr != nil {
-			return secErr
+		cancelled, err := promptAndSaveNewAPIKey(ctx, cfg, hooks, ui, keyDisplay, envName, presetName, resolved, keyExpr)
+		if err != nil {
+			return err
 		}
-		if secCancelled {
+		if cancelled {
 			call.SetResult("")
 			return nil
-		}
-		if strings.TrimSpace(newKey) != "" {
-			if err := cfg.SetEnv(envName, newKey); err != nil {
-				return err
-			}
-			if resolved != "" && !strings.HasPrefix(keyExpr, "$") {
-				if err := cfg.Save(map[string]any{"providers": map[string]any{presetName: map[string]any{"key": "$" + envName}}}, true); err != nil {
-					return err
-				}
-			}
 		}
 	}
 
 	return SaveProviderAuthMode(cfg, presetName, "api-key", providerLabel)
+}
+
+func promptAndSaveNewAPIKey(ctx context.Context, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI, keyDisplay, envName, presetName, resolved, keyExpr string) (bool, error) {
+	secBox := core.NewBox()
+	secBox.Label = fmt.Sprintf("API Key (%s)", keyDisplay)
+	secBox.Secret = true
+	newKey, secCancelled, secErr := core.RunDialog(ctx, hooks, ui, secBox)
+	if secErr != nil {
+		return false, secErr
+	}
+	if secCancelled {
+		return true, nil
+	}
+	if strings.TrimSpace(newKey) == "" {
+		return false, nil
+	}
+	if err := cfg.SetEnv(envName, newKey); err != nil {
+		return false, err
+	}
+	if resolved != "" && !strings.HasPrefix(keyExpr, "$") {
+		patch := map[string]any{"providers": map[string]any{presetName: map[string]any{"key": "$" + envName}}}
+		if err := cfg.Save(patch, true); err != nil {
+			return false, err
+		}
+	}
+	return false, nil
 }
 
 // PromptKeepOrNewOAuthLogin fragt bei bestehenden OAuth-Tokens, ob der Login beibehalten

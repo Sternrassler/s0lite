@@ -146,44 +146,51 @@ func (k *Kernel) registerBuiltinCommands() {
 			Name:        "help",
 			Description: "Listet verfügbare Befehle auf oder zeigt Detailhilfe zu einem Befehl",
 			Aliases:     []string{"h", "?"},
-			Run: func(ctx context.Context, args string) (int, error) {
-				var target string
-				if rawArgs, ok := CommandArgsFromContext(ctx); ok {
-					if len(rawArgs) > 0 {
-						target = strings.TrimSpace(rawArgs[0])
-					}
-				} else if fields := strings.Fields(args); len(fields) > 0 {
-					target = fields[0]
-				}
-				if target != "" {
-					cmd, found := k.Commands.Find(target)
-					if !found {
-						token := parseCommandToken(target)
-						if token == "" {
-							token = target
-						}
-						return 1, k.Commands.commandNotFoundError(token, commandSlashFromContext(ctx))
-					}
-					k.writeCommandDetail(cmd)
-					return 0, nil
-				}
-
-				cmds := k.Commands.ListCommands()
-				nameWidth := 0
-				for _, cmd := range cmds {
-					if l := len([]rune(cmd.Name)); l > nameWidth {
-						nameWidth = l
-					}
-				}
-				for _, cmd := range cmds {
-					padding := strings.Repeat(" ", nameWidth-len([]rune(cmd.Name)))
-					k.UI.Write(fmt.Sprintf("%s%s  %s\n", cmd.Name, padding, cmd.Description), WriteOptions{})
-					k.writeCommandOptions(cmd.Options)
-				}
-				return 0, nil
-			},
+			Run:         k.runHelpCommand,
 		})
 	}
+}
+
+func (k *Kernel) runHelpCommand(ctx context.Context, args string) (int, error) {
+	if target := resolveHelpTarget(ctx, args); target != "" {
+		cmd, found := k.Commands.Find(target)
+		if !found {
+			token := parseCommandToken(target)
+			if token == "" {
+				token = target
+			}
+			return 1, k.Commands.commandNotFoundError(token, commandSlashFromContext(ctx))
+		}
+		k.writeCommandDetail(cmd)
+		return 0, nil
+	}
+
+	cmds := k.Commands.ListCommands()
+	nameWidth := 0
+	for _, cmd := range cmds {
+		if l := len([]rune(cmd.Name)); l > nameWidth {
+			nameWidth = l
+		}
+	}
+	for _, cmd := range cmds {
+		padding := strings.Repeat(" ", nameWidth-len([]rune(cmd.Name)))
+		k.UI.Write(fmt.Sprintf("%s%s  %s\n", cmd.Name, padding, cmd.Description), WriteOptions{})
+		k.writeCommandOptions(cmd.Options)
+	}
+	return 0, nil
+}
+
+func resolveHelpTarget(ctx context.Context, args string) string {
+	if rawArgs, ok := CommandArgsFromContext(ctx); ok {
+		if len(rawArgs) > 0 {
+			return strings.TrimSpace(rawArgs[0])
+		}
+		return ""
+	}
+	if fields := strings.Fields(args); len(fields) > 0 {
+		return fields[0]
+	}
+	return ""
 }
 
 func (k *Kernel) writeCommandOptions(options map[string]string) {
@@ -769,13 +776,4 @@ func (k *Kernel) Message(ctx context.Context, text string) error {
 		return nil, nil
 	}, text)
 	return err
-}
-
-// Messages gibt eine Kopie der bisher über Message verarbeiteten Eingaben zurück.
-func (k *Kernel) MessagesSnapshot() []string {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	out := make([]string, len(k.messages))
-	copy(out, k.messages)
-	return out
 }

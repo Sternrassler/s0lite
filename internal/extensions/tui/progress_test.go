@@ -938,3 +938,18 @@ func stripTestANSI(s string) string {
 	}
 	return b.String()
 }
+
+// LiveLines liefert eine threadsichere Kopie der aktuellen Live-Zeilen.
+func (i *InputExtension) LiveLines() []string {
+	if i == nil {
+		return nil
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if len(i.Live) == 0 {
+		return nil
+	}
+	cp := make([]string, len(i.Live))
+	copy(cp, i.Live)
+	return cp
+}

@@ -73,6 +73,29 @@ func Shorten(text string, limit int) string {
 	return string(runes[:headLen]) + sep + string(runes[len(runes)-tailLen:])
 }
 
+// WriteVisibleControlRune schreibt Steuerzeichen in sichtbarer Notation (^A..^Z, \x.., \u....)
+// in b und liefert true, wenn r als Steuerzeichen behandelt wurde.
+func WriteVisibleControlRune(b *strings.Builder, r rune) bool {
+	switch {
+	case r >= 0x01 && r <= 0x1a:
+		b.WriteByte('^')
+		b.WriteByte(byte('A' + r - 1))
+		return true
+	case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+		_, _ = fmt.Fprintf(b, `\x%02x`, r)
+		return true
+	case unicode.IsControl(r):
+		if r <= 0xff {
+			_, _ = fmt.Fprintf(b, `\x%02x`, r)
+		} else {
+			_, _ = fmt.Fprintf(b, `\u%04x`, r)
+		}
+		return true
+	default:
+		return false
+	}
+}
+
 // Flat normalisiert text einzeilig (Whitespaces zu einfachem Leerzeichen) und macht
 // Steuerzeichen als ^C bzw. \x.. sichtbar.
 func Flat(text string) string {
@@ -89,19 +112,7 @@ func Flat(text string) string {
 				b.WriteByte(' ')
 				lastSpace = true
 			}
-		case r >= 0x01 && r <= 0x1a:
-			b.WriteByte('^')
-			b.WriteByte(byte('A' + r - 1))
-			lastSpace = false
-		case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
-			_, _ = fmt.Fprintf(&b, `\x%02x`, r)
-			lastSpace = false
-		case unicode.IsControl(r):
-			if r <= 0xff {
-				_, _ = fmt.Fprintf(&b, `\x%02x`, r)
-			} else {
-				_, _ = fmt.Fprintf(&b, `\u%04x`, r)
-			}
+		case WriteVisibleControlRune(&b, r):
 			lastSpace = false
 		case unicode.IsSpace(r):
 			if !lastSpace {
@@ -354,53 +365,9 @@ func (r *Registry) Run(ctx context.Context, call llm.ToolCall) (out Result) {
 			}
 		}
 
-		available := r.List(runCtx)
-		var matched *Tool
-		names := make([]string, 0, len(available))
-		for i := range available {
-			names = append(names, available[i].Name)
-			if available[i].Name == activeCall.Function.Name {
-				cp := available[i]
-				matched = &cp
-			}
-		}
-		slices.SortFunc(names, cmp.Compare)
-
-		if matched == nil {
-			availText := "No tools available."
-			if len(names) > 0 {
-				availText = "Available tools: " + strings.Join(names, ", ")
-			}
-			var msg string
-			if strings.TrimSpace(activeCall.Function.Name) == "" {
-				msg = "Error: invalid tool call (missing tool name). " + availText
-			} else {
-				msg = fmt.Sprintf("Error: unknown tool %q. %s", activeCall.Function.Name, availText)
-			}
-			return Result{
-				Text: Shorten(msg, MaxOutputChars),
-				OK:   new(false),
-			}, nil
-		}
-
-		args, err := parseToolArgs(activeCall.Function.Arguments)
-		if err != nil {
-			return Result{
-				Text: Shorten(fmt.Sprintf("Error: invalid JSON arguments for tool %q: %v", matched.Name, err), MaxOutputChars),
-				OK:   new(false),
-			}, nil
-		}
-		if err := ValidateArgs(matched.Parameters, args); err != nil {
-			return Result{
-				Text: Shorten(fmt.Sprintf("Error: invalid arguments for tool %q: %v", matched.Name, err), MaxOutputChars),
-				OK:   new(false),
-			}, nil
-		}
-		if _, err := normalizeJSONNumbers(args); err != nil {
-			return Result{
-				Text: Shorten(fmt.Sprintf("Error: invalid JSON arguments for tool %q: %v", matched.Name, err), MaxOutputChars),
-				OK:   new(false),
-			}, nil
+		matched, args, errRes := r.prepareToolExecution(runCtx, activeCall)
+		if errRes != nil {
+			return *errRes, nil
 		}
 
 		step := &Step{
@@ -512,6 +479,62 @@ func (r *Registry) Run(ctx context.Context, call llm.ToolCall) (out Result) {
 		return formatErrorResult(out, hookErr)
 	}
 	return out
+}
+
+func (r *Registry) prepareToolExecution(runCtx context.Context, activeCall llm.ToolCall) (*Tool, map[string]any, *Result) {
+	available := r.List(runCtx)
+	var matched *Tool
+	names := make([]string, 0, len(available))
+	for i := range available {
+		names = append(names, available[i].Name)
+		if available[i].Name == activeCall.Function.Name {
+			cp := available[i]
+			matched = &cp
+		}
+	}
+	slices.SortFunc(names, cmp.Compare)
+
+	if matched == nil {
+		res := unknownToolResult(activeCall.Function.Name, names)
+		return nil, nil, &res
+	}
+
+	args, err := parseToolArgs(activeCall.Function.Arguments)
+	if err != nil {
+		res := invalidToolArgsResult("invalid JSON arguments", matched.Name, err)
+		return nil, nil, &res
+	}
+	if err := ValidateArgs(matched.Parameters, args); err != nil {
+		res := invalidToolArgsResult("invalid arguments", matched.Name, err)
+		return nil, nil, &res
+	}
+	if _, err := normalizeJSONNumbers(args); err != nil {
+		res := invalidToolArgsResult("invalid JSON arguments", matched.Name, err)
+		return nil, nil, &res
+	}
+	return matched, args, nil
+}
+
+func unknownToolResult(toolName string, names []string) Result {
+	availText := "No tools available."
+	if len(names) > 0 {
+		availText = "Available tools: " + strings.Join(names, ", ")
+	}
+	msg := fmt.Sprintf("Error: unknown tool %q. %s", toolName, availText)
+	if strings.TrimSpace(toolName) == "" {
+		msg = "Error: invalid tool call (missing tool name). " + availText
+	}
+	return Result{
+		Text: Shorten(msg, MaxOutputChars),
+		OK:   new(false),
+	}
+}
+
+func invalidToolArgsResult(kind, toolName string, err error) Result {
+	return Result{
+		Text: Shorten(fmt.Sprintf("Error: %s for tool %q: %v", kind, toolName, err), MaxOutputChars),
+		OK:   new(false),
+	}
 }
 
 // ResolveStepTitle ermittelt den Anzeigetitel eines laufenden Tool-Schritts aus einem Hook-Call

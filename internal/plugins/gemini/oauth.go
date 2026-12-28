@@ -168,14 +168,15 @@ func (a *Adapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refr
 			EnvClientID, EnvClientSecret,
 		)
 	}
-	form := url.Values{}
-	form.Set("grant_type", "refresh_token")
-	form.Set("refresh_token", refreshToken)
-	form.Set("client_id", clientID)
-	if secret := a.clientSecret(cfg); secret != "" {
-		form.Set("client_secret", secret)
-	}
-	return auth.ExchangeFormToken(ctx, auth.DefaultHTTPClient(30*time.Second, a.HTTPClient), a.tokenURL(), form, "Google-OAuth")
+	return auth.ExchangeRefreshTokenForm(
+		ctx,
+		auth.DefaultHTTPClient(30*time.Second, a.HTTPClient),
+		a.tokenURL(),
+		clientID,
+		a.clientSecret(cfg),
+		refreshToken,
+		"Google-OAuth",
+	)
 }
 
 func (a *Adapter) exchangeAuthCode(ctx context.Context, cfg *core.Config, code, redirectURI, codeVerifier string) (auth.TokenResponse, error) {

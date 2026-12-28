@@ -113,47 +113,30 @@ func (a *Adapter) onConfigLoad(call *core.Call) error {
 }
 
 func (a *Adapter) onLLMAuth(call *core.Call) error {
-	if call == nil || len(call.Args) < 2 {
-		return nil
-	}
-	req, ok := call.Args[0].(*http.Request)
-	if !ok || req == nil {
-		return nil
-	}
-	prov, ok := call.Args[1].(llm.Provider)
-	if !ok || prov.EffectiveAPI() != "gemini" {
-		return nil
-	}
-	var resolvedKey string
-	if len(call.Args) > 2 {
-		resolvedKey, _ = call.Args[2].(string)
-	}
-
-	cfg := a.config()
-	toks := auth.ReadEnvTokens(cfg, tokenSpec)
-	if isOAuthActive(prov, cfg, req, resolvedKey, toks) {
-		ctx := call.Context
-		if ctx == nil {
-			ctx = context.Background()
-		}
-		accessToken, err := a.ensureFreshToken(ctx, cfg)
-		if err != nil {
-			return err
-		}
-		if accessToken == "" {
-			return errors.New("nicht bei Google angemeldet (keine Google-OAuth-Tokens gefunden) – wähle gemini-oauth im interaktiven /provider-Dialog zur Anmeldung")
-		}
-		req.Header.Del("x-goog-api-key")
-		req.Header.Set("Authorization", "Bearer "+accessToken)
-		call.SetResult(req)
-		return nil
-	}
-
-	if resolvedKey != "" && req.Header.Get("x-goog-api-key") == "" {
-		req.Header.Set("x-goog-api-key", resolvedKey)
-	}
-	call.SetResult(req)
-	return nil
+	return llm.HandleAuthHook(
+		call,
+		func(prov llm.Provider, _ *http.Request) bool { return prov.EffectiveAPI() == "gemini" },
+		func(ctx context.Context, req *http.Request, prov llm.Provider, resolvedKey string) error {
+			cfg := a.config()
+			toks := auth.ReadEnvTokens(cfg, tokenSpec)
+			if isOAuthActive(prov, cfg, req, resolvedKey, toks) {
+				accessToken, err := a.ensureFreshToken(ctx, cfg)
+				if err != nil {
+					return err
+				}
+				if accessToken == "" {
+					return errors.New("nicht bei Google angemeldet (keine Google-OAuth-Tokens gefunden) – wähle gemini-oauth im interaktiven /provider-Dialog zur Anmeldung")
+				}
+				req.Header.Del("x-goog-api-key")
+				req.Header.Set("Authorization", "Bearer "+accessToken)
+				return nil
+			}
+			if resolvedKey != "" && req.Header.Get("x-goog-api-key") == "" {
+				req.Header.Set("x-goog-api-key", resolvedKey)
+			}
+			return nil
+		},
+	)
 }
 
 func (a *Adapter) onLLMAuthReady(call *core.Call) error {
@@ -265,45 +248,15 @@ func buildGeminiPayload(req llm.Request) map[string]any {
 		}
 
 		switch msg.Role {
-		case "system", "developer":
+		case llm.RoleSystem, llm.RoleDeveloper:
 			if txt := msg.Text(); strings.TrimSpace(txt) != "" {
 				sysParts = append(sysParts, txt)
 			}
 
-		case "user":
-			var parts []map[string]any
-			for _, p := range msg.Parts() {
-				if p.Type == "image_url" || p.ImageURL != nil {
-					if p.ImageURL == nil {
-						continue
-					}
-					imgURL := strings.TrimSpace(p.ImageURL.URL)
-					if imgURL == "" {
-						continue
-					}
-					if mime, data, ok := llm.ParseBase64DataURI(imgURL); ok {
-						parts = append(parts, map[string]any{
-							"inlineData": map[string]any{
-								"mimeType": mime,
-								"data":     data,
-							},
-						})
-					} else {
-						parts = append(parts, map[string]any{
-							"fileData": map[string]any{
-								"fileUri": imgURL,
-							},
-						})
-					}
-					continue
-				}
-				if p.Text != "" {
-					parts = append(parts, map[string]any{"text": p.Text})
-				}
-			}
-			contents = appendGeminiTurn(contents, "user", parts)
+		case llm.RoleUser:
+			contents = appendGeminiTurn(contents, "user", buildGeminiUserParts(msg.Parts()))
 
-		case "tool":
+		case llm.RoleTool:
 			fnName := strings.TrimSpace(msg.Name)
 			if fnName == "" && msg.ToolCallID != "" {
 				fnName = callNames[msg.ToolCallID]
@@ -320,7 +273,7 @@ func buildGeminiPayload(req llm.Request) map[string]any {
 			}
 			contents = appendGeminiTurn(contents, "user", parts)
 
-		case "assistant":
+		case llm.RoleAssistant:
 			if msg.Extras != nil {
 				if saved := llm.ExtractSavedMaps(msg.Extras["gemini.parts"]); len(saved) > 0 {
 					contents = appendGeminiTurn(contents, "model", saved)
@@ -356,23 +309,8 @@ func buildGeminiPayload(req llm.Request) map[string]any {
 	payload["contents"] = contents
 
 	if len(req.Tools) > 0 {
-		decls := make([]map[string]any, 0, len(req.Tools))
-		for _, td := range req.Tools {
-			schema := map[string]any{"type": "object", "properties": map[string]any{}}
-			if td.Function.Parameters != nil {
-				schema = llm.CloneAnyValue(td.Function.Parameters).(map[string]any)
-			}
-			decl := map[string]any{
-				"name":                 td.Function.Name,
-				"parametersJsonSchema": schema,
-			}
-			if td.Function.Description != "" {
-				decl["description"] = td.Function.Description
-			}
-			decls = append(decls, decl)
-		}
 		payload["tools"] = []map[string]any{
-			{"functionDeclarations": decls},
+			{"functionDeclarations": buildGeminiFunctionDeclarations(req.Tools)},
 		}
 	} else {
 		delete(payload, "tools")
@@ -380,6 +318,54 @@ func buildGeminiPayload(req llm.Request) map[string]any {
 
 	ensureGeminiIncludeThoughts(payload)
 	return payload
+}
+
+func buildGeminiUserParts(contentParts []llm.ContentPart) []map[string]any {
+	var parts []map[string]any
+	for _, p := range contentParts {
+		if p.Type == llm.ContentTypeImageURL || p.ImageURL != nil {
+			if p.ImageURL == nil {
+				continue
+			}
+			imgURL := strings.TrimSpace(p.ImageURL.URL)
+			if imgURL == "" {
+				continue
+			}
+			if mime, data, ok := llm.ParseBase64DataURI(imgURL); ok {
+				parts = append(parts, map[string]any{
+					"inlineData": map[string]any{"mimeType": mime, "data": data},
+				})
+			} else {
+				parts = append(parts, map[string]any{
+					"fileData": map[string]any{"fileUri": imgURL},
+				})
+			}
+			continue
+		}
+		if p.Text != "" {
+			parts = append(parts, map[string]any{"text": p.Text})
+		}
+	}
+	return parts
+}
+
+func buildGeminiFunctionDeclarations(tools []llm.ToolDef) []map[string]any {
+	decls := make([]map[string]any, 0, len(tools))
+	for _, td := range tools {
+		schema := map[string]any{"type": "object", "properties": map[string]any{}}
+		if td.Function.Parameters != nil {
+			schema = llm.CloneAnyValue(td.Function.Parameters).(map[string]any)
+		}
+		decl := map[string]any{
+			"name":                 td.Function.Name,
+			"parametersJsonSchema": schema,
+		}
+		if td.Function.Description != "" {
+			decl["description"] = td.Function.Description
+		}
+		decls = append(decls, decl)
+	}
+	return decls
 }
 
 func ensureGeminiIncludeThoughts(payload map[string]any) {
@@ -666,7 +652,7 @@ func (s *geminiSSEState) buildResponse(modelID string) (llm.Response, error) {
 	}
 
 	msg := llm.Message{
-		Role:      "assistant",
+		Role:      llm.RoleAssistant,
 		Content:   s.contentBuf.String(),
 		ToolCalls: s.toolCalls,
 	}

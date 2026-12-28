@@ -233,22 +233,14 @@ const (
 
 func sanitizeSingleLineVersion(v string) string {
 	cleaned := core.SanitizeTerminalText(stripVersionPrefix(v))
-	cleaned = strings.NewReplacer("\r", "", "\n", "", "\t", "").Replace(cleaned)
+	cleaned = strings.NewReplacer("\n", "", "\t", "").Replace(cleaned)
 	return strings.TrimSpace(cleaned)
 }
 
 func sanitizeSingleLineText(s string, maxRunes int) string {
-	cleaned := core.SanitizeTerminalText(s)
-	cleaned = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\t", " ").Replace(cleaned)
-	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	cleaned := strings.Join(strings.Fields(core.SanitizeSingleLine(s)), " ")
 	if maxRunes > 0 {
-		runes := []rune(cleaned)
-		if len(runes) > maxRunes {
-			if maxRunes <= 1 {
-				return "…"
-			}
-			return string(runes[:maxRunes-1]) + "…"
-		}
+		return core.TruncateRunes(cleaned, maxRunes)
 	}
 	return cleaned
 }
@@ -326,10 +318,10 @@ func (e *Extension) hooks() *core.HookRegistry {
 }
 
 func (e *Extension) ui() *core.UI {
-	if e != nil && e.UI != nil {
-		return e.UI
+	if e == nil {
+		return core.DefaultUI
 	}
-	return core.DefaultUI
+	return core.ResolveUI(e.UI)
 }
 
 func (e *Extension) config() *core.Config {

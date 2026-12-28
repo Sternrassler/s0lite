@@ -394,50 +394,60 @@ func isPermanentQuotaError(err error) bool {
 	return false
 }
 
+func (c *Client) lookupConfigFloat(key string) (float64, bool) {
+	if c == nil {
+		return 0, false
+	}
+	cfg := c.config()
+	if cfg == nil {
+		return 0, false
+	}
+	for _, path := range [][]string{{"llm", key}, {key}} {
+		raw, ok := cfg.Get(path...)
+		if !ok || raw == nil {
+			continue
+		}
+		if v, valid := configFloat64(raw); valid {
+			return v, true
+		}
+	}
+	return 0, false
+}
+
 func (c *Client) maxRetryAttempts() int {
-	if c != nil {
-		if c.MaxRetryAttempts < 0 {
+	if c == nil {
+		return DefaultMaxRetryAttempts
+	}
+	if c.MaxRetryAttempts < 0 {
+		return 0
+	}
+	if c.MaxRetryAttempts > 0 {
+		return c.MaxRetryAttempts
+	}
+	if v, ok := c.lookupConfigFloat("max_retry_attempts"); ok {
+		if v <= 0 {
 			return 0
 		}
-		if c.MaxRetryAttempts > 0 {
-			return c.MaxRetryAttempts
-		}
-		if cfg := c.config(); cfg != nil {
-			for _, path := range [][]string{{"llm", "max_retry_attempts"}, {"max_retry_attempts"}} {
-				if raw, ok := cfg.Get(path...); ok && raw != nil {
-					if v, valid := configFloat64(raw); valid {
-						if v <= 0 {
-							return 0
-						}
-						return int(v)
-					}
-				}
-			}
-		}
+		return int(v)
 	}
 	return DefaultMaxRetryAttempts
 }
 
 func (c *Client) resolveDurationSetting(override time.Duration, key string, fallback time.Duration) time.Duration {
-	if c != nil {
-		if override < 0 {
+	if c == nil {
+		return fallback
+	}
+	if override < 0 {
+		return 0
+	}
+	if override > 0 {
+		return override
+	}
+	if secs, ok := c.lookupConfigFloat(key); ok {
+		if secs <= 0 {
 			return 0
 		}
-		if override > 0 {
-			return override
-		}
-		if cfg := c.config(); cfg != nil {
-			for _, path := range [][]string{{"llm", key}, {key}} {
-				if raw, ok := cfg.Get(path...); ok && raw != nil {
-					if secs, valid := configFloat64(raw); valid {
-						if secs <= 0 {
-							return 0
-						}
-						return time.Duration(secs * float64(time.Second))
-					}
-				}
-			}
-		}
+		return time.Duration(secs * float64(time.Second))
 	}
 	return fallback
 }

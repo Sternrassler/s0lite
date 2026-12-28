@@ -41,7 +41,7 @@ func TestReserveServerBlocksGenericLifecycleAndBridge(t *testing.T) {
 	}
 
 	ext := NewExtension(nil, core.NewHookRegistry(), core.NewCommandRegistry(), nil)
-	ext.ReserveServer("mem")
+	ext.ReserveServerFor("mem", "reserved")
 
 	if !ext.IsReserved("mem") {
 		t.Fatal("expected mem to be reserved")

@@ -113,6 +113,71 @@ func parseStringMap(val any, field string) (map[string]string, error) {
 	}
 }
 
+func cloneModelTriggerConfig(entry ModelTriggerConfig) ModelTriggerConfig {
+	cp := ModelTriggerConfig{
+		Provider:  strings.TrimSpace(entry.Provider),
+		Model:     strings.TrimSpace(entry.Model),
+		Reasoning: strings.TrimSpace(entry.Reasoning),
+	}
+	if entry.Body != nil {
+		cp.Body = llm.CloneAnyValue(entry.Body).(map[string]any)
+	}
+	return cp
+}
+
+func parseModelTriggerStringField(entryMap map[string]any, ck, field string) (string, error) {
+	raw, exists := entryMap[field]
+	if !exists || raw == nil {
+		return "", nil
+	}
+	s, ok := raw.(string)
+	if !ok {
+		return "", fmt.Errorf("review.models.%s.%s: Zeichenkette erwartet (bekam %T)", ck, field, raw)
+	}
+	return strings.TrimSpace(s), nil
+}
+
+func parseModelTriggerEntry(ck string, rawEntry any) (ModelTriggerConfig, error) {
+	if direct, ok := rawEntry.(ModelTriggerConfig); ok {
+		return cloneModelTriggerConfig(direct), nil
+	}
+	entryMap, ok := rawEntry.(map[string]any)
+	if !ok {
+		return ModelTriggerConfig{}, fmt.Errorf("review.models.%s: Objekt erwartet (bekam %T)", ck, rawEntry)
+	}
+	var unknownModelKeys []string
+	for fieldKey := range entryMap {
+		if _, known := knownModelTriggerKeys[fieldKey]; !known {
+			unknownModelKeys = append(unknownModelKeys, fieldKey)
+		}
+	}
+	if len(unknownModelKeys) > 0 {
+		slices.Sort(unknownModelKeys)
+		return ModelTriggerConfig{}, fmt.Errorf("review.models.%s.%s: unbekannter Konfigurationsschlüssel", ck, unknownModelKeys[0])
+	}
+	var (
+		spec ModelTriggerConfig
+		err  error
+	)
+	if spec.Provider, err = parseModelTriggerStringField(entryMap, ck, "provider"); err != nil {
+		return ModelTriggerConfig{}, err
+	}
+	if spec.Model, err = parseModelTriggerStringField(entryMap, ck, "model"); err != nil {
+		return ModelTriggerConfig{}, err
+	}
+	if spec.Reasoning, err = parseModelTriggerStringField(entryMap, ck, "reasoning"); err != nil {
+		return ModelTriggerConfig{}, err
+	}
+	if rawBody, exists := entryMap["body"]; exists && rawBody != nil {
+		bodyMap, ok := rawBody.(map[string]any)
+		if !ok {
+			return ModelTriggerConfig{}, fmt.Errorf("review.models.%s.body: Objekt erwartet (bekam %T)", ck, rawBody)
+		}
+		spec.Body = llm.CloneAnyValue(bodyMap).(map[string]any)
+	}
+	return spec, nil
+}
+
 func parseModelsMap(val any) (map[string]ModelTriggerConfig, error) {
 	switch m := val.(type) {
 	case map[string]ModelTriggerConfig:
@@ -122,15 +187,7 @@ func parseModelsMap(val any) (map[string]ModelTriggerConfig, error) {
 			if ck == "" {
 				return nil, errors.New("review.models: Schlüssel darf nicht leer sein")
 			}
-			cp := ModelTriggerConfig{
-				Provider:  strings.TrimSpace(entry.Provider),
-				Model:     strings.TrimSpace(entry.Model),
-				Reasoning: strings.TrimSpace(entry.Reasoning),
-			}
-			if entry.Body != nil {
-				cp.Body = llm.CloneAnyValue(entry.Body).(map[string]any)
-			}
-			out[ck] = cp
+			out[ck] = cloneModelTriggerConfig(entry)
 		}
 		return out, nil
 	case map[string]any:
@@ -145,61 +202,9 @@ func parseModelsMap(val any) (map[string]ModelTriggerConfig, error) {
 			if ck == "" {
 				return nil, errors.New("review.models: Schlüssel darf nicht leer sein")
 			}
-			rawEntry := m[k]
-			if direct, ok := rawEntry.(ModelTriggerConfig); ok {
-				cp := ModelTriggerConfig{
-					Provider:  strings.TrimSpace(direct.Provider),
-					Model:     strings.TrimSpace(direct.Model),
-					Reasoning: strings.TrimSpace(direct.Reasoning),
-				}
-				if direct.Body != nil {
-					cp.Body = llm.CloneAnyValue(direct.Body).(map[string]any)
-				}
-				out[ck] = cp
-				continue
-			}
-			entryMap, ok := rawEntry.(map[string]any)
-			if !ok {
-				return nil, fmt.Errorf("review.models.%s: Objekt erwartet (bekam %T)", ck, rawEntry)
-			}
-			var unknownModelKeys []string
-			for fieldKey := range entryMap {
-				if _, known := knownModelTriggerKeys[fieldKey]; !known {
-					unknownModelKeys = append(unknownModelKeys, fieldKey)
-				}
-			}
-			if len(unknownModelKeys) > 0 {
-				slices.Sort(unknownModelKeys)
-				return nil, fmt.Errorf("review.models.%s.%s: unbekannter Konfigurationsschlüssel", ck, unknownModelKeys[0])
-			}
-			var spec ModelTriggerConfig
-			if rawProv, exists := entryMap["provider"]; exists && rawProv != nil {
-				s, ok := rawProv.(string)
-				if !ok {
-					return nil, fmt.Errorf("review.models.%s.provider: Zeichenkette erwartet (bekam %T)", ck, rawProv)
-				}
-				spec.Provider = strings.TrimSpace(s)
-			}
-			if rawModel, exists := entryMap["model"]; exists && rawModel != nil {
-				s, ok := rawModel.(string)
-				if !ok {
-					return nil, fmt.Errorf("review.models.%s.model: Zeichenkette erwartet (bekam %T)", ck, rawModel)
-				}
-				spec.Model = strings.TrimSpace(s)
-			}
-			if rawReasoning, exists := entryMap["reasoning"]; exists && rawReasoning != nil {
-				s, ok := rawReasoning.(string)
-				if !ok {
-					return nil, fmt.Errorf("review.models.%s.reasoning: Zeichenkette erwartet (bekam %T)", ck, rawReasoning)
-				}
-				spec.Reasoning = strings.TrimSpace(s)
-			}
-			if rawBody, exists := entryMap["body"]; exists && rawBody != nil {
-				bodyMap, ok := rawBody.(map[string]any)
-				if !ok {
-					return nil, fmt.Errorf("review.models.%s.body: Objekt erwartet (bekam %T)", ck, rawBody)
-				}
-				spec.Body = llm.CloneAnyValue(bodyMap).(map[string]any)
+			spec, err := parseModelTriggerEntry(ck, m[k])
+			if err != nil {
+				return nil, err
 			}
 			out[ck] = spec
 		}

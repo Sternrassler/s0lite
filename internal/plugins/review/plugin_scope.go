@@ -407,27 +407,31 @@ func loadExistingScopeRunState(rc Config, repoRoot, repoID, taskID, snapshotMode
 		hasValidRun      bool
 		secondVerified   bool
 	)
-	if latestID, runErr := findLatestRunID(rc, repoRoot, repoID, taskID); runErr == nil && latestID != "" {
-		if prevRec, recErr := LoadPreviousRecord(rc, repoRoot, repoID, taskID, latestID); recErr == nil && prevRec != nil {
-			sameScope := (snapshotMode == SnapshotModeCommit && prevRec.SnapshotMode == SnapshotModeCommit && prevRec.EffectiveReviewedHead() == headSHA) ||
-				(snapshotMode == SnapshotModeWorkingTree && prevRec.SnapshotMode == SnapshotModeWorkingTree && prevRec.SnapshotSHA256 == snapSHA)
-			if sameScope {
-				if existingSelfChk == nil {
-					existingSelfChk = prevRec.SelfCheck
-				}
-				existingSignals = prevRec.Signals
-				secondVerified = prevRec.SecondReviewerVerified
-				if prevRec.UserApproval != nil && prevRec.UserApproval.Approved &&
-					ValidateUserApprovalBinding(prevRec.UserApproval, prevRec.RunID, prevRec.RecordSHA256) == nil {
-					existingApproval = prevRec.UserApproval
-				}
-				if prevRec.Verdict == VerdictErfuellt && !prevRec.CoverageDeficit && len(prevRec.Reviewers) > 0 {
-					hasValidRun = true
-				}
-			}
-		}
+	latestID, runErr := findLatestRunID(rc, repoRoot, repoID, taskID)
+	if runErr != nil || latestID == "" {
+		return existingSelfChk, existingApproval, existingSignals, secondVerified, hasValidRun
 	}
-
+	prevRec, recErr := LoadPreviousRecord(rc, repoRoot, repoID, taskID, latestID)
+	if recErr != nil || prevRec == nil {
+		return existingSelfChk, existingApproval, existingSignals, secondVerified, hasValidRun
+	}
+	sameScope := (snapshotMode == SnapshotModeCommit && prevRec.SnapshotMode == SnapshotModeCommit && prevRec.EffectiveReviewedHead() == headSHA) ||
+		(snapshotMode == SnapshotModeWorkingTree && prevRec.SnapshotMode == SnapshotModeWorkingTree && prevRec.SnapshotSHA256 == snapSHA)
+	if !sameScope {
+		return existingSelfChk, existingApproval, existingSignals, secondVerified, hasValidRun
+	}
+	if existingSelfChk == nil {
+		existingSelfChk = prevRec.SelfCheck
+	}
+	existingSignals = prevRec.Signals
+	secondVerified = prevRec.SecondReviewerVerified
+	if prevRec.UserApproval != nil && prevRec.UserApproval.Approved &&
+		ValidateUserApprovalBinding(prevRec.UserApproval, prevRec.RunID, prevRec.RecordSHA256) == nil {
+		existingApproval = prevRec.UserApproval
+	}
+	if prevRec.Verdict == VerdictErfuellt && !prevRec.CoverageDeficit && len(prevRec.Reviewers) > 0 {
+		hasValidRun = true
+	}
 	return existingSelfChk, existingApproval, existingSignals, secondVerified, hasValidRun
 }
 

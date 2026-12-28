@@ -229,14 +229,6 @@ func (t *WriterTracker) RegisterHooks(hooks *core.HookRegistry) {
 	hooks.After(core.HookLLMComplete, 0, t.onLLMComplete)
 }
 
-// RegisterOnRegistrar registriert den After-Hook auf "llm.complete" über einen PluginRegistrar.
-func (t *WriterTracker) RegisterOnRegistrar(reg *core.PluginRegistrar) {
-	if t == nil || reg == nil {
-		return
-	}
-	reg.After(core.HookLLMComplete, 0, t.onLLMComplete)
-}
-
 func (t *WriterTracker) onLLMComplete(call *core.Call) error {
 	if t == nil || call == nil {
 		return nil
@@ -267,26 +259,25 @@ func (t *WriterTracker) onLLMComplete(call *core.Call) error {
 }
 
 func (t *WriterTracker) resolveTaskID(call *core.Call) string {
-	if call != nil {
-		if id := TaskIDFromContext(call.Context); id != "" {
+	if call == nil {
+		return t.ActiveTaskID()
+	}
+	if id := TaskIDFromContext(call.Context); id != "" {
+		return id
+	}
+	for _, key := range []string{"task_id", "session_id"} {
+		if raw, ok := call.Extras[key].(string); ok && strings.TrimSpace(raw) != "" {
+			return strings.TrimSpace(raw)
+		}
+	}
+	if st, ok := core.FindCallArg[*chat.Store](call); ok {
+		if id := strings.TrimSpace(st.ID()); id != "" {
 			return id
 		}
-		if call.Extras != nil {
-			for _, key := range []string{"task_id", "session_id"} {
-				if raw, ok := call.Extras[key].(string); ok && strings.TrimSpace(raw) != "" {
-					return strings.TrimSpace(raw)
-				}
-			}
-		}
-		if st, ok := core.FindCallArg[*chat.Store](call); ok {
-			if id := strings.TrimSpace(st.ID()); id != "" {
-				return id
-			}
-		}
-		if t.TaskIDFunc != nil {
-			if id := strings.TrimSpace(t.TaskIDFunc(call.Context, call)); id != "" {
-				return id
-			}
+	}
+	if t.TaskIDFunc != nil {
+		if id := strings.TrimSpace(t.TaskIDFunc(call.Context, call)); id != "" {
+			return id
 		}
 	}
 	return t.ActiveTaskID()
@@ -366,23 +357,7 @@ func (t *WriterTracker) Snapshot(taskID string) WriterSnapshot {
 
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	rec, ok := t.tasks[cleanTask]
-	if !ok || len(rec.calls) == 0 {
-		if t.Store != nil {
-			if sid := strings.TrimSpace(t.Store.ID()); sid != "" && sid != cleanTask {
-				if srec, sok := t.tasks[sid]; sok && len(srec.calls) > 0 {
-					rec, ok = srec, true
-				}
-			}
-		}
-		if !ok || len(rec.calls) == 0 {
-			if aid := t.ActiveTaskID(); aid != "" && aid != cleanTask {
-				if arec, aok := t.tasks[aid]; aok && len(arec.calls) > 0 {
-					rec, ok = arec, true
-				}
-			}
-		}
-	}
+	rec, ok := t.lookupTaskRecordLocked(cleanTask)
 	if !ok {
 		return snap
 	}
@@ -403,27 +378,32 @@ func (t *WriterTracker) Reset(taskID string) {
 	t.mu.Unlock()
 }
 
+func (t *WriterTracker) lookupTaskRecordLocked(cleanTask string) (*taskRecord, bool) {
+	if rec, ok := t.tasks[cleanTask]; ok && len(rec.calls) > 0 {
+		return rec, true
+	}
+	if t.Store != nil {
+		if sid := strings.TrimSpace(t.Store.ID()); sid != "" && sid != cleanTask {
+			if srec, sok := t.tasks[sid]; sok && len(srec.calls) > 0 {
+				return srec, true
+			}
+		}
+	}
+	if aid := t.ActiveTaskID(); aid != "" && aid != cleanTask {
+		if arec, aok := t.tasks[aid]; aok && len(arec.calls) > 0 {
+			return arec, true
+		}
+	}
+	rec, ok := t.tasks[cleanTask]
+	return rec, ok
+}
+
 func (t *WriterTracker) normalizeLookupTaskID(taskID string) string {
 	clean := strings.TrimSpace(taskID)
 	if clean != "" {
 		return clean
 	}
 	return t.ActiveTaskID()
-}
-
-// CheckIndependence prüft fail-loud, ob reviewerVendor gegenüber den im Snapshot
-// erfassten writerVendors unabhängig ist. Bei ungültiger Review-Konfiguration, leerem oder
-// unbekanntem writerVendors sowie unbekanntem reviewerVendor bleibt die Unabhängigkeit offen
-// (Open=true, Independent=false).
-func (s WriterSnapshot) CheckIndependence(reviewerVendor string) IndependenceResult {
-	if strings.TrimSpace(s.ConfigError) != "" {
-		return IndependenceResult{
-			Independent: false,
-			Open:        true,
-			Reason:      "Review-Konfiguration ungültig (" + s.ConfigError + "): Unabhängigkeit bleibt fail-loud offen",
-		}
-	}
-	return CheckVendorIndependence(s.WriterVendors, reviewerVendor)
 }
 
 // CheckVendorIndependence prüft fail-loud die Anbieterunabhängigkeit zwischen

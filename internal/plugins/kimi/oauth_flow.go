@@ -21,11 +21,15 @@ func (a *Adapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refr
 	if clientID == "" {
 		return auth.TokenResponse{}, fmt.Errorf("keine Kimi-OAuth-Client-ID konfiguriert – bitte %s in .env oder der Umgebung setzen", EnvClientID)
 	}
-	form := url.Values{}
-	form.Set("grant_type", "refresh_token")
-	form.Set("refresh_token", refreshToken)
-	form.Set("client_id", clientID)
-	return auth.ExchangeFormToken(ctx, auth.DefaultHTTPClient(30*time.Second, a.HTTPClient), a.tokenURL(), form, "Kimi-OAuth")
+	return auth.ExchangeRefreshTokenForm(
+		ctx,
+		auth.DefaultHTTPClient(30*time.Second, a.HTTPClient),
+		a.tokenURL(),
+		clientID,
+		"",
+		refreshToken,
+		"Kimi-OAuth",
+	)
 }
 
 func (a *Adapter) ensureFreshToken(ctx context.Context, cfg *core.Config) (string, error) {
@@ -268,7 +272,11 @@ func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *c
 		return err
 	}
 
-	httpClient := auth.DefaultHTTPClient(30*time.Second, a.HTTPClient)
+	var customHTTP *http.Client
+	if a != nil {
+		customHTTP = a.HTTPClient
+	}
+	httpClient := auth.DefaultHTTPClient(30*time.Second, customHTTP)
 	baseURL := strings.TrimSpace(targetAuthBaseURL)
 	if a != nil && strings.TrimSpace(a.AuthBaseURL) != "" {
 		baseURL = strings.TrimRight(strings.TrimSpace(a.AuthBaseURL), "/")

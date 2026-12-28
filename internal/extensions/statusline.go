@@ -54,18 +54,17 @@ func (s *StatuslineExtension) hooks() *core.HookRegistry {
 }
 
 func (s *StatuslineExtension) ui() *core.UI {
-	if s != nil && s.UI != nil {
-		return s.UI
+	if s == nil {
+		return core.DefaultUI
 	}
-	return core.DefaultUI
+	return core.ResolveUI(s.UI)
 }
 
 func (s *StatuslineExtension) config() *core.Config {
-	if s != nil && s.Config != nil {
-		return s.Config
+	if s == nil {
+		return core.ResolveConfig(nil, nil)
 	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(s.Config, nil)
 }
 
 func coerceConfigStringSlice(v any) []string {

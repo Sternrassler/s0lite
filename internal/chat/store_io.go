@@ -483,7 +483,7 @@ func sanitizeDisplayText(s string) string {
 }
 
 func sanitizeSingleLine(s string) string {
-	return strings.TrimSpace(core.SanitizeSingleLine(s))
+	return core.SanitizeSingleLineTrimmed(s)
 }
 
 func quoteCommandPath(path string) string {

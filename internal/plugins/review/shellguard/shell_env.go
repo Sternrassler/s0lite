@@ -533,35 +533,41 @@ func checkReadInvocation(args []shellWord, st shellStmt) string {
 			case 'u':
 				return "read -u (Eingabe aus Dateideskriptor) ist im Modus enforce blockiert"
 			case 'd', 'i', 'n', 'N', 'p', 't':
-				if j+1 < len(flags) {
-					if ch == 'i' {
-						if reason := checkUnsafeValueString(flags[j+1:], "read -i"); reason != "" {
-							return reason
-						}
-					}
-					j = len(flags)
-				} else {
-					if i+1 >= len(args) {
-						return fmt.Sprintf("read-Option -%c ohne Wert ist im Modus enforce blockiert", ch)
-					}
-					i++
-					if ch == 'i' {
-						if args[i].hasANSI {
-							return "ANSI-C-Zeichenkette bei read -i ist im Modus enforce blockiert"
-						}
-						if reason := checkUnsafeValueString(args[i].value, "read -i"); reason != "" {
-							return reason
-						}
-					}
-					j = len(flags)
+				if reason := consumeReadOptionValue(ch, flags, j, args, &i); reason != "" {
+					return reason
 				}
+				j = len(flags)
 			default:
 				return fmt.Sprintf("unbekannte read-Option %q ist im Modus enforce blockiert", val)
 			}
 		}
 		i++
 	}
-	for _, w := range args[i:] {
+	return checkReadTargetsAndRedirects(args[i:], st)
+}
+
+func consumeReadOptionValue(ch byte, flags string, j int, args []shellWord, i *int) string {
+	if j+1 < len(flags) {
+		if ch == 'i' {
+			return checkUnsafeValueString(flags[j+1:], "read -i")
+		}
+		return ""
+	}
+	if *i+1 >= len(args) {
+		return fmt.Sprintf("read-Option -%c ohne Wert ist im Modus enforce blockiert", ch)
+	}
+	*i++
+	if ch == 'i' {
+		if args[*i].hasANSI {
+			return "ANSI-C-Zeichenkette bei read -i ist im Modus enforce blockiert"
+		}
+		return checkUnsafeValueString(args[*i].value, "read -i")
+	}
+	return ""
+}
+
+func checkReadTargetsAndRedirects(targets []shellWord, st shellStmt) string {
+	for _, w := range targets {
 		if w.isDynamic() {
 			return "dynamische Zielvariable bei read ist im Modus enforce blockiert"
 		}

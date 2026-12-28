@@ -483,7 +483,7 @@ func (a *Adapter) readSSE(ctx context.Context, client *llm.Client, req llm.Reque
 
 	savedBlocks, toolCalls := st.collectBlocks()
 	msg := llm.Message{
-		Role:      "assistant",
+		Role:      llm.RoleAssistant,
 		Content:   st.contentBuf.String(),
 		ToolCalls: toolCalls,
 	}

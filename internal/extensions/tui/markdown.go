@@ -40,10 +40,10 @@ func NewMarkdownExtension(hooks *core.HookRegistry, ui *core.UI) *MarkdownExtens
 }
 
 func (m *MarkdownExtension) ui() *core.UI {
-	if m != nil && m.UI != nil {
-		return m.UI
+	if m == nil {
+		return core.DefaultUI
 	}
-	return core.DefaultUI
+	return core.ResolveUI(m.UI)
 }
 
 // ClearCache invalidiert den Breiten- und Render-Cache (z. B. bei "core.ui.clear").
@@ -274,53 +274,37 @@ func parseInlineLink(s string, start int) (label, url string, end int, ok bool) 
 	if start >= len(s) || s[start] != '[' {
 		return "", "", 0, false
 	}
-	closeBracket := -1
-	depth := 1
-	for i := start + 1; i < len(s); i++ {
-		if s[i] == '\\' && i+1 < len(s) {
-			i++
-			continue
-		}
-		if s[i] == '\n' {
-			return "", "", 0, false
-		}
-		if s[i] == '[' {
-			depth++
-		} else if s[i] == ']' {
-			depth--
-			if depth == 0 {
-				closeBracket = i
-				break
-			}
-		}
-	}
+	closeBracket := findBalancedInlineDelim(s, start+1, '[', ']')
 	if closeBracket < 0 || closeBracket+1 >= len(s) || s[closeBracket+1] != '(' {
 		return "", "", 0, false
 	}
-	parenDepth := 1
-	closeParen := -1
-	for i := closeBracket + 2; i < len(s); i++ {
-		if s[i] == '\\' && i+1 < len(s) {
-			i++
-			continue
-		}
-		if s[i] == '\n' {
-			return "", "", 0, false
-		}
-		if s[i] == '(' {
-			parenDepth++
-		} else if s[i] == ')' {
-			parenDepth--
-			if parenDepth == 0 {
-				closeParen = i
-				break
-			}
-		}
-	}
+	closeParen := findBalancedInlineDelim(s, closeBracket+2, '(', ')')
 	if closeParen < 0 {
 		return "", "", 0, false
 	}
 	return s[start+1 : closeBracket], strings.TrimSpace(s[closeBracket+2 : closeParen]), closeParen + 1, true
+}
+
+func findBalancedInlineDelim(s string, from int, openCh, closeCh byte) int {
+	depth := 1
+	for i := from; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			continue
+		}
+		if s[i] == '\n' {
+			return -1
+		}
+		if s[i] == openCh {
+			depth++
+		} else if s[i] == closeCh {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 func isASCIIPunct(b byte) bool {
@@ -360,40 +344,20 @@ func renderInlineStyled(u *core.UI, text, color string, bold, italic bool) strin
 			i++
 
 		case '`':
-			tickCount := 1
-			for i+tickCount < len(text) && text[i+tickCount] == '`' {
-				tickCount++
-			}
-			if closeIdx := findClosingBackticks(text, i+tickCount, tickCount); closeIdx >= 0 {
+			rendered, nextIdx, matched := tryRenderInlineCode(u, text, i, bold, italic)
+			if matched {
 				flushPlain(plainStart, i)
-				code := text[i+tickCount : closeIdx]
-				if tickCount > 1 && len(code) >= 2 && code[0] == ' ' && code[len(code)-1] == ' ' && strings.TrimSpace(code) != "" {
-					code = code[1 : len(code)-1]
-				}
-				b.WriteString(paintInlineWords(u, code, "highlight", bold, italic))
-				i = closeIdx + tickCount
+				b.WriteString(rendered)
+				i = nextIdx
 				plainStart = i
 				continue
 			}
-			i += tickCount
+			i = nextIdx
 
 		case '[':
-			if label, url, end, ok := parseInlineLink(text, i); ok {
+			if rendered, end, ok := tryRenderInlineLink(u, text, i, color, bold, italic); ok {
 				flushPlain(plainStart, i)
-				renderedLabel := renderInlineStyled(u, label, color, bold, italic)
-				renderedURL := paintInlineWords(u, url, "muted", false, false)
-				switch {
-				case strings.TrimSpace(label) == "":
-					b.WriteString(renderedURL)
-				case strings.TrimSpace(label) == url:
-					b.WriteString(renderedURL)
-				case url == "":
-					b.WriteString(renderedLabel)
-				default:
-					b.WriteString(renderedLabel)
-					b.WriteByte(' ')
-					b.WriteString(renderedURL)
-				}
+				b.WriteString(rendered)
 				i = end
 				plainStart = i
 				continue
@@ -401,47 +365,12 @@ func renderInlineStyled(u *core.UI, text, color string, bold, italic bool) strin
 			i++
 
 		case '*', '_':
-			delimChar := ch
-			wb := delimChar == '_'
-			if wb {
-				if prev, ok := prevRuneBefore(text, i); ok && isAlnumRune(prev) {
-					i++
-					continue
-				}
-			}
-			if strings.HasPrefix(text[i:], string([]byte{delimChar, delimChar, delimChar})) {
-				delim := string([]byte{delimChar, delimChar, delimChar})
-				if end := findClosingDelimiter(text, i+3, delim, wb); end > i+3 {
-					if next, ok := nextRuneAfter(text, i+3); !ok || !unicode.IsSpace(next) {
-						flushPlain(plainStart, i)
-						b.WriteString(renderInlineStyled(u, text[i+3:end], color, true, true))
-						i = end + 3
-						plainStart = i
-						continue
-					}
-				}
-			}
-			if strings.HasPrefix(text[i:], string([]byte{delimChar, delimChar})) {
-				delim := string([]byte{delimChar, delimChar})
-				if end := findClosingDelimiter(text, i+2, delim, wb); end > i+2 {
-					if next, ok := nextRuneAfter(text, i+2); !ok || !unicode.IsSpace(next) {
-						flushPlain(plainStart, i)
-						b.WriteString(renderInlineStyled(u, text[i+2:end], color, true, italic))
-						i = end + 2
-						plainStart = i
-						continue
-					}
-				}
-			}
-			delim := string(delimChar)
-			if end := findClosingDelimiter(text, i+1, delim, wb); end > i+1 {
-				if next, ok := nextRuneAfter(text, i+1); !ok || !unicode.IsSpace(next) {
-					flushPlain(plainStart, i)
-					b.WriteString(renderInlineStyled(u, text[i+1:end], color, bold, true))
-					i = end + 1
-					plainStart = i
-					continue
-				}
+			if rendered, end, ok := tryRenderInlineEmphasis(u, text, i, ch, color, bold, italic); ok {
+				flushPlain(plainStart, i)
+				b.WriteString(rendered)
+				i = end
+				plainStart = i
+				continue
 			}
 			i++
 
@@ -452,4 +381,72 @@ func renderInlineStyled(u *core.UI, text, color string, bold, italic bool) strin
 	}
 	flushPlain(plainStart, len(text))
 	return b.String()
+}
+
+func tryRenderInlineCode(u *core.UI, text string, i int, bold, italic bool) (string, int, bool) {
+	tickCount := 1
+	for i+tickCount < len(text) && text[i+tickCount] == '`' {
+		tickCount++
+	}
+	closeIdx := findClosingBackticks(text, i+tickCount, tickCount)
+	if closeIdx < 0 {
+		return "", i + tickCount, false
+	}
+	code := text[i+tickCount : closeIdx]
+	if tickCount > 1 && len(code) >= 2 && code[0] == ' ' && code[len(code)-1] == ' ' && strings.TrimSpace(code) != "" {
+		code = code[1 : len(code)-1]
+	}
+	return paintInlineWords(u, code, "highlight", bold, italic), closeIdx + tickCount, true
+}
+
+func tryRenderInlineLink(u *core.UI, text string, i int, color string, bold, italic bool) (string, int, bool) {
+	label, url, end, ok := parseInlineLink(text, i)
+	if !ok {
+		return "", 0, false
+	}
+	renderedLabel := renderInlineStyled(u, label, color, bold, italic)
+	renderedURL := paintInlineWords(u, url, "muted", false, false)
+	switch {
+	case strings.TrimSpace(label) == "" || strings.TrimSpace(label) == url:
+		return renderedURL, end, true
+	case url == "":
+		return renderedLabel, end, true
+	default:
+		return renderedLabel + " " + renderedURL, end, true
+	}
+}
+
+func tryRenderInlineEmphasis(u *core.UI, text string, i int, delimChar byte, color string, bold, italic bool) (string, int, bool) {
+	wb := delimChar == '_'
+	if wb {
+		if prev, ok := prevRuneBefore(text, i); ok && isAlnumRune(prev) {
+			return "", 0, false
+		}
+	}
+	specs := [3]struct {
+		width  int
+		bold   bool
+		italic bool
+	}{
+		{3, true, true},
+		{2, true, italic},
+		{1, bold, true},
+	}
+	fullDelim := [3]byte{delimChar, delimChar, delimChar}
+	for _, sp := range specs {
+		delim := string(fullDelim[:sp.width])
+		if !strings.HasPrefix(text[i:], delim) {
+			continue
+		}
+		contentStart := i + sp.width
+		end := findClosingDelimiter(text, contentStart, delim, wb)
+		if end <= contentStart {
+			continue
+		}
+		if next, ok := nextRuneAfter(text, contentStart); ok && unicode.IsSpace(next) {
+			continue
+		}
+		return renderInlineStyled(u, text[contentStart:end], color, sp.bold, sp.italic), end + sp.width, true
+	}
+	return "", 0, false
 }

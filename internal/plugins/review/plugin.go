@@ -252,10 +252,10 @@ func (e *Extension) store() *chat.Store {
 }
 
 func (e *Extension) ui() *core.UI {
-	if e != nil && e.UI != nil {
-		return e.UI
+	if e == nil {
+		return core.DefaultUI
 	}
-	return core.DefaultUI
+	return core.ResolveUI(e.UI)
 }
 
 func (e *Extension) persistentConfig() *core.Config {

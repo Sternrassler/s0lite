@@ -166,7 +166,7 @@ func TestClosestSaveAndForget(t *testing.T) {
 	}
 
 	// Forget entfernt im Speicher und in config.json
-	if err := cfg.Forget("nested.b"); err != nil {
+	if err := cfg.ForgetPath("nested", "b"); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := cfg.Get("nested", "b"); ok {
@@ -1005,7 +1005,10 @@ func TestSaveAndForgetKeepMemoryConsistentOnErrorAndDefaults(t *testing.T) {
 	}, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := cfg.Forget("providers.openai", "model.name"); err != nil {
+	if err := cfg.ForgetPath("providers", "openai"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.ForgetPath("model", "name"); err != nil {
 		t.Fatal(err)
 	}
 	openai, ok := cfg.Provider("openai")
@@ -1030,7 +1033,7 @@ func TestSaveAndForgetKeepMemoryConsistentOnErrorAndDefaults(t *testing.T) {
 	if _, exists := cfg.Get("failed_save"); exists {
 		t.Fatal("fehlgeschlagenes Save hat In-Memory-Konfiguration trotzdem verändert")
 	}
-	if err := cfg.Forget("model.name"); err == nil {
+	if err := cfg.ForgetPath("model", "name"); err == nil {
 		t.Fatal("Forget bei defekter config.json hätte fehlschlagen müssen")
 	}
 	if got, ok := cfg.Get("model", "name"); !ok || got != "parent" {
@@ -1074,7 +1077,7 @@ func TestConfigConcurrentSaveAndForgetNoLostMemoryUpdates(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := range iterations {
-			if err := cfg.Forget(fmt.Sprintf("transient.k_%d", i)); err != nil {
+			if err := cfg.ForgetPath("transient", fmt.Sprintf("k_%d", i)); err != nil {
 				errCh <- err
 				return
 			}
