@@ -63,31 +63,6 @@ func (a *Adapter) config() *core.Config {
 	return a.cfgCache.Resolve(a.Config)
 }
 
-func (a *Adapter) resolveEffectiveConfig(client *llm.Client) *core.Config {
-	var clientCfg *core.Config
-	if client != nil {
-		clientCfg = client.Config
-	}
-	if a == nil {
-		return (*auth.ConfigCache)(nil).ResolveWithFallback(nil, clientCfg)
-	}
-	return a.cfgCache.ResolveWithFallback(a.Config, clientCfg)
-}
-
-func (a *Adapter) now() time.Time {
-	if a != nil && a.Now != nil {
-		return a.Now()
-	}
-	return time.Now()
-}
-
-func (a *Adapter) authHTTPClient() *http.Client {
-	if a != nil && a.HTTPClient != nil {
-		return a.HTTPClient
-	}
-	return &http.Client{Timeout: 30 * time.Second}
-}
-
 func (a *Adapter) authURL() string {
 	if a != nil && strings.TrimSpace(a.AuthURL) != "" {
 		return strings.TrimSpace(a.AuthURL)
@@ -139,14 +114,7 @@ func explicitGeminiAuthMode(prov llm.Provider, cfg *core.Config) string {
 }
 
 func isGoogleAPIURL(u *url.URL) bool {
-	if u == nil {
-		return false
-	}
-	if !strings.EqualFold(u.Scheme, "https") {
-		return false
-	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	return host == "googleapis.com" || strings.HasSuffix(host, ".googleapis.com")
+	return auth.IsHTTPSHost(u, "googleapis.com")
 }
 
 func isOAuthActive(prov llm.Provider, cfg *core.Config, req *http.Request, resolvedKey string, toks auth.EnvTokens) bool {
@@ -187,7 +155,7 @@ func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthRe
 	parsedURL, _ := url.Parse(strings.TrimSpace(prov.URL))
 	if a.isOAuthMode(prov, cfg, parsedURL, toks) {
 		expTime, hasExp := auth.ResolveTokenExpiry(toks, false)
-		return llm.EvaluateProviderEnvOAuthReadiness(prov, toks.AccessToken, toks.RefreshToken, expTime, hasExp, a.now(), RefreshSkew, validateGeminiOAuthURL(prov.URL))
+		return llm.EvaluateProviderEnvOAuthReadiness(prov, toks.AccessToken, toks.RefreshToken, expTime, hasExp, core.Now(a.Now), RefreshSkew, validateGeminiOAuthURL(prov.URL))
 	}
 	return llm.EvaluateAPIKeyReadiness(cfg, prov, "x-goog-api-key", "authorization")
 }
@@ -207,7 +175,7 @@ func (a *Adapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refr
 	if secret := a.clientSecret(cfg); secret != "" {
 		form.Set("client_secret", secret)
 	}
-	return auth.ExchangeFormToken(ctx, a.authHTTPClient(), a.tokenURL(), form, "Google-OAuth")
+	return auth.ExchangeFormToken(ctx, auth.DefaultHTTPClient(30*time.Second, a.HTTPClient), a.tokenURL(), form, "Google-OAuth")
 }
 
 func (a *Adapter) exchangeAuthCode(ctx context.Context, cfg *core.Config, code, redirectURI, codeVerifier string) (auth.TokenResponse, error) {
@@ -227,13 +195,13 @@ func (a *Adapter) exchangeAuthCode(ctx context.Context, cfg *core.Config, code, 
 	if secret := a.clientSecret(cfg); secret != "" {
 		form.Set("client_secret", secret)
 	}
-	return auth.ExchangeFormToken(ctx, a.authHTTPClient(), a.tokenURL(), form, "Google-OAuth")
+	return auth.ExchangeFormToken(ctx, auth.DefaultHTTPClient(30*time.Second, a.HTTPClient), a.tokenURL(), form, "Google-OAuth")
 }
 
 func (a *Adapter) ensureFreshToken(ctx context.Context, cfg *core.Config) (string, error) {
 	return auth.EnsureFreshEnvToken(ctx, cfg, &a.authMu, auth.RefreshTokenSpec{
 		TokenSpec:     tokenSpec,
-		Now:           a.now,
+		Now:           a.Now,
 		RefreshSkew:   RefreshSkew,
 		MissingMsg:    "nicht bei Google angemeldet (keine Google-OAuth-Tokens gefunden) – wähle gemini-oauth im interaktiven /provider-Dialog zur Anmeldung",
 		ExpiredMsg:    "Google-OAuth-Access-Token ist abgelaufen und es ist kein Refresh-Token vorhanden – bitte über den interaktiven /provider-Dialog (gemini-oauth) erneut anmelden",

@@ -9,6 +9,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/redact"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 func TestAnchorConfigDefaultsAndExplicitOverrides(t *testing.T) {
@@ -148,7 +149,7 @@ func TestToolWarnThresholdAndOncePerTurn(t *testing.T) {
 	}
 	hooks := core.NewHookRegistry()
 	ext := NewCompactExtension(cfg, hooks, nil, nil, nil, nil, nil, nil)
-	core.InitPlugin(ext.Plugin(), hooks, nil)
+	testutil.InitPlugin(ext.Plugin(), hooks, nil)
 
 	if got := ext.ToolWarnThreshold(); got != DefaultToolWarnThreshold {
 		t.Fatalf("expected default threshold %d, got %d", DefaultToolWarnThreshold, got)

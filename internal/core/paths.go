@@ -20,7 +20,7 @@ var (
 )
 
 func getDirMutex(dir string) *sync.Mutex {
-	clean := absClean(dir)
+	clean := AbsClean(dir)
 	dirLocksMu.Lock()
 	defer dirLocksMu.Unlock()
 	m, ok := dirLocks[clean]
@@ -48,7 +48,7 @@ func Locked(path string, fn func() error) error {
 	if fn == nil {
 		return nil
 	}
-	clean := absClean(path)
+	clean := AbsClean(path)
 	m := getDirMutex(clean)
 	m.Lock()
 	defer m.Unlock()
@@ -81,7 +81,7 @@ func Locked(path string, fn func() error) error {
 // withDirLock schützt Dateisystemoperationen in dir mit einem In-Process-Mutex
 // sowie einem exklusiven flock auf das Verzeichnis.
 func withDirLock(dir string, fn func() error) error {
-	clean := absClean(dir)
+	clean := AbsClean(dir)
 	m := getDirMutex(clean)
 	m.Lock()
 	defer m.Unlock()
@@ -116,7 +116,8 @@ func UserHomeDir() string {
 	return "."
 }
 
-func absClean(path string) string {
+// AbsClean liefert einen bereinigten absoluten Pfad (bei leerem Pfad das aktuelle Arbeitsverzeichnis).
+func AbsClean(path string) string {
 	if path == "" {
 		if wd, err := os.Getwd(); err == nil {
 			return filepath.Clean(wd)
@@ -130,8 +131,8 @@ func absClean(path string) string {
 }
 
 func samePath(a, b string) bool {
-	ca := absClean(a)
-	cb := absClean(b)
+	ca := AbsClean(a)
+	cb := AbsClean(b)
 	if ca == cb {
 		return true
 	}
@@ -156,7 +157,7 @@ func isFile(path string) bool {
 // Home liefert das Basisverzeichnis von s0lite ($S0LITE_HOME oder ~/.s0lite).
 func Home() string {
 	if env := strings.TrimSpace(os.Getenv("S0LITE_HOME")); env != "" {
-		return absClean(env)
+		return AbsClean(env)
 	}
 	return filepath.Join(UserHomeDir(), ".s0lite")
 }
@@ -169,7 +170,7 @@ func Personal(folder string) string {
 	if trimmed == "" || filepath.Clean(trimmed) == string(filepath.Separator) {
 		return filepath.Join(home, "config", ".s0lite")
 	}
-	abs := absClean(trimmed)
+	abs := AbsClean(trimmed)
 	if abs == string(filepath.Separator) {
 		return filepath.Join(home, "config", ".s0lite")
 	}
@@ -184,7 +185,7 @@ func Personal(folder string) string {
 // diejenigen (nächstgelegener zuerst) zurück, die AGENTS.md, .s0lite/ (!= HOME)
 // oder .agents/skills (!= ~/.agents/skills) enthalten.
 func Projects(cwd string) []string {
-	dir := absClean(cwd)
+	dir := AbsClean(cwd)
 	home := Home()
 	userAgentsSkills := filepath.Join(UserHomeDir(), ".agents", "skills")
 
@@ -219,7 +220,7 @@ func trustFilePath() string {
 // In-Process-Mutex, einem exklusiven flock auf <HOME> sowie (falls vorhanden)
 // einem exklusiven flock auf <HOME>/trust.json.
 func withTrustWriteLock(home string, fn func() error) error {
-	cleanHome := absClean(home)
+	cleanHome := AbsClean(home)
 	m := getDirMutex(cleanHome)
 	m.Lock()
 	defer m.Unlock()
@@ -259,7 +260,7 @@ func withTrustWriteLock(home string, fn func() error) error {
 // loadTrustMap liest <HOME>/trust.json unter shared flock direkt auf <HOME>/trust.json,
 // ohne das Verzeichnis oder die Datei bei fehlendem Bestand anzulegen.
 func loadTrustMap() (map[string]*bool, error) {
-	cleanHome := absClean(Home())
+	cleanHome := AbsClean(Home())
 	trustPath := filepath.Join(cleanHome, "trust.json")
 
 	m := getDirMutex(cleanHome)
@@ -327,7 +328,7 @@ func readTrustMapUnlocked(path string) (map[string]*bool, error) {
 }
 
 func CanonicalPath(path string) string {
-	clean := absClean(path)
+	clean := AbsClean(path)
 	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
 		return filepath.Clean(resolved)
 	}
@@ -383,7 +384,7 @@ func Trust(project string) (*bool, error) {
 // Ein eventuell vorhandener Alt-Schlüssel unter dem nicht-kanonischen Pfad wird dabei
 // auf den kanonischen Schlüssel migriert.
 func SetTrust(project string, trusted bool) error {
-	clean := absClean(project)
+	clean := AbsClean(project)
 	key := CanonicalPath(project)
 	home := Home()
 
@@ -430,14 +431,14 @@ func NewLazyTrustChecker() func(dir string) bool {
 // Roots liefert existierende Konfigurations- und optional Skill-Roots von cwd
 // aufwärts bis / (nächstgelegener Root zuerst).
 func Roots(cwd string, includeSkills bool) []string {
-	dir := absClean(cwd)
+	dir := AbsClean(cwd)
 	home := Home()
 	userAgents := filepath.Join(UserHomeDir(), ".agents")
 
 	seen := make(map[string]struct{})
 	var roots []string
 	addIfDir := func(p string) {
-		clean := absClean(p)
+		clean := AbsClean(p)
 		if _, exists := seen[clean]; exists {
 			return
 		}
@@ -485,7 +486,7 @@ var (
 var rootWarningWriter io.Writer = os.Stderr
 
 func warnRejectedRootOnce(root, reason string) {
-	cleanRoot := absClean(root)
+	cleanRoot := AbsClean(root)
 	key := cleanRoot + "\x00" + reason
 	warnedRejectedRootsMu.Lock()
 	if _, already := warnedRejectedRoots[key]; already {
@@ -507,9 +508,9 @@ func warnRejectedRootOnce(root, reason string) {
 // Warnung auf stderr, damit verworfenes Config/.env/Prompts/Plugins nachvollziehbar bleiben.
 func resolveRootForRead(root, home string, isTrusted func(string) bool) (string, bool) {
 	if isPersonalRoot(root, home) {
-		return absClean(root), true
+		return AbsClean(root), true
 	}
-	cleanRoot := absClean(root)
+	cleanRoot := AbsClean(root)
 	if !isTrusted(filepath.Dir(cleanRoot)) {
 		warnRejectedRootOnce(cleanRoot, "Projektverzeichnis ist nicht vertraut")
 		return "", false

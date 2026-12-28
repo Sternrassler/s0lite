@@ -17,7 +17,7 @@ import (
 
 // CommandsExtension stellt die eingebauten Session-Commands bereit:
 // /help (/?), /init [shared], /cleanup [<days>], /reload (/restart) und /exit (/quit).
-type CommandsExtension struct {
+type sessionExtensionDeps struct {
 	Config   *core.Config
 	Hooks    *core.HookRegistry
 	Commands *core.CommandRegistry
@@ -25,7 +25,63 @@ type CommandsExtension struct {
 	Store    *chat.Store
 	Agent    *agent.Agent
 	UI       *core.UI
-	Header   *HeaderExtension
+}
+
+func newSessionExtensionDeps(
+	cfg *core.Config,
+	hooks *core.HookRegistry,
+	cmds *core.CommandRegistry,
+	kernel *core.Kernel,
+	store *chat.Store,
+	ag *agent.Agent,
+	ui *core.UI,
+) sessionExtensionDeps {
+	hooks, cmds, ui = defaultExtensionDeps(hooks, cmds, ui)
+	return sessionExtensionDeps{
+		Config:   cfg,
+		Hooks:    hooks,
+		Commands: cmds,
+		Kernel:   kernel,
+		Store:    store,
+		Agent:    ag,
+		UI:       ui,
+	}
+}
+
+func (d *sessionExtensionDeps) hooks() *core.HookRegistry {
+	if d == nil {
+		return core.Hooks
+	}
+	return core.ResolveHooks(d.Hooks, nil)
+}
+
+func (d *sessionExtensionDeps) commands() *core.CommandRegistry {
+	if d != nil && d.Commands != nil {
+		return d.Commands
+	}
+	if d != nil && d.Kernel != nil && d.Kernel.Commands != nil {
+		return d.Kernel.Commands
+	}
+	return core.Commands
+}
+
+func (d *sessionExtensionDeps) ui() *core.UI {
+	if d == nil {
+		return core.DefaultUI
+	}
+	return core.ResolveUI(d.UI)
+}
+
+func (d *sessionExtensionDeps) config() *core.Config {
+	if d == nil {
+		return core.ResolveConfig(nil, nil)
+	}
+	return core.ResolveConfig(d.Config, d.Kernel)
+}
+
+type CommandsExtension struct {
+	sessionExtensionDeps
+	Header *HeaderExtension
 
 	ExecFunc       func(argv0 string, argv []string, envv []string) error
 	ExecutableFunc func() (string, error)
@@ -43,45 +99,9 @@ func NewCommandsExtension(
 	ag *agent.Agent,
 	ui *core.UI,
 ) *CommandsExtension {
-	hooks, cmds, ui = defaultExtensionDeps(hooks, cmds, ui)
 	return &CommandsExtension{
-		Config:   cfg,
-		Hooks:    hooks,
-		Commands: cmds,
-		Kernel:   kernel,
-		Store:    store,
-		Agent:    ag,
-		UI:       ui,
+		sessionExtensionDeps: newSessionExtensionDeps(cfg, hooks, cmds, kernel, store, ag, ui),
 	}
-}
-
-func (c *CommandsExtension) hooks() *core.HookRegistry {
-	if c != nil && c.Hooks != nil {
-		return c.Hooks
-	}
-	return core.Hooks
-}
-
-func (c *CommandsExtension) commands() *core.CommandRegistry {
-	if c != nil && c.Commands != nil {
-		return c.Commands
-	}
-	return core.Commands
-}
-
-func (c *CommandsExtension) ui() *core.UI {
-	if c != nil && c.UI != nil {
-		return c.UI
-	}
-	return core.DefaultUI
-}
-
-func (c *CommandsExtension) config() *core.Config {
-	if c != nil && c.Config != nil {
-		return c.Config
-	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
 }
 
 func (c *CommandsExtension) currentCwd() string {

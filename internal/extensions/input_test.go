@@ -17,6 +17,7 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 func TestCellsWrapCutAndLayout(t *testing.T) {
@@ -1435,7 +1436,7 @@ func TestProcessKeyNonVoiceHookCompatibilityWithKeyMap(t *testing.T) {
 	ui := core.NewUI(strings.NewReader(""), io.Discard, io.Discard, func() bool { return false })
 	inp := NewInputExtension(nil, hooks, cmds, nil, nil, ui)
 	paste := NewPasteExtension(nil, hooks, nil, nil, ui)
-	core.InitPlugin(paste.Plugin(), hooks, nil)
+	testutil.InitPlugin(paste.Plugin(), hooks, nil)
 
 	var events []string
 	// Pass-through-Hook auf f8 (analog s0lite/update) darf keyHandler-Map nicht blockieren.

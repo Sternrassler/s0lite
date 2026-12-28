@@ -20,6 +20,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
@@ -1164,7 +1165,7 @@ func TestRouterHintPersistenceContinueModeSwitchingSanitizationAndNoDoubleRegist
 	})
 
 	// 1. Doppelte Hook-Registrierung über RegisterHooks nach Plugin().InitWith darf nicht doppeln.
-	core.InitPlugin(h.routerExt.Plugin(), h.hooks, nil)
+	testutil.InitPlugin(h.routerExt.Plugin(), h.hooks, nil)
 	aboveCount := 0
 	var bottomLines []string
 	_, _ = h.hooks.Invoke("ui.bottom_lines", func(c *core.Call) (any, error) { return bottomLines, nil }, nil, &bottomLines)
@@ -1395,7 +1396,7 @@ func TestRouterTypedHookArgValidation(t *testing.T) {
 	// Ungültiger Typ in llm.current -> expliziter Fehler (wenn call.Result nicht bereits durch einen früheren Hook gesetzt wurde).
 	soloHooks := core.NewHookRegistry()
 	soloExt := NewExtension(h.cfg, soloHooks, nil, nil, nil, nil, nil)
-	core.InitPlugin(soloExt.Plugin(), soloHooks, nil)
+	testutil.InitPlugin(soloExt.Plugin(), soloHooks, nil)
 	if _, err := soloHooks.Invoke("llm.current", nil, "not-current"); err == nil {
 		t.Fatal("erwartete Typfehler bei ungültigem Argument in llm.current")
 	}

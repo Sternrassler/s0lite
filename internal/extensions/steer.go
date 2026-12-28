@@ -128,12 +128,7 @@ func (s *SteerExtension) isPluginActive() bool {
 	if s.Plugins == nil {
 		return true
 	}
-	for _, p := range s.Plugins.Loaded() {
-		if p.Name == "steer" {
-			return true
-		}
-	}
-	return false
+	return s.Plugins.IsLoaded("steer")
 }
 
 func (s *SteerExtension) isTurnActive() bool {

@@ -65,13 +65,6 @@ func NewExtension(cfg *core.Config, hooks *core.HookRegistry, toolsReg *tools.Re
 	}
 }
 
-func (e *Extension) ui() *core.UI {
-	if e != nil && e.UI != nil {
-		return e.UI
-	}
-	return core.DefaultUI
-}
-
 func (e *Extension) client() *http.Client {
 	var base http.Client
 	if e != nil && e.HTTPClient != nil {
@@ -308,7 +301,7 @@ func (e *Extension) searchCommand() core.Command {
 			if err != nil {
 				return 1, err
 			}
-			e.ui().Write(FormatResult(res)+"\n", core.WriteOptions{})
+			core.ResolveUI(e.UI).Write(FormatResult(res)+"\n", core.WriteOptions{})
 			return 0, nil
 		},
 	}

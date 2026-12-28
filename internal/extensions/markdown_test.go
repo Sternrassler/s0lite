@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 func TestMarkdownBlocksHeadingsListsCodeQuotesRulesAndWrap(t *testing.T) {
@@ -202,7 +203,7 @@ func TestMarkdownInputLayoutMarkAndClearInvalidatesCache(t *testing.T) {
 
 	inp := NewInputExtension(nil, hooks, cmds, nil, nil, ui)
 	md := NewMarkdownExtension(hooks, ui)
-	core.InitPlugin(md.Plugin(), hooks, nil)
+	testutil.InitPlugin(md.Plugin(), hooks, nil)
 	inp.install()
 	defer inp.uninstall()
 

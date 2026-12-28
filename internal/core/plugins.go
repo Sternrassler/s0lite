@@ -116,22 +116,6 @@ func (p *PluginRegistrar) RegisterCommand(cmd Command) {
 	}
 }
 
-// InitPlugin führt p.InitWith gegen explizit übergebene Hook- und/oder Command-Registries aus,
-// ohne globale Singletons zu berühren.
-func InitPlugin(p Plugin, hooks *HookRegistry, cmds *CommandRegistry) {
-	if p.InitWith == nil || (hooks == nil && cmds == nil) {
-		return
-	}
-	reg := NewPluginRegistry()
-	if hooks != nil {
-		reg.hookRegs[hooks] = struct{}{}
-	}
-	if cmds != nil {
-		reg.cmdRegs[cmds] = struct{}{}
-	}
-	p.InitWith(&PluginRegistrar{registry: reg, plugin: p.Name})
-}
-
 // Plugin repräsentiert ein gebündeltes oder auf der Festplatte gefundenes Plugin.
 //
 // Bei gesetztem InitWith wird der explizite PluginRegistrar ohne runtime.Stack
@@ -179,8 +163,7 @@ func NewPluginRegistry() *PluginRegistry {
 var Plugins = NewPluginRegistry()
 
 func init() {
-	Plugins.bindHookRegistry(Hooks)
-	Plugins.bindCommandRegistry(Commands)
+	Plugins.Bind(Hooks, Commands)
 }
 
 var (
@@ -327,12 +310,10 @@ func (r *PluginRegistry) tryBindCommandRegistryIfUnbound(c *CommandRegistry) boo
 	return tryBindRegistryIfUnbound(r, c, func(pr *PluginRegistry) *map[*CommandRegistry]struct{} { return &pr.cmdRegs })
 }
 
-func (r *PluginRegistry) bindHookRegistry(h *HookRegistry) {
-	bindRegistry(r, h, func(pr *PluginRegistry) *map[*HookRegistry]struct{} { return &pr.hookRegs })
-}
-
-func (r *PluginRegistry) bindCommandRegistry(c *CommandRegistry) {
-	bindRegistry(r, c, func(pr *PluginRegistry) *map[*CommandRegistry]struct{} { return &pr.cmdRegs })
+// Bind bindet die angegebenen Hook- und/oder Command-Registries an diese PluginRegistry.
+func (r *PluginRegistry) Bind(hooks *HookRegistry, cmds *CommandRegistry) {
+	bindRegistry(r, hooks, func(pr *PluginRegistry) *map[*HookRegistry]struct{} { return &pr.hookRegs })
+	bindRegistry(r, cmds, func(pr *PluginRegistry) *map[*CommandRegistry]struct{} { return &pr.cmdRegs })
 }
 
 // RegisterBundled registriert ein im Binary gebündeltes Plugin.
@@ -501,10 +482,9 @@ func (r *PluginRegistry) updateDisabledState(found []Plugin, enabledSet map[stri
 	}
 }
 
-// runPluginInit bevorzugt den expliziten PluginRegistrar (InitWith) ohne
-// runtime.Stack-Abhängigkeit. Für Init() ohne Parameter wird die aktive
-// Plugin-Zuordnung ausschließlich an die Goroutine-ID von p.Init gebunden.
-func (r *PluginRegistry) runPluginInit(p Plugin) {
+// RunInit führt p.InitWith (bevorzugt, ohne runtime.Stack-Abhängigkeit) oder p.Init
+// gegen diese PluginRegistry aus.
+func (r *PluginRegistry) RunInit(p Plugin) {
 	if p.InitWith != nil {
 		p.InitWith(&PluginRegistrar{registry: r, plugin: p.Name})
 		return
@@ -568,7 +548,7 @@ func (r *PluginRegistry) ensurePluginInit(p Plugin) {
 					panicked = rec
 				}
 			}()
-			r.runPluginInit(p)
+			r.RunInit(p)
 		}()
 
 		r.mu.Lock()
@@ -632,9 +612,26 @@ func (r *PluginRegistry) Load(cwd string, cfg *Config) []Plugin {
 func (r *PluginRegistry) Loaded() []Plugin {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	out := make([]Plugin, len(r.loaded))
-	copy(out, r.loaded)
-	return out
+	return slices.Clone(r.loaded)
+}
+
+// IsLoaded meldet true, wenn ein Plugin mit dem angegebenen Namen aktuell geladen ist.
+func (r *PluginRegistry) IsLoaded(name string) bool {
+	if r == nil || name == "" {
+		return false
+	}
+	return slices.ContainsFunc(r.Loaded(), func(p Plugin) bool {
+		return p.Name == name
+	})
+}
+
+// IsPluginActive meldet true, wenn ein als Plugin registriertes Modul geladen ist
+// oder nicht über eine PluginRegistry verwaltet wird.
+func IsPluginActive(registered bool, reg *PluginRegistry, name string) bool {
+	if !registered || reg == nil {
+		return true
+	}
+	return reg.IsLoaded(name)
 }
 
 // Folders liefert existierende Unterordner name (oder Basisordner bei name == "")

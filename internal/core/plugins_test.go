@@ -135,8 +135,7 @@ func TestPluginsDisableAndReenableDisablesHooksAndCommands(t *testing.T) {
 	reg := NewPluginRegistry()
 	hooks := NewHookRegistry()
 	cmds := NewCommandRegistry()
-	reg.bindHookRegistry(hooks)
-	reg.bindCommandRegistry(cmds)
+	reg.Bind(hooks, cmds)
 
 	var initCount atomic.Int32
 	var hookCount atomic.Int32
@@ -241,7 +240,7 @@ func TestPluginsLoadWaitsForConcurrentInit(t *testing.T) {
 
 	reg := NewPluginRegistry()
 	cmds := NewCommandRegistry()
-	reg.bindCommandRegistry(cmds)
+	reg.Bind(nil, cmds)
 
 	initStarted := make(chan struct{})
 	releaseInit := make(chan struct{})
@@ -307,8 +306,7 @@ func TestPluginsConcurrentRegistrationNotMisattributed(t *testing.T) {
 	hooks := NewHookRegistry()
 	cmds := NewCommandRegistry()
 	foreignHooks := NewHookRegistry()
-	reg.bindHookRegistry(hooks)
-	reg.bindCommandRegistry(cmds)
+	reg.Bind(hooks, cmds)
 
 	initEntered := make(chan struct{})
 	releaseInit := make(chan struct{})
@@ -428,7 +426,7 @@ func TestPluginsDiskOverrideReplacesBundledAndDisablesPriorHooks(t *testing.T) {
 
 	reg := NewPluginRegistry()
 	hooks := NewHookRegistry()
-	reg.bindHookRegistry(hooks)
+	reg.Bind(hooks, nil)
 
 	var initCalls atomic.Int32
 	var hookCalls atomic.Int32
@@ -488,8 +486,7 @@ func TestPluginsSynchronousInitAttributionAndChildGoroutineContract(t *testing.T
 	reg := NewPluginRegistry()
 	hooks := NewHookRegistry()
 	cmds := NewCommandRegistry()
-	reg.bindHookRegistry(hooks)
-	reg.bindCommandRegistry(cmds)
+	reg.Bind(hooks, cmds)
 
 	var syncHookCalls atomic.Int32
 	var childHookCalls atomic.Int32
@@ -568,8 +565,7 @@ func TestPluginsInitWithExplicitRegistrar(t *testing.T) {
 	reg := NewPluginRegistry()
 	hooks := NewHookRegistry()
 	cmds := NewCommandRegistry()
-	reg.bindHookRegistry(hooks)
-	reg.bindCommandRegistry(cmds)
+	reg.Bind(hooks, cmds)
 
 	var hookCalls atomic.Int32
 	var cmdCalls atomic.Int32
@@ -773,5 +769,27 @@ func TestPluginMetaExtendedFieldsAndConfigForgetPathAndPluginConfigLayer(t *test
 	}
 	if _, exists := cfg.Get("plugins", "acme/meta.v1"); exists {
 		t.Fatal("plugins.acme/meta.v1 hätte per ForgetPath gelöscht werden müssen")
+	}
+}
+
+func TestPluginRegistryIsLoadedAndIsPluginActive(t *testing.T) {
+	reg := NewPluginRegistry()
+	reg.RegisterBundled(Plugin{Name: "demo"})
+	cfg, err := DefaultConfig()
+	if err != nil {
+		t.Fatalf("DefaultConfig: %v", err)
+	}
+	if reg.IsLoaded("demo") {
+		t.Fatal("demo darf vor Load noch nicht geladen sein")
+	}
+	if !IsPluginActive(false, reg, "demo") {
+		t.Fatal("unregistriertes Modul muss aktiv sein")
+	}
+	if IsPluginActive(true, reg, "demo") {
+		t.Fatal("registriertes, nicht geladenes Plugin darf nicht aktiv sein")
+	}
+	reg.Load(t.TempDir(), cfg)
+	if !reg.IsLoaded("demo") || !IsPluginActive(true, reg, "demo") {
+		t.Fatal("demo muss nach Load aktiv sein")
 	}
 }

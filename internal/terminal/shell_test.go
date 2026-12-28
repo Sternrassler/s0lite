@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 func TestCleanANSIAndCarriageReturn(t *testing.T) {
@@ -263,7 +264,7 @@ func TestShellRejectRunningCommandInputPriorityResetAndTimeouts(t *testing.T) {
 func TestShellContextCancelOutputLimitBackgroundAndChatEnd(t *testing.T) {
 	hooks := core.NewHookRegistry()
 	mgr := NewManager(hooks, nil)
-	core.InitPlugin(Plugin(mgr, nil), hooks, nil)
+	testutil.InitPlugin(Plugin(mgr, nil), hooks, nil)
 	defer mgr.CloseAll()
 
 	times := DefaultTimes()
@@ -510,7 +511,7 @@ func TestShellQueuedExecuteReResolvesAfterKill(t *testing.T) {
 func TestCompactSummaryHookIncludesRunningSessions(t *testing.T) {
 	hooks := core.NewHookRegistry()
 	mgr := NewManager(hooks, nil)
-	core.InitPlugin(Plugin(mgr, nil), hooks, nil)
+	testutil.InitPlugin(Plugin(mgr, nil), hooks, nil)
 	defer mgr.CloseAll()
 
 	times := DefaultTimes()
@@ -575,7 +576,7 @@ func TestCompactSummaryHookIncludesRunningSessions(t *testing.T) {
 func TestManagerSessionCwdAndTerminalCwdHook(t *testing.T) {
 	hooks := core.NewHookRegistry()
 	mgr := NewManager(hooks, nil)
-	core.InitPlugin(Plugin(mgr, nil), hooks, nil)
+	testutil.InitPlugin(Plugin(mgr, nil), hooks, nil)
 	defer mgr.CloseAll()
 
 	// 1. Ohne gesetztes Dir vor Erststart liefert SessionCwd den os.Getwd()-Fallback.

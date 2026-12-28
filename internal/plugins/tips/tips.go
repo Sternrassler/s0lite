@@ -48,33 +48,11 @@ func NewExtension(cfg *core.Config, hooks *core.HookRegistry, plugins *core.Plug
 	}
 }
 
-func (e *Extension) ui() *core.UI {
-	if e != nil && e.UI != nil {
-		return e.UI
-	}
-	return core.DefaultUI
-}
-
-func (e *Extension) config() *core.Config {
-	if e != nil && e.Config != nil {
-		return e.Config
-	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
-}
-
 func (e *Extension) plugins() *core.PluginRegistry {
 	if e != nil && e.Plugins != nil {
 		return e.Plugins
 	}
 	return core.Plugins
-}
-
-func (e *Extension) now() time.Time {
-	if e != nil && e.Now != nil {
-		return e.Now()
-	}
-	return time.Now()
 }
 
 func isPersonalRootPath(root string) bool {
@@ -145,7 +123,7 @@ func appendTipsFromFile(path string, seen map[string]struct{}, dst []string) []s
 // Trust-Regeln), aktivierten Plugin-Ordnern und eingebetteter assets/tips.txt,
 // trimmt alle Zeilen und dedupliziert unter Erhalt der Reihenfolge.
 func (e *Extension) Tips() []string {
-	cfg := e.config()
+	cfg := core.ResolveConfig(e.Config, nil)
 	cwd := ""
 	localDir := ""
 	if cfg != nil {
@@ -207,7 +185,7 @@ func (e *Extension) RenderRows(tip string, width int) []string {
 		return nil
 	}
 
-	u := e.ui()
+	u := core.ResolveUI(e.UI)
 	if width <= 0 {
 		width = u.Columns()
 	}
@@ -253,7 +231,7 @@ func (e *Extension) onProgressRows(call *core.Call) error {
 	if call == nil {
 		return nil
 	}
-	now := e.now()
+	now := core.Now(e.Now)
 	width := 0
 	for _, arg := range call.Args {
 		switch v := arg.(type) {
@@ -296,7 +274,7 @@ func (e *Extension) onProgressRows(call *core.Call) error {
 }
 
 func (e *Extension) runTipsCommand(_ context.Context, _ string) (int, error) {
-	u := e.ui()
+	u := core.ResolveUI(e.UI)
 	list := e.Tips()
 	if len(list) == 0 {
 		u.Write("Keine Tipps verfügbar\n", core.WriteOptions{Color: "muted"})

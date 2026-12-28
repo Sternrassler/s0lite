@@ -82,18 +82,11 @@ func (e *Extension) ui() *core.UI {
 	return core.DefaultUI
 }
 
-func (e *Extension) now() time.Time {
-	if e != nil && e.Now != nil {
-		return e.Now()
-	}
-	return time.Now()
-}
-
 func (e *Extension) stampMessages(msgs []llm.Message) []llm.Message {
 	if len(msgs) == 0 {
 		return msgs
 	}
-	ts := e.now().Local().Format(TimeFormat)
+	ts := core.Now(e.Now).Local().Format(TimeFormat)
 	out := llm.CloneMessages(msgs)
 	for i := range out {
 		if out[i].Extras == nil {

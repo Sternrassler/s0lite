@@ -309,6 +309,14 @@ func NewClient(cfg *core.Config, hooks *core.HookRegistry, httpClient *http.Clie
 // DefaultClient ist der globale Standard-LLM-Client.
 var DefaultClient = NewClient(nil, nil, nil)
 
+// EffectiveConfig liefert c.Config oder nil bei nil-Client.
+func (c *Client) EffectiveConfig() *core.Config {
+	if c == nil {
+		return nil
+	}
+	return c.Config
+}
+
 func (c *Client) hooks() *core.HookRegistry {
 	if c != nil && c.Hooks != nil {
 		return c.Hooks

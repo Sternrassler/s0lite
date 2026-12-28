@@ -51,16 +51,16 @@ func (c *ContextExtension) Files(cwd string) []string {
 	if strings.TrimSpace(cwd) == "" {
 		cwd = c.currentCwd()
 	}
-	dir := absCleanPath(cwd)
+	dir := core.AbsClean(cwd)
 	home := core.Home()
-	personalGlobal := absCleanPath(core.Personal("/"))
+	personalGlobal := core.AbsClean(core.Personal("/"))
 	isTrusted := core.NewLazyTrustChecker()
 
 	isolated := isContextIsolated(c.config())
 	seen := make(map[string]struct{})
 	var files []string
 	addFile := func(path string) {
-		clean := absCleanPath(path)
+		clean := core.AbsClean(path)
 		if _, exists := seen[clean]; exists {
 			return
 		}
@@ -72,7 +72,7 @@ func (c *ContextExtension) Files(cwd string) []string {
 
 	for {
 		if !isolated {
-			personalDir := absCleanPath(core.Personal(dir))
+			personalDir := core.AbsClean(core.Personal(dir))
 			if personalDir != personalGlobal {
 				addFile(filepath.Join(personalDir, "AGENTS.md"))
 			}

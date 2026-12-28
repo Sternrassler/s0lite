@@ -76,8 +76,8 @@ func (s *SkillsExtension) loadPromptTemplate() string {
 }
 
 func isPersonalConfigRoot(root, home string) bool {
-	personalBase := filepath.Join(absCleanPath(home), "config")
-	cleanRoot := absCleanPath(root)
+	personalBase := filepath.Join(core.AbsClean(home), "config")
+	cleanRoot := core.AbsClean(root)
 	if isSamePath(cleanRoot, personalBase) {
 		return true
 	}
@@ -89,7 +89,7 @@ func isPersonalConfigRoot(root, home string) bool {
 }
 
 func resolveSkillRootForRead(root, home, userAgents string, isTrusted func(string) bool) (string, bool) {
-	cleanRoot := absCleanPath(root)
+	cleanRoot := core.AbsClean(root)
 	if isPersonalConfigRoot(cleanRoot, home) || (userAgents != "" && isSamePath(cleanRoot, userAgents)) {
 		return cleanRoot, true
 	}
@@ -272,7 +272,7 @@ func scanSkillsDirScoped(skillsDir, restrictWithinDir string, custom bool, byDir
 			DirName:     dirName,
 			Name:        name,
 			Description: desc,
-			Path:        absCleanPath(skillFile),
+			Path:        core.AbsClean(skillFile),
 			Custom:      custom,
 		}
 	}
@@ -312,17 +312,17 @@ func (s *SkillsExtension) Discover() []Skill {
 	var userAgents string
 	if !isolated {
 		if uh := core.UserHomeDir(); uh != "" && uh != "." {
-			userAgents = absCleanPath(filepath.Join(uh, ".agents"))
+			userAgents = core.AbsClean(filepath.Join(uh, ".agents"))
 		}
 	}
-	cleanCwd := absCleanPath(cwd)
-	cwdDotS0lite := absCleanPath(filepath.Join(cleanCwd, ".s0lite"))
-	cwdDotAgents := absCleanPath(filepath.Join(cleanCwd, ".agents"))
+	cleanCwd := core.AbsClean(cwd)
+	cwdDotS0lite := core.AbsClean(filepath.Join(cleanCwd, ".s0lite"))
+	cwdDotAgents := core.AbsClean(filepath.Join(cleanCwd, ".agents"))
 	isTrusted := core.NewLazyTrustChecker()
 	roots := core.Roots(cwd, true)
 	for _, root := range slices.Backward(roots) {
 		if isolated {
-			cleanRoot := absCleanPath(root)
+			cleanRoot := core.AbsClean(root)
 			if !isSamePath(cleanRoot, cwdDotS0lite) && !isSamePath(cleanRoot, cwdDotAgents) {
 				continue
 			}

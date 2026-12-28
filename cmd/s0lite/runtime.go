@@ -126,13 +126,13 @@ func (rt *bundledRuntime) initCoreExtensions(initialCfg *core.Config, argv []str
 	rt.info = extensions.NewInfoExtension(initialCfg, k.Hooks, k.Plugins, s, rt.client, ui, rt.header, rt.context, rt.skills, rt.model)
 	rt.input = extensions.NewInputExtension(initialCfg, k.Hooks, k.Commands, k, s, ui)
 	ui.SetAskingFunc(func() bool {
-		if !isPluginLoaded(k.Plugins, "input") {
+		if !k.Plugins.IsLoaded("input") {
 			return false
 		}
 		return rt.input.Asking()
 	})
 	ui.SetRunDialogFunc(func(callCtx context.Context, box *core.DialogBox) (string, error) {
-		if !isPluginLoaded(k.Plugins, "input") {
+		if !k.Plugins.IsLoaded("input") {
 			return "", core.ErrDialogCancelled
 		}
 		return rt.input.RunDialog(callCtx, box)

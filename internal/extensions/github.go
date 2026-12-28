@@ -341,7 +341,7 @@ func safeTarFilePerm(mode int64) os.FileMode {
 }
 
 func extractGitHubTarball(body io.Reader, destDir string) (string, error) {
-	absDest := absCleanPath(destDir)
+	absDest := core.AbsClean(destDir)
 	parentDir := filepath.Dir(absDest)
 	if err := os.MkdirAll(parentDir, 0o700); err != nil {
 		return "", err

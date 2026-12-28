@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 func TestHeaderHierarchyClosestLocalDirAndTildeShortening(t *testing.T) {
@@ -160,7 +161,7 @@ func TestHeaderKernelStartOutputWarningInitHintContextAndSkills(t *testing.T) {
 	ctxExt := NewContextExtension(cfg, hooks)
 	skillsExt := NewSkillsExtension(cfg, hooks, plugins)
 	headerExt := NewHeaderExtension(cfg, hooks, plugins, ui, ctxExt, skillsExt)
-	core.InitPlugin(headerExt.Plugin(), hooks, cmds)
+	testutil.InitPlugin(headerExt.Plugin(), hooks, cmds)
 
 	if err := kernel.Start(context.Background()); err != nil {
 		t.Fatalf("kernel.Start Fehler: %v", err)
@@ -250,7 +251,7 @@ func TestHeaderSanitizesTerminalSequencesInPaths(t *testing.T) {
 	ctxExt := NewContextExtension(cfg, hooks)
 	skillsExt := NewSkillsExtension(cfg, hooks, plugins)
 	headerExt := NewHeaderExtension(cfg, hooks, plugins, ui, ctxExt, skillsExt)
-	core.InitPlugin(headerExt.Plugin(), hooks, cmds)
+	testutil.InitPlugin(headerExt.Plugin(), hooks, cmds)
 
 	for _, line := range headerExt.Hierarchy(true) {
 		if strings.Contains(line, "\x1b") || strings.Contains(line, "\x07") {

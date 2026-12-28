@@ -128,7 +128,7 @@ func (a *Adapter) onLLMAuth(call *core.Call) error {
 	cfg := a.config()
 	toks := auth.ReadEnvTokens(cfg, tokenSpec)
 	if isSubscriptionAuthActive(prov, cfg, req, resolvedKey, toks) {
-		if err := validateOAuthTargetURL(req.URL); err != nil {
+		if err := auth.ValidateOAuthTargetURL(req.URL, isAnthropicAPIURL, "Anthropic", "*.anthropic.com"); err != nil {
 			return err
 		}
 		ctx := call.Context
@@ -185,7 +185,7 @@ func (a *Adapter) onLLMAuthReady(call *core.Call) error {
 		client, _ = call.Args[3].(*llm.Client)
 	}
 
-	res := a.checkAuthReady(prov, a.resolveEffectiveConfig(client))
+	res := a.checkAuthReady(prov, a.cfgCache.ResolveWithFallback(a.Config, client.EffectiveConfig()))
 	if handled != nil {
 		*handled = true
 	}

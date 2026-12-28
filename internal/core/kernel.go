@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 type turnCanceledError struct {
@@ -76,10 +77,56 @@ func NewKernel(cfg *Config, hooks *HookRegistry, cmds *CommandRegistry, plugins 
 		Plugins:  plugins,
 		UI:       ui,
 	}
-	k.Plugins.bindHookRegistry(k.Hooks)
-	k.Plugins.bindCommandRegistry(k.Commands)
+	k.Plugins.Bind(k.Hooks, k.Commands)
 	k.registerBuiltinCommands()
 	return k
+}
+
+// PluginRegistry liefert k.Plugins oder nil bei nil-Kernel.
+func (k *Kernel) PluginRegistry() *PluginRegistry {
+	if k == nil {
+		return nil
+	}
+	return k.Plugins
+}
+
+// ResolveUI liefert ui oder fällt auf DefaultUI zurück.
+func ResolveUI(ui *UI) *UI {
+	if ui != nil {
+		return ui
+	}
+	return DefaultUI
+}
+
+// ResolveHooks liefert hooks, sonst kernel.Hooks, sonst die globale Hooks-Registry.
+func ResolveHooks(hooks *HookRegistry, kernel *Kernel) *HookRegistry {
+	if hooks != nil {
+		return hooks
+	}
+	if kernel != nil && kernel.Hooks != nil {
+		return kernel.Hooks
+	}
+	return Hooks
+}
+
+// ResolveConfig liefert cfg, sonst kernel.Config, sonst DefaultConfig().
+func ResolveConfig(cfg *Config, kernel *Kernel) *Config {
+	if cfg != nil {
+		return cfg
+	}
+	if kernel != nil && kernel.Config != nil {
+		return kernel.Config
+	}
+	def, _ := DefaultConfig()
+	return def
+}
+
+// Now liefert fn() oder time.Now(), falls fn nil ist.
+func Now(fn func() time.Time) time.Time {
+	if fn != nil {
+		return fn()
+	}
+	return time.Now()
 }
 
 func (k *Kernel) registerBuiltinCommands() {

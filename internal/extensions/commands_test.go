@@ -15,6 +15,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 func TestCommandsHelpInitCleanupReloadAndExit(t *testing.T) {
@@ -58,7 +59,7 @@ func TestCommandsHelpInitCleanupReloadAndExit(t *testing.T) {
 	ag.Register(hooks, cmds)
 
 	cmdsExt := NewCommandsExtension(cfg, hooks, cmds, nil, store, ag, ui)
-	core.InitPlugin(cmdsExt.Plugin(), hooks, cmds)
+	testutil.InitPlugin(cmdsExt.Plugin(), hooks, cmds)
 
 	// 1. /help und Alias /? zeigen Launch-Optionen + alphabetisch sortierte Commands inkl. Aliase und Optionen.
 	stdout.Reset()

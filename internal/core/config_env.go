@@ -81,8 +81,8 @@ func parseEnvValue(s string) string {
 }
 
 func isPersonalRoot(root, home string) bool {
-	personalBase := filepath.Join(absClean(home), "config")
-	cleanRoot := absClean(root)
+	personalBase := filepath.Join(AbsClean(home), "config")
+	cleanRoot := AbsClean(root)
 	if samePath(cleanRoot, personalBase) {
 		return true
 	}
@@ -362,7 +362,7 @@ func validatePromptName(name string) (string, error) {
 }
 
 func readPromptFromDir(promptsDir, fileName string) (string, bool) {
-	baseDir := absClean(promptsDir)
+	baseDir := AbsClean(promptsDir)
 	target := filepath.Join(baseDir, fileName)
 	rel, err := filepath.Rel(baseDir, target)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || strings.ContainsAny(rel, `/\`) {

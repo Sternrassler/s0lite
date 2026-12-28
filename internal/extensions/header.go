@@ -76,7 +76,7 @@ func hasConfigFiles(dir string) bool {
 }
 
 func cwdHasOwnRoot(cwd string) bool {
-	cleanCwd := absCleanPath(cwd)
+	cleanCwd := core.AbsClean(cwd)
 	if isExistingDir(core.Personal(cleanCwd)) {
 		return true
 	}
@@ -96,15 +96,15 @@ func (h *HeaderExtension) Hierarchy(full bool) []string {
 	cfg := h.config()
 	cwd := h.currentCwd()
 
-	closest := absCleanPath(core.Personal("/"))
+	closest := core.AbsClean(core.Personal("/"))
 	if cfg != nil {
-		closest = absCleanPath(cfg.Closest())
+		closest = core.AbsClean(cfg.Closest())
 	}
 
 	seen := make(map[string]struct{})
 	var roots []string
 	addRoot := func(r string) {
-		clean := absCleanPath(r)
+		clean := core.AbsClean(r)
 		if _, exists := seen[clean]; exists {
 			return
 		}
@@ -116,7 +116,7 @@ func (h *HeaderExtension) Hierarchy(full bool) []string {
 		addRoot(cfg.LocalDir)
 	}
 	for _, r := range core.Roots(cwd, false) {
-		cleanR := absCleanPath(r)
+		cleanR := core.AbsClean(r)
 		if full || isSamePath(cleanR, closest) || hasConfigFiles(cleanR) {
 			addRoot(cleanR)
 		}

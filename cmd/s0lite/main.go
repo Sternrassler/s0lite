@@ -254,7 +254,7 @@ func registerFallbackOutputHooks(kernel *core.Kernel, store *chat.Store, ag *age
 	var stream fallbackStreamBuffer
 
 	kernel.Hooks.After("agent.stream", 20, func(c *core.Call) error {
-		if isPluginLoaded(kernel.Plugins, "progress") || c == nil || len(c.Args) == 0 {
+		if kernel.Plugins.IsLoaded("progress") || c == nil || len(c.Args) == 0 {
 			return nil
 		}
 		chunk, _ := c.Args[0].(string)
@@ -267,7 +267,7 @@ func registerFallbackOutputHooks(kernel *core.Kernel, store *chat.Store, ag *age
 	})
 
 	kernel.Hooks.After("agent.state", 20, func(c *core.Call) error {
-		if isPluginLoaded(kernel.Plugins, "progress") || c == nil || len(c.Args) == 0 {
+		if kernel.Plugins.IsLoaded("progress") || c == nil || len(c.Args) == 0 {
 			return nil
 		}
 		stream.handleState(ui, c)
@@ -279,7 +279,7 @@ func registerFallbackOutputHooks(kernel *core.Kernel, store *chat.Store, ag *age
 		if c != nil && len(c.Args) > 0 {
 			text, _ = c.Args[0].(string)
 		}
-		stream.handleSay(ui, store, isPluginLoaded(kernel.Plugins, "progress"), text)
+		stream.handleSay(ui, store, kernel.Plugins.IsLoaded("progress"), text)
 		return nil
 	})
 

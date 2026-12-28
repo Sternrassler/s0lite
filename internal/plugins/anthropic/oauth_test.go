@@ -25,6 +25,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -266,7 +267,7 @@ func TestAnthropicOAuthPKCELoopbackStateAndEnvPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WaitAndExchange Fehler: %v", err)
 	}
-	if err := auth.SaveEnvTokens(cfg, tokenSpec, tok.AccessToken, tok.RefreshToken, auth.ComputeExpiresAt(adapter.now(), tok.ExpiresIn)); err != nil {
+	if err := auth.SaveEnvTokens(cfg, tokenSpec, tok.AccessToken, tok.RefreshToken, auth.ComputeExpiresAt(core.Now(adapter.Now), tok.ExpiresIn)); err != nil {
 		t.Fatalf("SaveEnvTokens Fehler: %v", err)
 	}
 
@@ -357,7 +358,7 @@ func TestAnthropicOAuthAutoRefreshSkipMissingAndConcurrency(t *testing.T) {
 	adapter.Now = func() time.Time { return fakeNow }
 
 	cfg, hooks, _, _ := setupAnthropicOAuthTestPlugin(t, adapter)
-	if err := setAnthropicAuthMode(cfg, authModeOAuth); err != nil {
+	if err := auth.SaveProviderAuthMode(cfg, PresetName, authModeOAuth, "Anthropic"); err != nil {
 		t.Fatal(err)
 	}
 	prov, ok := llm.ProviderFromConfig(cfg, PresetName)
@@ -512,7 +513,7 @@ func TestAnthropicOAuthBearerVsAPIKeyHeaders(t *testing.T) {
 	}
 
 	// 3. Persistierter Auth-Modus "oauth" in config.json wirkt auch ohne Extras auf der Kopie.
-	if err := setAnthropicAuthMode(cfg, authModeOAuth); err != nil {
+	if err := auth.SaveProviderAuthMode(cfg, PresetName, authModeOAuth, "Anthropic"); err != nil {
 		t.Fatal(err)
 	}
 	reloadedProv, _ := llm.ProviderFromConfig(cfg, PresetName)
@@ -521,7 +522,7 @@ func TestAnthropicOAuthBearerVsAPIKeyHeaders(t *testing.T) {
 	}
 
 	// 4. Zurückschalten auf "api-key" nutzt wieder x-api-key, obwohl OAuth-Tokens noch in .env stehen.
-	if err := setAnthropicAuthMode(cfg, authModeAPIKey); err != nil {
+	if err := auth.SaveProviderAuthMode(cfg, PresetName, authModeAPIKey, "Anthropic"); err != nil {
 		t.Fatal(err)
 	}
 	reloadedAPIProv, _ := llm.ProviderFromConfig(cfg, PresetName)
@@ -646,7 +647,7 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 	var stdout, stderr bytes.Buffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
 	modelExt := extensions.NewModelExtension(cfg, hooks, llm.NewClient(cfg, hooks, tokenSrv.Client()), ui)
-	core.InitPlugin(modelExt.Plugin(), hooks, cmds)
+	testutil.InitPlugin(modelExt.Plugin(), hooks, cmds)
 
 	// 1. CLI `/provider anthropic` startet keinen Dialog und keinen OAuth-Flow.
 	if code, err := cmds.Run(context.Background(), "/provider anthropic"); err != nil || code != 0 {
@@ -941,7 +942,7 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 
 	// 9. Race-Absicherung: Selbst wenn der Callback + Token-Exchange vor dem Esc-Abbruch abschließen,
 	// überschreibt ein Esc-Abbruch weder bestehende Tokens noch den Auth-Modus oder Provider.
-	if err := setAnthropicAuthMode(cfg, authModeAPIKey); err != nil {
+	if err := auth.SaveProviderAuthMode(cfg, PresetName, authModeAPIKey, "Anthropic"); err != nil {
 		t.Fatal(err)
 	}
 	var raceCBErr atomic.Value
@@ -1059,7 +1060,7 @@ func TestAnthropicOAuthErrorPathsSuppressionAndConfigConsistency(t *testing.T) {
 	adapter.Now = func() time.Time { return fakeNow }
 
 	cfg, hooks, _, _ := setupAnthropicOAuthTestPlugin(t, adapter)
-	if err := setAnthropicAuthMode(cfg, authModeOAuth); err != nil {
+	if err := auth.SaveProviderAuthMode(cfg, PresetName, authModeOAuth, "Anthropic"); err != nil {
 		t.Fatal(err)
 	}
 	client := newAnthropicTestClient(t, cfg, hooks, srv)
@@ -1305,7 +1306,7 @@ func TestAnthropicOAuthConfigConsistencyWithoutInjectedConfig(t *testing.T) {
 	if err := cfg.Reload(); err != nil {
 		t.Fatal(err)
 	}
-	if err := setAnthropicAuthMode(cfg, authModeOAuth); err != nil {
+	if err := auth.SaveProviderAuthMode(cfg, PresetName, authModeOAuth, "Anthropic"); err != nil {
 		t.Fatal(err)
 	}
 

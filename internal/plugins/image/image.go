@@ -59,28 +59,6 @@ func NewExtension(
 	}
 }
 
-func (e *Extension) hooks() *core.HookRegistry {
-	if e != nil && e.Hooks != nil {
-		return e.Hooks
-	}
-	return core.Hooks
-}
-
-func (e *Extension) ui() *core.UI {
-	if e != nil && e.UI != nil {
-		return e.UI
-	}
-	return core.DefaultUI
-}
-
-func (e *Extension) config() *core.Config {
-	if e != nil && e.Config != nil {
-		return e.Config
-	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
-}
-
 func (e *Extension) currentCwd() string {
 	if e != nil && e.Config != nil && strings.TrimSpace(e.Config.Cwd) != "" {
 		return e.Config.Cwd
@@ -156,12 +134,12 @@ func (e *Extension) attachPart(ctx context.Context, part llm.ContentPart) error 
 	if e != nil && e.Agent != nil {
 		return e.Agent.Attach(ctx, part)
 	}
-	_, err := e.hooks().InvokeContext(ctx, "agent.attach", nil, part)
+	_, err := core.ResolveHooks(e.Hooks, nil).InvokeContext(ctx, "agent.attach", nil, part)
 	return err
 }
 
 func (e *Extension) runImageCommand(ctx context.Context, args string) (int, error) {
-	if h := e.hooks(); h != nil {
+	if h := core.ResolveHooks(e.Hooks, nil); h != nil {
 		_, _ = h.Invoke("stats.record", nil, "plugin", PluginName, true, 0)
 	}
 	var rawPath string
@@ -205,12 +183,12 @@ func (e *Extension) runImageCommand(ctx context.Context, args string) (int, erro
 		return 1, err
 	}
 
-	e.ui().Write(fmt.Sprintf("Bild angehängt: %s\n", core.SanitizeTerminalText(absPath)), core.WriteOptions{})
+	core.ResolveUI(e.UI).Write(fmt.Sprintf("Bild angehängt: %s\n", core.SanitizeTerminalText(absPath)), core.WriteOptions{})
 	return 0, nil
 }
 
 func (e *Extension) loadPromptTemplate() string {
-	if cfg := e.config(); cfg != nil {
+	if cfg := core.ResolveConfig(e.Config, nil); cfg != nil {
 		if content, err := cfg.Prompt("image"); err == nil && strings.TrimSpace(content) != "" {
 			return content
 		}

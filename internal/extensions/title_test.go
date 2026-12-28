@@ -10,6 +10,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 func TestTitleCommandSetsAndReadsMetaTitle(t *testing.T) {
@@ -28,7 +29,7 @@ func TestTitleCommandSetsAndReadsMetaTitle(t *testing.T) {
 	store := chat.NewStore(cfg, hooks, cmds, ui)
 
 	titleExt := NewTitleExtension(store, ui)
-	core.InitPlugin(titleExt.Plugin(), hooks, cmds)
+	testutil.InitPlugin(titleExt.Plugin(), hooks, cmds)
 
 	// Ohne Titel zeigt /title "No title".
 	if code, err := cmds.Run(context.Background(), "/title"); err != nil || code != 0 {

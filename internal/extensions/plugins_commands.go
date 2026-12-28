@@ -604,8 +604,8 @@ func (p *PluginsExtension) runRemoveSubcommand(ctx context.Context, name string)
 		return 1, fmt.Errorf("Plugin %q ist kein gültiges globales Disk-Plugin", trimmed)
 	}
 
-	globalPluginsDir := absCleanPath(filepath.Join(core.Personal("/"), "plugins"))
-	targetDir := absCleanPath(filepath.Join(globalPluginsDir, filepath.FromSlash(trimmed)))
+	globalPluginsDir := core.AbsClean(filepath.Join(core.Personal("/"), "plugins"))
+	targetDir := core.AbsClean(filepath.Join(globalPluginsDir, filepath.FromSlash(trimmed)))
 	rel, err := filepath.Rel(globalPluginsDir, targetDir)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return 1, fmt.Errorf("ungültiger Plugin-Pfad für %q", trimmed)

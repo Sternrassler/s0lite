@@ -150,10 +150,10 @@ func NewConfigWithHooks(cwd, localDir string, hooks *HookRegistry) (*Config, err
 	snap := snapshotStartedEnv()
 	cleanLocal := ""
 	if strings.TrimSpace(localDir) != "" {
-		cleanLocal = absClean(localDir)
+		cleanLocal = AbsClean(localDir)
 	}
 	c := &Config{
-		Cwd:        absClean(cwd),
+		Cwd:        AbsClean(cwd),
 		LocalDir:   cleanLocal,
 		StartedEnv: snap,
 		data:       make(map[string]any),
@@ -449,7 +449,7 @@ func (c *Config) Closest() string {
 	if c.LocalDir != "" {
 		return c.LocalDir
 	}
-	dir := absClean(c.Cwd)
+	dir := AbsClean(c.Cwd)
 	home := Home()
 	isTrusted := NewLazyTrustChecker()
 	for {

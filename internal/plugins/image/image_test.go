@@ -18,6 +18,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
@@ -51,7 +52,7 @@ func TestImageCommandFormatsRelativePathAttachAndSystemPromptSection(t *testing.
 	ag.Register(hooks, cmds)
 
 	ext := NewExtension(cfg, hooks, store, ag, nil, ui)
-	core.InitPlugin(ext.Plugin(), hooks, cmds)
+	testutil.InitPlugin(ext.Plugin(), hooks, cmds)
 
 	// System-Prompt-Section "image" prüfen.
 	sections := ag.Sections(context.Background())
@@ -171,7 +172,7 @@ func TestImageAttachedDuringActiveToolTurnDrainedIntoLoop(t *testing.T) {
 	ag.Register(hooks, cmds)
 
 	ext := NewExtension(cfg, hooks, store, ag, client, ui)
-	core.InitPlugin(ext.Plugin(), hooks, cmds)
+	testutil.InitPlugin(ext.Plugin(), hooks, cmds)
 
 	toolsReg.Register(tools.Tool{
 		Name: "view_img",
@@ -223,7 +224,7 @@ func TestRefusedImageRecoveryStagesUnavailableRollbackAndPrefixMatch(t *testing.
 		client := llm.NewClient(cfg, hooks, srv.Client())
 		ag := agent.NewAgent(store, client, nil, hooks, cmds, cfg)
 		ext := NewExtension(cfg, hooks, store, ag, client, ui)
-		core.InitPlugin(ext.Plugin(), hooks, cmds)
+		testutil.InitPlugin(ext.Plugin(), hooks, cmds)
 
 		initial := []llm.Message{
 			{Role: "user", Content: []llm.ContentPart{{Type: "text", Text: "alt"}, {Type: "image_url", ImageURL: &llm.ImageURL{URL: "data:image/png;base64,QQ=="}}}},
@@ -292,7 +293,7 @@ func TestRefusedImageRecoveryStagesUnavailableRollbackAndPrefixMatch(t *testing.
 		client := llm.NewClient(cfg, hooks, srv.Client())
 		ag := agent.NewAgent(store, client, nil, hooks, cmds, cfg)
 		ext := NewExtension(cfg, hooks, store, ag, client, ui)
-		core.InitPlugin(ext.Plugin(), hooks, cmds)
+		testutil.InitPlugin(ext.Plugin(), hooks, cmds)
 
 		initial := []llm.Message{
 			{Role: "user", Content: []llm.ContentPart{{Type: "text", Text: "alt"}, {Type: "image_url", ImageURL: &llm.ImageURL{URL: "data:image/png;base64,QQ=="}}}},
@@ -338,7 +339,7 @@ func TestRefusedImageRecoveryStagesUnavailableRollbackAndPrefixMatch(t *testing.
 		})
 		ag := agent.NewAgent(store, client, nil, hooks, cmds, cfg)
 		ext := NewExtension(cfg, hooks, store, ag, client, ui)
-		core.InitPlugin(ext.Plugin(), hooks, cmds)
+		testutil.InitPlugin(ext.Plugin(), hooks, cmds)
 
 		_, err := client.Complete(context.Background(), llm.Request{
 			Provider: llm.Provider{Name: "mock", URL: srv.URL, Key: "", HasKey: true},
@@ -367,7 +368,7 @@ func TestRefusedImageRecoveryStagesUnavailableRollbackAndPrefixMatch(t *testing.
 		client := llm.NewClient(cfg, hooks, srv.Client())
 		ag := agent.NewAgent(store, client, nil, hooks, cmds, cfg)
 		ext := NewExtension(cfg, hooks, store, ag, client, ui)
-		core.InitPlugin(ext.Plugin(), hooks, cmds)
+		testutil.InitPlugin(ext.Plugin(), hooks, cmds)
 
 		orig := []llm.Message{
 			{Role: "user", Content: []llm.ContentPart{{Type: "text", Text: "bild"}, {Type: "image_url", ImageURL: &llm.ImageURL{URL: "data:image/png;base64,QQ=="}}}},
@@ -406,7 +407,7 @@ func TestRefusedImageRecoveryStagesUnavailableRollbackAndPrefixMatch(t *testing.
 		client := llm.NewClient(cfg, hooks, srv.Client())
 		ag := agent.NewAgent(store, client, nil, hooks, cmds, cfg)
 		ext := NewExtension(cfg, hooks, store, ag, client, ui)
-		core.InitPlugin(ext.Plugin(), hooks, cmds)
+		testutil.InitPlugin(ext.Plugin(), hooks, cmds)
 
 		// Haupt-Store enthält ein eigenes Bild, das nicht Teil der Compaction-Anfrage ist.
 		if err := store.AppendMessage(llm.Message{

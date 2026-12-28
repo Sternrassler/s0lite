@@ -230,7 +230,7 @@ func (e *Extension) runFinalization(
 	e.finishCh = nil
 	e.box = nil
 	e.clearErrorNoteLocked()
-	e.enterGuardUntil = e.now().Add(EnterGuardDuration)
+	e.enterGuardUntil = core.Now(e.Now).Add(EnterGuardDuration)
 	if box != nil {
 		box.SetText(prefix + clean)
 	}
@@ -409,7 +409,7 @@ func (e *Extension) handleIdleKey(call *core.Call, box core.InputBoxPort, keyNam
 	case "f5":
 		e.handleIdleF5(call, box, repeat)
 	case "enter":
-		if !guardUntil.IsZero() && e.now().Before(guardUntil) {
+		if !guardUntil.IsZero() && core.Now(e.Now).Before(guardUntil) {
 			if vcfg, cfgErr := e.LoadConfig(); cfgErr == nil && vcfg.Enabled {
 				call.SetResult(true)
 				return
@@ -448,7 +448,7 @@ func (e *Extension) onInputKey(call *core.Call) error {
 	stopped := e.stopped
 	hasErrNote := e.errorNote != ""
 	errIsConfig := e.errorNoteIsConfig
-	if hasErrNote && !e.errorNoteUntil.IsZero() && !e.now().Before(e.errorNoteUntil) {
+	if hasErrNote && !e.errorNoteUntil.IsZero() && !core.Now(e.Now).Before(e.errorNoteUntil) {
 		e.clearErrorNoteLocked()
 		hasErrNote = false
 		errIsConfig = false
@@ -481,7 +481,7 @@ func (e *Extension) onInputNotes(call *core.Call) error {
 	st := e.state
 	errNote := e.errorNote
 	errIsConfig := e.errorNoteIsConfig
-	if errNote != "" && !e.errorNoteUntil.IsZero() && !e.now().Before(e.errorNoteUntil) {
+	if errNote != "" && !e.errorNoteUntil.IsZero() && !core.Now(e.Now).Before(e.errorNoteUntil) {
 		e.clearErrorNoteLocked()
 		errNote = ""
 	} else if st == stateIdle && errNote != "" && errIsConfig && cfgErr == nil {
@@ -507,7 +507,7 @@ func (e *Extension) onInputNotes(call *core.Call) error {
 		color = "warning"
 	}
 
-	painted := e.ui().Paint(line, color, false)
+	painted := core.ResolveUI(e.UI).Paint(line, color, false)
 	if len(call.Args) > 0 {
 		if dst, ok := call.Args[0].(*[]string); ok && dst != nil {
 			*dst = append(*dst, painted)

@@ -546,11 +546,6 @@ func formatFloatNumber(v float64) string {
 	return sign + strconv.FormatInt(int64(whole), 10) + numberUnits[idx]
 }
 
-// Cut kürzt text über DefaultUI auf width sichtbare Zeichen.
-func Cut(text string, width int) string {
-	return DefaultUI.Cut(text, width)
-}
-
 func stdoutFileLocked(w io.Writer) (*os.File, bool) {
 	for w != nil {
 		if f, ok := w.(*os.File); ok {

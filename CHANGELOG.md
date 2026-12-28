@@ -3,6 +3,21 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.4] - 2026-12-28
+
+### Changed
+- **Cross-package helper consolidation & boilerplate reduction (`cmd/s0lite/`, `internal/auth/`, `internal/core/`, `internal/extensions/`, `internal/llm/`, `internal/plugins/*`):**
+  - Unified model snapshot-date normalization into `llm.NormalizeModelID` (removing duplicates in `internal/extensions/usage.go` and `internal/plugins/codex/codex_ratelimits.go`).
+  - Consolidated provider OAuth adapter helpers (`EffectiveConfig`, `core.Now`, `auth.DefaultHTTPClient`, `auth.IsHTTPSHost`) across `anthropic`, `codex`, `gemini`, and `kimi`, and removed 1-line forwarding wrappers.
+  - Consolidated plugin extension boilerplate via `core.ResolveUI`, `core.ResolveConfig`, `core.ResolveHooks`, `core.IsPluginActive`, `(*core.PluginRegistry).IsLoaded`, `core.AbsClean`, and `core.CommandArgs`.
+  - Deduplicated local helpers in `internal/plugins/review/delivery_shell_prefix.go`, `internal/plugins/voice/voice.go`, `internal/plugins/pipe/pipe.go`, and `internal/extensions/{commands,trust}.go`.
+  - Removed dead production symbols and single-caller wrappers: moved `InitPlugin` to `internal/testutil/plugin.go`, replaced `llm.PresetRegistry.Delete` with a cleanup `func()` returned by `Register`, and removed global `core.Cut`.
+
+### Fixed
+- **Provider host validation & wasted assignments (`internal/auth/`, `internal/plugins/gemini/`, `internal/plugins/review/`):**
+  - Hardened Gemini OAuth host validation via `auth.IsHTTPSHost` (closing the missing empty/leading-dot host guard).
+  - Fixed `wastedassign` findings in `delivery_shell_env.go` and `delivery_shell_lexer_heredoc.go`.
+
 ## [0.3.3] - 2026-12-27
 
 ### Added

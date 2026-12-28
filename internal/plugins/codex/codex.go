@@ -109,7 +109,7 @@ func (a *Adapter) onLLMFetch(call *core.Call) error {
 	if len(call.Args) > 2 {
 		client, _ = call.Args[2].(*llm.Client)
 	}
-	cfg := a.resolveEffectiveConfig(client)
+	cfg := a.cfgCache.ResolveWithFallback(a.Config, client.EffectiveConfig())
 	var httpClient *http.Client
 	if client != nil {
 		httpClient = client.HTTPClient
@@ -163,7 +163,7 @@ func (a *Adapter) onLLMAuthReady(call *core.Call) error {
 		client, _ = call.Args[3].(*llm.Client)
 	}
 
-	res := a.checkAuthReady(prov, a.resolveEffectiveConfig(client))
+	res := a.checkAuthReady(prov, a.cfgCache.ResolveWithFallback(a.Config, client.EffectiveConfig()))
 	if handled != nil {
 		*handled = true
 	}

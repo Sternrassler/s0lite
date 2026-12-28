@@ -19,6 +19,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
@@ -72,7 +73,7 @@ func setupGoalTest(t *testing.T) (*core.Config, *core.HookRegistry, *core.Comman
 func TestGoalCommandsMetaPersistenceEditPrefillAndLimit(t *testing.T) {
 	cfg, hooks, cmds, kernel, store, inp, wait, steer, ui, out := setupGoalTest(t)
 	g := NewExtension(cfg, hooks, kernel, store, nil, inp, wait, steer, ui)
-	core.InitPlugin(g.Plugin(), hooks, cmds)
+	testutil.InitPlugin(g.Plugin(), hooks, cmds)
 	defer g.Stop()
 
 	// Ohne Ziel -> Meldung + leeres Statusline-Item.
@@ -201,17 +202,17 @@ func TestGoalAutoRoundsPromptReplacementLimitStalledWaitSteerAndCancel(t *testin
 	// Statusline-Order prüfen (goal hat Order 1, nach title=0 und cwd=-5).
 	statusline := extensions.NewStatuslineExtension(cfg, hooks, ui)
 	titleExt := extensions.NewTitleExtension(store, ui)
-	core.InitPlugin(titleExt.Plugin(), hooks, nil)
+	testutil.InitPlugin(titleExt.Plugin(), hooks, nil)
 
 	var roundPrompts []string
 	var promptsMu sync.Mutex
 	var roundCalls atomic.Int32
 
 	g := NewExtension(cfg, hooks, kernel, store, nil, inp, wait, steer, ui)
-	core.InitPlugin(g.Plugin(), hooks, cmds)
+	testutil.InitPlugin(g.Plugin(), hooks, cmds)
 	wait.Register(hooks, cmds)
 	steer.Register(hooks, cmds)
-	core.InitPlugin(statusline.Plugin(), hooks, cmds)
+	testutil.InitPlugin(statusline.Plugin(), hooks, cmds)
 	defer g.Stop()
 	defer wait.Stop()
 	defer steer.Stop()
@@ -386,7 +387,7 @@ func TestGoalPauseDuringRunningRoundDoesNotCancelActiveTurn(t *testing.T) {
 	}
 
 	client := llm.NewClient(cfg, hooks, srv.Client())
-	core.InitPlugin(extensions.NewModelExtension(cfg, hooks, client, ui).Plugin(), hooks, nil)
+	testutil.InitPlugin(extensions.NewModelExtension(cfg, hooks, client, ui).Plugin(), hooks, nil)
 	toolsReg := tools.NewRegistry(hooks)
 	ag := agent.NewAgent(store, client, toolsReg, hooks, cmds, cfg)
 	ag.Register(hooks, cmds)
@@ -407,7 +408,7 @@ func TestGoalPauseDuringRunningRoundDoesNotCancelActiveTurn(t *testing.T) {
 	})
 
 	g := NewExtension(cfg, hooks, kernel, store, ag, inp, wait, steer, ui)
-	core.InitPlugin(g.Plugin(), hooks, cmds)
+	testutil.InitPlugin(g.Plugin(), hooks, cmds)
 	defer g.Stop()
 
 	hooks.After("agent.say", 0, func(c *core.Call) error {
@@ -464,7 +465,7 @@ func TestGoalCommandStartsAndResumesLoop(t *testing.T) {
 		triggered <- prompt
 		return nil
 	}
-	core.InitPlugin(ext.Plugin(), hooks, cmds)
+	testutil.InitPlugin(ext.Plugin(), hooks, cmds)
 
 	if code, err := cmds.Run(context.Background(), "/goal Parität herstellen"); err != nil || code != 0 {
 		t.Fatalf("/goal set Fehler (%d, %v)", code, err)
@@ -530,7 +531,7 @@ func TestGoalAutoStartRespectsLimitAndActiveTurn(t *testing.T) {
 			return err
 		})
 	}
-	core.InitPlugin(ext.Plugin(), hooks, cmds)
+	testutil.InitPlugin(ext.Plugin(), hooks, cmds)
 
 	if code, err := cmds.Run(context.Background(), "/goal limit 1"); err != nil || code != 0 {
 		t.Fatalf("/goal limit 1 Fehler (%d, %v)", code, err)

@@ -2355,3 +2355,32 @@ func TestPatientAbortsImmediatelyOnKimi5HourQuotaWithoutRetryAfter(t *testing.T)
 		t.Fatalf("erwartete sofortigen Abbruch ohne Retry/Sleep, bekam calls=%d sleeps=%d err=%v", calls, sleeps, err)
 	}
 }
+
+func TestNormalizeModelIDAndPresetRegisterUnregister(t *testing.T) {
+	cases := map[string]string{
+		"anthropic/claude-sonnet-4-20250514": "claude-sonnet-4",
+		"openai/gpt-5-2026-01-15":            "gpt-5",
+		"gpt-5-99999999":                     "gpt-5-99999999",
+		"  ":                                 "",
+	}
+	for in, want := range cases {
+		if got := NormalizeModelID(in); got != want {
+			t.Fatalf("NormalizeModelID(%q) = %q, erwartet %q", in, got, want)
+		}
+	}
+
+	reg := NewPresetRegistry()
+	undo1 := reg.Register(Provider{Name: "p1", Title: "First"})
+	undo2 := reg.Register(Provider{Name: "p1", Title: "Second"})
+	if got, ok := reg.Get("p1"); !ok || got.Title != "Second" {
+		t.Fatalf("Preset nach Ersatz = %+v (ok=%v)", got, ok)
+	}
+	undo2()
+	if got, ok := reg.Get("p1"); !ok || got.Title != "First" {
+		t.Fatalf("Preset nach undo2 = %+v (ok=%v), erwartet First", got, ok)
+	}
+	undo1()
+	if _, ok := reg.Get("p1"); ok {
+		t.Fatal("Preset p1 sollte nach undo1 entfernt sein")
+	}
+}

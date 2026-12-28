@@ -17,6 +17,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
@@ -78,7 +79,7 @@ func setupSteerTestHarness(t *testing.T, apiFn llm.APIFunc) *steerTestHarness {
 	inp.RegisterHooks(hooks)
 
 	prog := NewProgressExtension(cfg, hooks, store, client, inp, ui)
-	core.InitPlugin(prog.Plugin(), hooks, cmds)
+	testutil.InitPlugin(prog.Plugin(), hooks, cmds)
 
 	steer := NewSteerExtension(cfg, hooks, cmds, kernel, store, ag, inp, nil, ui)
 	steer.Plugins = nil

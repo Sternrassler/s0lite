@@ -89,7 +89,7 @@ type RefreshTokenSpec struct {
 // EnsureFreshEnvToken liefert ein gültiges Access-Token aus .env und erneuert es bei Bedarf
 // threadsicher per Double-Checked-Locking.
 func EnsureFreshEnvToken(ctx context.Context, cfg *core.Config, mu *sync.Mutex, spec RefreshTokenSpec) (string, error) {
-	now := spec.Now()
+	now := core.Now(spec.Now)
 	toks := ReadEnvTokens(cfg, spec.TokenSpec)
 	if err := ValidateStaticToken(toks, now, spec.FallbackJWTExp, spec.MissingMsg, spec.ExpiredMsg); err != nil {
 		return "", err
@@ -101,7 +101,7 @@ func EnsureFreshEnvToken(ctx context.Context, cfg *core.Config, mu *sync.Mutex, 
 	mu.Lock()
 	defer mu.Unlock()
 
-	now = spec.Now()
+	now = core.Now(spec.Now)
 	toks = ReadEnvTokens(cfg, spec.TokenSpec)
 	if err := ValidateStaticToken(toks, now, spec.FallbackJWTExp, spec.MissingMsg, spec.ExpiredMsg); err != nil {
 		return "", err

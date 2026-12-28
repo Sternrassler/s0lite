@@ -296,11 +296,7 @@ func (e *Extension) persistentConfig() *core.Config {
 }
 
 func (e *Extension) config() *core.Config {
-	if cfg := e.persistentConfig(); cfg != nil {
-		return cfg
-	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(e.persistentConfig(), nil)
 }
 
 func (e *Extension) toolsRegistry() *tools.Registry {
@@ -427,12 +423,7 @@ func (e *Extension) isPluginActive() bool {
 		return true
 	}
 	if reg := e.pluginRegistry(); reg != nil {
-		for _, p := range reg.Loaded() {
-			if p.Name == PluginName {
-				return true
-			}
-		}
-		return false
+		return reg.IsLoaded(PluginName)
 	}
 	if cfg := e.persistentConfig(); cfg != nil {
 		return isPluginEnabledInConfig(cfg, PluginName)

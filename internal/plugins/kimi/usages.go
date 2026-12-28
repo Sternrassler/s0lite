@@ -120,7 +120,7 @@ func (a *Adapter) resolveUsagesURL(prov llm.Provider) (*url.URL, bool) {
 	}
 	raw := strings.TrimRight(base, "/") + "/usages"
 	u, err := url.Parse(raw)
-	if err != nil || validateOAuthTargetURL(u) != nil {
+	if err != nil || auth.ValidateOAuthTargetURL(u, isKimiAPIURL, "Kimi", "*.kimi.com, *.moonshot.ai oder *.moonshot.cn") != nil {
 		return nil, false
 	}
 	return u, true
@@ -283,7 +283,7 @@ func (a *Adapter) triggerUsageRefresh(prov llm.Provider, model string) {
 		return
 	}
 
-	now := a.now()
+	now := core.Now(a.Now)
 	ttl := a.usageTTL()
 	key := usageCacheKey(prov.Name, model)
 	targetURLStr := targetURL.String()
@@ -329,7 +329,7 @@ func (a *Adapter) triggerUsageRefresh(prov llm.Provider, model string) {
 		if !curOK || curFP != fp || curURL.String() != targetURLStr {
 			return
 		}
-		fetchedAt := a.now()
+		fetchedAt := core.Now(a.Now)
 		provForHash := prov
 		if strings.TrimSpace(provForHash.URL) == "" {
 			provForHash.URL = DefaultURL
@@ -364,7 +364,7 @@ func (a *Adapter) triggerUsageRefresh(prov llm.Provider, model string) {
 }
 
 func (a *Adapter) usageHTTPClient(initialURL *url.URL) *http.Client {
-	base := a.authHTTPClient()
+	base := auth.DefaultHTTPClient(30*time.Second, a.HTTPClient)
 	cloned := *base
 	prevCheck := base.CheckRedirect
 	enforceOAuthHosts := a == nil || strings.TrimSpace(a.UsagesURL) == ""
@@ -390,7 +390,7 @@ func (a *Adapter) usageHTTPClient(initialURL *url.URL) *http.Client {
 			}
 		}
 		if enforceOAuthHosts {
-			if err := validateOAuthTargetURL(req.URL); err != nil {
+			if err := auth.ValidateOAuthTargetURL(req.URL, isKimiAPIURL, "Kimi", "*.kimi.com, *.moonshot.ai oder *.moonshot.cn"); err != nil {
 				return err
 			}
 		}
@@ -404,7 +404,7 @@ func (a *Adapter) fetchUsages(ctx context.Context, cfg *core.Config, targetURL *
 		return nil, nil
 	}
 	if a.UsagesURL == "" {
-		if err := validateOAuthTargetURL(targetURL); err != nil {
+		if err := auth.ValidateOAuthTargetURL(targetURL, isKimiAPIURL, "Kimi", "*.kimi.com, *.moonshot.ai oder *.moonshot.cn"); err != nil {
 			return nil, err
 		}
 	}

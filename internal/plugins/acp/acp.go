@@ -161,25 +161,14 @@ func (e *Extension) ui() *core.UI {
 }
 
 func (e *Extension) config() *core.Config {
-	if e != nil && e.Config != nil {
-		return e.Config
+	if e == nil {
+		return core.ResolveConfig(nil, nil)
 	}
-	if e != nil && e.Kernel != nil && e.Kernel.Config != nil {
-		return e.Kernel.Config
-	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
-}
-
-func commandArgs(ctx context.Context, args string) []string {
-	if raw, ok := core.CommandArgsFromContext(ctx); ok {
-		return raw
-	}
-	return strings.Fields(args)
+	return core.ResolveConfig(e.Config, e.Kernel)
 }
 
 func (e *Extension) runACPCommand(ctx context.Context, args string) (int, error) {
-	fields := commandArgs(ctx, args)
+	fields := core.CommandArgs(ctx, args)
 	u := e.ui()
 	if u.StdinIsTTY() || u.TTY() {
 		return 1, errors.New("acp erfordert nicht-interaktive stdin/stdout-Pipes (kein TTY)")

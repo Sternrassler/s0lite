@@ -12,6 +12,7 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/plugins/stats"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
@@ -22,7 +23,7 @@ func TestStatsHookIntegrationAllKinds(t *testing.T) {
 	cfg, _ := core.DefaultConfig()
 	ext := stats.NewExtension(cfg, hooks, nil)
 	ext.Store = stats.NewStore(storePath)
-	core.InitPlugin(ext.Plugin(), hooks, nil)
+	testutil.InitPlugin(ext.Plugin(), hooks, nil)
 
 	// 1. tools.finish records tool calls (ok and error)
 	okTrue, okFalse := true, false

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -398,30 +399,31 @@ func init() {
 	Presets.RegisterHooks(core.Hooks)
 }
 
-// Register registriert oder ersetzt ein Provider-Preset in der Registry.
-func (r *PresetRegistry) Register(p Provider) {
+// Register registriert oder ersetzt ein Provider-Preset in der Registry und
+// liefert eine Aufräumfunktion, die den vorherigen Zustand wiederherstellt.
+func (r *PresetRegistry) Register(p Provider) func() {
 	name := strings.TrimSpace(p.Name)
 	if r == nil || name == "" {
-		return
+		return func() {}
 	}
 	cp := p.Clone()
 	cp.Name = name
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if r.presets == nil {
 		r.presets = make(map[string]Provider)
 	}
+	prev, hadPrev := r.presets[name]
 	r.presets[name] = cp
-}
-
-// Delete entfernt ein Preset anhand des Provider-Namens.
-func (r *PresetRegistry) Delete(name string) {
-	if r == nil {
-		return
+	r.mu.Unlock()
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if hadPrev {
+			r.presets[name] = prev
+		} else {
+			delete(r.presets, name)
+		}
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.presets, strings.TrimSpace(name))
 }
 
 // Get liefert ein registriertes Preset als Kopie.
@@ -539,4 +541,39 @@ type Response struct {
 	Provider   string
 	RateLimits *RateLimits
 	Extras     map[string]any
+}
+
+func isDatedSnapshotTuple(year, month, day string) bool {
+	if !core.IsASCIIDigits(year) || !core.IsASCIIDigits(month) || !core.IsASCIIDigits(day) {
+		return false
+	}
+	y, err1 := strconv.Atoi(year)
+	m, err2 := strconv.Atoi(month)
+	d, err3 := strconv.Atoi(day)
+	return err1 == nil && err2 == nil && err3 == nil && y >= 1900 && y <= 2999 && m >= 1 && m <= 12 && d >= 1 && d <= 31
+}
+
+// NormalizeModelID normalisiert eine Modell-ID (kleingeschrieben, ohne Provider-Präfix
+// und ohne eindeutige datierte Snapshot-Suffixe -YYYY-MM-DD oder -YYYYMMDD).
+func NormalizeModelID(model string) string {
+	s := strings.ToLower(strings.TrimSpace(model))
+	if s == "" {
+		return ""
+	}
+	if idx := strings.LastIndex(s, "/"); idx >= 0 {
+		s = s[idx+1:]
+	}
+	if len(s) > 11 && s[len(s)-11] == '-' && s[len(s)-6] == '-' && s[len(s)-3] == '-' {
+		tail := s[len(s)-10:]
+		if isDatedSnapshotTuple(tail[:4], tail[5:7], tail[8:10]) {
+			return s[:len(s)-11]
+		}
+	}
+	if len(s) > 9 && s[len(s)-9] == '-' {
+		tail := s[len(s)-8:]
+		if isDatedSnapshotTuple(tail[:4], tail[4:6], tail[6:8]) {
+			return s[:len(s)-9]
+		}
+	}
+	return s
 }
