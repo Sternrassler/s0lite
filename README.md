@@ -40,6 +40,7 @@ For GitHub Release downloads (`SHA256SUMS` / `release.json`), self-update (`/upd
 | [User Guide](docs/user-guide.md) | Core installation, CLI flags, slash commands, status bar, troubleshooting |
 | [Configuration Reference](docs/configuration.md) | Core config (`<S0LITE_HOME>/config/.s0lite/config.json`), `.env` security, retention, context/skills |
 | [System Architecture](docs/architecture.md) | Core package layout, hook bus, turn/tool lifecycle, security model |
+| [Architecture Decision Records](docs/adr/0001-platform-support.md) | ADRs 0001–0006 (platform contract, zero deps, explicit DI, hook contract, modularization, fitness ratchets) |
 | [Plugins & Extensions](docs/plugins/README.md) | Dedicated per-plugin docs (`Architecture`, `Usage`, `Setup & Configuration`) for all 19 plugins |
 | [Extensions vs. a0lite](docs/a0lite-erweiterungen.md) | Detailed comparison against upstream `a0lite` |
 | [Developer Guide](docs/development.md) | Build, `./scripts/quality-gate.sh`, developing extensions/plugins, `assets/` |

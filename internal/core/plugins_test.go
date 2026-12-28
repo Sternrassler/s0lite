@@ -51,7 +51,7 @@ func TestPluginsFoundEnabledLoadedAndFolders(t *testing.T) {
 	bundledInited := false
 	reg.RegisterBundled(Plugin{
 		Name: "alpha/bundled",
-		Init: func() {
+		InitWith: func(_ *PluginRegistrar) {
 			bundledInited = true
 		},
 	})
@@ -143,13 +143,13 @@ func TestPluginsDisableAndReenableDisablesHooksAndCommands(t *testing.T) {
 
 	reg.RegisterBundled(Plugin{
 		Name: "acme/toggle",
-		Init: func() {
+		InitWith: func(reg *PluginRegistrar) {
 			initCount.Add(1)
-			hooks.Before("kernel.message", 1, func(_ *Call) error {
+			reg.Before("kernel.message", 1, func(_ *Call) error {
 				hookCount.Add(1)
 				return nil
 			})
-			cmds.Register(Command{
+			reg.RegisterCommand(Command{
 				Name:    "toggle-cmd",
 				Aliases: []string{"tc"},
 				Run: func(_ context.Context, _ string) (int, error) {
@@ -248,11 +248,11 @@ func TestPluginsLoadWaitsForConcurrentInit(t *testing.T) {
 
 	reg.RegisterBundled(Plugin{
 		Name: "acme/slow",
-		Init: func() {
+		InitWith: func(reg *PluginRegistrar) {
 			initCount.Add(1)
 			close(initStarted)
 			<-releaseInit
-			cmds.Register(Command{
+			reg.RegisterCommand(Command{
 				Name: "slow-ready",
 				Run: func(_ context.Context, _ string) (int, error) {
 					return 0, nil
@@ -317,8 +317,8 @@ func TestPluginsConcurrentRegistrationNotMisattributed(t *testing.T) {
 
 	reg.RegisterBundled(Plugin{
 		Name: "acme/slow-attr",
-		Init: func() {
-			hooks.Before("kernel.message", 1, func(_ *Call) error {
+		InitWith: func(reg *PluginRegistrar) {
+			reg.Before("kernel.message", 1, func(_ *Call) error {
 				pluginHookCalls.Add(1)
 				return nil
 			})
@@ -432,9 +432,9 @@ func TestPluginsDiskOverrideReplacesBundledAndDisablesPriorHooks(t *testing.T) {
 	var hookCalls atomic.Int32
 	reg.RegisterBundled(Plugin{
 		Name: "acme/override",
-		Init: func() {
+		InitWith: func(reg *PluginRegistrar) {
 			initCalls.Add(1)
-			hooks.Before("kernel.message", 1, func(_ *Call) error {
+			reg.Before("kernel.message", 1, func(_ *Call) error {
 				hookCalls.Add(1)
 				return nil
 			})
@@ -463,7 +463,7 @@ func TestPluginsDiskOverrideReplacesBundledAndDisablesPriorHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	loaded = reg.Load(proj, cfg)
-	if len(loaded) != 1 || loaded[0].Bundled || loaded[0].Path != diskPlug || loaded[0].Init != nil {
+	if len(loaded) != 1 || loaded[0].Bundled || loaded[0].Path != diskPlug || loaded[0].InitWith != nil {
 		t.Fatalf("erwartet Disk-Override nach Trust: %+v", loaded)
 	}
 	if _, err := hooks.Invoke("kernel.message", nil); err != nil {
@@ -471,89 +471,6 @@ func TestPluginsDiskOverrideReplacesBundledAndDisablesPriorHooks(t *testing.T) {
 	}
 	if hookCalls.Load() != 1 {
 		t.Fatalf("verdrängter Bundled-Hook lief trotz Disk-Override weiter: %d", hookCalls.Load())
-	}
-}
-
-func TestPluginsSynchronousInitAttributionAndChildGoroutineContract(t *testing.T) {
-	if id, ok := currentGoroutineID(); !ok || id == 0 {
-		t.Fatalf("currentGoroutineID() = (%d, %v), erwartet gültige ID > 0", id, ok)
-	}
-
-	base := t.TempDir()
-	t.Setenv("HOME", filepath.Join(base, "user"))
-	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
-
-	reg := NewPluginRegistry()
-	hooks := NewHookRegistry()
-	cmds := NewCommandRegistry()
-	reg.Bind(hooks, cmds)
-
-	var syncHookCalls atomic.Int32
-	var childHookCalls atomic.Int32
-	var syncCmdCalls atomic.Int32
-	var childCmdCalls atomic.Int32
-
-	reg.RegisterBundled(Plugin{
-		Name: "acme/sync-contract",
-		Init: func() {
-			hooks.Before("kernel.message", 1, func(_ *Call) error {
-				syncHookCalls.Add(1)
-				return nil
-			})
-			cmds.Register(Command{
-				Name: "sync-cmd",
-				Run: func(_ context.Context, _ string) (int, error) {
-					syncCmdCalls.Add(1)
-					return 0, nil
-				},
-			})
-
-			// Kind-Goroutine wird gemäß dokumentiertem Init-Vertrag keinem Plugin zugeordnet.
-			done := make(chan struct{})
-			go func() {
-				hooks.Before("kernel.message", 2, func(_ *Call) error {
-					childHookCalls.Add(1)
-					return nil
-				})
-				cmds.Register(Command{
-					Name: "child-cmd",
-					Run: func(_ context.Context, _ string) (int, error) {
-						childCmdCalls.Add(1)
-						return 0, nil
-					},
-				})
-				close(done)
-			}()
-			<-done
-		},
-	})
-
-	cfg, err := NewConfig(base, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	reg.Load(base, cfg)
-
-	if err := cfg.Save(map[string]any{"plugins": map[string]any{"acme/sync-contract": false}}, false); err != nil {
-		t.Fatal(err)
-	}
-	reg.Load(base, cfg)
-
-	if _, err := hooks.Invoke("kernel.message", nil); err != nil {
-		t.Fatal(err)
-	}
-	if syncHookCalls.Load() != 0 {
-		t.Fatalf("synchron registrierter Hook hätte deaktiviert sein müssen: %d", syncHookCalls.Load())
-	}
-	if childHookCalls.Load() != 1 {
-		t.Fatalf("Kind-Goroutine-Hook bleibt unzugeordnet und aktiv: %d", childHookCalls.Load())
-	}
-
-	if _, err := cmds.Run(context.Background(), "sync-cmd"); !errors.Is(err, ErrCommandNotFound) {
-		t.Fatalf("synchron registrierter Command hätte deaktiviert sein müssen: %v", err)
-	}
-	if code, err := cmds.Run(context.Background(), "child-cmd"); err != nil || code != 0 || childCmdCalls.Load() != 1 {
-		t.Fatalf("Kind-Goroutine-Command bleibt unzugeordnet: code=%d err=%v calls=%d", code, err, childCmdCalls.Load())
 	}
 }
 
@@ -661,14 +578,16 @@ func TestPluginsUnboundIsolatedRegistrarDoesNotLeakToGlobals(t *testing.T) {
 	}
 	reg.Load(base, cfg)
 
-	if _, err := Hooks.Invoke(hookName, nil); err != nil {
+	otherHooks := NewHookRegistry()
+	otherCmds := NewCommandRegistry()
+	if _, err := otherHooks.Invoke(hookName, nil); err != nil {
 		t.Fatal(err)
 	}
 	if leakedHookCalls.Load() != 0 {
-		t.Fatalf("ungebundene isolierte PluginRegistry darf nicht in globale Hooks leaken: %d", leakedHookCalls.Load())
+		t.Fatalf("ungebundene isolierte PluginRegistry darf nicht in fremde Hooks leaken: %d", leakedHookCalls.Load())
 	}
-	if _, ok := Commands.Find(cmdName); ok {
-		t.Fatalf("ungebundene isolierte PluginRegistry darf Befehl %q nicht in globale Commands leaken", cmdName)
+	if _, ok := otherCmds.Find(cmdName); ok {
+		t.Fatalf("ungebundene isolierte PluginRegistry darf Befehl %q nicht in fremde Commands leaken", cmdName)
 	}
 }
 

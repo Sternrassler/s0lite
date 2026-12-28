@@ -37,16 +37,14 @@ var (
 	methodsMu sync.RWMutex
 	// METHODS bildet JSON-RPC-Methodennamen auf ACP-Worker-Handler ab und ist
 	// durch Plugins oder Tests erweiterbar.
-	METHODS = map[string]MethodHandler{}
+	METHODS = map[string]MethodHandler{
+		"session/new":               opened,
+		"session/resume":            opened,
+		"session/set_config_option": setOption,
+		"session/prompt":            prompt,
+		"session/cancel":            cancel,
+	}
 )
-
-func init() {
-	RegisterMethod("session/new", opened)
-	RegisterMethod("session/resume", opened)
-	RegisterMethod("session/set_config_option", setOption)
-	RegisterMethod("session/prompt", prompt)
-	RegisterMethod("session/cancel", cancel)
-}
 
 // RegisterMethod registriert oder überschreibt einen ACP-Worker-Handler in METHODS threadsicher.
 func RegisterMethod(name string, fn MethodHandler) {
@@ -287,47 +285,11 @@ func extractPromptText(rawParams json.RawMessage) (string, error) {
 
 	trimmedPrompt := bytes.TrimSpace(payload.Prompt)
 	if len(trimmedPrompt) > 0 {
-		if trimmedPrompt[0] == '"' {
-			var s string
-			if err := json.Unmarshal(trimmedPrompt, &s); err != nil {
-				return "", fmt.Errorf("ungültiger Prompt-String: %w", err)
-			}
-			if strings.TrimSpace(s) == "" {
-				return "", errors.New("Prompt darf nicht leer sein")
-			}
-			return s, nil
-		}
-		if trimmedPrompt[0] == '[' {
-			var blocks []struct {
-				Type     string `json:"type"`
-				Text     string `json:"text"`
-				Resource *struct {
-					Text string `json:"text"`
-				} `json:"resource"`
-			}
-			if err := json.Unmarshal(trimmedPrompt, &blocks); err != nil {
-				return "", fmt.Errorf("ungültige Prompt-Blöcke: %w", err)
-			}
-			var parts []string
-			for _, b := range blocks {
-				switch b.Type {
-				case "text", "":
-					if b.Text != "" {
-						parts = append(parts, b.Text)
-					}
-				case "resource":
-					if b.Resource != nil && b.Resource.Text != "" {
-						parts = append(parts, b.Resource.Text)
-					} else if b.Text != "" {
-						parts = append(parts, b.Text)
-					}
-				}
-			}
-			joined := strings.Join(parts, "\n")
-			if strings.TrimSpace(joined) == "" {
-				return "", errors.New("Prompt darf nicht leer sein")
-			}
-			return joined, nil
+		switch trimmedPrompt[0] {
+		case '"':
+			return extractPromptString(trimmedPrompt)
+		case '[':
+			return extractPromptBlocks(trimmedPrompt)
 		}
 	}
 
@@ -335,6 +297,50 @@ func extractPromptText(rawParams json.RawMessage) (string, error) {
 		return payload.Text, nil
 	}
 	return "", errors.New("Prompt darf nicht leer sein")
+}
+
+func extractPromptString(raw json.RawMessage) (string, error) {
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return "", fmt.Errorf("ungültiger Prompt-String: %w", err)
+	}
+	if strings.TrimSpace(s) == "" {
+		return "", errors.New("Prompt darf nicht leer sein")
+	}
+	return s, nil
+}
+
+func extractPromptBlocks(raw json.RawMessage) (string, error) {
+	var blocks []struct {
+		Type     string `json:"type"`
+		Text     string `json:"text"`
+		Resource *struct {
+			Text string `json:"text"`
+		} `json:"resource"`
+	}
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		return "", fmt.Errorf("ungültige Prompt-Blöcke: %w", err)
+	}
+	var parts []string
+	for _, b := range blocks {
+		switch b.Type {
+		case "text", "":
+			if b.Text != "" {
+				parts = append(parts, b.Text)
+			}
+		case "resource":
+			if b.Resource != nil && b.Resource.Text != "" {
+				parts = append(parts, b.Resource.Text)
+			} else if b.Text != "" {
+				parts = append(parts, b.Text)
+			}
+		}
+	}
+	joined := strings.Join(parts, "\n")
+	if strings.TrimSpace(joined) == "" {
+		return "", errors.New("Prompt darf nicht leer sein")
+	}
+	return joined, nil
 }
 
 func prompt(mctx *MethodContext) (any, error) {

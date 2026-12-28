@@ -200,7 +200,7 @@ func (u *UI) hooks() *HookRegistry {
 	if u != nil && u.Hooks != nil {
 		return u.Hooks
 	}
-	return Hooks
+	return nil
 }
 
 // Clear leert die Terminal-Anzeige über ANSI-Steuersequenzen (nur im TTY-Modus und nicht bei TERM=dumb)
@@ -218,7 +218,7 @@ func (u *UI) Clear() {
 		u.writeMu.Unlock()
 	}
 	if h := u.hooks(); h != nil {
-		_, _ = h.Invoke("core.ui.clear", nil, u)
+		_, _ = h.Invoke(HookCoreUIClear, nil, u)
 	}
 }
 
@@ -570,7 +570,7 @@ func (u *UI) RefreshBottomBar(extraArgs ...any) bool {
 	args := make([]any, 0, len(extraArgs)+1)
 	args = append(args, extraArgs...)
 	args = append(args, &hookLines)
-	res, err := u.hooks().Invoke("ui.bottom_lines", func(c *Call) (any, error) {
+	res, err := u.hooks().Invoke(HookUIBottomLines, func(c *Call) (any, error) {
 		return hookLines, nil
 	}, args...)
 	if err != nil {

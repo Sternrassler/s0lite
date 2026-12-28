@@ -66,7 +66,7 @@ func Locked(path string, fn func() error) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	if err := flockExclusive(int(f.Fd())); err != nil {
 		return err
@@ -93,7 +93,7 @@ func withDirLock(dir string, fn func() error) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	if err := flockExclusive(int(f.Fd())); err != nil {
 		return err
@@ -232,7 +232,7 @@ func withTrustWriteLock(home string, fn func() error) error {
 	if err != nil {
 		return err
 	}
-	defer dirFile.Close()
+	defer func() { _ = dirFile.Close() }()
 
 	if err := syscall.Flock(int(dirFile.Fd()), syscall.LOCK_EX); err != nil {
 		return err
@@ -243,7 +243,7 @@ func withTrustWriteLock(home string, fn func() error) error {
 
 	trustPath := filepath.Join(cleanHome, "trust.json")
 	if tf, err := os.Open(trustPath); err == nil {
-		defer tf.Close()
+		defer func() { _ = tf.Close() }()
 		if err := syscall.Flock(int(tf.Fd()), syscall.LOCK_EX); err != nil {
 			return err
 		}

@@ -9,7 +9,7 @@ This guide covers building, verification, plugin/extension conventions, maintain
 ## 1. Prerequisites & Build
 
 - **Go:** `go1.26+` (`CGO_ENABLED=0`)
-- **Supported Targets:** `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64` (verified in CI via `internal/integration/platform_build_test.go`; see [ADR 0001](adr/0001-platform-support.md)).
+- **Supported Targets:** `linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64` (verified in CI via `internal/integration/platform_build_test.go`; see [ADR 0001](adr/0001-platform-support.md) and [ADR 0002](adr/0002-zero-external-dependencies.md)).
 - **Dependencies:** Strict zero-dependency policy — `go.mod` must use only the Go standard library with no external Go modules.
 
 ```bash
@@ -43,16 +43,24 @@ Before every commit or review:
 
 Overall architecture and hook lifecycle are documented in [docs/architecture.md](architecture.md).
 
-### Core Extension (`internal/extensions/`)
-1. Implement an extension struct with `RegisterHooks(reg *core.HookRegistry)` and `Plugin() core.Plugin` (`InitWith: func(reg *core.PluginRegistrar)`).
-2. **Important:** Register new hooks in **both** paths (`RegisterHooks` **and** `Plugin().InitWith`), because bootstrap uses `Plugin().InitWith` while unit tests often call `RegisterHooks`.
-3. Register the extension in `cmd/s0lite/main.go`.
-4. Add unit tests in `internal/extensions/<name>_test.go`.
+### Core Extension (`internal/extensions/...`)
+1. Place the extension in the appropriate acyclic domain package (`TestArchitectureExtensionsLayering`):
+   - `internal/extensions/tui/` — leaf TUI/rendering extensions (`input`, `markdown`, `progress`; no imports on sibling extension packages)
+   - `internal/extensions/session/` — session & turn-control extensions (`background`, `branch`, `session`, `steer`, `title`, `wait`; imports only `tui`)
+   - `internal/extensions/` — workspace, configuration & chrome extensions (`commands`, `context`, `cwd`, `github`, `header`, `info`, `model`, `params`, `paste`, `plugins`, `reasoning`, `skills`, `statusline`, `today`, `trust`; imports only `tui`)
+   - `internal/extensions/compact/` — compaction, cache & usage telemetry (`cache`, `compact`, `usage`; imports root + `tui`)
+2. Implement an extension struct with explicit constructor DI (no process-wide globals; see [ADR 0003](adr/0003-explicit-di-no-global-registries.md)), `RegisterHooks(reg *core.HookRegistry)` and `Plugin() core.Plugin` (`InitWith: func(reg *core.PluginRegistrar)`).
+3. Use canonical `core.Hook*` constants from `internal/core/hook_names.go` for all hook calls (raw string literals fail `TestArchitectureHookContract`; see [ADR 0004](adr/0004-hook-bus-and-canonical-contract.md)).
+4. **Important:** Register new hooks in **both** paths (`RegisterHooks` **and** `Plugin().InitWith`), because bootstrap uses `Plugin().InitWith` while unit tests often call `RegisterHooks`.
+5. Wire and register the extension in `cmd/s0lite/runtime.go`.
+6. Add unit tests next to the extension package.
 
 ### `s0lite/*` Plugin (`internal/plugins/<name>/`)
 1. Create a package under `internal/plugins/<name>/` exporting `Plugin() core.Plugin`.
 2. **Strict package boundaries (AST-enforced in `internal/integration/architecture_test.go`):**
-   - Never import `internal/extensions` or another `internal/plugins/*` package (`0` allowed edges).
+   - Never import `internal/extensions/...` or another `internal/plugins/*` package (`0` allowed edges).
+   - Always use canonical `core.Hook*` constants (`internal/core/hook_names.go`) and explicit DI without global registries or production `init()` side effects.
+   - Keep production files `<= 1000` lines and within `.golangci.yml` ratchets (`errcheck`, `gocognit: 75`, `nestif: 13`; see [ADR 0006](adr/0006-architecture-fitness-functions-and-lint-ratchets.md)).
    - Use `internal/core` contracts for dialogs (`ui_dialog.go`), info tables (`ui_info.go`), statusline/input/reload ports (`ports_tui.go`), session IPC (`ports_session.go`), model/reasoning resolution (`model_config.go`), and typed call argument extraction (`CallArg[T]` in `hooks_typed.go`), or domain ports such as `mcp.ServerReserver`.
    - Inject dependencies (`HookRegistry`, `CommandRegistry`, `tools.Registry`, `llm.Client`) explicitly; do not rely on global `nil` fallbacks. Keep production `.go` files within the `1000`-line file budget.
 3. Wire tools (with JSON-Schema `Parameters` validated automatically via `tools.ValidateArgs` prior to hooks/handlers) or slash commands via `PluginRegistrar` (`RegisterCommand`, `Before`/`After`/`Wrap` with `core.CallArg[T]`).

@@ -31,10 +31,10 @@ type Extension struct {
 // NewExtension erzeugt eine konfigurierte Tips-Extension.
 func NewExtension(cfg *core.Config, hooks *core.HookRegistry, plugins *core.PluginRegistry, ui *core.UI) *Extension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if plugins == nil {
-		plugins = core.Plugins
+		plugins = core.NewPluginRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI
@@ -52,7 +52,7 @@ func (e *Extension) plugins() *core.PluginRegistry {
 	if e != nil && e.Plugins != nil {
 		return e.Plugins
 	}
-	return core.Plugins
+	return nil
 }
 
 func isPersonalRootPath(root string) bool {
@@ -303,7 +303,7 @@ func (e *Extension) Plugin() core.Plugin {
 			Description: "Rotierende Nutzungstipps unter laufenden Turns und /tips",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.After("progress.rows", 0, e.onProgressRows)
+			reg.After(core.HookProgressRows, 0, e.onProgressRows)
 			reg.RegisterCommand(e.tipsCommand())
 		},
 	}

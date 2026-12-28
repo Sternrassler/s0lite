@@ -66,7 +66,7 @@ func (c *Client) Patient(ctx context.Context, fn func(context.Context) (Response
 
 		wait, minWait := c.computePatientWait(attempt, localTimeout, localTimeouts, httpErr, maxDuration, elapsed)
 
-		paceRes, paceErr := c.hooks().InvokeContext(ctx, "llm.pace", func(_ context.Context, _ *core.Call) (any, error) {
+		paceRes, paceErr := c.hooks().InvokeContext(ctx, core.HookLLMPace, func(_ context.Context, _ *core.Call) (any, error) {
 			return true, nil
 		}, attempt+1, wait, err)
 		if paceErr != nil {
@@ -83,7 +83,7 @@ func (c *Client) Patient(ctx context.Context, fn func(context.Context) (Response
 		}
 
 		if attempt >= 1 || wait > 0 {
-			_, waitErr := c.hooks().InvokeContext(ctx, "llm.waiting", func(_ context.Context, _ *core.Call) (any, error) {
+			_, waitErr := c.hooks().InvokeContext(ctx, core.HookLLMWaiting, func(_ context.Context, _ *core.Call) (any, error) {
 				return nil, nil
 			}, wait, err, attempt+1)
 			if waitErr != nil {
@@ -249,7 +249,7 @@ func (c *Client) isolatedRetry(ctx context.Context, req Request, fn func(context
 			}
 		}
 		wait = c.applyRetryJitter(wait, minWait)
-		paceRes, paceErr := c.hooks().InvokeContext(ctx, "llm.pace", func(_ context.Context, _ *core.Call) (any, error) {
+		paceRes, paceErr := c.hooks().InvokeContext(ctx, core.HookLLMPace, func(_ context.Context, _ *core.Call) (any, error) {
 			return true, nil
 		}, attempt+1, wait, err)
 		if paceErr != nil {
@@ -268,7 +268,7 @@ func (c *Client) isolatedRetry(ctx context.Context, req Request, fn func(context
 			}
 		}
 
-		_, waitErr := c.hooks().InvokeContext(ctx, "llm.waiting", func(_ context.Context, _ *core.Call) (any, error) {
+		_, waitErr := c.hooks().InvokeContext(ctx, core.HookLLMWaiting, func(_ context.Context, _ *core.Call) (any, error) {
 			return nil, nil
 		}, wait, err, attempt+1)
 		if waitErr != nil {
@@ -467,31 +467,32 @@ func (c *Client) sseIdleTimeout() time.Duration {
 }
 
 func (c *Client) retryJitter() float64 {
-	if c != nil {
-		if c.RetryJitter < 0 {
+	if c == nil {
+		return DefaultRetryJitter
+	}
+	if c.RetryJitter < 0 {
+		return 0
+	}
+	if c.RetryJitter > 0 {
+		return min(c.RetryJitter, 1)
+	}
+	cfg := c.config()
+	if cfg == nil {
+		return DefaultRetryJitter
+	}
+	for _, path := range [][]string{{"llm", "retry_jitter"}, {"retry_jitter"}} {
+		raw, ok := cfg.Get(path...)
+		if !ok || raw == nil {
+			continue
+		}
+		v, valid := configFloat64(raw)
+		if !valid {
+			continue
+		}
+		if v <= 0 {
 			return 0
 		}
-		if c.RetryJitter > 0 {
-			if c.RetryJitter > 1 {
-				return 1
-			}
-			return c.RetryJitter
-		}
-		if cfg := c.config(); cfg != nil {
-			for _, path := range [][]string{{"llm", "retry_jitter"}, {"retry_jitter"}} {
-				if raw, ok := cfg.Get(path...); ok && raw != nil {
-					if v, valid := configFloat64(raw); valid {
-						if v <= 0 {
-							return 0
-						}
-						if v > 1 {
-							return 1
-						}
-						return v
-					}
-				}
-			}
-		}
+		return min(v, 1)
 	}
 	return DefaultRetryJitter
 }
@@ -539,4 +540,22 @@ func configFloat64(raw any) (float64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// FormatWaitReason fasst einen Retry-Ausloeser kompakt fuer Status- und Progress-Anzeigen zusammen.
+func FormatWaitReason(err error) string {
+	if err == nil {
+		return "Retry"
+	}
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) && httpErr != nil && httpErr.StatusCode > 0 {
+		return fmt.Sprintf("HTTP %d", httpErr.StatusCode)
+	}
+	if errors.Is(err, ErrLocalTimeout) {
+		return "Timeout"
+	}
+	if errors.Is(err, ErrUnavailable) {
+		return "Unavailable"
+	}
+	return "Fehler"
 }

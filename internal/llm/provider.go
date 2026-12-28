@@ -392,13 +392,6 @@ func NewPresetRegistry() *PresetRegistry {
 	}
 }
 
-// Presets ist die globale Standard-Preset-Registry für Plugins.
-var Presets = NewPresetRegistry()
-
-func init() {
-	Presets.RegisterHooks(core.Hooks)
-}
-
 // Register registriert oder ersetzt ein Provider-Preset in der Registry und
 // liefert eine Aufräumfunktion, die den vorherigen Zustand wiederherstellt.
 func (r *PresetRegistry) Register(p Provider) func() {
@@ -500,7 +493,7 @@ func (r *PresetRegistry) RegisterHooks(hooks *core.HookRegistry) {
 	if r == nil || hooks == nil {
 		return
 	}
-	hooks.After("core.config.load", 0, func(call *core.Call) error {
+	hooks.After(core.HookCoreConfigLoad, 0, func(call *core.Call) error {
 		if call == nil {
 			return nil
 		}

@@ -133,10 +133,10 @@ func NewExtension(
 	ui *core.UI,
 ) *Extension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if cmds == nil {
-		cmds = core.Commands
+		cmds = core.NewCommandRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI
@@ -200,12 +200,12 @@ func (e *Extension) Plugin() core.Plugin {
 			Description: "Agent Client Protocol v1 (JSON-RPC 2.0 Router/Worker, s0lite/acp)",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.Before("chat.change", 0, e.onChatChange)
-			reg.Before("progress.begin", 0, e.onProgressBegin)
-			reg.Before("session.receive", 0, e.onSessionReceive)
-			reg.After("agent.stream", 0, e.onAgentStream)
-			reg.After("tools.start", 10, e.onToolsStart)
-			reg.After("tools.finish", 10, e.onToolsFinish)
+			reg.Before(core.HookChatChange, 0, e.onChatChange)
+			reg.Before(core.HookProgressBegin, 0, e.onProgressBegin)
+			reg.Before(core.HookSessionReceive, 0, e.onSessionReceive)
+			reg.After(core.HookAgentStream, 0, e.onAgentStream)
+			reg.After(core.HookToolsStart, 10, e.onToolsStart)
+			reg.After(core.HookToolsFinish, 10, e.onToolsFinish)
 			reg.RegisterCommand(e.acpCommand())
 		},
 	}

@@ -26,7 +26,7 @@ type CwdExtension struct {
 // NewCwdExtension erzeugt eine konfigurierte CwdExtension.
 func NewCwdExtension(cfg *core.Config, hooks *core.HookRegistry, kernel *core.Kernel, store *chat.Store, ui *core.UI) *CwdExtension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI
@@ -44,7 +44,7 @@ func (c *CwdExtension) hooks() *core.HookRegistry {
 	if c != nil && c.Hooks != nil {
 		return c.Hooks
 	}
-	return core.Hooks
+	return nil
 }
 
 func (c *CwdExtension) ui() *core.UI {
@@ -72,8 +72,8 @@ func (c *CwdExtension) currentCwd() string {
 	return "."
 }
 
-func (c *CwdExtension) loadPromptTemplate() string {
-	return loadPromptTemplate(c.config(), "cwd", "prompts/cwd.md", "Working directory, your shell starts here: {cwd}")
+func (c *CwdExtension) LoadPromptTemplate() string {
+	return LoadPromptTemplate(c.config(), "cwd", "prompts/cwd.md", "Working directory, your shell starts here: {cwd}")
 }
 
 func (c *CwdExtension) onAgentSections(call *core.Call) error {
@@ -84,7 +84,7 @@ func (c *CwdExtension) onAgentSections(call *core.Call) error {
 	if !ok || dst == nil {
 		return nil
 	}
-	tmpl := strings.TrimRight(c.loadPromptTemplate(), "\r\n")
+	tmpl := strings.TrimRight(c.LoadPromptTemplate(), "\r\n")
 	rendered := strings.ReplaceAll(tmpl, "{cwd}", c.currentCwd())
 	*dst = append(*dst, agent.Section{
 		Name:  "cwd",
@@ -96,7 +96,7 @@ func (c *CwdExtension) onAgentSections(call *core.Call) error {
 
 func (c *CwdExtension) runCwdCommand(ctx context.Context, args string) (int, error) {
 	ui := c.ui()
-	fields := commandFieldArgs(ctx, args)
+	fields := core.CommandFieldArgs(ctx, args)
 	if len(fields) == 0 {
 		ui.Write(c.currentCwd()+"\n", core.WriteOptions{})
 		return 0, nil
@@ -165,7 +165,7 @@ func (c *CwdExtension) runCwdCommand(ctx context.Context, args string) (int, err
 				prevTarget = prevCfgCwd
 			}
 			if hooks := c.hooks(); hooks != nil && prevTarget != "" {
-				_, _ = hooks.InvokeContext(ctx, "cwd.reload", nil, prevTarget)
+				_, _ = hooks.InvokeContext(ctx, core.HookCwdReload, nil, prevTarget)
 			}
 		}
 	}
@@ -207,7 +207,7 @@ func (c *CwdExtension) runCwdCommand(ctx context.Context, args string) (int, err
 	}
 
 	if hooks := c.hooks(); hooks != nil {
-		if _, err := hooks.InvokeContext(ctx, "cwd.reload", nil, absTarget); err != nil {
+		if _, err := hooks.InvokeContext(ctx, core.HookCwdReload, nil, absTarget); err != nil {
 			rollback(true, true)
 			return 1, err
 		}
@@ -228,7 +228,7 @@ func (c *CwdExtension) cwdCommand() core.Command {
 func (c *CwdExtension) onStatuslineItems(call *core.Call) error {
 	core.AppendStatusItem(call, Item{
 		Title: "cwd",
-		Text:  shortenHome(c.currentCwd()),
+		Text:  ShortenHome(c.currentCwd()),
 	})
 	return nil
 }
@@ -241,8 +241,8 @@ func (c *CwdExtension) Plugin() core.Plugin {
 			Description: "System-Prompt-Section cwd und /cwd-Befehl",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.After("agent.sections", -1, c.onAgentSections)
-			reg.After("statusline.items", -5, c.onStatuslineItems)
+			reg.After(core.HookAgentSections, -1, c.onAgentSections)
+			reg.After(core.HookStatuslineItems, -5, c.onStatuslineItems)
 			reg.RegisterCommand(c.cwdCommand())
 		},
 	}

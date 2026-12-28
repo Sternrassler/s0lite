@@ -76,7 +76,7 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 		cfg = a.config()
 	}
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI

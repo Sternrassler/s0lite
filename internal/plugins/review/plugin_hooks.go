@@ -29,15 +29,7 @@ func (e *Extension) setActiveReviewer(reviewer, model string, stage Stage) {
 	if label != "" && stage > 0 {
 		label = fmt.Sprintf("%s (S%d)", label, int(stage))
 	}
-	e.mu.Lock()
-	e.activeReviewer = label
-	e.mu.Unlock()
-}
-
-func (e *Extension) activeReviewerText() string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.activeReviewer
+	e.session.setActiveReviewer(label)
 }
 
 func (e *Extension) checkRateLimitCooldown(candidate string, now time.Time) (time.Time, bool) {
@@ -48,16 +40,7 @@ func (e *Extension) checkRateLimitCooldown(candidate string, now time.Time) (tim
 	if key == "" {
 		return time.Time{}, false
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	until, ok := e.rateLimitCooldown[key]
-	if !ok || !until.After(now) {
-		if ok {
-			delete(e.rateLimitCooldown, key)
-		}
-		return time.Time{}, false
-	}
-	return until, true
+	return e.session.cooldownRemaining(key, now)
 }
 
 func (e *Extension) recordRateLimitCooldown(candidate string, err error, now time.Time) {
@@ -115,12 +98,7 @@ func (e *Extension) recordRateLimitCooldown(candidate string, err error, now tim
 	if maxUntil := now.Add(time.Hour); until.After(maxUntil) {
 		until = maxUntil
 	}
-	e.mu.Lock()
-	if e.rateLimitCooldown == nil {
-		e.rateLimitCooldown = make(map[string]time.Time)
-	}
-	e.rateLimitCooldown[key] = until
-	e.mu.Unlock()
+	e.session.setCooldown(key, until)
 }
 
 func isQuotaWindowCooldownBody(rawBody string) bool {
@@ -157,14 +135,10 @@ func (e *Extension) statuslineText() string {
 		return "rev:off"
 	}
 
-	e.mu.Lock()
-	hasScope := e.hasScope
-	scopeSt := e.lastScope
-	hasRun := e.hasRun
-	runSt := e.lastRun
-	hasVerify := e.hasVerify
-	verifySt := e.lastVerify
-	e.mu.Unlock()
+	snap := e.session.snapshot()
+	hasScope, scopeSt := snap.hasScope, snap.lastScope
+	hasRun, runSt := snap.hasRun, snap.lastRun
+	hasVerify, verifySt := snap.hasVerify, snap.lastVerify
 
 	if !hasScope && !hasRun && !hasVerify {
 		if rc.Mode == ModeEnforce {
@@ -212,7 +186,7 @@ func (e *Extension) onStatuslineItems(call *core.Call) error {
 		Title: "review",
 		Text:  text,
 	})
-	if active := core.SanitizeTerminalText(e.activeReviewerText()); active != "" {
+	if active := core.SanitizeTerminalText(e.session.activeReviewerText()); active != "" {
 		core.AppendStatusItem(call, core.StatusItem{
 			Title: "reviewer",
 			Text:  active,
@@ -234,14 +208,10 @@ func (e *Extension) onAgentSections(call *core.Call) error {
 		return nil
 	}
 
-	e.mu.Lock()
-	hasScope := e.hasScope
-	scopeRep := e.lastScope.report
-	hasRun := e.hasRun
-	runRep := e.lastRun.report
-	hasVerify := e.hasVerify
-	verifyRep := e.lastVerify.report
-	e.mu.Unlock()
+	snap := e.session.snapshot()
+	hasScope, scopeRep := snap.hasScope, snap.lastScope.report
+	hasRun, runRep := snap.hasRun, snap.lastRun.report
+	hasVerify, verifyRep := snap.hasVerify, snap.lastVerify.report
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "Mode: %s\n", redact.Scan(rc.Mode).Text)
@@ -305,7 +275,7 @@ func (e *Extension) refreshDiscoveredConfig() {
 	}
 	if e.Kernel == nil && e.Config == nil {
 		if defCfg, err := core.DefaultConfig(); err == nil && defCfg != nil {
-			e.discoveredCfg.Store(defCfg)
+			e.lifecycle.discoveredCfg.Store(defCfg)
 		}
 	}
 }
@@ -339,7 +309,7 @@ func (e *Extension) onCoreConfigLoad(call *core.Call) error {
 		return nil
 	}
 	if cfg, ok := call.Args[0].(*core.Config); ok && cfg != nil && e.Kernel == nil && e.Config == nil {
-		e.discoveredCfg.Store(cfg)
+		e.lifecycle.discoveredCfg.Store(cfg)
 	}
 	return nil
 }
@@ -351,7 +321,7 @@ func (e *Extension) onChatLifecycle(call *core.Call) error {
 	for _, arg := range call.Args {
 		if st, ok := arg.(*chat.Store); ok && st != nil {
 			if e.Store == nil {
-				e.discoveredStore.Store(st)
+				e.lifecycle.discoveredStore.Store(st)
 			}
 			if e.Tracker != nil {
 				e.Tracker.SetActiveTaskID(st.ID())
@@ -370,7 +340,7 @@ func (e *Extension) ensureCleanupHook() {
 	if h == nil {
 		return
 	}
-	if !e.cleanupHookInstalled.CompareAndSwap(false, true) {
+	if !e.lifecycle.cleanupHookInstalled.CompareAndSwap(false, true) {
 		return
 	}
 	syncLifecycle := func(_ *core.Call) error {
@@ -394,9 +364,9 @@ func (e *Extension) ensureCleanupHook() {
 		}
 		return nil
 	}
-	h.After("kernel.configure", 100, syncLifecycle)
-	h.After("plugins.changed", 100, syncLifecycle)
-	h.After("tools.list", 100, filterDisabledTools)
+	h.After(core.HookKernelConfigure, 100, syncLifecycle)
+	h.After(core.HookPluginsChanged, 100, syncLifecycle)
+	h.After(core.HookToolsList, 100, filterDisabledTools)
 }
 
 type hookRegistrar interface {
@@ -409,24 +379,24 @@ func (e *Extension) registerHooksOn(target hookRegistrar) {
 	if e == nil || target == nil {
 		return
 	}
-	if !e.hooksRegistered.CompareAndSwap(false, true) {
+	if !e.lifecycle.hooksRegistered.CompareAndSwap(false, true) {
 		return
 	}
-	target.After("core.config.load", 0, e.onCoreConfigLoad)
-	target.After("chat.start", 0, e.onChatLifecycle)
-	target.After("chat.new", 0, e.onChatLifecycle)
-	target.After("chat.reset", 0, e.onChatLifecycle)
-	target.After("agent.sections", 0, e.onAgentSections)
-	target.After("statusline.items", 0, e.onStatuslineItems)
-	target.After("tools.list", 0, e.onToolsList)
-	target.After("tools.group", 0, e.onToolsGroup)
-	target.Wrap("tools.run", -100, e.wrapToolsRun)
-	target.Wrap("tools.invoke", -100, e.wrapToolsInvoke)
-	target.Before("tools.invoke", 0, e.onToolsInvoke)
-	target.After("agent.more", 0, e.onAgentMore)
-	target.After("kernel.configure", 0, e.onKernelConfigure)
-	target.After("plugins.changed", 0, e.onKernelConfigure)
-	target.After("llm.complete", 0, e.onLLMComplete)
+	target.After(core.HookCoreConfigLoad, 0, e.onCoreConfigLoad)
+	target.After(core.HookChatStart, 0, e.onChatLifecycle)
+	target.After(core.HookChatNew, 0, e.onChatLifecycle)
+	target.After(core.HookChatReset, 0, e.onChatLifecycle)
+	target.After(core.HookAgentSections, 0, e.onAgentSections)
+	target.After(core.HookStatuslineItems, 0, e.onStatuslineItems)
+	target.After(core.HookToolsList, 0, e.onToolsList)
+	target.After(core.HookToolsGroup, 0, e.onToolsGroup)
+	target.Wrap(core.HookToolsRun, -100, e.wrapToolsRun)
+	target.Wrap(core.HookToolsInvoke, -100, e.wrapToolsInvoke)
+	target.Before(core.HookToolsInvoke, 0, e.onToolsInvoke)
+	target.After(core.HookAgentMore, 0, e.onAgentMore)
+	target.After(core.HookKernelConfigure, 0, e.onKernelConfigure)
+	target.After(core.HookPluginsChanged, 0, e.onKernelConfigure)
+	target.After(core.HookLLMComplete, 0, e.onLLMComplete)
 }
 
 // RegisterHooks registriert die Hooks des Review-Plugins auf hooks.
@@ -475,14 +445,13 @@ func (e *Extension) Plugin() core.Plugin {
 			Description: "Unabhängiges Code-Review-Gate (/review, Stufen 0–3, Kaskade, Evidenzprüfung)",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			e.registeredAsPlugin.Store(true)
-			e.initializingPlugin.Store(true)
-			defer e.initializingPlugin.Store(false)
+			e.lifecycle.registeredAsPlugin.Store(true)
+			e.lifecycle.initializingPlugin.Store(true)
+			defer e.lifecycle.initializingPlugin.Store(false)
 			e.refreshDiscoveredConfig()
 			if reg != nil {
 				e.registerHooksOn(reg)
 				reg.RegisterCommand(e.reviewCommand())
-				e.bindGlobalPluginsIfMatched()
 			}
 			e.ensureCleanupHook()
 			e.syncTools()

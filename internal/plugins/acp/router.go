@@ -366,7 +366,7 @@ func forwardOverSocket(ctx context.Context, sessionID string, rawLine []byte, ms
 	if err != nil {
 		return fmt.Errorf("Worker-Socket %q nicht erreichbar: %w", sessionID, err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	doneWatch := make(chan struct{})
 	defer close(doneWatch)

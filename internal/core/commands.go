@@ -46,9 +46,6 @@ func NewCommandRegistry() *CommandRegistry {
 	}
 }
 
-// Commands ist die globale Standard-Command-Registry.
-var Commands = NewCommandRegistry()
-
 func (r *CommandRegistry) setDisabledPlugins(disabled map[string]bool) {
 	cp := cloneTrueKeys(disabled)
 	r.mu.Lock()
@@ -74,10 +71,6 @@ func (r *CommandRegistry) purgePlugin(name string) {
 		}
 		delete(r.commands, key)
 	}
-}
-
-func (r *CommandRegistry) resolveActivePlugin() string {
-	return currentActivePluginForCommandRegistry(r)
 }
 
 func (r *CommandRegistry) isEntryEnabledLocked(entry *commandEntry) bool {
@@ -133,7 +126,7 @@ func (r *CommandRegistry) registerForPlugin(cmd Command, pluginName string) {
 
 // Register fügt einen Befehl inklusive seiner Aliase in die Registry ein.
 func (r *CommandRegistry) Register(cmd Command) {
-	r.registerForPlugin(cmd, r.resolveActivePlugin())
+	r.registerForPlugin(cmd, "")
 }
 
 // ListCommands gibt alle registrierten Befehle alphabetisch sortiert zurück.

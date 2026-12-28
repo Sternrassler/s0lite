@@ -67,8 +67,7 @@ type Adapter struct {
 	authMu         sync.Mutex
 	cfgCache       auth.ConfigCache
 	loginTimeout   time.Duration
-	rateLimitsMu   sync.RWMutex
-	rateLimits     map[string]*llm.RateLimits
+	rateLimits     llm.RateLimitCache
 }
 
 // NewAdapter erzeugt einen neuen Anthropic-Provider-Adapter mit leerem max_tokens-Cache.
@@ -92,14 +91,14 @@ func (a *Adapter) Plugin() core.Plugin {
 			Description: "Anthropic Messages API Provider & OAuth Subscription Login (s0lite/anthropic)",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.After("core.config.load", 0, a.onConfigLoad)
-			reg.Before("llm.auth", 0, a.onLLMAuth)
-			reg.Before("llm.auth_ready", 0, a.onLLMAuthReady)
-			reg.Before("llm.models", 0, a.onLLMModels)
-			reg.Before("llm.api", 0, a.onLLMAPI)
-			reg.Before("llm.rate_limits", 0, a.onRateLimits)
-			reg.Wrap("model.choose_provider", 0, a.wrapChooseProvider)
-			reg.Wrap("input.run", -100, a.wrapInputRun)
+			reg.After(core.HookCoreConfigLoad, 0, a.onConfigLoad)
+			reg.Before(core.HookLLMAuth, 0, a.onLLMAuth)
+			reg.Before(core.HookLLMAuthReady, 0, a.onLLMAuthReady)
+			reg.Before(core.HookLLMModels, 0, a.onLLMModels)
+			reg.Before(core.HookLLMAPI, 0, a.onLLMAPI)
+			reg.Before(core.HookLLMRateLimits, 0, a.onRateLimits)
+			reg.Wrap(core.HookModelChooseProvider, 0, a.wrapChooseProvider)
+			reg.Wrap(core.HookInputRun, -100, a.wrapInputRun)
 		},
 	}
 }
@@ -162,73 +161,25 @@ func (a *Adapter) onLLMAuth(call *core.Call) error {
 }
 
 func (a *Adapter) onLLMAuthReady(call *core.Call) error {
-	if call == nil || len(call.Args) < 1 {
-		return nil
-	}
-	var handled *bool
-	if len(call.Args) > 1 {
-		handled, _ = call.Args[1].(*bool)
-	}
-	if handled != nil && *handled {
-		return nil
-	}
-	prov, ok := call.Args[0].(llm.Provider)
-	if !ok || prov.EffectiveAPI() != "anthropic" {
-		return nil
-	}
-	var out *llm.AuthReadiness
-	if len(call.Args) > 2 {
-		out, _ = call.Args[2].(*llm.AuthReadiness)
-	}
-	var client *llm.Client
-	if len(call.Args) > 3 {
-		client, _ = call.Args[3].(*llm.Client)
-	}
-
-	res := a.checkAuthReady(prov, a.cfgCache.ResolveWithFallback(a.Config, client.EffectiveConfig()))
-	if handled != nil {
-		*handled = true
-	}
-	if out != nil {
-		*out = res
-	}
-	call.SetResult(res)
-	return nil
+	return llm.HandleAuthReadyHook(
+		call,
+		func(prov llm.Provider) bool { return prov.EffectiveAPI() == "anthropic" },
+		func(prov llm.Provider, client *llm.Client) llm.AuthReadiness {
+			return a.checkAuthReady(prov, a.cfgCache.ResolveWithFallback(a.Config, client.EffectiveConfig()))
+		},
+	)
 }
 
 func (a *Adapter) onLLMModels(call *core.Call) error {
-	if call == nil || len(call.Args) < 1 {
-		return nil
-	}
-	prov, ok := call.Args[0].(llm.Provider)
-	if !ok || prov.EffectiveAPI() != "anthropic" {
-		return nil
-	}
-	var client *llm.Client
-	if len(call.Args) > 1 {
-		client, _ = call.Args[1].(*llm.Client)
-	}
-	if client == nil {
-		client = llm.DefaultClient
-	}
-	ids, err := a.Models(call.Context, client, prov)
-	if err != nil {
-		return err
-	}
-	call.SetResult(ids)
-	return nil
+	return llm.HandleModelsHook(
+		call,
+		func(prov llm.Provider) bool { return prov.EffectiveAPI() == "anthropic" },
+		a.Models,
+	)
 }
 
 func (a *Adapter) onLLMAPI(call *core.Call) error {
-	if call == nil || len(call.Args) < 1 {
-		return nil
-	}
-	apiName, _ := call.Args[0].(string)
-	if strings.TrimSpace(apiName) != "anthropic" {
-		return nil
-	}
-	call.SetResult(llm.APIFunc(a.Complete))
-	return nil
+	return llm.HandleAPIHook(call, "anthropic", a.Complete)
 }
 
 // Models ruft GET /models?limit=1000 ab und liefert sortierte Modell-IDs.
@@ -240,7 +191,7 @@ func (a *Adapter) Models(ctx context.Context, client *llm.Client, provider llm.P
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
 		return nil, llm.ReadHTTPError(resp)
@@ -326,7 +277,7 @@ func (a *Adapter) resolveMaxTokens(ctx context.Context, client *llm.Client, req 
 	if err != nil {
 		return DefaultMaxTokens
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotFound {
 		a.mu.Lock()
@@ -528,35 +479,8 @@ func buildAnthropicPayload(req llm.Request, maxTokens int, useSavedBlocks bool) 
 }
 
 func (a *Adapter) onRateLimits(call *core.Call) error {
-	if a == nil || call == nil || len(call.Args) == 0 {
+	if a == nil {
 		return nil
 	}
-	var provName string
-	switch v := call.Args[0].(type) {
-	case llm.Provider:
-		if v.EffectiveAPI() != "anthropic" && !strings.EqualFold(strings.TrimSpace(v.Name), PresetName) {
-			return nil
-		}
-		provName = v.Name
-	case string:
-		if !strings.EqualFold(strings.TrimSpace(v), PresetName) {
-			return nil
-		}
-		provName = v
-	default:
-		return nil
-	}
-	model := ""
-	if len(call.Args) > 1 {
-		model, _ = call.Args[1].(string)
-	}
-	if cached := a.cachedRateLimits(provName, model); cached != nil {
-		if len(call.Args) > 2 {
-			if handled, ok := call.Args[2].(*bool); ok && handled != nil {
-				*handled = true
-			}
-		}
-		call.SetResult(cached)
-	}
-	return nil
+	return a.rateLimits.HandleHook(call, "anthropic", PresetName)
 }

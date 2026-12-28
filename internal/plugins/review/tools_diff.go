@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"github.com/Sternrassler/s0lite/internal/redact"
 	"os"
 	"path/filepath"
@@ -52,8 +53,8 @@ type PreparedDiff struct {
 type diffPreparer struct {
 	input            DiffPrepareInput
 	maxDiffBytes     int
-	baseTree         map[string]headTreeEntry
-	headTree         map[string]headTreeEntry
+	baseTree         map[string]gitscope.HeadTreeEntry
+	headTree         map[string]gitscope.HeadTreeEntry
 	snapshotFiles    map[string]SnapshotFile
 	skippedSymlinks  map[string]struct{}
 	snapshotExcluded map[string]struct{}
@@ -82,10 +83,10 @@ func newDiffPreparer(ctx context.Context, input DiffPrepareInput) (*diffPreparer
 			dp.snapshotFiles[f.Path] = f
 		}
 		for _, s := range input.Snapshot.SkippedSymlinks {
-			dp.skippedSymlinks[normalizeRepoPath(s)] = struct{}{}
+			dp.skippedSymlinks[gitscope.NormalizeRepoPath(s)] = struct{}{}
 		}
 		for _, e := range input.Snapshot.Excluded {
-			dp.snapshotExcluded[normalizeRepoPath(e)] = struct{}{}
+			dp.snapshotExcluded[gitscope.NormalizeRepoPath(e)] = struct{}{}
 		}
 	}
 	return dp, nil
@@ -95,18 +96,18 @@ func (dp *diffPreparer) loadCommitTrees(ctx context.Context) error {
 	if dp.input.SnapshotMode != SnapshotModeCommit || strings.TrimSpace(dp.input.RepoDir) == "" {
 		return nil
 	}
-	extraCfgArgs, err := collectLocalConfigNeutralizationArgs(ctx, dp.input.RepoDir)
+	extraCfgArgs, err := gitscope.CollectLocalConfigNeutralizationArgs(ctx, dp.input.RepoDir)
 	if err != nil {
 		return err
 	}
-	if IsValidSHA40(dp.input.BaseSHA) {
-		dp.baseTree, err = loadHeadTree(ctx, dp.input.RepoDir, extraCfgArgs, dp.input.BaseSHA)
+	if gitscope.IsValidSHA40(dp.input.BaseSHA) {
+		dp.baseTree, err = gitscope.LoadHeadTree(ctx, dp.input.RepoDir, extraCfgArgs, dp.input.BaseSHA)
 		if err != nil {
 			return err
 		}
 	}
-	if IsValidSHA40(dp.input.HeadSHA) {
-		dp.headTree, err = loadHeadTree(ctx, dp.input.RepoDir, extraCfgArgs, dp.input.HeadSHA)
+	if gitscope.IsValidSHA40(dp.input.HeadSHA) {
+		dp.headTree, err = gitscope.LoadHeadTree(ctx, dp.input.RepoDir, extraCfgArgs, dp.input.HeadSHA)
 		if err != nil {
 			return err
 		}
@@ -114,7 +115,7 @@ func (dp *diffPreparer) loadCommitTrees(ctx context.Context) error {
 	return nil
 }
 
-func checkCommitTreeEntry(tree map[string]headTreeEntry, norm, label string) error {
+func checkCommitTreeEntry(tree map[string]gitscope.HeadTreeEntry, norm, label string) error {
 	e, ok := tree[norm]
 	if !ok {
 		return nil
@@ -221,7 +222,7 @@ func (dp *diffPreparer) filterPatch() (string, error) {
 		return "", nil
 	}
 	var keptPatchBuf bytes.Buffer
-	sections, prefix := parseDiffSections(rawPatch)
+	sections, prefix := gitscope.ParseDiffSections(rawPatch)
 	if len(sections) == 0 && len(bytes.TrimSpace(prefix)) > 0 {
 		// Nicht als diff --git strukturierter Text (z. B. einfaches Patch-Fragment):
 		// zumindest keine unkontrollierten Spezialdateien; bei Strukturfehler fail-closed prüfen.
@@ -245,7 +246,7 @@ func (dp *diffPreparer) filterPatch() (string, error) {
 	return keptPatchBuf.String(), nil
 }
 
-func (dp *diffPreparer) filterDiffSection(sec parsedDiffSection, dst *bytes.Buffer) error {
+func (dp *diffPreparer) filterDiffSection(sec gitscope.ParsedDiffSection, dst *bytes.Buffer) error {
 	paths, modeErr := inspectDiffSectionPathsAndModes(sec)
 	if modeErr != nil {
 		label := "<unknown>"
@@ -255,14 +256,14 @@ func (dp *diffPreparer) filterDiffSection(sec parsedDiffSection, dst *bytes.Buff
 		return dp.recordBlocked(label, modeErr.Error())
 	}
 	if len(paths) == 0 {
-		return dp.recordBlocked(sec.headerLine, "Diff-Abschnitt ohne eindeutig zuordenbaren Pfad blockiert")
+		return dp.recordBlocked(sec.HeaderLine, "Diff-Abschnitt ohne eindeutig zuordenbaren Pfad blockiert")
 	}
 	for _, p := range paths {
 		if err := dp.checkDiffPath(p); err != nil {
 			return dp.recordBlocked(p, err.Error())
 		}
 	}
-	dst.Write(sec.raw)
+	dst.Write(sec.Raw)
 	return nil
 }
 
@@ -362,7 +363,7 @@ func checkWorkingTreeDiskPathLstat(repoDir, normSlash string) error {
 	return nil
 }
 
-func inspectDiffSectionPathsAndModes(sec parsedDiffSection) ([]string, error) {
+func inspectDiffSectionPathsAndModes(sec gitscope.ParsedDiffSection) ([]string, error) {
 	seen := make(map[string]struct{})
 	var paths []string
 	add := func(p string) {
@@ -377,23 +378,23 @@ func inspectDiffSectionPathsAndModes(sec parsedDiffSection) ([]string, error) {
 		paths = append(paths, p)
 	}
 
-	add(sec.renameFrom)
-	add(sec.renameTo)
-	add(sec.copyFrom)
-	add(sec.copyTo)
-	add(sec.minusPath)
-	add(sec.plusPath)
+	add(sec.RenameFrom)
+	add(sec.RenameTo)
+	add(sec.CopyFrom)
+	add(sec.CopyTo)
+	add(sec.MinusPath)
+	add(sec.PlusPath)
 
-	if oldP, newP, ok := parseDiffGitQuotedPair(sec.headerLine); ok {
+	if oldP, newP, ok := gitscope.ParseDiffGitQuotedPair(sec.HeaderLine); ok {
 		add(oldP)
 		add(newP)
-	} else if oldP, newP, ok := parseDiffGitUnquotedPair(sec.headerLine); ok {
+	} else if oldP, newP, ok := parseDiffGitUnquotedPair(sec.HeaderLine); ok {
 		add(oldP)
 		add(newP)
 	}
 
 	// Header-Zeilen der Diff-Sektion (vor erstem Hunk @@) auf Symlink-/Submodul-Modi prüfen.
-	lines := strings.SplitSeq(string(sec.raw), "\n")
+	lines := strings.SplitSeq(string(sec.Raw), "\n")
 	for line := range lines {
 		if strings.HasPrefix(line, "@@ ") {
 			break

@@ -246,13 +246,13 @@ func TestKernelPluginInitHooksRunOnFirstDispatch(t *testing.T) {
 	var trace []string
 	plugins.RegisterBundled(Plugin{
 		Name: "acme/startup-hooks",
-		Init: func() {
+		InitWith: func(reg *PluginRegistrar) {
 			initCount++
-			hooks.Before("kernel.run", 1, func(_ *Call) error {
+			reg.Before("kernel.run", 1, func(_ *Call) error {
 				trace = append(trace, "run:before")
 				return nil
 			})
-			hooks.After("kernel.run", 1, func(_ *Call) error {
+			reg.After("kernel.run", 1, func(_ *Call) error {
 				trace = append(trace, "run:after")
 				return nil
 			})
@@ -319,7 +319,7 @@ func TestKernelPluginInitConfigSavePreservedForCommand(t *testing.T) {
 
 	plugins.RegisterBundled(Plugin{
 		Name: "acme/init-config",
-		Init: func() {
+		InitWith: func(_ *PluginRegistrar) {
 			initCount++
 			cfg, err := DefaultConfig()
 			if err != nil {
@@ -428,9 +428,9 @@ func TestKernelConfigureReloadsPluginsAndTrustWithoutDuplicateInit(t *testing.T)
 
 	plugins.RegisterBundled(Plugin{
 		Name: "acme/always",
-		Init: func() {
+		InitWith: func(reg *PluginRegistrar) {
 			alwaysInitCount++
-			hooks.After("kernel.configure", 1, func(_ *Call) error {
+			reg.After("kernel.configure", 1, func(_ *Call) error {
 				afterHookCalls++
 				return nil
 			})
@@ -438,7 +438,7 @@ func TestKernelConfigureReloadsPluginsAndTrustWithoutDuplicateInit(t *testing.T)
 	})
 	plugins.RegisterBundled(Plugin{
 		Name: "acme/delayed",
-		Init: func() {
+		InitWith: func(_ *PluginRegistrar) {
 			delayedInitCount++
 		},
 	})
@@ -538,12 +538,12 @@ func TestKernelDisableBundledPluginDisablesHooksAndCommands(t *testing.T) {
 
 	plugins.RegisterBundled(Plugin{
 		Name: "acme/ext",
-		Init: func() {
-			hooks.Before("kernel.message", 1, func(_ *Call) error {
+		InitWith: func(reg *PluginRegistrar) {
+			reg.Before("kernel.message", 1, func(_ *Call) error {
 				msgHookCalls.Add(1)
 				return nil
 			})
-			cmds.Register(Command{
+			reg.RegisterCommand(Command{
 				Name:        "plug-cmd",
 				Description: "Plugin-Befehl",
 				Aliases:     []string{"pc"},
@@ -631,7 +631,7 @@ func TestKernelConcurrentRunWaitsForBlockingPluginInit(t *testing.T) {
 
 	plugins.RegisterBundled(Plugin{
 		Name: "acme/blocking-init",
-		Init: func() {
+		InitWith: func(_ *PluginRegistrar) {
 			initCount.Add(1)
 			close(initStarted)
 			<-releaseInit

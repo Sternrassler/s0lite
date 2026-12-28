@@ -262,60 +262,9 @@ func parseToolCallBlock(inner string) ToolCall {
 	}
 
 	rawArgs, hasArgs := obj["arguments"]
-	if hasArgs {
-		switch v := rawArgs.(type) {
-		case map[string]any:
-			merged := make(map[string]any, len(v)+len(extraTop))
-			maps.Copy(merged, extraTop)
-			maps.Copy(merged, v)
-			enc, err := json.Marshal(merged)
-			if err != nil {
-				return failCall
-			}
-			argsJSON = string(enc)
-		case string:
-			if len(extraTop) == 0 {
-				if strings.TrimSpace(v) == "" {
-					argsJSON = "{}"
-				} else {
-					argsJSON = v
-				}
-			} else {
-				var parsed map[string]any
-				if err := json.Unmarshal([]byte(v), &parsed); err == nil && parsed != nil {
-					for k, val := range extraTop {
-						if _, exists := parsed[k]; !exists {
-							parsed[k] = val
-						}
-					}
-					enc, err := json.Marshal(parsed)
-					if err != nil {
-						return failCall
-					}
-					argsJSON = string(enc)
-				} else {
-					argsJSON = v
-				}
-			}
-		case nil:
-			enc, err := json.Marshal(extraTop)
-			if err != nil {
-				return failCall
-			}
-			argsJSON = string(enc)
-		default:
-			enc, err := json.Marshal(v)
-			if err != nil {
-				return failCall
-			}
-			argsJSON = string(enc)
-		}
-	} else {
-		enc, err := json.Marshal(extraTop)
-		if err != nil {
-			return failCall
-		}
-		argsJSON = string(enc)
+	argsJSON, ok = marshalToolCallArgs(rawArgs, hasArgs, extraTop)
+	if !ok {
+		return failCall
 	}
 
 	return ToolCall{
@@ -326,6 +275,46 @@ func parseToolCallBlock(inner string) ToolCall {
 			Arguments: argsJSON,
 		},
 	}
+}
+
+func marshalToolCallArgs(rawArgs any, hasArgs bool, extraTop map[string]any) (string, bool) {
+	if !hasArgs || rawArgs == nil {
+		enc, err := json.Marshal(extraTop)
+		return string(enc), err == nil
+	}
+	switch v := rawArgs.(type) {
+	case map[string]any:
+		merged := make(map[string]any, len(v)+len(extraTop))
+		maps.Copy(merged, extraTop)
+		maps.Copy(merged, v)
+		enc, err := json.Marshal(merged)
+		return string(enc), err == nil
+	case string:
+		return mergeStringToolArgs(v, extraTop)
+	default:
+		enc, err := json.Marshal(v)
+		return string(enc), err == nil
+	}
+}
+
+func mergeStringToolArgs(v string, extraTop map[string]any) (string, bool) {
+	if len(extraTop) == 0 {
+		if strings.TrimSpace(v) == "" {
+			return "{}", true
+		}
+		return v, true
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(v), &parsed); err != nil || parsed == nil {
+		return v, true
+	}
+	for k, val := range extraTop {
+		if _, exists := parsed[k]; !exists {
+			parsed[k] = val
+		}
+	}
+	enc, err := json.Marshal(parsed)
+	return string(enc), err == nil
 }
 
 // Read extrahiert <tool_call>-Blöcke aus reply und gibt den sichtbaren Text sowie

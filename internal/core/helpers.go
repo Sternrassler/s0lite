@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 func cloneTrueKeys(m map[string]bool) map[string]bool {
@@ -218,4 +219,42 @@ func ParseIntValue(val any) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// ParsePositiveInt konvertiert eine positive Ganzzahl (int, int64, ganzzahlige float64 oder json.Number).
+func ParsePositiveInt(val any) (int, bool) {
+	n, ok := ParseIntValue(val)
+	return n, ok && n > 0
+}
+
+// CoerceStringSlice normalisiert Hook-Rueckgaben ([]string oder nicht-leerer string) auf []string.
+func CoerceStringSlice(v any) []string {
+	switch val := v.(type) {
+	case nil:
+		return nil
+	case []string:
+		return append([]string(nil), val...)
+	case string:
+		if val == "" {
+			return nil
+		}
+		return []string{val}
+	default:
+		return nil
+	}
+}
+
+// TruncateRunes kuerzt s auf hoechstens maxRunes Runen und haengt bei Kuerzung "…" an.
+func TruncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	runes := []rune(s)
+	if maxRunes == 1 {
+		return "…"
+	}
+	return string(runes[:maxRunes-1]) + "…"
 }

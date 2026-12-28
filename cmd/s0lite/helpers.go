@@ -199,7 +199,7 @@ func configureTerminalSpill(mgr *terminal.Manager, cfg *core.Config, ui *core.UI
 		if err != nil {
 			if ui != nil {
 				_, stderr := ui.Writers()
-				fmt.Fprintf(stderr, "Warnung: Ungültiger S0LITE_TERMINAL_SPILL_CHARS=%q: %v\n", raw, err)
+				_, _ = fmt.Fprintf(stderr, "Warnung: Ungültiger S0LITE_TERMINAL_SPILL_CHARS=%q: %v\n", raw, err)
 			}
 			return
 		}
@@ -225,7 +225,7 @@ func configureTerminalSpill(mgr *terminal.Manager, cfg *core.Config, ui *core.UI
 		default:
 			if ui != nil {
 				_, stderr := ui.Writers()
-				fmt.Fprintf(stderr, "Warnung: Ungültiger config-Wert terminal.spillChars=%v\n", val)
+				_, _ = fmt.Fprintf(stderr, "Warnung: Ungültiger config-Wert terminal.spillChars=%v\n", val)
 			}
 			return
 		}

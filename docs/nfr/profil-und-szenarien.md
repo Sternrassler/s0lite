@@ -47,7 +47,7 @@ This document specifies the non-functional requirements anchored in [`AGENTS.md`
 - **Stimulus:** A local client connects via `--session=<id>` or `/plugins install` extracts a GitHub archive.
 - **Source:** Local process / external GitHub tarball.
 - **Environment:** Running session with Unix socket / plugin installation.
-- **Artifact:** `internal/extensions/session.go`, `internal/extensions/github.go`.
+- **Artifact:** `internal/extensions/session/session.go`, `internal/extensions/github.go`.
 - **Response:** Socket runs with `0o600`, symlink check, read deadline, and `MaxIPCMessageBytes`; tarball extraction blocks symlinks, hardlinks, path traversal, and size/file count limits.
 - **Measure:** All negative security tests in `session_test.go` and `github_test.go` pass under `-race`.
 

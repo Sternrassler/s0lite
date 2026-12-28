@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
@@ -102,14 +101,9 @@ type codexSSEState struct {
 	receivedToken       bool
 	sawCompleted        bool
 	blockedErr          error
-	bufferedBytes       int
+	bufferBudget        llm.StreamBufferBudget
 	headerLimits        *llm.RateLimits
 	eventLimits         *llm.RateLimits
-}
-
-func (st *codexSSEState) addBuffered(n int) error {
-	st.bufferedBytes += n
-	return llm.CheckBufferLimit(st.bufferedBytes)
 }
 
 func (st *codexSSEState) getOrCreateCall(itemID string) *codexPendingCall {
@@ -132,7 +126,7 @@ func (st *codexSSEState) appendText(txt string) error {
 	if txt == "" {
 		return nil
 	}
-	if err := st.addBuffered(len(txt)); err != nil {
+	if err := st.bufferBudget.Add(len(txt)); err != nil {
 		return err
 	}
 	st.receivedToken = true
@@ -147,7 +141,7 @@ func (st *codexSSEState) appendReasoning(txt string) error {
 	if txt == "" {
 		return nil
 	}
-	if err := st.addBuffered(len(txt)); err != nil {
+	if err := st.bufferBudget.Add(len(txt)); err != nil {
 		return err
 	}
 	st.receivedToken = true
@@ -186,7 +180,7 @@ func (st *codexSSEState) handleOutputItemAdded(item map[string]any) error {
 		pc.name = name
 	}
 	if args != "" && pc.args.Len() == 0 {
-		if err := st.addBuffered(len(args)); err != nil {
+		if err := st.bufferBudget.Add(len(args)); err != nil {
 			return err
 		}
 		pc.args.WriteString(args)
@@ -312,7 +306,7 @@ func (st *codexSSEState) processEvent(eventName, rawData string) error {
 	case "response.function_call_arguments.delta":
 		pc := st.getOrCreateCall(envelope.ItemID)
 		if envelope.Delta != "" {
-			if err := st.addBuffered(len(envelope.Delta)); err != nil {
+			if err := st.bufferBudget.Add(len(envelope.Delta)); err != nil {
 				return err
 			}
 			pc.args.WriteString(envelope.Delta)
@@ -384,7 +378,7 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 	if err != nil {
 		return llm.Response{}, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
 		if headerLimits := parseCodexRateLimitHeaders(resp.Header, req.Provider.Name, req.Model); headerLimits != nil {
@@ -455,68 +449,10 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 	}, nil
 }
 
-func codexRateLimitCacheKey(providerName, model string) string {
-	return strings.ToLower(strings.TrimSpace(providerName)) + "\x00" + strings.ToLower(strings.TrimSpace(model))
-}
-
 func (a *Adapter) populateAndCacheRateLimits(rateLimits *llm.RateLimits, evidenceSource string, req llm.Request, resp *http.Response, client *llm.Client, model string) {
-	if rateLimits == nil {
+	if a == nil || rateLimits == nil {
 		return
-	}
-	if model != "" {
-		rateLimits.Model = model
-	}
-	endpointURL := strings.TrimRight(strings.TrimSpace(req.Provider.URL), "/") + "/responses"
-	if resp != nil && resp.Request != nil && resp.Request.URL != nil {
-		endpointURL = resp.Request.URL.String()
 	}
 	authHash := a.checkAuthReady(req.Provider, a.cfgCache.ResolveWithFallback(a.Config, client.EffectiveConfig())).AuthContextHash
-	observedAt := core.Now(a.Now)
-	if (a == nil || a.Now == nil) && client != nil && client.Now != nil {
-		observedAt = client.Now()
-	}
-	rateLimits.PopulateEvidence(
-		observedAt,
-		llm.DefaultRateLimitMaxAgeSeconds,
-		evidenceSource,
-		endpointURL,
-		authHash,
-		rateLimits.Model,
-	)
-	a.cacheRateLimits(rateLimits)
-	if reqModel := strings.TrimSpace(req.Model); reqModel != "" && !strings.EqualFold(reqModel, rateLimits.Model) {
-		alias := rateLimits.Clone()
-		alias.Model = reqModel
-		if alias.Evidence != nil {
-			alias.Evidence.Model = reqModel
-		}
-		a.cacheRateLimits(alias)
-	}
-}
-
-func (a *Adapter) cacheRateLimits(rl *llm.RateLimits) {
-	if a == nil || rl == nil {
-		return
-	}
-	key := codexRateLimitCacheKey(rl.Provider, rl.Model)
-	a.rateLimitsMu.Lock()
-	if a.rateLimits == nil {
-		a.rateLimits = make(map[string]*llm.RateLimits)
-	}
-	a.rateLimits[key] = rl.Clone()
-	a.rateLimitsMu.Unlock()
-}
-
-func (a *Adapter) cachedRateLimits(providerName, model string) *llm.RateLimits {
-	if a == nil {
-		return nil
-	}
-	key := codexRateLimitCacheKey(providerName, model)
-	a.rateLimitsMu.RLock()
-	rl := a.rateLimits[key]
-	a.rateLimitsMu.RUnlock()
-	if rl == nil {
-		return nil
-	}
-	return rl.Clone()
+	a.rateLimits.PopulateAndPut(rateLimits, evidenceSource, "/responses", req, resp, client, model, authHash, a.Now)
 }

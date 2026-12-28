@@ -23,7 +23,8 @@ import (
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/extensions/session"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/testutil"
 	"github.com/Sternrassler/s0lite/internal/tools"
@@ -266,8 +267,8 @@ type voiceTestHarness struct {
 	kernel  *core.Kernel
 	store   *chat.Store
 	ag      *agent.Agent
-	inp     *extensions.InputExtension
-	steer   *extensions.SteerExtension
+	inp     *tui.InputExtension
+	steer   *session.SteerExtension
 	ext     *Extension
 }
 
@@ -301,8 +302,8 @@ func setupVoiceHarness(t *testing.T, withPlugin bool) *voiceTestHarness {
 	client := llm.NewClient(cfg, hooks, nil)
 	toolsReg := tools.NewRegistry(hooks)
 	ag := agent.NewAgent(store, client, toolsReg, hooks, cmds, cfg)
-	inp := extensions.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
-	steer := extensions.NewSteerExtension(cfg, hooks, cmds, kernel, store, ag, inp, nil, ui)
+	inp := tui.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
+	steer := session.NewSteerExtension(cfg, hooks, cmds, kernel, store, ag, inp, nil, ui)
 	ext := NewExtension(cfg, hooks, kernel, ag, inp, ui)
 
 	if withPlugin {
@@ -474,9 +475,9 @@ func TestVoiceConfigDefaultsEnvOverridesAndValidation(t *testing.T) {
 			if _, cfgErr := sub.ext.LoadConfig(); cfgErr == nil {
 				t.Fatalf("LoadConfig hätte für %s einen Fehler liefern müssen", tc.name)
 			}
-			box := extensions.NewBox()
+			box := tui.NewBox()
 			box.Session = true
-			done, _, keyErr := sub.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+			done, _, keyErr := sub.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
 			if keyErr != nil || done {
 				t.Fatalf("ProcessKey(F5) bei ungültiger Config = (done=%v, err=%v)", done, keyErr)
 			}
@@ -551,11 +552,11 @@ func TestVoiceStartLivePollingStopF5AndEnterWithGuardAndDraftPrefix(t *testing.T
 	}
 
 	// 1. Draft ohne abschließendes Leerzeichen -> prefix = "Hallo "
-	box := extensions.NewBox()
+	box := tui.NewBox()
 	box.Session = true
 	box.Text = "Hallo"
 
-	done, _, err := h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+	done, _, err := h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
 	if err != nil || done {
 		t.Fatalf("F5 Start = (done=%v, err=%v)", done, err)
 	}
@@ -564,7 +565,7 @@ func TestVoiceStartLivePollingStopF5AndEnterWithGuardAndDraftPrefix(t *testing.T
 	}
 
 	// F5-Key-Repeat während Aufnahme wird konsumiert und ignoriert.
-	done, _, err = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5", Repeat: true}, 80)
+	done, _, err = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5", Repeat: true}, 80)
 	if err != nil || done {
 		t.Fatalf("F5 Repeat während Aufnahme = (done=%v, err=%v)", done, err)
 	}
@@ -580,7 +581,7 @@ func TestVoiceStartLivePollingStopF5AndEnterWithGuardAndDraftPrefix(t *testing.T
 	rec.Append(make([]byte, 2500))
 	timers.firePoll(t)
 	waitForCondition(t, 2*time.Second, "erster beam=1 Hit", func() bool { return beam1Hits.Load() >= 1 })
-	_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5", Repeat: true}, 80)
+	_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5", Repeat: true}, 80)
 	if box.Text != "Hallo" {
 		t.Fatalf("Transienter Live-Fehler darf Draft nicht verändern: %q", box.Text)
 	}
@@ -589,12 +590,12 @@ func TestVoiceStartLivePollingStopF5AndEnterWithGuardAndDraftPrefix(t *testing.T
 	liveReturnErr.Store(false)
 	timers.firePoll(t)
 	waitForCondition(t, 2*time.Second, "Live-Text im Box-Puffer", func() bool {
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5", Repeat: true}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5", Repeat: true}, 80)
 		return box.Text == "Hallo live-2"
 	})
 
 	// 2. Enter beendet Aufnahme -> NoteFinalizing + beam=3 + Enter-Guard (400 ms).
-	done, _, err = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+	done, _, err = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "enter"}, 80)
 	if err != nil || done {
 		t.Fatalf("Enter zum Beenden der Aufnahme darf nicht direkt absenden: done=%v err=%v", done, err)
 	}
@@ -610,7 +611,7 @@ func TestVoiceStartLivePollingStopF5AndEnterWithGuardAndDraftPrefix(t *testing.T
 
 	// Innerhalb 400 ms wird Enter konsumiert (kein Auto-Submit).
 	clk.Advance(200 * time.Millisecond)
-	done, res, err := h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+	done, res, err := h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "enter"}, 80)
 	if err != nil || done || res != "" {
 		t.Fatalf("Enter innerhalb 400ms Enter-Guard = (done=%v, res=%q, err=%v), erwartet blockiert", done, res, err)
 	}
@@ -620,16 +621,16 @@ func TestVoiceStartLivePollingStopF5AndEnterWithGuardAndDraftPrefix(t *testing.T
 
 	// Nach >= 400 ms sendet Enter normal ab.
 	clk.Advance(200 * time.Millisecond)
-	done, res, err = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+	done, res, err = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "enter"}, 80)
 	if err != nil || !done || res != "Hallo fertig transkribiert !" {
 		t.Fatalf("Enter nach 400ms Enter-Guard = (done=%v, res=%q, err=%v)", done, res, err)
 	}
 
 	// 3. Stopp per F5 (kein Repeat) und Prefix mit abschließendem Leerzeichen ("Hallo ").
-	box2 := extensions.NewBox()
+	box2 := tui.NewBox()
 	box2.Session = true
 	box2.Text = "Hallo "
-	_, _, _ = h.inp.ProcessKey(context.Background(), box2, extensions.KeyEvent{Name: "f5"}, 80)
+	_, _, _ = h.inp.ProcessKey(context.Background(), box2, tui.KeyEvent{Name: "f5"}, 80)
 	rec.Append(make([]byte, 3200))
 
 	// F5 während Finalisierung wird konsumiert und ignoriert; gleichzeitig Statusnotiz prüfen.
@@ -637,15 +638,15 @@ func TestVoiceStartLivePollingStopF5AndEnterWithGuardAndDraftPrefix(t *testing.T
 	rec.stopHook = func(_ context.Context) {
 		<-finalGate
 	}
-	_, _, _ = h.inp.ProcessKey(context.Background(), box2, extensions.KeyEvent{Name: "f5"}, 80)
+	_, _, _ = h.inp.ProcessKey(context.Background(), box2, tui.KeyEvent{Name: "f5"}, 80)
 	if notes := strings.Join(h.inp.Notes(), "\n"); !strings.Contains(notes, NoteFinalizing) {
 		t.Fatalf("Abschluss-Statusnotiz fehlt: %q", notes)
 	}
-	done, _, err = h.inp.ProcessKey(context.Background(), box2, extensions.KeyEvent{Name: "f5"}, 80)
+	done, _, err = h.inp.ProcessKey(context.Background(), box2, tui.KeyEvent{Name: "f5"}, 80)
 	if err != nil || done {
 		t.Fatalf("F5 während Finalisierung hätte ignoriert werden müssen: done=%v err=%v", done, err)
 	}
-	done, _, err = h.inp.ProcessKey(context.Background(), box2, extensions.KeyEvent{Name: "enter"}, 80)
+	done, _, err = h.inp.ProcessKey(context.Background(), box2, tui.KeyEvent{Name: "enter"}, 80)
 	if err != nil || done {
 		t.Fatalf("Enter während Finalisierung hätte ignoriert werden müssen: done=%v err=%v", done, err)
 	}
@@ -657,7 +658,7 @@ func TestVoiceStartLivePollingStopF5AndEnterWithGuardAndDraftPrefix(t *testing.T
 		return beam3Hits.Load() == 2 && st == stateIdle
 	})
 	clk.Advance(500 * time.Millisecond)
-	done, res, err = h.inp.ProcessKey(context.Background(), box2, extensions.KeyEvent{Name: "enter"}, 80)
+	done, res, err = h.inp.ProcessKey(context.Background(), box2, tui.KeyEvent{Name: "enter"}, 80)
 	if err != nil || !done || res != "Hallo fertig transkribiert !" {
 		t.Fatalf("Prefix mit Leerzeichen nach F5-Stopp = (%v, %q, %v)", done, res, err)
 	}
@@ -683,9 +684,9 @@ func TestVoiceMaxSecondsExpiry(t *testing.T) {
 		return rec, nil
 	}
 
-	box := extensions.NewBox()
+	box := tui.NewBox()
 	box.Session = true
-	_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+	_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
 
 	timers.fireMax(t)
 	waitForCondition(t, 2*time.Second, "maxSeconds Finalisierung", func() bool {
@@ -695,7 +696,7 @@ func TestVoiceMaxSecondsExpiry(t *testing.T) {
 		return st == stateIdle && rec.stopped.Load()
 	})
 	clk.Advance(500 * time.Millisecond)
-	done, res, err := h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+	done, res, err := h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "enter"}, 80)
 	if err != nil || !done || res != "zeitlimit erreicht" {
 		t.Fatalf("Ergebnis nach maxSeconds = (%v, %q, %v)", done, res, err)
 	}
@@ -739,20 +740,20 @@ func TestVoiceCancelEscAndCtrlCDuringRecordingAndFinalizing(t *testing.T) {
 				return rec, nil
 			}
 
-			box := extensions.NewBox()
+			box := tui.NewBox()
 			box.Session = true
 			box.Text = "ursprung"
 
-			_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+			_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
 			// Live-Poll ändert Box-Text auf "ursprung zwischenstand"
 			timers.firePoll(t)
 			waitForCondition(t, 2*time.Second, "Live-Update vor Abbruch", func() bool {
-				_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5", Repeat: true}, 80)
+				_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5", Repeat: true}, 80)
 				return box.Text == "ursprung zwischenstand"
 			})
 
 			if tc.phase == "finalizing" {
-				_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+				_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "enter"}, 80)
 				select {
 				case <-httpStarted:
 				case <-time.After(2 * time.Second):
@@ -760,7 +761,7 @@ func TestVoiceCancelEscAndCtrlCDuringRecordingAndFinalizing(t *testing.T) {
 				}
 			}
 
-			done, _, err := h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: tc.cancelKey}, 80)
+			done, _, err := h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: tc.cancelKey}, 80)
 			if err != nil || done {
 				t.Fatalf("Abbruch mit %s = (done=%v, err=%v), erwartet (false, nil)", tc.cancelKey, done, err)
 			}
@@ -798,11 +799,11 @@ func TestVoiceErrorsShortAudioEmptyTranscriptCrashAndStopCleanup(t *testing.T) {
 			return newMockRecorder(make([]byte, 4000)), nil
 		}
 
-		box := extensions.NewBox()
+		box := tui.NewBox()
 		box.Session = true
 		box.Text = "entwurf"
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "enter"}, 80)
 
 		waitForCondition(t, 2*time.Second, "Fehlerhinweis nach HTTP 500", func() bool {
 			h.ext.mu.Lock()
@@ -814,7 +815,7 @@ func TestVoiceErrorsShortAudioEmptyTranscriptCrashAndStopCleanup(t *testing.T) {
 		if !strings.Contains(notes, "HTTP 500") {
 			t.Fatalf("HTTP-500-Hinweis unerwartet: %q", notes)
 		}
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5", Repeat: true}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5", Repeat: true}, 80)
 		if box.Text != "entwurf" {
 			t.Fatalf("Draft nach HTTP-Fehler nicht wiederhergestellt: %q", box.Text)
 		}
@@ -831,11 +832,11 @@ func TestVoiceErrorsShortAudioEmptyTranscriptCrashAndStopCleanup(t *testing.T) {
 			return newMockRecorder(make([]byte, 4000)), nil
 		}
 
-		box := extensions.NewBox()
+		box := tui.NewBox()
 		box.Session = true
 		box.Text = "netz-draft"
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "enter"}, 80)
 
 		waitForCondition(t, 2*time.Second, "Netzwerkfehler-Hinweis", func() bool {
 			h.ext.mu.Lock()
@@ -850,7 +851,7 @@ func TestVoiceErrorsShortAudioEmptyTranscriptCrashAndStopCleanup(t *testing.T) {
 		if strings.Contains(notes, "dial tcp") || strings.Contains(notes, "Post ") {
 			t.Fatalf("Netzwerk-Hinweis enthält rohe Go-Fehlermeldung: %q", notes)
 		}
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5", Repeat: true}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5", Repeat: true}, 80)
 		if box.Text != "netz-draft" {
 			t.Fatalf("Draft nach Netzwerkfehler nicht wiederhergestellt: %q", box.Text)
 		}
@@ -862,11 +863,11 @@ func TestVoiceErrorsShortAudioEmptyTranscriptCrashAndStopCleanup(t *testing.T) {
 		h.ext.NewRecorder = func(_ context.Context, _ Config) (Recorder, error) {
 			return newMockRecorder(make([]byte, 1000)), nil
 		}
-		box := extensions.NewBox()
+		box := tui.NewBox()
 		box.Session = true
 		box.Text = "kurz-draft"
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "enter"}, 80)
 
 		waitForCondition(t, 2*time.Second, "Hinweis bei zu kurzem Audio", func() bool {
 			h.ext.mu.Lock()
@@ -881,7 +882,7 @@ func TestVoiceErrorsShortAudioEmptyTranscriptCrashAndStopCleanup(t *testing.T) {
 		if strings.Contains(notes, "3200 Bytes") {
 			t.Fatalf("Kurz-Audio-Hinweis soll keine technische Byte-Angabe enthalten: %q", notes)
 		}
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5", Repeat: true}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5", Repeat: true}, 80)
 		if box.Text != "kurz-draft" {
 			t.Fatalf("Draft nach kurzem Audio nicht wiederhergestellt: %q", box.Text)
 		}
@@ -900,11 +901,11 @@ func TestVoiceErrorsShortAudioEmptyTranscriptCrashAndStopCleanup(t *testing.T) {
 			return newMockRecorder(make([]byte, 4000)), nil
 		}
 
-		box := extensions.NewBox()
+		box := tui.NewBox()
 		box.Session = true
 		box.Text = "leer-draft"
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "enter"}, 80)
 
 		waitForCondition(t, 2*time.Second, "Hinweis bei leerem Transkript", func() bool {
 			h.ext.mu.Lock()
@@ -916,7 +917,7 @@ func TestVoiceErrorsShortAudioEmptyTranscriptCrashAndStopCleanup(t *testing.T) {
 		if !strings.Contains(notes, "Keine Sprache erkannt") || !strings.Contains(notes, "sprechen") {
 			t.Fatalf("Leer-Transkript-Hinweis unerwartet: %q", notes)
 		}
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5", Repeat: true}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5", Repeat: true}, 80)
 		if box.Text != "leer-draft" {
 			t.Fatalf("Draft nach leerem Transkript nicht wiederhergestellt: %q", box.Text)
 		}
@@ -927,10 +928,10 @@ func TestVoiceErrorsShortAudioEmptyTranscriptCrashAndStopCleanup(t *testing.T) {
 		h := setupVoiceHarness(t, false)
 		_ = h.cfg.Save(map[string]any{"voice": map[string]any{"ffmpeg": "/nonexistent/ffmpeg-binary"}}, false)
 
-		box := extensions.NewBox()
+		box := tui.NewBox()
 		box.Session = true
 		box.Text = "bleibt"
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
 		missingNotes := strings.Join(h.inp.Notes(), "\n")
 		if box.Text != "bleibt" || !strings.Contains(missingNotes, "ffmpeg") || !strings.Contains(missingNotes, "voice.ffmpeg") {
 			t.Fatalf("Fehlendes ffmpeg muss Draft bewahren und Hinweis zeigen: text=%q notes=%q", box.Text, missingNotes)
@@ -941,7 +942,7 @@ func TestVoiceErrorsShortAudioEmptyTranscriptCrashAndStopCleanup(t *testing.T) {
 		h.ext.NewRecorder = func(_ context.Context, _ Config) (Recorder, error) {
 			return rec, nil
 		}
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
 		rec.Crash(errors.New("abgestürzt\x1b]52;c;YWJj\x07"))
 
 		waitForCondition(t, 2*time.Second, "Hinweis nach Recorder-Absturz", func() bool {
@@ -961,9 +962,9 @@ func TestVoiceErrorsShortAudioEmptyTranscriptCrashAndStopCleanup(t *testing.T) {
 		h.ext.NewRecorder = func(_ context.Context, _ Config) (Recorder, error) {
 			return rec, nil
 		}
-		box := extensions.NewBox()
+		box := tui.NewBox()
 		box.Session = true
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
 		h.ext.Stop()
 		if !rec.stopped.Load() {
 			t.Fatal("Stop() muss laufenden Recorder beenden")
@@ -980,24 +981,24 @@ func TestVoiceContextGuardsAndDeactivation(t *testing.T) {
 		return newMockRecorder(nil), nil
 	}
 
-	dlg := extensions.NewBox()
+	dlg := tui.NewBox()
 	dlg.Session = true
 	dlg.KeysOnly = true
-	_, _, _ = h.inp.ProcessKey(context.Background(), dlg, extensions.KeyEvent{Name: "f5"}, 80)
+	_, _, _ = h.inp.ProcessKey(context.Background(), dlg, tui.KeyEvent{Name: "f5"}, 80)
 	if recStarted.Load() != 0 {
 		t.Fatal("KeysOnly-Dialog darf keine Aufnahme starten")
 	}
 
-	nonSess := extensions.NewBox()
+	nonSess := tui.NewBox()
 	nonSess.Session = false
-	_, _, _ = h.inp.ProcessKey(context.Background(), nonSess, extensions.KeyEvent{Name: "f5"}, 80)
+	_, _, _ = h.inp.ProcessKey(context.Background(), nonSess, tui.KeyEvent{Name: "f5"}, 80)
 	if recStarted.Load() != 0 {
 		t.Fatal("Nicht-Session-Box darf keine Aufnahme starten")
 	}
 
 	// 2. Laufender Turn (Agent.Idle()==false bzw. Kernel.Busy()==true) lässt F5 an steer durch.
 	h.steer.EnqueueQueued("queued-item")
-	sessBox := extensions.NewBox()
+	sessBox := tui.NewBox()
 	sessBox.Session = true
 
 	// Kernel.Busy() == true
@@ -1011,7 +1012,7 @@ func TestVoiceContextGuardsAndDeactivation(t *testing.T) {
 		})
 	}()
 	<-entered
-	_, _, _ = h.inp.ProcessKey(context.Background(), sessBox, extensions.KeyEvent{Name: "f5"}, 80)
+	_, _, _ = h.inp.ProcessKey(context.Background(), sessBox, tui.KeyEvent{Name: "f5"}, 80)
 	close(release)
 	if recStarted.Load() != 0 {
 		t.Fatal("Bei Kernel.Busy()==true darf Voice nicht starten")
@@ -1033,7 +1034,7 @@ func TestVoiceContextGuardsAndDeactivation(t *testing.T) {
 		})
 	}()
 	<-agEntered
-	_, _, _ = h.inp.ProcessKey(context.Background(), sessBox, extensions.KeyEvent{Name: "f5"}, 80)
+	_, _, _ = h.inp.ProcessKey(context.Background(), sessBox, tui.KeyEvent{Name: "f5"}, 80)
 	close(agRelease)
 	if recStarted.Load() != 0 {
 		t.Fatal("Bei !Agent.Idle() darf Voice nicht starten")
@@ -1046,7 +1047,7 @@ func TestVoiceContextGuardsAndDeactivation(t *testing.T) {
 	sessBox.Text = ""
 	h.steer.EnqueueQueued("cfg-disabled")
 	_ = h.cfg.Save(map[string]any{"voice": map[string]any{"enabled": false}}, false)
-	_, _, _ = h.inp.ProcessKey(context.Background(), sessBox, extensions.KeyEvent{Name: "f5"}, 80)
+	_, _, _ = h.inp.ProcessKey(context.Background(), sessBox, tui.KeyEvent{Name: "f5"}, 80)
 	if recStarted.Load() != 0 || sessBox.Text != "cfg-disabled" {
 		t.Fatalf("Bei voice.enabled=false hätte steer F5 übernehmen müssen: rec=%d text=%q", recStarted.Load(), sessBox.Text)
 	}
@@ -1055,7 +1056,7 @@ func TestVoiceContextGuardsAndDeactivation(t *testing.T) {
 	t.Setenv("S0LITE_VOICE_ENABLED", "off")
 	sessBox.Text = ""
 	h.steer.EnqueueQueued("env-disabled")
-	_, _, _ = h.inp.ProcessKey(context.Background(), sessBox, extensions.KeyEvent{Name: "f5"}, 80)
+	_, _, _ = h.inp.ProcessKey(context.Background(), sessBox, tui.KeyEvent{Name: "f5"}, 80)
 	if recStarted.Load() != 0 || sessBox.Text != "env-disabled" {
 		t.Fatalf("Bei S0LITE_VOICE_ENABLED=off hätte steer F5 übernehmen müssen: rec=%d text=%q", recStarted.Load(), sessBox.Text)
 	}
@@ -1068,7 +1069,7 @@ func TestVoiceContextGuardsAndDeactivation(t *testing.T) {
 	h.plugins.Load(h.cfg.Cwd, h.cfg)
 	sessBox.Text = ""
 	h.steer.EnqueueQueued("plugin-off")
-	_, _, _ = h.inp.ProcessKey(context.Background(), sessBox, extensions.KeyEvent{Name: "f5"}, 80)
+	_, _, _ = h.inp.ProcessKey(context.Background(), sessBox, tui.KeyEvent{Name: "f5"}, 80)
 	if recStarted.Load() != 0 || sessBox.Text != "plugin-off" {
 		t.Fatalf("Bei deaktiviertem Plugin s0lite/voice hätte steer F5 übernehmen müssen: rec=%d text=%q", recStarted.Load(), sessBox.Text)
 	}
@@ -1203,8 +1204,8 @@ func TestVoiceEndToEndInputRunWithPipeAndSteerPriority(t *testing.T) {
 	kernel := core.NewKernel(cfg, hooks, cmds, plugins, ui)
 	store := chat.NewStore(cfg, hooks, cmds, ui)
 	ag := agent.NewAgent(store, llm.NewClient(cfg, hooks, nil), tools.NewRegistry(hooks), hooks, cmds, cfg)
-	inp := extensions.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
-	steer := extensions.NewSteerExtension(cfg, hooks, cmds, kernel, store, ag, inp, nil, ui)
+	inp := tui.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
+	steer := session.NewSteerExtension(cfg, hooks, cmds, kernel, store, ag, inp, nil, ui)
 	ext := NewExtension(cfg, hooks, kernel, ag, inp, ui)
 	ext.HTTPClient = srv.Client()
 
@@ -1229,7 +1230,7 @@ func TestVoiceEndToEndInputRunWithPipeAndSteerPriority(t *testing.T) {
 	// Auch wenn steer etwas in Queued hat, hat s0lite/voice Vorrang auf F5.
 	steer.EnqueueQueued("darf-nicht-recallen")
 
-	box := extensions.NewBox()
+	box := tui.NewBox()
 	box.Session = true
 
 	runResCh := make(chan string, 1)
@@ -1299,10 +1300,10 @@ func TestVoiceErrorNoteLifecycle(t *testing.T) {
 		return newMockRecorder(make([]byte, 1000)), nil
 	}
 
-	triggerShortError := func(box *extensions.Box) {
+	triggerShortError := func(box *tui.Box) {
 		t.Helper()
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "enter"}, 80)
 		waitForCondition(t, 2*time.Second, "Fehlerhinweis gesetzt", func() bool {
 			h.ext.mu.Lock()
 			st := h.ext.state
@@ -1312,11 +1313,11 @@ func TestVoiceErrorNoteLifecycle(t *testing.T) {
 	}
 
 	// 1. Esc im Leerlauf verwirft den Fehlerhinweis.
-	box := extensions.NewBox()
+	box := tui.NewBox()
 	box.Session = true
 	box.Text = "text"
 	triggerShortError(box)
-	done, _, err := h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "esc"}, 80)
+	done, _, err := h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "esc"}, 80)
 	if err != nil || done {
 		t.Fatalf("Esc zum Schließen des Hinweises = (done=%v, err=%v)", done, err)
 	}
@@ -1326,7 +1327,7 @@ func TestVoiceErrorNoteLifecycle(t *testing.T) {
 
 	// 2. Nächste Texteingabe löscht den Fehlerhinweis ohne die Taste zu schlucken.
 	triggerShortError(box)
-	done, _, err = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "char", Rune: '!'}, 80)
+	done, _, err = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "char", Rune: '!'}, 80)
 	if err != nil || done {
 		t.Fatalf("Tippen bei Fehlerhinweis = (done=%v, err=%v)", done, err)
 	}
@@ -1339,7 +1340,7 @@ func TestVoiceErrorNoteLifecycle(t *testing.T) {
 
 	// 3. Absenden per Enter löscht den Fehlerhinweis ohne Enter zu blockieren.
 	triggerShortError(box)
-	done, res, err := h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+	done, res, err := h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "enter"}, 80)
 	if err != nil || !done || res != "text!" {
 		t.Fatalf("Enter bei Fehlerhinweis = (done=%v, res=%q, err=%v)", done, res, err)
 	}
@@ -1362,7 +1363,7 @@ func TestVoiceErrorNoteLifecycle(t *testing.T) {
 	if err := h.cfg.Save(map[string]any{"voice": map[string]any{"url": "ftp://invalid"}}, false); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+	_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
 	if notes := strings.Join(h.inp.Notes(), "\n"); !strings.Contains(notes, "Voice-Konfiguration ungültig") {
 		t.Fatalf("Konfigurationsfehler-Hinweis fehlt: %q", notes)
 	}
@@ -1396,12 +1397,12 @@ func TestVoiceFinalizationTimeoutRestoresDraftAndResetsState(t *testing.T) {
 			return newMockRecorder(make([]byte, 4000)), nil
 		}
 
-		box := extensions.NewBox()
+		box := tui.NewBox()
 		box.Session = true
 		box.Text = "timeout-draft"
 
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "enter"}, 80)
 
 		waitForCondition(t, 2*time.Second, "stateIdle nach Finalisierungs-Timeout", func() bool {
 			h.ext.mu.Lock()
@@ -1416,22 +1417,22 @@ func TestVoiceFinalizationTimeoutRestoresDraftAndResetsState(t *testing.T) {
 		if !strings.Contains(notes, "Zeitlimit überschritten") {
 			t.Fatalf("Timeout-Hinweis unerwartet: %q", notes)
 		}
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5", Repeat: true}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5", Repeat: true}, 80)
 		if box.Text != "timeout-draft" {
 			t.Fatalf("Draft nach Finalisierungs-Timeout nicht wiederhergestellt: %q", box.Text)
 		}
 
 		// Nach dem Timeout muss ein neuer F5-Start sofort wieder funktionieren.
 		h.ext.FinalTimeout = 2 * time.Second
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "enter"}, 80)
 		waitForCondition(t, 2*time.Second, "zweiter Versuch nach Timeout", func() bool {
 			h.ext.mu.Lock()
 			st := h.ext.state
 			h.ext.mu.Unlock()
 			return beam3Hits.Load() == 2 && st == stateIdle
 		})
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5", Repeat: true}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5", Repeat: true}, 80)
 		if box.Text != "timeout-draft zweiter versuch" {
 			t.Fatalf("Zweiter Versuch nach Timeout unerwartet: %q", box.Text)
 		}
@@ -1449,12 +1450,12 @@ func TestVoiceFinalizationTimeoutRestoresDraftAndResetsState(t *testing.T) {
 			return rec, nil
 		}
 
-		box := extensions.NewBox()
+		box := tui.NewBox()
 		box.Session = true
 		box.Text = "stop-timeout-draft"
 
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "enter"}, 80)
 
 		waitForCondition(t, 2*time.Second, "stateIdle nach Recorder-Stop-Timeout", func() bool {
 			h.ext.mu.Lock()
@@ -1466,7 +1467,7 @@ func TestVoiceFinalizationTimeoutRestoresDraftAndResetsState(t *testing.T) {
 		if !strings.Contains(notes, "nicht rechtzeitig beendet") {
 			t.Fatalf("Recorder-Stop-Timeout-Hinweis unerwartet: %q", notes)
 		}
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5", Repeat: true}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5", Repeat: true}, 80)
 		if box.Text != "stop-timeout-draft" {
 			t.Fatalf("Draft nach Recorder-Stop-Timeout nicht wiederhergestellt: %q", box.Text)
 		}
@@ -1516,11 +1517,11 @@ func TestVoiceMaxSecondsRaceWithCancelAndStopStopsRecorder(t *testing.T) {
 				return rec, nil
 			}
 
-			box := extensions.NewBox()
+			box := tui.NewBox()
 			box.Session = true
 			box.Text = "race-draft"
 
-			_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+			_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
 			timers.firePoll(t)
 			select {
 			case <-pollEntered:
@@ -1539,7 +1540,7 @@ func TestVoiceMaxSecondsRaceWithCancelAndStopStopsRecorder(t *testing.T) {
 			// Während runRecordingSession in case <-maxCh auf liveWG.Wait() blockiert, bricht Esc oder Stop() ab.
 			var stopDone chan struct{}
 			if mode == "esc" {
-				_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "esc"}, 80)
+				_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "esc"}, 80)
 			} else {
 				stopDone = make(chan struct{})
 				go func() {
@@ -1606,11 +1607,11 @@ func TestVoiceLivePollCancelRacePreservesDraft(t *testing.T) {
 			return rec, nil
 		}
 
-		box := extensions.NewBox()
+		box := tui.NewBox()
 		box.Session = true
 		box.Text = "mein-entwurf"
 
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
 		timers.firePoll(t)
 		select {
 		case <-pollStarted:
@@ -1618,12 +1619,12 @@ func TestVoiceLivePollCancelRacePreservesDraft(t *testing.T) {
 			t.Fatalf("Iteration %d: Live-Poll nicht gestartet", i)
 		}
 		// Gleichzeitiger Abbruch per Esc während der Live-Poll-Antwort.
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "esc"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "esc"}, 80)
 		waitForCondition(t, 2*time.Second, "Recorder nach Esc gestoppt", func() bool {
 			return rec.stopped.Load()
 		})
 		// Pending-Text synchronisieren (z. B. nächstes Event / Render).
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "right"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "right"}, 80)
 		if box.Text != "mein-entwurf" {
 			t.Fatalf("Iteration %d: Live-Poll hat wiederhergestellten Entwurf überschrieben: got %q", i, box.Text)
 		}
@@ -1654,11 +1655,11 @@ func TestVoiceDeactivatePluginDuringActiveSession(t *testing.T) {
 			return rec, nil
 		}
 
-		box := extensions.NewBox()
+		box := tui.NewBox()
 		box.Session = true
 		box.Text = "bleibt-entwurf"
 
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
 
 		// Plugin während laufender Aufnahme per /plugins off deaktivieren.
 		if err := h.cfg.Save(map[string]any{"plugins": map[string]any{PluginName: false}}, true); err != nil {
@@ -1673,7 +1674,7 @@ func TestVoiceDeactivatePluginDuringActiveSession(t *testing.T) {
 			h.ext.mu.Unlock()
 			return st == stateIdle && rec.stopped.Load()
 		})
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "right"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "right"}, 80)
 		if box.Text != "bleibt-entwurf" {
 			t.Fatalf("Box-Text nach Plugin-Deaktivierung unerwartet: %q", box.Text)
 		}
@@ -1703,12 +1704,12 @@ func TestVoiceDeactivatePluginDuringActiveSession(t *testing.T) {
 			return newMockRecorder(make([]byte, 4000)), nil
 		}
 
-		box := extensions.NewBox()
+		box := tui.NewBox()
 		box.Session = true
 		box.Text = "final-entwurf"
 
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "enter"}, 80)
 		select {
 		case <-finalEntered:
 		case <-time.After(2 * time.Second):
@@ -1728,7 +1729,7 @@ func TestVoiceDeactivatePluginDuringActiveSession(t *testing.T) {
 			h.ext.mu.Unlock()
 			return st == stateIdle
 		})
-		_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "right"}, 80)
+		_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "right"}, 80)
 		if box.Text != "final-entwurf" {
 			t.Fatalf("Final-Transkript durfte nach Plugin-Deaktivierung nicht übernommen werden: %q", box.Text)
 		}
@@ -1766,21 +1767,21 @@ func TestVoiceActiveSessionAbortableDuringTurn(t *testing.T) {
 		return curRec, nil
 	}
 
-	box := extensions.NewBox()
+	box := tui.NewBox()
 	box.Session = true
 	box.Text = "entwurf"
 	turnRunning.Store(true)
-	_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+	_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
 	if startCount.Load() != 0 {
 		t.Fatal("Bei laufendem Turn darf im Leerlauf keine Aufnahme starten")
 	}
 
 	// 2. Startet ein Turn während aktiver Aufnahme, bricht Esc die Aufnahme trotzdem ab.
 	turnRunning.Store(false)
-	_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
+	_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
 	rec1 := curRec
 	turnRunning.Store(true)
-	done, _, err := h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "esc"}, 80)
+	done, _, err := h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "esc"}, 80)
 	if err != nil || done {
 		t.Fatalf("Esc während Aufnahme + aktivem Turn = (done=%v, err=%v)", done, err)
 	}
@@ -1793,15 +1794,15 @@ func TestVoiceActiveSessionAbortableDuringTurn(t *testing.T) {
 
 	// 3. Startet ein Turn während aktiver Finalisierung, bricht Ctrl+C die Finalisierung trotzdem ab.
 	turnRunning.Store(false)
-	_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "f5"}, 80)
-	_, _, _ = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "enter"}, 80)
+	_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "f5"}, 80)
+	_, _, _ = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "enter"}, 80)
 	select {
 	case <-finalStarted:
 	case <-time.After(2 * time.Second):
 		t.Fatal("beam=3 Finalisierung nicht gestartet")
 	}
 	turnRunning.Store(true)
-	done, _, err = h.inp.ProcessKey(context.Background(), box, extensions.KeyEvent{Name: "ctrl+c"}, 80)
+	done, _, err = h.inp.ProcessKey(context.Background(), box, tui.KeyEvent{Name: "ctrl+c"}, 80)
 	if err != nil || done {
 		t.Fatalf("Ctrl+C während Finalisierung + aktivem Turn = (done=%v, err=%v)", done, err)
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"os"
 	"regexp"
 	"slices"
@@ -58,10 +59,10 @@ func NewReviewToolExecutor(cfg ReviewToolExecutorConfig) (*ReviewToolExecutor, e
 		if strings.TrimSpace(cfg.RepoDir) == "" {
 			return nil, errors.New("Commit-Modus erfordert RepoDir")
 		}
-		if !IsValidSHA40(cfg.BaseSHA) {
+		if !gitscope.IsValidSHA40(cfg.BaseSHA) {
 			return nil, fmt.Errorf("Commit-Modus erfordert gültige BaseSHA (bekam %q)", cfg.BaseSHA)
 		}
-		if !IsValidSHA40(cfg.HeadSHA) {
+		if !gitscope.IsValidSHA40(cfg.HeadSHA) {
 			return nil, fmt.Errorf("Commit-Modus erfordert gültige HeadSHA (bekam %q)", cfg.HeadSHA)
 		}
 	}
@@ -111,7 +112,7 @@ func (e *ReviewToolExecutor) gitNeutralizationArgs(ctx context.Context) ([]strin
 	if strings.TrimSpace(e.repoDir) == "" {
 		return nil, nil
 	}
-	args, err := collectLocalConfigNeutralizationArgs(ctx, e.repoDir)
+	args, err := gitscope.CollectLocalConfigNeutralizationArgs(ctx, e.repoDir)
 	if err != nil {
 		return nil, err
 	}
@@ -244,7 +245,7 @@ func (e *ReviewToolExecutor) execReadFile(ctx context.Context, rawArgs string) (
 	}
 
 	e.seenReads[readKey] = struct{}{}
-	if isBinaryContent(data) {
+	if gitscope.IsBinaryContent(data) {
 		return fmt.Sprintf("[Binärdatei %s (%d Bytes) – Inhalt nicht als Text darstellbar]", normPath, len(data)), nil
 	}
 	text := string(data)
@@ -266,7 +267,7 @@ func (e *ReviewToolExecutor) readCommitBlob(ctx context.Context, commitSHA, norm
 	if err != nil {
 		return nil, err
 	}
-	treeRaw, err := runGitRaw(ctx, e.repoDir, extraCfg, "--literal-pathspecs", "ls-tree", "-z", "-l", commitSHA, "--", normPath)
+	treeRaw, err := gitscope.RunGitRaw(ctx, e.repoDir, extraCfg, "--literal-pathspecs", "ls-tree", "-z", "-l", commitSHA, "--", normPath)
 	if err != nil {
 		return nil, err
 	}
@@ -277,9 +278,9 @@ func (e *ReviewToolExecutor) readCommitBlob(ctx context.Context, commitSHA, norm
 		blobSHA string
 		size    int64
 	)
-	for _, tok := range splitNulTokens(treeRaw) {
+	for _, tok := range gitscope.SplitNulTokens(treeRaw) {
 		meta, entryPath, ok := strings.Cut(tok, "\t")
-		if !ok || normalizeRepoPath(entryPath) != normPath {
+		if !ok || gitscope.NormalizeRepoPath(entryPath) != normPath {
 			continue
 		}
 		fields := strings.Fields(meta)
@@ -309,7 +310,7 @@ func (e *ReviewToolExecutor) readCommitBlob(ctx context.Context, commitSHA, norm
 	if err := e.budget.CheckReadBytes(size); err != nil {
 		return nil, err
 	}
-	blobData, err := runGitRaw(ctx, e.repoDir, extraCfg, "cat-file", "blob", blobSHA)
+	blobData, err := gitscope.RunGitRaw(ctx, e.repoDir, extraCfg, "cat-file", "blob", blobSHA)
 	if err != nil {
 		return nil, err
 	}
@@ -332,7 +333,7 @@ func (e *ReviewToolExecutor) readSnapshotBlob(ctx context.Context, normPath stri
 	}
 
 	if sf.SHA256 == "" && sf.BlobSHA != "" {
-		if !IsValidSHA40(sf.BlobSHA) {
+		if !gitscope.IsValidSHA40(sf.BlobSHA) {
 			return nil, fmt.Errorf("ungültige BlobSHA %q für %q im Snapshot", sf.BlobSHA, normPath)
 		}
 		if err := e.budget.CheckReadBytes(sf.Size); err != nil {
@@ -342,7 +343,7 @@ func (e *ReviewToolExecutor) readSnapshotBlob(ctx context.Context, normPath stri
 		if err != nil {
 			return nil, err
 		}
-		data, err := runGitRaw(ctx, e.repoDir, extraCfg, "cat-file", "blob", sf.BlobSHA)
+		data, err := gitscope.RunGitRaw(ctx, e.repoDir, extraCfg, "cat-file", "blob", sf.BlobSHA)
 		if err != nil {
 			return nil, err
 		}
@@ -375,7 +376,7 @@ func (e *ReviewToolExecutor) execListFiles(ctx context.Context, rawArgs string) 
 		}
 	}
 	if strings.TrimSpace(args.Glob) != "" {
-		if err := ValidateGlob(args.Glob); err != nil {
+		if err := gitscope.ValidateGlob(args.Glob); err != nil {
 			return "", fmt.Errorf("ungültiges glob-Muster %q: %w", args.Glob, err)
 		}
 	}
@@ -421,11 +422,11 @@ func (e *ReviewToolExecutor) listAllowedCandidatePaths(ctx context.Context, ref,
 		if err != nil {
 			return nil, err
 		}
-		treeRaw, err := runGitRaw(ctx, e.repoDir, extraCfg, "--literal-pathspecs", "ls-tree", "-z", "-r", targetSHA, "--")
+		treeRaw, err := gitscope.RunGitRaw(ctx, e.repoDir, extraCfg, "--literal-pathspecs", "ls-tree", "-z", "-r", targetSHA, "--")
 		if err != nil {
 			return nil, err
 		}
-		for _, tok := range splitNulTokens(treeRaw) {
+		for _, tok := range gitscope.SplitNulTokens(treeRaw) {
 			meta, entryPath, ok := strings.Cut(tok, "\t")
 			if !ok {
 				continue
@@ -467,7 +468,7 @@ func (e *ReviewToolExecutor) listAllowedCandidatePaths(ctx context.Context, ref,
 		if prefix != "" && p != prefix && !strings.HasPrefix(p, prefix+"/") {
 			continue
 		}
-		if strings.TrimSpace(glob) != "" && !MatchGlob(glob, p) {
+		if strings.TrimSpace(glob) != "" && !gitscope.MatchGlob(glob, p) {
 			continue
 		}
 		out = append(out, p)
@@ -496,7 +497,7 @@ func (e *ReviewToolExecutor) execGrep(ctx context.Context, rawArgs string) (stri
 		return "", errors.New("review_grep erfordert ein nicht-leeres pattern")
 	}
 	if strings.TrimSpace(args.Glob) != "" {
-		if err := ValidateGlob(args.Glob); err != nil {
+		if err := gitscope.ValidateGlob(args.Glob); err != nil {
 			return "", fmt.Errorf("ungültiges glob-Muster %q: %w", args.Glob, err)
 		}
 	}
@@ -569,7 +570,7 @@ func (e *ReviewToolExecutor) execGrep(ctx context.Context, rawArgs string) (stri
 			}
 			continue
 		}
-		if isBinaryContent(data) {
+		if gitscope.IsBinaryContent(data) {
 			continue
 		}
 		lines := strings.Split(string(data), "\n")

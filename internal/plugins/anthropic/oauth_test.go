@@ -24,6 +24,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/testutil"
 )
@@ -608,7 +609,7 @@ func testAnthropicDialogInfo(t *testing.T, arg any) (label string, choices []cor
 	case *core.Box:
 		ch, n := b.Snapshot()
 		return b.DialogLabel(), ch, n, b.Secret, true
-	case *extensions.Box:
+	case *tui.Box:
 		ch, n := b.Snapshot()
 		return b.DialogLabel(), ch, n, b.Secret, true
 	default:

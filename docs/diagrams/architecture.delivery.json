@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
-  "receiptId": "942ddf38-00d1-49a7-943b-2578bc38028a",
+  "receiptId": "b611e68e-dd39-4eee-a46b-99f9f402197f",
   "status": "current",
   "command": "deliver",
   "type": "architecture",
-  "input": "/home/ix/vscode/Agents/s0lite/.archify/refresh-20261224/architecture.json",
+  "input": "/tmp/s0lite-archify-20261228/architecture.json",
   "output": "/home/ix/vscode/Agents/s0lite/docs/diagrams/architecture.html",
   "specification": {
-    "sha256": "a8b23340a1289a21b5180f5507780ffcdc0e8db4b79d1d5ae2c1665f5ffbf2a3",
-    "bytes": 4863
+    "sha256": "4b20223a854dd7e2eef303ec6d0e2360679c51519a2dc11eba8fc24ba8690c37",
+    "bytes": 4204
   },
   "artifact": {
-    "sha256": "3f7605e53f31da68f9168c218f9982721ce81f03715d038b60b8a8456a4df494",
-    "bytes": 1232704
+    "sha256": "232640d6286844722d7f45e10e407afa45ef43997866d25b0fecb6d834c72d6b",
+    "bytes": 1233412
   }
 }

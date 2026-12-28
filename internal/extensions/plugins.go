@@ -289,13 +289,13 @@ func NewPluginsExtension(
 	skills *SkillsExtension,
 ) *PluginsExtension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if cmds == nil {
-		cmds = core.Commands
+		cmds = core.NewCommandRegistry()
 	}
 	if plugins == nil {
-		plugins = core.Plugins
+		plugins = core.NewPluginRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI
@@ -316,7 +316,7 @@ func (p *PluginsExtension) hooks() *core.HookRegistry {
 	if p != nil && p.Hooks != nil {
 		return p.Hooks
 	}
-	return core.Hooks
+	return nil
 }
 
 func (p *PluginsExtension) plugins() *core.PluginRegistry {
@@ -326,7 +326,7 @@ func (p *PluginsExtension) plugins() *core.PluginRegistry {
 	if p != nil && p.Kernel != nil && p.Kernel.Plugins != nil {
 		return p.Kernel.Plugins
 	}
-	return core.Plugins
+	return nil
 }
 
 func (p *PluginsExtension) ui() *core.UI {
@@ -348,7 +348,7 @@ func (p *PluginsExtension) config() *core.Config {
 }
 
 func (p *PluginsExtension) currentCwd() string {
-	return resolveExtensionCwd(p.Config, p.Kernel)
+	return ResolveExtensionCwd(p.Config, p.Kernel)
 }
 
 func (p *PluginsExtension) coreVersion() string {
@@ -555,7 +555,7 @@ func (p *PluginsExtension) Changed(ctx context.Context, summary string) error {
 		p.plugins().Load(cfg.Cwd, cfg)
 	}
 
-	if _, err := p.hooks().InvokeContext(ctx, "plugins.changed", nil, summary); err != nil {
+	if _, err := p.hooks().InvokeContext(ctx, core.HookPluginsChanged, nil, summary); err != nil {
 		return err
 	}
 	if p.Skills != nil {
@@ -586,7 +586,7 @@ func (p *PluginsExtension) Changed(ctx context.Context, summary string) error {
 	if p.Agent != nil {
 		_ = p.Agent.Note(ctx, "plugins", noteText)
 	} else {
-		_, _ = p.hooks().InvokeContext(ctx, "agent.note", nil, "plugins", noteText)
+		_, _ = p.hooks().InvokeContext(ctx, core.HookAgentNote, nil, "plugins", noteText)
 	}
 	return nil
 }
@@ -679,7 +679,7 @@ func (p *PluginsExtension) Scan(ctx context.Context, source string) ([]ScanNode,
 			node.Enabled = reg.Enabled(existing, cfg)
 		}
 
-		res, err := p.hooks().InvokeContext(ctx, "plugins.manifest", func(_ context.Context, _ *core.Call) (any, error) {
+		res, err := p.hooks().InvokeContext(ctx, core.HookPluginsManifest, func(_ context.Context, _ *core.Call) (any, error) {
 			return nil, fmt.Errorf("keine Plugin-Quelle für %q registriert", src.Kind)
 		}, src)
 		if err != nil {

@@ -426,9 +426,6 @@ func resolveCascadeProvider(coreCfg *core.Config, provName string) llm.Provider 
 			return p
 		}
 	}
-	if p, ok := llm.Presets.Get(provName); ok {
-		return p
-	}
 	p := llm.Provider{Name: provName}
 	p.Normalize()
 	return p
@@ -532,7 +529,7 @@ func (s *CascadeSelector) hooks() *core.HookRegistry {
 	if s != nil && s.Client != nil && s.Client.Hooks != nil {
 		return s.Client.Hooks
 	}
-	return core.Hooks
+	return nil
 }
 
 func (s *CascadeSelector) authClient() *llm.Client {
@@ -558,7 +555,7 @@ func (s *CascadeSelector) fetchRateLimits(ctx context.Context, cand CascadeCandi
 		return s.RateLimitsFunc(ctx, cand)
 	}
 	handled := false
-	res, err := s.hooks().InvokeContext(ctx, "llm.rate_limits", nil, cand.Provider, cand.Model, &handled)
+	res, err := s.hooks().InvokeContext(ctx, core.HookLLMRateLimits, nil, cand.Provider, cand.Model, &handled)
 	if err != nil {
 		return nil, err
 	}

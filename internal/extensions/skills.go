@@ -43,7 +43,7 @@ type SkillsExtension struct {
 // NewSkillsExtension erzeugt eine konfigurierte SkillsExtension.
 func NewSkillsExtension(cfg *core.Config, hooks *core.HookRegistry, plugins *core.PluginRegistry) *SkillsExtension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	return &SkillsExtension{
 		Config:  cfg,
@@ -64,15 +64,15 @@ func (s *SkillsExtension) plugins() *core.PluginRegistry {
 	if s != nil && s.Plugins != nil {
 		return s.Plugins
 	}
-	return core.Plugins
+	return nil
 }
 
 func (s *SkillsExtension) currentCwd() string {
-	return resolveExtensionCwd(s.Config, nil)
+	return ResolveExtensionCwd(s.Config, nil)
 }
 
-func (s *SkillsExtension) loadPromptTemplate() string {
-	return loadPromptTemplate(s.config(), "skills", "prompts/skills.md", "Read and follow only relevant skills, once each\npath | name | description\n{skills}")
+func (s *SkillsExtension) LoadPromptTemplate() string {
+	return LoadPromptTemplate(s.config(), "skills", "prompts/skills.md", "Read and follow only relevant skills, once each\npath | name | description\n{skills}")
 }
 
 func isPersonalConfigRoot(root, home string) bool {
@@ -422,7 +422,7 @@ func (s *SkillsExtension) ListingConfig() (mode string, maxDesc int, include []s
 		}
 	}
 	if raw, ok := cfg.Get("skills", "max_description_chars"); ok {
-		if n, ok := asInt(raw); ok {
+		if n, ok := core.ParseIntValue(raw); ok {
 			maxDesc = max(n, 0)
 		}
 	}
@@ -494,7 +494,7 @@ func (s *SkillsExtension) Listing() string {
 			if maxDesc == 0 {
 				lines = append(lines, fmt.Sprintf("%s | %s", sk.Path, sk.Name))
 			} else {
-				lines = append(lines, fmt.Sprintf("%s | %s | %s", sk.Path, sk.Name, truncateRunes(sk.Description, maxDesc)))
+				lines = append(lines, fmt.Sprintf("%s | %s | %s", sk.Path, sk.Name, core.TruncateRunes(sk.Description, maxDesc)))
 			}
 		}
 	}
@@ -537,7 +537,7 @@ func (s *SkillsExtension) onPluginsChanged(_ *core.Call) error {
 }
 
 func (s *SkillsExtension) onAgentSections(call *core.Call) error {
-	appendRenderedSection(call, "skills", 0, s.loadPromptTemplate(), "{skills}", s.Listing())
+	appendRenderedSection(call, "skills", 0, s.LoadPromptTemplate(), "{skills}", s.Listing())
 	return nil
 }
 
@@ -549,9 +549,26 @@ func (s *SkillsExtension) Plugin() core.Plugin {
 			Description: "Skill-Erkennung aus Plugins und Roots sowie System-Prompt-Section skills",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.After("kernel.configure", 0, s.onKernelConfigure)
-			reg.After("plugins.changed", 0, s.onPluginsChanged)
-			reg.After("agent.sections", 0, s.onAgentSections)
+			reg.After(core.HookKernelConfigure, 0, s.onKernelConfigure)
+			reg.After(core.HookPluginsChanged, 0, s.onPluginsChanged)
+			reg.After(core.HookAgentSections, 0, s.onAgentSections)
 		},
 	}
+}
+
+// CloneWithConfig erstellt eine Kopie der SkillsExtension mit gegebener Config und uebernimmt
+// einen bereits ermittelten Discovery-Snapshot threadsicher.
+func (s *SkillsExtension) CloneWithConfig(cfg *core.Config) *SkillsExtension {
+	if s == nil {
+		return NewSkillsExtension(cfg, nil, nil)
+	}
+	ext := NewSkillsExtension(cfg, s.Hooks, s.Plugins)
+	s.mu.RLock()
+	if s.discovered {
+		ext.discovered = true
+		ext.lastCwd = s.lastCwd
+		ext.skills = append([]Skill(nil), s.skills...)
+	}
+	s.mu.RUnlock()
+	return ext
 }

@@ -14,7 +14,7 @@ This document details all structural, functional, and security extensions in `s0
 |---|---|---|
 | Runtime & Packaging | Python + `uv` + external packages (`pyproject.toml`, `uv.lock`) | Go `1.26+` single binary (`CGO_ENABLED=0`, Linux & macOS `amd64`/`arm64`) with zero external `go.mod` dependencies + `embed.FS` |
 | Bundled Plugins | 11 (`acp`, `anthropic`, `codex`, `gemini`, `goal`, `heal`, `image`, `pipe`, `tips`, `transcript`, `update`) | 19 (**+8 new:** `router`, `review`, `mcp`, `memory`, `websearch`, `stats`, `voice`, `kimi`; zero cross-plugin/extension coupling) |
-| Core Extensions | 28 core extensions | 30 core extensions (**+2 new:** `usage`, `branch`) |
+| Core Runtime Plugins | 28 core extensions | 30 core runtime plugins (27 core extensions across `internal/extensions/{,tui,session,compact}` + 3 core subsystems: `terminal`, `chat`, `agent`) |
 | Security & Isolation | Basic trust flag | `/trust` + `os.Root` symlink containment, `SanitizedChildEnv`, secret redaction (`internal/redact`), `0600` tokens |
 | Context & Process Protection | Direct terminal output | Automatic spill-to-file (`/tmp/s0lite-out-*/out-*.txt`) + chat retention (`cleanup`) |
 | Isolated LLM Calls | Main transcript only | `llm.Client.CompleteIsolated` without mutating chat history |
@@ -69,12 +69,12 @@ This document details all structural, functional, and security extensions in `s0
 ## 3. New Core Extensions & Kernel Enhancements
 
 ### 3.1 Exact Cost, Token & Rate-Limit Telemetry (`usage` + `internal/usage/`)
-- **Path:** `internal/extensions/usage.go`, `internal/usage/`, `assets/prices.json`
+- **Path:** `internal/extensions/compact/usage.go`, `internal/usage/`, `assets/prices.json`
 - **What's new:** Custom `Decimal` arithmetic (no IEEE-754 float drift) backed by the embedded `assets/prices.json` pricing table (with config override). Provides 5 statusline items (`input`, `output`, `token_cache`, `cost` split as `<session>/<review>`, `limits`) and persists `usage` per chat in `~/.s0lite/chats/<id>/meta.json`.
 - **Rationale:** Makes token consumption, prompt-cache hit rate, and real USD costs inspectable in real time and after each session — a core foundation for cost control and benchmarks.
 
 ### 3.2 Git Branch Statusline (`branch`)
-- **Path:** `internal/extensions/branch.go`
+- **Path:** `internal/extensions/session/branch.go`
 - **What's new:** Displays the active Git branch of the working directory directly in the status bar (hardened via `os.Root` / canonical paths).
 - **Rationale:** Prevents branch mix-ups when working across multiple branches without extra shell checks.
 

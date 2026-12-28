@@ -21,6 +21,8 @@ import (
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/extensions/session"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/terminal"
 	"github.com/Sternrassler/s0lite/internal/tools"
@@ -99,8 +101,8 @@ type pipeHarness struct {
 	client  *llm.Client
 	tools   *tools.Registry
 	agent   *agent.Agent
-	session *extensions.SessionExtension
-	steer   *extensions.SteerExtension
+	session *session.SessionExtension
+	steer   *session.SteerExtension
 	pipe    *Extension
 	ui      *core.UI
 }
@@ -174,11 +176,11 @@ func newPipeHarness(t *testing.T, stdin io.Reader, stdout, stderr io.Writer, moc
 	paramsExt := extensions.NewParamsExtension(cfg, hooks, ui)
 	reasonExt := extensions.NewReasoningExtension(cfg, hooks, ui)
 	modelExt := extensions.NewModelExtension(cfg, hooks, client, ui)
-	inpExt := extensions.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
-	progExt := extensions.NewProgressExtension(cfg, hooks, store, client, inpExt, ui)
-	sessExt := extensions.NewSessionExtension(cfg, hooks, cmds, kernel, store, inpExt, ui)
+	inpExt := tui.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
+	progExt := tui.NewProgressExtension(cfg, hooks, store, client, inpExt, ui)
+	sessExt := session.NewSessionExtension(cfg, hooks, cmds, kernel, store, inpExt, ui)
 	sessExt.DisableForward = true
-	steerExt := extensions.NewSteerExtension(cfg, hooks, cmds, kernel, store, ag, inpExt, sessExt, ui)
+	steerExt := session.NewSteerExtension(cfg, hooks, cmds, kernel, store, ag, inpExt, sessExt, ui)
 	pipeExt := NewExtension(cfg, hooks, cmds, kernel, store, sessExt, ui)
 
 	hooks.After("kernel.message", 0, func(c *core.Call) error {

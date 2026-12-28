@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
@@ -280,7 +281,7 @@ func TestGitHubEphemeralSecretDialogOn401And404NotPersisted(t *testing.T) {
 
 			var secretPrompts atomic.Int32
 			hooks.Before("input.run", 0, func(c *core.Call) error {
-				box := c.Args[0].(*Box)
+				box := c.Args[0].(*tui.Box)
 				if box.Secret {
 					secretPrompts.Add(1)
 					c.SetResult(secretToken)

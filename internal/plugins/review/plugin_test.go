@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
@@ -43,7 +45,7 @@ type reviewPluginHarness struct {
 	toolsReg   *tools.Registry
 	ag         *agent.Agent
 	statusExt  *extensions.StatuslineExtension
-	inputExt   *extensions.InputExtension
+	inputExt   *tui.InputExtension
 	pluginsExt *extensions.PluginsExtension
 	reviewExt  *Extension
 }
@@ -82,7 +84,6 @@ func newReviewPluginHarness(t *testing.T, initialCfg map[string]any, httpClient 
 	hooks := core.NewHookRegistry()
 	cmds := core.NewCommandRegistry()
 	plugins := core.NewPluginRegistry()
-	llm.Presets.RegisterHooks(hooks)
 
 	var stdout, stderr bytes.Buffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
@@ -101,7 +102,7 @@ func newReviewPluginHarness(t *testing.T, initialCfg map[string]any, httpClient 
 	ag := agent.NewAgent(store, client, toolsReg, hooks, cmds, cfg)
 
 	statusExt := extensions.NewStatuslineExtension(cfg, hooks, ui)
-	inputExt := extensions.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
+	inputExt := tui.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
 	pluginsExt := extensions.NewPluginsExtension(cfg, hooks, cmds, plugins, kernel, ag, ui, nil)
 	reviewExt := NewExtension(cfg, hooks, kernel, store, ag, client, toolsReg, inputExt, ui)
 
@@ -385,7 +386,7 @@ func TestReviewCommandsProviderToggleCascadeModeAndStatus(t *testing.T) {
 	pr, pw := io.Pipe()
 	ttyUI := core.NewUI(pr, io.Discard, io.Discard, func() bool { return true })
 	ttyUI.IsStdinTTY = func() bool { return true }
-	ttyInput := extensions.NewInputExtension(h.cfg, h.hooks, h.cmds, h.kernel, h.store, ttyUI)
+	ttyInput := tui.NewInputExtension(h.cfg, h.hooks, h.cmds, h.kernel, h.store, ttyUI)
 	ttyInput.AskingFunc = func() bool { return true }
 	h.reviewExt.Input = ttyInput
 
@@ -401,7 +402,7 @@ func TestReviewCommandsProviderToggleCascadeModeAndStatus(t *testing.T) {
 	})
 
 	runCtx, cancelRun := context.WithCancel(context.Background())
-	box := extensions.NewBox()
+	box := tui.NewBox()
 	box.Session = true
 	runDone := make(chan error, 1)
 	go func() {
@@ -588,14 +589,14 @@ func TestReviewRunApproveVerifyAndToolsCommitAndWorkingTree(t *testing.T) {
 	if err := os.Remove(filepath.Join(h.repoDir, "notes.md")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
-	baseSHA, err := ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
+	baseSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeTestFile(t, filepath.Join(h.repoDir, "critical", "auth.go"), []byte("package critical\n\nfunc Check() bool { return true }\n"), 0o644)
 	runTestGit(t, h.repoDir, "add", "critical/auth.go")
 	runTestGit(t, h.repoDir, "commit", "-m", "add critical auth")
-	headSHA, err := ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
+	headSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -627,7 +628,7 @@ func TestReviewRunApproveVerifyAndToolsCommitAndWorkingTree(t *testing.T) {
 
 	// Artefakte prüfen.
 	taskID := h.store.ID()
-	runRep, ok := h.reviewExt.lastRunForTask(taskID)
+	runRep, ok := h.reviewExt.session.lastRunForTask(taskID)
 	if !ok {
 		t.Fatal("lastRunForTask fehlt nach /review run")
 	}

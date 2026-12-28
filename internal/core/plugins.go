@@ -6,11 +6,9 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 )
 
 // PluginMeta enthält die Metadaten aus plugin.json.
@@ -118,26 +116,19 @@ func (p *PluginRegistrar) RegisterCommand(cmd Command) {
 
 // Plugin repräsentiert ein gebündeltes oder auf der Festplatte gefundenes Plugin.
 //
-// Bei gesetztem InitWith wird der explizite PluginRegistrar ohne runtime.Stack
-// verwendet (auch aus Kind-Goroutines); dessen Methoden registrieren in alle an
-// die PluginRegistry gebundenen Hook- und Command-Registries (ohne Fallback auf
-// globale Registries bei ungebundenen isolierten Instanzen). Für das
-// spezifikationskonforme Init() ohne Parameter gilt der Vertrag: Alle Hooks und
-// Commands müssen synchron innerhalb der Goroutine registriert werden, die Init
-// ausführt, und wirken jeweils nur auf die konkret aufgerufene Registry.
+// Über InitWith registriert das Plugin seine Hooks und Commands explizit an
+// dem bereitgestellten PluginRegistrar ohne globale Singletons.
 type Plugin struct {
 	Name     string
 	Path     string
 	Bundled  bool
 	Meta     PluginMeta
-	Init     func()
 	InitWith func(reg *PluginRegistrar)
 }
 
 // PluginRegistry verwaltet gebündelte, gefundene und geladene Plugins.
 type PluginRegistry struct {
 	mu           sync.RWMutex
-	initMu       sync.Mutex
 	bundled      map[string]Plugin
 	loaded       []Plugin
 	initialized  map[string]struct{}
@@ -157,116 +148,6 @@ func NewPluginRegistry() *PluginRegistry {
 		hookRegs:     make(map[*HookRegistry]struct{}),
 		cmdRegs:      make(map[*CommandRegistry]struct{}),
 	}
-}
-
-// Plugins ist die globale Standard-Plugin-Registry.
-var Plugins = NewPluginRegistry()
-
-func init() {
-	Plugins.Bind(Hooks, Commands)
-}
-
-var (
-	activePluginInitCount atomic.Int32
-	activePluginScopesMu  sync.RWMutex
-	activePluginScopes    = make(map[uint64]pluginInitScope)
-)
-
-type pluginInitScope struct {
-	reg  *PluginRegistry
-	name string
-}
-
-// currentGoroutineID liest die numerische Goroutine-ID aus dem Kopf von runtime.Stack
-// ("goroutine <id> [...]"). Da runtime.Stack kein stabiles öffentliches ID-API
-// garantiert, liefert die Funktion bei unerwartetem Format (0, false), sodass
-// Aufrufer ohne Zuordnung fortfahren.
-func currentGoroutineID() (uint64, bool) {
-	var buf [64]byte
-	n := runtime.Stack(buf[:], false)
-	const prefix = "goroutine "
-	if n <= len(prefix) || string(buf[:len(prefix)]) != prefix {
-		return 0, false
-	}
-	var id uint64
-	digits := 0
-	i := len(prefix)
-	for ; i < n; i++ {
-		c := buf[i]
-		if c < '0' || c > '9' {
-			break
-		}
-		id = id*10 + uint64(c-'0')
-		digits++
-	}
-	return id, digits > 0 && i < n && buf[i] == ' '
-}
-
-func currentActivePluginForRegistry[T disableableRegistry](reg T, has func(*PluginRegistry, T) bool, tryBind func(*PluginRegistry, T) bool) string {
-	if activePluginInitCount.Load() == 0 {
-		return ""
-	}
-	gid, ok := currentGoroutineID()
-	if !ok {
-		return ""
-	}
-	activePluginScopesMu.RLock()
-	scope, exists := activePluginScopes[gid]
-	activePluginScopesMu.RUnlock()
-	if !exists || scope.reg == nil || scope.name == "" {
-		return ""
-	}
-	if has(scope.reg, reg) || tryBind(scope.reg, reg) {
-		return scope.name
-	}
-	return ""
-}
-
-func currentActivePluginForHookRegistry(h *HookRegistry) string {
-	return currentActivePluginForRegistry(h, (*PluginRegistry).hasHookRegistry, (*PluginRegistry).tryBindHookRegistryIfUnbound)
-}
-
-func currentActivePluginForCommandRegistry(c *CommandRegistry) string {
-	return currentActivePluginForRegistry(c, (*PluginRegistry).hasCommandRegistry, (*PluginRegistry).tryBindCommandRegistryIfUnbound)
-}
-
-func hasRegistry[T comparable](r *PluginRegistry, reg T, getSet func(*PluginRegistry) map[T]struct{}) bool {
-	var zero T
-	if r == nil || reg == zero {
-		return false
-	}
-	r.mu.RLock()
-	_, ok := getSet(r)[reg]
-	r.mu.RUnlock()
-	return ok
-}
-
-func tryBindRegistryIfUnbound[T disableableRegistry](r *PluginRegistry, reg T, setPtr func(*PluginRegistry) *map[T]struct{}) bool {
-	var zero T
-	if r == nil || reg == zero {
-		return false
-	}
-	r.mu.Lock()
-	sp := setPtr(r)
-	if len(*sp) > 0 {
-		_, ok := (*sp)[reg]
-		r.mu.Unlock()
-		return ok
-	}
-	if *sp == nil {
-		*sp = make(map[T]struct{})
-	}
-	(*sp)[reg] = struct{}{}
-	var disabledCopy map[string]bool
-	if len(r.disabled) > 0 {
-		disabledCopy = make(map[string]bool, len(r.disabled))
-		maps.Copy(disabledCopy, r.disabled)
-	}
-	r.mu.Unlock()
-	if disabledCopy != nil {
-		reg.setDisabledPlugins(disabledCopy)
-	}
-	return true
 }
 
 func bindRegistry[T disableableRegistry](r *PluginRegistry, reg T, setPtr func(*PluginRegistry) *map[T]struct{}) {
@@ -292,22 +173,6 @@ func bindRegistry[T disableableRegistry](r *PluginRegistry, reg T, setPtr func(*
 	if disabledCopy != nil {
 		reg.setDisabledPlugins(disabledCopy)
 	}
-}
-
-func (r *PluginRegistry) hasHookRegistry(h *HookRegistry) bool {
-	return hasRegistry(r, h, func(pr *PluginRegistry) map[*HookRegistry]struct{} { return pr.hookRegs })
-}
-
-func (r *PluginRegistry) tryBindHookRegistryIfUnbound(h *HookRegistry) bool {
-	return tryBindRegistryIfUnbound(r, h, func(pr *PluginRegistry) *map[*HookRegistry]struct{} { return &pr.hookRegs })
-}
-
-func (r *PluginRegistry) hasCommandRegistry(c *CommandRegistry) bool {
-	return hasRegistry(r, c, func(pr *PluginRegistry) map[*CommandRegistry]struct{} { return pr.cmdRegs })
-}
-
-func (r *PluginRegistry) tryBindCommandRegistryIfUnbound(c *CommandRegistry) bool {
-	return tryBindRegistryIfUnbound(r, c, func(pr *PluginRegistry) *map[*CommandRegistry]struct{} { return &pr.cmdRegs })
 }
 
 // Bind bindet die angegebenen Hook- und/oder Command-Registries an diese PluginRegistry.
@@ -482,42 +347,16 @@ func (r *PluginRegistry) updateDisabledState(found []Plugin, enabledSet map[stri
 	}
 }
 
-// RunInit führt p.InitWith (bevorzugt, ohne runtime.Stack-Abhängigkeit) oder p.Init
-// gegen diese PluginRegistry aus.
+// RunInit führt p.InitWith gegen diese PluginRegistry aus.
 func (r *PluginRegistry) RunInit(p Plugin) {
-	if p.InitWith != nil {
-		p.InitWith(&PluginRegistrar{registry: r, plugin: p.Name})
+	if r == nil || p.InitWith == nil {
 		return
 	}
-	if p.Init == nil {
-		return
-	}
-	r.initMu.Lock()
-	defer r.initMu.Unlock()
-
-	if gid, ok := currentGoroutineID(); ok {
-		activePluginScopesMu.Lock()
-		prev, hadPrev := activePluginScopes[gid]
-		activePluginScopes[gid] = pluginInitScope{reg: r, name: p.Name}
-		activePluginScopesMu.Unlock()
-		activePluginInitCount.Add(1)
-		defer func() {
-			activePluginInitCount.Add(-1)
-			activePluginScopesMu.Lock()
-			if hadPrev {
-				activePluginScopes[gid] = prev
-			} else {
-				delete(activePluginScopes, gid)
-			}
-			activePluginScopesMu.Unlock()
-		}()
-	}
-
-	p.Init()
+	p.InitWith(&PluginRegistrar{registry: r, plugin: p.Name})
 }
 
 func (r *PluginRegistry) ensurePluginInit(p Plugin) {
-	if p.Init == nil && p.InitWith == nil {
+	if p.InitWith == nil {
 		return
 	}
 	for {

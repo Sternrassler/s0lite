@@ -472,56 +472,12 @@ func (s *Shell) waitForCommand(ctx context.Context, profile TimeoutProfile, back
 	hasNewOut := false
 
 	for {
-		s.mu.Lock()
-		if !s.running {
-			res := s.cmdResult
-			s.fgWaiting = false
-			s.mu.Unlock()
+		doneCh, notifyCh, closedCh, curDelta, finished, res := s.pollWaitState()
+		if finished {
 			return res
 		}
-		doneCh := s.doneCh
-		notifyCh := s.notifyCh
-		closedCh := s.closedCh
-		curDelta := s.snapshotDeltaLocked()
-		s.mu.Unlock()
 
-		var nextDeadline time.Time
-		reason := ""
-
-		if background {
-			nextDeadline = callStart.Add(grace)
-			reason = "background"
-		} else {
-			if profile.Total > 0 {
-				nextDeadline = callStart.Add(profile.Total)
-				reason = fmt.Sprintf("total timeout %s", profile.Total)
-			}
-			if !hasNewOut {
-				if profile.NoOutput > 0 {
-					d := callStart.Add(profile.NoOutput)
-					if nextDeadline.IsZero() || d.Before(nextDeadline) {
-						nextDeadline = d
-						reason = fmt.Sprintf("no output for %s", profile.NoOutput)
-					}
-				}
-			} else {
-				if profile.Idle > 0 {
-					d := lastOut.Add(profile.Idle)
-					if nextDeadline.IsZero() || d.Before(nextDeadline) {
-						nextDeadline = d
-						reason = fmt.Sprintf("no new output for %s", profile.Idle)
-					}
-				}
-				if profile.Dialog > 0 && isDialogOutput(curDelta) {
-					d := lastOut.Add(profile.Dialog)
-					if nextDeadline.IsZero() || d.Before(nextDeadline) {
-						nextDeadline = d
-						reason = fmt.Sprintf("dialog prompt idle for %s", profile.Dialog)
-					}
-				}
-			}
-		}
-
+		nextDeadline, reason := computeWaitDeadline(callStart, lastOut, hasNewOut, curDelta, profile, background, grace)
 		var timer *time.Timer
 		var timerC <-chan time.Time
 		if !nextDeadline.IsZero() {
@@ -532,120 +488,154 @@ func (s *Shell) waitForCommand(ctx context.Context, profile TimeoutProfile, back
 
 		select {
 		case <-doneCh:
-			if timer != nil {
-				timer.Stop()
-			}
-			s.mu.Lock()
-			res := s.cmdResult
-			s.fgWaiting = false
-			s.mu.Unlock()
-			return res
+			stopTimer(timer)
+			return s.finishWaitResult()
 
 		case <-closedCh:
-			if timer != nil {
-				timer.Stop()
-			}
-			s.mu.Lock()
-			s.fgWaiting = false
-			s.mu.Unlock()
-			return Result{
-				Output:   "[session closed]",
-				OK:       new(false),
-				ExitCode: 1,
-			}
+			stopTimer(timer)
+			s.clearFgWaiting()
+			return Result{Output: "[session closed]", OK: new(false), ExitCode: 1}
 
 		case <-notifyCh:
-			if timer != nil {
-				timer.Stop()
-			}
+			stopTimer(timer)
 			hasNewOut = true
 			lastOut = time.Now()
 
 		case <-timerC:
-			s.mu.Lock()
-			if !s.running {
-				res := s.cmdResult
-				s.fgWaiting = false
-				s.mu.Unlock()
-				return res
-			}
-			if background {
-				s.fgWaiting = false
-				s.bg = true
-				s.mu.Unlock()
-				return Result{
-					Output: BackgroundRunningMessage,
-					OK:     nil,
-				}
-			}
-			out := strings.TrimRight(s.consumeDeltaLocked(), "\n")
-			s.fgWaiting = false
-			s.mu.Unlock()
-			note := fmt.Sprintf("[Timed out (%s). %s]", reason, TimeoutHint)
-			if out != "" {
-				out += "\n" + note
-			} else {
-				out = note
-			}
-			return Result{
-				Output: out,
-				OK:     nil,
-			}
+			return s.handleWaitTimeout(background, reason)
 
 		case <-ctx.Done():
-			if timer != nil {
-				timer.Stop()
-			}
-			s.mu.Lock()
-			pty := s.pty
-			s.mu.Unlock()
-			if pty != nil && pty.Master != nil {
-				_, _ = pty.Master.Write([]byte("\x03"))
-			}
-			drainTimer := time.NewTimer(350 * time.Millisecond)
-			select {
-			case <-doneCh:
-				drainTimer.Stop()
-				s.mu.Lock()
-				res := s.cmdResult
-				s.fgWaiting = false
-				s.mu.Unlock()
-				if res.Output != "" {
-					res.Output += "\n[Cancelled]"
-				} else {
-					res.Output = "[Cancelled]"
-				}
-				res.OK = new(false)
-				return res
-			case <-drainTimer.C:
-				s.mu.Lock()
-				if !s.running {
-					res := s.cmdResult
-					s.fgWaiting = false
-					s.mu.Unlock()
-					if res.Output != "" {
-						res.Output += "\n[Cancelled]"
-					} else {
-						res.Output = "[Cancelled]"
-					}
-					res.OK = new(false)
-					return res
-				}
-				out := strings.TrimRight(s.consumeDeltaLocked(), "\n")
-				s.fgWaiting = false
-				s.mu.Unlock()
-				if out != "" {
-					out += "\n[Cancelled]"
-				} else {
-					out = "[Cancelled]"
-				}
-				return Result{
-					Output:   out,
-					OK:       new(false),
-					ExitCode: 130,
-				}
-			}
+			stopTimer(timer)
+			return s.handleWaitCancel(doneCh)
 		}
+	}
+}
+
+func stopTimer(t *time.Timer) {
+	if t != nil {
+		t.Stop()
+	}
+}
+
+func (s *Shell) pollWaitState() (<-chan struct{}, <-chan struct{}, <-chan struct{}, string, bool, Result) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.running {
+		res := s.cmdResult
+		s.fgWaiting = false
+		return nil, nil, nil, "", true, res
+	}
+	return s.doneCh, s.notifyCh, s.closedCh, s.snapshotDeltaLocked(), false, Result{}
+}
+
+func (s *Shell) finishWaitResult() Result {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	res := s.cmdResult
+	s.fgWaiting = false
+	return res
+}
+
+func (s *Shell) clearFgWaiting() {
+	s.mu.Lock()
+	s.fgWaiting = false
+	s.mu.Unlock()
+}
+
+func earlierDeadline(cur time.Time, curReason string, cand time.Time, candReason string) (time.Time, string) {
+	if cur.IsZero() || cand.Before(cur) {
+		return cand, candReason
+	}
+	return cur, curReason
+}
+
+func computeWaitDeadline(callStart, lastOut time.Time, hasNewOut bool, curDelta string, profile TimeoutProfile, background bool, grace time.Duration) (time.Time, string) {
+	if background {
+		return callStart.Add(grace), "background"
+	}
+	var nextDeadline time.Time
+	reason := ""
+	if profile.Total > 0 {
+		nextDeadline = callStart.Add(profile.Total)
+		reason = fmt.Sprintf("total timeout %s", profile.Total)
+	}
+	if !hasNewOut {
+		if profile.NoOutput > 0 {
+			nextDeadline, reason = earlierDeadline(nextDeadline, reason, callStart.Add(profile.NoOutput), fmt.Sprintf("no output for %s", profile.NoOutput))
+		}
+		return nextDeadline, reason
+	}
+	if profile.Idle > 0 {
+		nextDeadline, reason = earlierDeadline(nextDeadline, reason, lastOut.Add(profile.Idle), fmt.Sprintf("no new output for %s", profile.Idle))
+	}
+	if profile.Dialog > 0 && isDialogOutput(curDelta) {
+		nextDeadline, reason = earlierDeadline(nextDeadline, reason, lastOut.Add(profile.Dialog), fmt.Sprintf("dialog prompt idle for %s", profile.Dialog))
+	}
+	return nextDeadline, reason
+}
+
+func (s *Shell) handleWaitTimeout(background bool, reason string) Result {
+	s.mu.Lock()
+	if !s.running {
+		res := s.cmdResult
+		s.fgWaiting = false
+		s.mu.Unlock()
+		return res
+	}
+	if background {
+		s.fgWaiting = false
+		s.bg = true
+		s.mu.Unlock()
+		return Result{Output: BackgroundRunningMessage, OK: nil}
+	}
+	out := strings.TrimRight(s.consumeDeltaLocked(), "\n")
+	s.fgWaiting = false
+	s.mu.Unlock()
+	note := fmt.Sprintf("[Timed out (%s). %s]", reason, TimeoutHint)
+	if out != "" {
+		out += "\n" + note
+	} else {
+		out = note
+	}
+	return Result{Output: out, OK: nil}
+}
+
+func appendCancelledNote(out string) string {
+	if out != "" {
+		return out + "\n[Cancelled]"
+	}
+	return "[Cancelled]"
+}
+
+func (s *Shell) handleWaitCancel(doneCh <-chan struct{}) Result {
+	s.mu.Lock()
+	pty := s.pty
+	s.mu.Unlock()
+	if pty != nil && pty.Master != nil {
+		_, _ = pty.Master.Write([]byte("\x03"))
+	}
+	drainTimer := time.NewTimer(350 * time.Millisecond)
+	defer drainTimer.Stop()
+	select {
+	case <-doneCh:
+		res := s.finishWaitResult()
+		res.Output = appendCancelledNote(res.Output)
+		res.OK = new(false)
+		return res
+	case <-drainTimer.C:
+		s.mu.Lock()
+		if !s.running {
+			res := s.cmdResult
+			s.fgWaiting = false
+			s.mu.Unlock()
+			res.Output = appendCancelledNote(res.Output)
+			res.OK = new(false)
+			return res
+		}
+		out := strings.TrimRight(s.consumeDeltaLocked(), "\n")
+		s.fgWaiting = false
+		s.mu.Unlock()
+		return Result{Output: appendCancelledNote(out), OK: new(false), ExitCode: 130}
 	}
 }
 

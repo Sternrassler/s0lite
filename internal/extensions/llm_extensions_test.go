@@ -1,4 +1,4 @@
-package extensions
+package extensions_test
 
 import (
 	"bytes"
@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/extensions/compact"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/testutil"
 )
@@ -70,8 +72,8 @@ func TestParamsMergeCleanAndSlashPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	modelExt := NewModelExtension(cfg, hooks, nil, ui)
-	paramsExt := NewParamsExtension(cfg, hooks, ui)
+	modelExt := extensions.NewModelExtension(cfg, hooks, nil, ui)
+	paramsExt := extensions.NewParamsExtension(cfg, hooks, ui)
 	testutil.InitPlugin(modelExt.Plugin(), hooks, cmds)
 	testutil.InitPlugin(paramsExt.Plugin(), hooks, cmds)
 
@@ -126,9 +128,9 @@ func TestReasoningAliasesOptionsFieldAndDefaultNull(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	modelExt := NewModelExtension(cfg, hooks, nil, ui)
-	paramsExt := NewParamsExtension(cfg, hooks, ui)
-	reasonExt := NewReasoningExtension(cfg, hooks, ui)
+	modelExt := extensions.NewModelExtension(cfg, hooks, nil, ui)
+	paramsExt := extensions.NewParamsExtension(cfg, hooks, ui)
+	reasonExt := extensions.NewReasoningExtension(cfg, hooks, ui)
 	testutil.InitPlugin(modelExt.Plugin(), hooks, cmds)
 	testutil.InitPlugin(paramsExt.Plugin(), hooks, cmds)
 	testutil.InitPlugin(reasonExt.Plugin(), hooks, cmds)
@@ -213,9 +215,9 @@ func TestReasoningAliasesOptionsFieldAndDefaultNull(t *testing.T) {
 func TestCacheTrackingResetContextAndStatusline(t *testing.T) {
 	cfg, hooks, cmds, ui, _ := setupExtensionTestEnv(t)
 
-	cacheExt := NewCacheExtension(cfg, hooks)
+	cacheExt := compact.NewCacheExtension(cfg, hooks)
 	testutil.InitPlugin(cacheExt.Plugin(), hooks, nil)
-	modelExt := NewModelExtension(cfg, hooks, nil, ui)
+	modelExt := extensions.NewModelExtension(cfg, hooks, nil, ui)
 	testutil.InitPlugin(modelExt.Plugin(), hooks, cmds)
 
 	// 1. Request wird noch nicht getrackt ("ab dem 2. Request").
@@ -271,7 +273,7 @@ func TestCacheTrackingResetContextAndStatusline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctxStats, ok := ctxRes.(CacheStats)
+	ctxStats, ok := ctxRes.(compact.CacheStats)
 	if !ok || ctxStats.Percent != 97 {
 		t.Fatalf("context.info lieferte unerwartete Daten: %#v", ctxRes)
 	}
@@ -336,10 +338,10 @@ func TestModelExtensionCommandsAndHooksAndCompleteIntegration(t *testing.T) {
 	}
 
 	client := llm.NewClient(cfg, hooks, srv.Client())
-	modelExt := NewModelExtension(cfg, hooks, client, ui)
-	paramsExt := NewParamsExtension(cfg, hooks, ui)
-	reasonExt := NewReasoningExtension(cfg, hooks, ui)
-	cacheExt := NewCacheExtension(cfg, hooks)
+	modelExt := extensions.NewModelExtension(cfg, hooks, client, ui)
+	paramsExt := extensions.NewParamsExtension(cfg, hooks, ui)
+	reasonExt := extensions.NewReasoningExtension(cfg, hooks, ui)
+	cacheExt := compact.NewCacheExtension(cfg, hooks)
 
 	testutil.InitPlugin(modelExt.Plugin(), hooks, cmds)
 	testutil.InitPlugin(paramsExt.Plugin(), hooks, cmds)
@@ -397,7 +399,7 @@ func TestModelExtensionCommandsAndHooksAndCompleteIntegration(t *testing.T) {
 		t.Fatalf("Gesendeter Request-Body unerwartet: %#v", sentBody)
 	}
 	if st := cacheExt.Stats(); st.Requests != 2 || st.Known != 100 || st.Cached != 80 || st.Percent != 80 {
-		t.Fatalf("CacheStats nach 2 Requests unerwartet: %#v", st)
+		t.Fatalf("compact.CacheStats nach 2 Requests unerwartet: %#v", st)
 	}
 
 	// Erweiterbare ChooseProvider/ChooseModel-Hooks für #7 prüfen.
@@ -424,7 +426,7 @@ func TestModelExtensionCommandsAndHooksAndCompleteIntegration(t *testing.T) {
 
 func TestCacheExtensionIgnoresErrorInLLMComplete(t *testing.T) {
 	cfg, hooks, _, _, _ := setupExtensionTestEnv(t)
-	cacheExt := NewCacheExtension(cfg, hooks)
+	cacheExt := compact.NewCacheExtension(cfg, hooks)
 	testutil.InitPlugin(cacheExt.Plugin(), hooks, nil)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -442,6 +444,6 @@ func TestCacheExtensionIgnoresErrorInLLMComplete(t *testing.T) {
 	}
 
 	if st := cacheExt.Stats(); st.Requests != 0 || st.Known != 0 || st.Cached != 0 {
-		t.Fatalf("CacheExtension darf bei Fehler-Complete nichts zählen: %+v", st)
+		t.Fatalf("compact.CacheExtension darf bei Fehler-Complete nichts zählen: %+v", st)
 	}
 }

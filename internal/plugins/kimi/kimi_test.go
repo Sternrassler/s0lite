@@ -24,6 +24,8 @@ import (
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/extensions/compact"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/testutil"
 )
@@ -65,9 +67,9 @@ type dialogBoxView struct {
 
 func inspectDialogBox(arg any) (dialogBoxView, error) {
 	switch b := arg.(type) {
-	case *extensions.Box:
+	case *tui.Box:
 		if b == nil {
-			return dialogBoxView{}, fmt.Errorf("nil *extensions.Box")
+			return dialogBoxView{}, fmt.Errorf("nil *tui.Box")
 		}
 		return dialogBoxView{
 			label:    b.Label,
@@ -154,10 +156,6 @@ func TestKimiPresetPluginAndConfigOverrides(t *testing.T) {
 	}
 	if p.Name != "kimi" || p.Key != "$KIMI_API_KEY" || !p.HasKey || p.EffectiveAPI() != "chat" || p.URL != DefaultURL {
 		t.Fatalf("Preset() unerwartet: %#v", p)
-	}
-	regPreset, ok := llm.Presets.Get("kimi")
-	if !ok || regPreset.Key != "$KIMI_API_KEY" || regPreset.EffectiveAPI() != "chat" {
-		t.Fatalf("llm.Presets.Get(kimi) unerwartet: ok=%v preset=%#v", ok, regPreset)
 	}
 
 	cfg, _, _, plugins := setupKimiTestPlugin(t, nil)
@@ -331,7 +329,7 @@ func TestKimiDeviceCodeLoginKeepNewEscSanitizeAndAPIKey(t *testing.T) {
 	var onInputRun core.BeforeFunc
 	hooks.Before("input.run", 0, func(c *core.Call) error {
 		if onInputRun == nil {
-			return extensions.ErrDialogCancelled
+			return tui.ErrDialogCancelled
 		}
 		return onInputRun(c)
 	})
@@ -339,7 +337,7 @@ func TestKimiDeviceCodeLoginKeepNewEscSanitizeAndAPIKey(t *testing.T) {
 	var dialogRan atomic.Bool
 	onInputRun = func(_ *core.Call) error {
 		dialogRan.Store(true)
-		return extensions.ErrDialogCancelled
+		return tui.ErrDialogCancelled
 	}
 	suppressedCtx := core.WithAskingSuppressed(context.Background())
 	res, err := hooks.InvokeContext(suppressedCtx, "model.choose_provider", func(_ context.Context, _ *core.Call) (any, error) {
@@ -365,7 +363,7 @@ func TestKimiDeviceCodeLoginKeepNewEscSanitizeAndAPIKey(t *testing.T) {
 		case box.secret && strings.HasPrefix(box.label, "API Key ("):
 			c.SetResult("sk-kimi-from-dialog")
 		default:
-			return extensions.ErrDialogCancelled
+			return tui.ErrDialogCancelled
 		}
 		return nil
 	}
@@ -475,7 +473,7 @@ func TestKimiDeviceCodeLoginKeepNewEscSanitizeAndAPIKey(t *testing.T) {
 			c.SetResult("keep")
 			return nil
 		default:
-			return extensions.ErrDialogCancelled
+			return tui.ErrDialogCancelled
 		}
 	}
 	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
@@ -506,7 +504,7 @@ func TestKimiDeviceCodeLoginKeepNewEscSanitizeAndAPIKey(t *testing.T) {
 			c.SetResult("new")
 			return nil
 		default:
-			return extensions.ErrDialogCancelled
+			return tui.ErrDialogCancelled
 		}
 	}
 	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
@@ -533,7 +531,7 @@ func TestKimiDeviceCodeLoginKeepNewEscSanitizeAndAPIKey(t *testing.T) {
 				c.SetResult(authModeOAuth)
 				return nil
 			}
-			return extensions.ErrDialogCancelled
+			return tui.ErrDialogCancelled
 		}
 		if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
 			t.Fatalf("Esc bei %s hätte (0, nil) liefern müssen, bekam (%d, %v)", cancelAt, code, err)
@@ -566,7 +564,7 @@ func TestKimiDeviceCodeLoginKeepNewEscSanitizeAndAPIKey(t *testing.T) {
 			return nil
 		default:
 			<-c.Context.Done()
-			return extensions.ErrDialogCancelled
+			return tui.ErrDialogCancelled
 		}
 	}
 	raceCtx, raceCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -1396,7 +1394,7 @@ func TestKimiStatuslineLimitsClearedOnAPIKeySwitchAndLogout(t *testing.T) {
 	store.Start(nil)
 	t.Cleanup(store.End)
 
-	usageExt := extensions.NewUsageExtension(cfg, hooks, store)
+	usageExt := compact.NewUsageExtension(cfg, hooks, store)
 	testutil.InitPlugin(usageExt.Plugin(), hooks, nil)
 	statuslineExt := extensions.NewStatuslineExtension(cfg, hooks, ui)
 	testutil.InitPlugin(statuslineExt.Plugin(), hooks, nil)

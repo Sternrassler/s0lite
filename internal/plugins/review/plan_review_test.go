@@ -16,6 +16,7 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/extensions/compact"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/testutil"
 )
@@ -697,7 +698,7 @@ func TestPlanReviewUsageViaRunReviewPlanToolE2E(t *testing.T) {
 
 	statuslineExt := extensions.NewStatuslineExtension(cfg, hooks, nil)
 	testutil.InitPlugin(statuslineExt.Plugin(), hooks, nil)
-	usageExt := extensions.NewUsageExtension(cfg, hooks, nil)
+	usageExt := compact.NewUsageExtension(cfg, hooks, nil)
 	testutil.InitPlugin(usageExt.Plugin(), hooks, nil)
 
 	readinessDone := make(chan struct{})

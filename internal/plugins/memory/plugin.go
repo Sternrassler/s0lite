@@ -32,37 +32,7 @@ type Extension struct {
 // herkunftssicher auf (Repo-Config darf niemals auf "auto" hochstufen).
 func LoadConfig(cfg *core.Config, cwd string) Config {
 	out := DefaultConfig()
-	if cfg != nil {
-		if mv, ok := cfg.Get("memory"); ok && mv != nil {
-			if raw, err := json.Marshal(mv); err == nil {
-				var mcfg Config
-				if err := json.Unmarshal(raw, &mcfg); err == nil {
-					out.Enabled = mcfg.Enabled
-					out.Server = strings.TrimSpace(mcfg.Server)
-					if mcfg.TimeoutSeconds > 0 {
-						out.TimeoutSeconds = mcfg.TimeoutSeconds
-					}
-					if mcfg.Preload.Enabled {
-						out.Preload.Enabled = true
-					}
-					if strings.TrimSpace(mcfg.Preload.Query) != "" {
-						out.Preload.Query = strings.TrimSpace(mcfg.Preload.Query)
-					}
-					if mcfg.Preload.Limit > 0 {
-						out.Preload.Limit = mcfg.Preload.Limit
-					}
-					if mcfg.Preload.TokenBudget > 0 {
-						out.Preload.TokenBudget = mcfg.Preload.TokenBudget
-					}
-					out.PreCompactionHint = mcfg.PreCompactionHint
-					out.SessionSummary = mcfg.SessionSummary
-					if mcfg.ConsolidateReminderDays > 0 {
-						out.ConsolidateReminderDays = mcfg.ConsolidateReminderDays
-					}
-				}
-			}
-		}
-	}
+	applyMemoryConfigOverlay(&out, cfg)
 
 	var globalRaw, repoRaw []byte
 	if personal := core.Personal(""); strings.TrimSpace(personal) != "" {
@@ -163,4 +133,44 @@ func (e *Extension) Close() error {
 		return nil
 	}
 	return e.Client.Close()
+}
+
+func applyMemoryConfigOverlay(out *Config, cfg *core.Config) {
+	if out == nil || cfg == nil {
+		return
+	}
+	mv, ok := cfg.Get("memory")
+	if !ok || mv == nil {
+		return
+	}
+	raw, err := json.Marshal(mv)
+	if err != nil {
+		return
+	}
+	var mcfg Config
+	if err := json.Unmarshal(raw, &mcfg); err != nil {
+		return
+	}
+	out.Enabled = mcfg.Enabled
+	out.Server = strings.TrimSpace(mcfg.Server)
+	if mcfg.TimeoutSeconds > 0 {
+		out.TimeoutSeconds = mcfg.TimeoutSeconds
+	}
+	if mcfg.Preload.Enabled {
+		out.Preload.Enabled = true
+	}
+	if q := strings.TrimSpace(mcfg.Preload.Query); q != "" {
+		out.Preload.Query = q
+	}
+	if mcfg.Preload.Limit > 0 {
+		out.Preload.Limit = mcfg.Preload.Limit
+	}
+	if mcfg.Preload.TokenBudget > 0 {
+		out.Preload.TokenBudget = mcfg.Preload.TokenBudget
+	}
+	out.PreCompactionHint = mcfg.PreCompactionHint
+	out.SessionSummary = mcfg.SessionSummary
+	if mcfg.ConsolidateReminderDays > 0 {
+		out.ConsolidateReminderDays = mcfg.ConsolidateReminderDays
+	}
 }

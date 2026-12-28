@@ -5,16 +5,23 @@ linters:
   enable:
     - bodyclose
     - dupl
+    - errcheck
     - errorlint
+    - gocognit
     - govet
     - ineffassign
     - modernize
+    - nestif
     - noctx
     - staticcheck
     - unconvert
     - unparam
     - unused
   settings:
+    gocognit:
+      min-complexity: 75
+    nestif:
+      min-complexity: 13
     staticcheck:
       checks:
         - all
@@ -33,7 +40,10 @@ linters:
         linters:
           - bodyclose
           - dupl
+          - errcheck
           - errorlint
+          - gocognit
+          - nestif
           - noctx
           - unparam
       - path: _test\.go$

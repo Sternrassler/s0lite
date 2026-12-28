@@ -46,7 +46,7 @@ type Extension struct {
 // NewExtension erzeugt eine konfigurierte Heal-Extension.
 func NewExtension(cfg *core.Config, hooks *core.HookRegistry, client *llm.Client) *Extension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	return &Extension{
 		Config: cfg,
@@ -164,7 +164,7 @@ func (e *Extension) Plugin() core.Plugin {
 			if e == nil {
 				return
 			}
-			reg.After("llm.complete", 0, e.onLLMComplete)
+			reg.After(core.HookLLMComplete, 0, e.onLLMComplete)
 		},
 	}
 }

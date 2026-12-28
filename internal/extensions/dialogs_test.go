@@ -1,4 +1,4 @@
-package extensions
+package extensions_test
 
 import (
 	"bytes"
@@ -17,6 +17,9 @@ import (
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/extensions/session"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/testutil"
 )
@@ -49,7 +52,7 @@ func TestDialogsProviderAskSecretUseChangeAndNonTTY(t *testing.T) {
 		_ = os.Unsetenv("OPENAI_API_KEY")
 	})
 
-	modelExt := NewModelExtension(cfg, hooks, nil, ui)
+	modelExt := extensions.NewModelExtension(cfg, hooks, nil, ui)
 	testutil.InitPlugin(modelExt.Plugin(), hooks, cmds)
 
 	// 1. Non-TTY-Fallback listet Provider auf
@@ -70,7 +73,7 @@ func TestDialogsProviderAskSecretUseChangeAndNonTTY(t *testing.T) {
 
 	var dialogSteps []string
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		box := c.Args[0].(*Box)
+		box := c.Args[0].(*tui.Box)
 		dialogSteps = append(dialogSteps, box.Label)
 		switch {
 		case box.Label == "Provider":
@@ -78,7 +81,7 @@ func TestDialogsProviderAskSecretUseChangeAndNonTTY(t *testing.T) {
 		case box.Label == "ollama url":
 			c.SetResult("http://localhost:11435/v1")
 		default:
-			return ErrDialogCancelled
+			return tui.ErrDialogCancelled
 		}
 		return nil
 	})
@@ -102,7 +105,7 @@ func TestDialogsProviderAskSecretUseChangeAndNonTTY(t *testing.T) {
 	dialogSteps = nil
 	var sawSecret bool
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		box := c.Args[0].(*Box)
+		box := c.Args[0].(*tui.Box)
 		dialogSteps = append(dialogSteps, box.Label)
 		if box.Label == "Provider" {
 			c.SetResult("openai")
@@ -113,7 +116,7 @@ func TestDialogsProviderAskSecretUseChangeAndNonTTY(t *testing.T) {
 			c.SetResult("sk-first-secret")
 			return nil
 		}
-		return ErrDialogCancelled
+		return tui.ErrDialogCancelled
 	})
 
 	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
@@ -123,11 +126,11 @@ func TestDialogsProviderAskSecretUseChangeAndNonTTY(t *testing.T) {
 		t.Fatalf("Secret-Dialog Ergebnis unerwartet: sawSecret=%v env=%q", sawSecret, os.Getenv("OPENAI_API_KEY"))
 	}
 
-	// 4. TTY-Dialog wenn Key bereits existiert -> Choice use/change -> change -> neuer Secret-Dialog
+	// 4. TTY-Dialog wenn Key bereits existiert -> tui.Choice use/change -> change -> neuer Secret-Dialog
 	hooks.Clear("input.run")
 	dialogSteps = nil
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		box := c.Args[0].(*Box)
+		box := c.Args[0].(*tui.Box)
 		dialogSteps = append(dialogSteps, box.Label)
 		if box.Label == "Provider" {
 			c.SetResult("openai")
@@ -141,7 +144,7 @@ func TestDialogsProviderAskSecretUseChangeAndNonTTY(t *testing.T) {
 			c.SetResult("sk-updated-secret")
 			return nil
 		}
-		return ErrDialogCancelled
+		return tui.ErrDialogCancelled
 	})
 
 	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
@@ -157,7 +160,7 @@ func TestDialogsProviderAskSecretUseChangeAndNonTTY(t *testing.T) {
 	// 5. Abbruch (Esc) ändert aktiven Provider nicht
 	hooks.Clear("input.run")
 	hooks.Before("input.run", 0, func(_ *core.Call) error {
-		return ErrDialogCancelled
+		return tui.ErrDialogCancelled
 	})
 	if err := cfg.Save(map[string]any{"provider": "ollama"}, true); err != nil {
 		t.Fatal(err)
@@ -203,7 +206,7 @@ func TestDialogsModelAsyncLoadingFreeIDAndNonTTY(t *testing.T) {
 	}
 
 	client := llm.NewClient(cfg, hooks, srv.Client())
-	modelExt := NewModelExtension(cfg, hooks, client, ui)
+	modelExt := extensions.NewModelExtension(cfg, hooks, client, ui)
 	testutil.InitPlugin(modelExt.Plugin(), hooks, cmds)
 
 	// 1. TTY-Dialog mit async "Loading models..." -> nach Server-Antwort werden Choices befüllt & Note geleert
@@ -214,7 +217,7 @@ func TestDialogsModelAsyncLoadingFreeIDAndNonTTY(t *testing.T) {
 	var initialNote string
 	var loadedCount int
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		box := c.Args[0].(*Box)
+		box := c.Args[0].(*tui.Box)
 		_, initialNote = box.Snapshot()
 		if !box.FreeInput {
 			t.Error("Model-Dialog muss FreeInput=true für freie Modell-IDs setzen")
@@ -232,7 +235,7 @@ func TestDialogsModelAsyncLoadingFreeIDAndNonTTY(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		return ErrDialogCancelled
+		return tui.ErrDialogCancelled
 	})
 
 	if code, err := cmds.Run(context.Background(), "/model"); err != nil || code != 0 {
@@ -267,11 +270,11 @@ func TestDialogsReasoningTitleCleanupResumeAndTrust(t *testing.T) {
 	}
 
 	ag := agent.NewAgent(store, nil, nil, hooks, cmds, cfg)
-	modelExt := NewModelExtension(cfg, hooks, nil, ui)
-	reasonExt := NewReasoningExtension(cfg, hooks, ui)
-	titleExt := NewTitleExtension(store, ui)
-	cmdsExt := NewCommandsExtension(cfg, hooks, cmds, nil, store, ag, ui)
-	trustExt := NewTrustExtension(cfg, hooks, cmds, nil, store, ag, ui)
+	modelExt := extensions.NewModelExtension(cfg, hooks, nil, ui)
+	reasonExt := extensions.NewReasoningExtension(cfg, hooks, ui)
+	titleExt := session.NewTitleExtension(store, ui)
+	cmdsExt := extensions.NewCommandsExtension(cfg, hooks, cmds, nil, store, ag, ui)
+	trustExt := extensions.NewTrustExtension(cfg, hooks, cmds, nil, store, ag, ui)
 	store.Register(hooks, cmds)
 	testutil.InitPlugin(modelExt.Plugin(), hooks, cmds)
 	testutil.InitPlugin(reasonExt.Plugin(), hooks, cmds)
@@ -285,7 +288,7 @@ func TestDialogsReasoningTitleCleanupResumeAndTrust(t *testing.T) {
 		return nil
 	})
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		box := c.Args[0].(*Box)
+		box := c.Args[0].(*tui.Box)
 		if len(box.Choices) == 0 {
 			t.Fatalf("/reasoning Dialog erwartet Choices, bekam %#v", box)
 		}
@@ -346,7 +349,7 @@ func TestDialogsReasoningTitleCleanupResumeAndTrust(t *testing.T) {
 		return nil
 	})
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		box := c.Args[0].(*Box)
+		box := c.Args[0].(*tui.Box)
 		if box.Text != "7" {
 			t.Fatalf("/cleanup Dialog Default-Text = %q, erwartet \"7\"", box.Text)
 		}
@@ -360,7 +363,7 @@ func TestDialogsReasoningTitleCleanupResumeAndTrust(t *testing.T) {
 		t.Fatalf("cleanup Tage nach Dialog = %d, erwartet 30", gotCleanupDays)
 	}
 
-	// --- 4. /resume (via InputExtension chat.choose) ---
+	// --- 4. /resume (via tui.InputExtension chat.choose) ---
 	if err := store.AppendMessage(llm.Message{Role: "user", Content: "eins"}); err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +385,7 @@ func TestDialogsReasoningTitleCleanupResumeAndTrust(t *testing.T) {
 	var ttyOut, ttyErr bytes.Buffer
 	ttyUI := core.NewUI(pr, &ttyOut, &ttyErr, func() bool { return true })
 	ttyUI.IsStdinTTY = func() bool { return true }
-	inpExt := NewInputExtension(cfg, hooks, cmds, nil, store, ttyUI)
+	inpExt := tui.NewInputExtension(cfg, hooks, cmds, nil, store, ttyUI)
 	inpExt.AskingFunc = func() bool { return true }
 	inpExt.Register(hooks, cmds)
 
@@ -438,18 +441,18 @@ func TestDialogsReasoningTitleCleanupResumeAndTrust(t *testing.T) {
 		return nil
 	})
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		box := c.Args[0].(*Box)
+		box := c.Args[0].(*tui.Box)
 		if box.Label == "Untrusted project folders" || box.Label == "Trust project folders" {
 			c.SetResult("trust")
 			return nil
 		}
-		return ErrDialogCancelled
+		return tui.ErrDialogCancelled
 	})
 
-	// trust.choose via TTY-Dialog (promptChooseDialog)
-	choice, err := trustExt.promptChooseDialog(context.Background(), []string{projDir})
+	// trust.choose via TTY-Dialog (PromptChooseDialog)
+	choice, err := trustExt.PromptChooseDialog(context.Background(), []string{projDir})
 	if err != nil || choice != "trust" {
-		t.Fatalf("promptChooseDialog = (%q, %v), erwartet (\"trust\", nil)", choice, err)
+		t.Fatalf("PromptChooseDialog = (%q, %v), erwartet (\"trust\", nil)", choice, err)
 	}
 
 	// /trust via TTY-Dialog
@@ -462,7 +465,7 @@ func TestDialogsReasoningTitleCleanupResumeAndTrust(t *testing.T) {
 }
 
 func TestDialogsReviewRound2SecurityAndUXFixes(t *testing.T) {
-	// 1. /provider maskiert literale API-Keys in Labels und Choice-Descriptions (ID 094710df50f3)
+	// 1. /provider maskiert literale API-Keys in Labels und tui.Choice-Descriptions (ID 094710df50f3)
 	cfg, hooks, cmds, _, ui, _, _ := setupDialogTestEnv(t)
 	const literalSecret = "sk-super-secret-literal-999"
 	if err := cfg.Save(map[string]any{
@@ -476,7 +479,7 @@ func TestDialogsReviewRound2SecurityAndUXFixes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	modelExt := NewModelExtension(cfg, hooks, nil, ui)
+	modelExt := extensions.NewModelExtension(cfg, hooks, nil, ui)
 	testutil.InitPlugin(modelExt.Plugin(), hooks, cmds)
 
 	hooks.After("input.asking", 0, func(c *core.Call) error {
@@ -485,7 +488,7 @@ func TestDialogsReviewRound2SecurityAndUXFixes(t *testing.T) {
 	})
 	var inspectedTexts []string
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		box := c.Args[0].(*Box)
+		box := c.Args[0].(*tui.Box)
 		inspectedTexts = append(inspectedTexts, box.Label, box.Note)
 		for _, ch := range box.Choices {
 			inspectedTexts = append(inspectedTexts, ch.Label, ch.Description)
@@ -502,7 +505,7 @@ func TestDialogsReviewRound2SecurityAndUXFixes(t *testing.T) {
 			c.SetResult("")
 			return nil
 		}
-		return ErrDialogCancelled
+		return tui.ErrDialogCancelled
 	})
 
 	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
@@ -534,24 +537,24 @@ func TestDialogsReviewRound2SecurityAndUXFixes(t *testing.T) {
 		t.Fatal(err)
 	}
 	failClient := llm.NewClient(cfg, hooks, failSrv.Client())
-	failModelExt := NewModelExtension(cfg, hooks, failClient, ui)
+	failModelExt := extensions.NewModelExtension(cfg, hooks, failClient, ui)
 	failCmds := core.NewCommandRegistry()
 	testutil.InitPlugin(failModelExt.Plugin(), hooks, failCmds)
 
 	hooks.Clear("input.run")
 	var gotFetchErrNote string
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		box := c.Args[0].(*Box)
+		box := c.Args[0].(*tui.Box)
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
 			_, note := box.Snapshot()
 			if note != "" && note != "Loading models..." {
 				gotFetchErrNote = note
-				return ErrDialogCancelled
+				return tui.ErrDialogCancelled
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		return ErrDialogCancelled
+		return tui.ErrDialogCancelled
 	})
 	if code, err := failCmds.Run(context.Background(), "/model"); err != nil || code != 0 {
 		t.Fatalf("/model Fetch-Error Dialog = (%d, %v)", code, err)
@@ -574,19 +577,19 @@ func TestDialogsReviewRound2SecurityAndUXFixes(t *testing.T) {
 	var ttyOutT bytes.Buffer
 	ttyUIT := core.NewUI(prT, &ttyOutT, io.Discard, func() bool { return true })
 	ttyUIT.IsStdinTTY = func() bool { return true }
-	inpT := NewInputExtension(cfgT, hooksT, cmdsT, nil, storeT, ttyUIT)
+	inpT := tui.NewInputExtension(cfgT, hooksT, cmdsT, nil, storeT, ttyUIT)
 	inpT.AskingFunc = func() bool { return true }
 	inpT.Register(hooksT, cmdsT)
 
 	agT := agent.NewAgent(storeT, nil, nil, hooksT, cmdsT, cfgT)
-	trustExt := NewTrustExtension(cfgT, hooksT, cmdsT, nil, storeT, agT, uiT)
+	trustExt := extensions.NewTrustExtension(cfgT, hooksT, cmdsT, nil, storeT, agT, uiT)
 	testutil.InitPlugin(trustExt.Plugin(), hooksT, cmdsT)
 
 	// Ein einzelnes Enter im Startup-Trust-Dialog darf NICHT vertrauen, sondern muss 'skip' wählen
 	go func() {
 		_, _ = io.WriteString(pwT, "\r")
 	}()
-	gotStartupChoice, err := trustExt.promptChooseDialog(context.Background(), []string{projDir})
+	gotStartupChoice, err := trustExt.PromptChooseDialog(context.Background(), []string{projDir})
 	if err != nil || gotStartupChoice != "skip" {
 		t.Fatalf("Startup Trust-Dialog Enter-Default = (%q, %v), erwartet (\"skip\", nil)", gotStartupChoice, err)
 	}
@@ -607,7 +610,7 @@ func TestDialogsReviewRound2SecurityAndUXFixes(t *testing.T) {
 		cleanupDays, _ = c.Args[0].(int)
 		return nil
 	})
-	cmdsExt := NewCommandsExtension(cfgT, hooksT, cmdsT, nil, storeT, agT, uiT)
+	cmdsExt := extensions.NewCommandsExtension(cfgT, hooksT, cmdsT, nil, storeT, agT, uiT)
 	testutil.InitPlugin(cmdsExt.Plugin(), hooksT, cmdsT)
 
 	ttyOutT.Reset()

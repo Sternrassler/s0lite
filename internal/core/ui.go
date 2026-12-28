@@ -213,6 +213,15 @@ func SanitizeTerminalText(s string) string {
 	return sanitizeTerminalText(s)
 }
 
+// SanitizeSingleLine entfernt Terminal-Steuersequenzen und ersetzt Zeilenumbrüche
+// sowie Tabs durch Leerzeichen, sodass der Text sicher einzeilig darstellbar bleibt.
+func SanitizeSingleLine(s string) string {
+	cleaned := SanitizeTerminalText(s)
+	cleaned = strings.ReplaceAll(cleaned, "\n", " ")
+	cleaned = strings.ReplaceAll(cleaned, "\t", " ")
+	return cleaned
+}
+
 func sanitizeRawTerminalText(s string) string {
 	return stripControlSequencesWithOptions(s, true)
 }

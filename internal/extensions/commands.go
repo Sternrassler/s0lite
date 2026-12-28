@@ -13,6 +13,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/agent"
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 )
 
 // CommandsExtension stellt die eingebauten Session-Commands bereit:
@@ -50,7 +51,7 @@ func newSessionExtensionDeps(
 
 func (d *sessionExtensionDeps) hooks() *core.HookRegistry {
 	if d == nil {
-		return core.Hooks
+		return nil
 	}
 	return core.ResolveHooks(d.Hooks, nil)
 }
@@ -62,7 +63,7 @@ func (d *sessionExtensionDeps) commands() *core.CommandRegistry {
 	if d != nil && d.Kernel != nil && d.Kernel.Commands != nil {
 		return d.Kernel.Commands
 	}
-	return core.Commands
+	return nil
 }
 
 func (d *sessionExtensionDeps) ui() *core.UI {
@@ -173,7 +174,7 @@ func (c *CommandsExtension) writeCommandDetail(cmd *core.Command) {
 func (c *CommandsExtension) runHelpCommand(ctx context.Context, args string) (int, error) {
 	ui := c.ui()
 	cmdsReg := c.commands()
-	fields := commandFieldArgs(ctx, args)
+	fields := core.CommandFieldArgs(ctx, args)
 	if len(fields) > 0 {
 		target := strings.TrimSpace(fields[0])
 		if target != "" {
@@ -233,7 +234,7 @@ func (c *CommandsExtension) runHelpCommand(ctx context.Context, args string) (in
 
 func (c *CommandsExtension) runInitCommand(ctx context.Context, args string) (int, error) {
 	ui := c.ui()
-	fields := commandFieldArgs(ctx, args)
+	fields := core.CommandFieldArgs(ctx, args)
 	cwd := c.currentCwd()
 
 	shared := false
@@ -297,7 +298,7 @@ func (c *CommandsExtension) runInitCommand(ctx context.Context, args string) (in
 
 func (c *CommandsExtension) runCleanupCommand(ctx context.Context, args string) (int, error) {
 	days := 7
-	fields := commandFieldArgs(ctx, args)
+	fields := core.CommandFieldArgs(ctx, args)
 	if len(fields) > 0 {
 		parsed, err := strconv.Atoi(strings.TrimSpace(fields[0]))
 		if err != nil || parsed < 0 {
@@ -305,7 +306,7 @@ func (c *CommandsExtension) runCleanupCommand(ctx context.Context, args string) 
 		}
 		days = parsed
 	} else if core.Asking(ctx, c.hooks(), c.ui()) {
-		box := NewBox()
+		box := tui.NewBox()
 		box.Label = "Cleanup inactive chats older than (days)"
 		box.Text = "7"
 		box.Pos = 1
@@ -317,7 +318,7 @@ func (c *CommandsExtension) runCleanupCommand(ctx context.Context, args string) 
 			}
 			return ""
 		}
-		entered, cancelled, err := runDialog(ctx, c.hooks(), c.ui(), box)
+		entered, cancelled, err := tui.RunHookDialog(ctx, c.hooks(), c.ui(), box)
 		if err != nil {
 			return 1, err
 		}
@@ -331,7 +332,7 @@ func (c *CommandsExtension) runCleanupCommand(ctx context.Context, args string) 
 		days = parsed
 	}
 
-	if _, err := c.hooks().InvokeContext(ctx, "commands.cleanup", nil, days); err != nil {
+	if _, err := c.hooks().InvokeContext(ctx, core.HookCommandsCleanup, nil, days); err != nil {
 		return 1, err
 	}
 	return 0, nil
@@ -388,7 +389,7 @@ func (c *CommandsExtension) runReloadCommand(ctx context.Context, _ string) (int
 }
 
 func (c *CommandsExtension) runExitCommand(ctx context.Context, _ string) (int, error) {
-	if _, err := c.hooks().InvokeContext(ctx, "commands.shutdown", nil, false); err != nil {
+	if _, err := c.hooks().InvokeContext(ctx, core.HookCommandsShutdown, nil, false); err != nil {
 		return 1, err
 	}
 	if c.ExitFunc != nil {

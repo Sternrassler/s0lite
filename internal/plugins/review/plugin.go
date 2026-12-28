@@ -5,10 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -175,37 +175,9 @@ type Extension struct {
 	// Hintergrund läuft (fällt andernfalls auf den Hook "terminal.running" zurück).
 	TerminalBusyFunc func() bool
 
-	guardMu                sync.Mutex
-	inFlightToolInvokes    int
-	activeDeliveryCount    int
-	parallelBatchRemaining int
-	parallelBatchActive    bool
-
-	instanceToken        string
-	registeredAsPlugin   atomic.Bool
-	initializingPlugin   atomic.Bool
-	hooksRegistered      atomic.Bool
-	cleanupHookInstalled atomic.Bool
-	discoveredPlugins    atomic.Pointer[core.PluginRegistry]
-	discoveredCfg        atomic.Pointer[core.Config]
-	discoveredStore      atomic.Pointer[chat.Store]
-
-	mu                     sync.Mutex
-	hasRuntimeMode         bool
-	runtimeMode            string
-	runtimeModeEnvSnap     string
-	providerExtrasFallback map[string]map[string]bool
-	stateSeq               uint64
-	hasScope               bool
-	lastScope              lastScopeState
-	hasRun                 bool
-	lastRun                lastRunState
-	lastRunByTask          map[string]RunReport
-	hasVerify              bool
-	lastVerify             lastVerifyState
-	lastVerifiedHeadByTask map[string]string
-	activeReviewer         string
-	rateLimitCooldown      map[string]time.Time
+	guard     deliveryGuardState
+	lifecycle pluginLifecycleState
+	session   reviewSessionState
 }
 
 // NewExtension erzeugt eine konfigurierte Review-Extension.
@@ -221,7 +193,7 @@ func NewExtension(
 	ui *core.UI,
 ) *Extension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI
@@ -240,20 +212,24 @@ func NewExtension(
 		pluginsReg = kernel.Plugins
 	}
 	ext := &Extension{
-		Config:                 cfg,
-		Hooks:                  hooks,
-		Kernel:                 kernel,
-		Store:                  store,
-		Agent:                  ag,
-		Client:                 client,
-		Tools:                  toolsReg,
-		Input:                  inp,
-		Plugins:                pluginsReg,
-		UI:                     ui,
-		Tracker:                NewWriterTracker(cfg, store),
-		instanceToken:          fmt.Sprintf("review-%d", nextReviewInstanceID.Add(1)),
-		providerExtrasFallback: make(map[string]map[string]bool),
-		lastRunByTask:          make(map[string]RunReport),
+		Config:  cfg,
+		Hooks:   hooks,
+		Kernel:  kernel,
+		Store:   store,
+		Agent:   ag,
+		Client:  client,
+		Tools:   toolsReg,
+		Input:   inp,
+		Plugins: pluginsReg,
+		UI:      ui,
+		Tracker: NewWriterTracker(cfg, store),
+		lifecycle: pluginLifecycleState{
+			instanceToken: fmt.Sprintf("review-%d", nextReviewInstanceID.Add(1)),
+		},
+		session: reviewSessionState{
+			providerExtrasFallback: make(map[string]map[string]bool),
+			lastRunByTask:          make(map[string]RunReport),
+		},
 	}
 	return ext
 }
@@ -262,7 +238,7 @@ func (e *Extension) hooks() *core.HookRegistry {
 	if e != nil && e.Hooks != nil {
 		return e.Hooks
 	}
-	return core.Hooks
+	return nil
 }
 
 func (e *Extension) store() *chat.Store {
@@ -272,7 +248,7 @@ func (e *Extension) store() *chat.Store {
 	if e.Store != nil {
 		return e.Store
 	}
-	return e.discoveredStore.Load()
+	return e.lifecycle.discoveredStore.Load()
 }
 
 func (e *Extension) ui() *core.UI {
@@ -292,7 +268,7 @@ func (e *Extension) persistentConfig() *core.Config {
 	if e.Kernel != nil && e.Kernel.Config != nil {
 		return e.Kernel.Config
 	}
-	return e.discoveredCfg.Load()
+	return e.lifecycle.discoveredCfg.Load()
 }
 
 func (e *Extension) config() *core.Config {
@@ -316,7 +292,7 @@ func (e *Extension) client() *llm.Client {
 	if e != nil && e.Agent != nil && e.Agent.Client != nil {
 		return e.Agent.Client
 	}
-	if h := e.hooks(); h != nil && h != core.Hooks {
+	if h := e.hooks(); h != nil {
 		return llm.NewClient(e.config(), h, nil)
 	}
 	if llm.DefaultClient != nil {
@@ -377,49 +353,24 @@ func (e *Extension) pluginRegistry() *core.PluginRegistry {
 	if e.Kernel != nil && e.Kernel.Plugins != nil {
 		return e.Kernel.Plugins
 	}
-	return e.discoveredPlugins.Load()
+	return e.lifecycle.discoveredPlugins.Load()
 }
 
 func (e *Extension) commandInstanceToken() string {
 	if e == nil {
 		return ""
 	}
-	if e.instanceToken != "" {
-		return e.instanceToken
+	if e.lifecycle.instanceToken != "" {
+		return e.lifecycle.instanceToken
 	}
 	return fmt.Sprintf("review-%p", e)
-}
-
-func (e *Extension) bindGlobalPluginsIfMatched() {
-	if e == nil || e.Plugins != nil || (e.Kernel != nil && e.Kernel.Plugins != nil) {
-		return
-	}
-	registeredInGlobal := false
-	for _, p := range core.Plugins.Found("") {
-		if p.Name == PluginName {
-			registeredInGlobal = true
-			break
-		}
-	}
-	if !registeredInGlobal {
-		return
-	}
-	tok := e.commandInstanceToken()
-	if tok == "" {
-		return
-	}
-	if cmd, ok := core.Commands.Find("review"); ok && cmd != nil && cmd.Extras != nil {
-		if got, ok := cmd.Extras[reviewCommandInstanceKey].(string); ok && got == tok {
-			e.discoveredPlugins.Store(core.Plugins)
-		}
-	}
 }
 
 func (e *Extension) isPluginActive() bool {
 	if e == nil {
 		return false
 	}
-	if !e.registeredAsPlugin.Load() || e.initializingPlugin.Load() {
+	if !e.lifecycle.registeredAsPlugin.Load() || e.lifecycle.initializingPlugin.Load() {
 		return true
 	}
 	if reg := e.pluginRegistry(); reg != nil {
@@ -439,11 +390,7 @@ func (e *Extension) Sync() {
 	if e == nil {
 		return
 	}
-	e.mu.Lock()
-	e.hasRuntimeMode = false
-	e.runtimeMode = ""
-	e.runtimeModeEnvSnap = ""
-	e.mu.Unlock()
+	e.session.resetRuntimeMode()
 
 	if e.Tracker != nil {
 		e.Tracker.Config = e.config()
@@ -469,65 +416,17 @@ func (e *Extension) effectiveConfig() (Config, string, error) {
 	}
 
 	envNow := strings.TrimSpace(os.Getenv(EnvReviewMode))
-	e.mu.Lock()
-	if e.hasRuntimeMode && e.runtimeModeEnvSnap == envNow {
-		rc.Mode = e.runtimeMode
+	if rtMode, ok := e.session.runtimeModeForEnv(envNow); ok {
+		rc.Mode = rtMode
 		rc.ModeFromEnv = false
 		modeSource = "Laufzeit"
 	}
-	e.mu.Unlock()
 
 	return rc, modeSource, nil
 }
 
-func (e *Extension) setRuntimeMode(mode string, envSnap string, active bool) {
-	e.mu.Lock()
-	if active {
-		e.hasRuntimeMode = true
-		e.runtimeMode = mode
-		e.runtimeModeEnvSnap = envSnap
-	} else {
-		e.hasRuntimeMode = false
-		e.runtimeMode = ""
-		e.runtimeModeEnvSnap = ""
-	}
-	e.mu.Unlock()
-}
-
 func (e *Extension) resolveCandidatesWithFallback(rc Config, coreCfg *core.Config, trigger string) []CascadeCandidate {
-	candidates := ResolveCascadeCandidates(rc, coreCfg, trigger)
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if len(e.providerExtrasFallback) == 0 {
-		return candidates
-	}
-	for i := range candidates {
-		normProv := NormalizeProviderName(candidates[i].Provider.Name)
-		if normProv == "" {
-			normProv = NormalizeProviderName(candidates[i].Name)
-		}
-		if flags, ok := e.providerExtrasFallback[normProv]; ok {
-			if candidates[i].Provider.Extras == nil {
-				candidates[i].Provider.Extras = make(map[string]any, len(flags))
-			}
-			disabled := false
-			suspended := false
-			if v, exists := flags["review_disabled"]; exists {
-				candidates[i].Provider.Extras["review_disabled"] = v
-				disabled = v
-			} else if v, exists := candidates[i].Provider.Extras["review_disabled"].(bool); exists {
-				disabled = v
-			}
-			if v, exists := flags["review_suspended"]; exists {
-				candidates[i].Provider.Extras["review_suspended"] = v
-				suspended = v
-			} else if v, exists := candidates[i].Provider.Extras["review_suspended"].(bool); exists {
-				suspended = v
-			}
-			candidates[i].Inactive = disabled || suspended
-		}
-	}
-	return candidates
+	return e.session.applyProviderFallbacks(ResolveCascadeCandidates(rc, coreCfg, trigger))
 }
 
 func (e *Extension) resolveWorkingDir() string {
@@ -551,7 +450,7 @@ func (e *Extension) resolveRepoRoot(ctx context.Context) string {
 	if e != nil && strings.TrimSpace(e.RepoRoot) != "" {
 		return cwd
 	}
-	out, err := runGit(ctx, cwd, "rev-parse", "--show-toplevel")
+	out, err := gitscope.RunGit(ctx, cwd, "rev-parse", "--show-toplevel")
 	if err == nil {
 		top := strings.TrimSpace(string(out))
 		if top != "" {
@@ -561,30 +460,9 @@ func (e *Extension) resolveRepoRoot(ctx context.Context) string {
 	return cwd
 }
 
-func sameCanonicalPath(a, b string) bool {
-	ca := filepath.Clean(strings.TrimSpace(a))
-	cb := filepath.Clean(strings.TrimSpace(b))
-	if ca == "" || cb == "" {
-		return false
-	}
-	if aa, err := filepath.Abs(ca); err == nil {
-		ca = filepath.Clean(aa)
-	}
-	if ab, err := filepath.Abs(cb); err == nil {
-		cb = filepath.Clean(ab)
-	}
-	if ra, err := filepath.EvalSymlinks(ca); err == nil && strings.TrimSpace(ra) != "" {
-		ca = filepath.Clean(ra)
-	}
-	if rb, err := filepath.EvalSymlinks(cb); err == nil && strings.TrimSpace(rb) != "" {
-		cb = filepath.Clean(rb)
-	}
-	return ca == cb
-}
-
 func (e *Extension) resolveRepoIDForTarget(repoRoot string) string {
 	if e != nil && strings.TrimSpace(e.RepoID) != "" {
-		if strings.TrimSpace(e.RepoRoot) == "" || sameCanonicalPath(e.RepoRoot, repoRoot) {
+		if strings.TrimSpace(e.RepoRoot) == "" || gitscope.SameCanonicalPath(e.RepoRoot, repoRoot) {
 			cand := strings.TrimSpace(e.RepoID)
 			if ValidatePathSegment("repo-id", cand) == nil {
 				return cand
@@ -666,52 +544,4 @@ func (e *Extension) resolveTaskID(ctx context.Context, explicit string) (string,
 		}
 	}
 	return DefaultTaskID, nil
-}
-
-func (e *Extension) lastRunForTask(taskID string) (RunReport, bool) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.lastRunByTask != nil {
-		if rep, ok := e.lastRunByTask[taskID]; ok && rep.RunID != "" {
-			return rep, true
-		}
-	}
-	if e.hasRun && e.lastRun.report.TaskID == taskID && e.lastRun.report.RunID != "" {
-		return e.lastRun.report, true
-	}
-	return RunReport{}, false
-}
-
-func (e *Extension) recordScope(rep ScopeReport) {
-	e.mu.Lock()
-	e.stateSeq++
-	e.hasScope = true
-	e.lastScope = lastScopeState{seq: e.stateSeq, report: rep}
-	e.mu.Unlock()
-}
-
-func (e *Extension) recordRun(rep RunReport) {
-	e.mu.Lock()
-	e.stateSeq++
-	e.hasRun = true
-	e.lastRun = lastRunState{seq: e.stateSeq, report: rep}
-	if e.lastRunByTask == nil {
-		e.lastRunByTask = make(map[string]RunReport)
-	}
-	e.lastRunByTask[rep.TaskID] = rep
-	e.mu.Unlock()
-}
-
-func (e *Extension) recordVerify(rep VerifyReport) {
-	e.mu.Lock()
-	e.stateSeq++
-	e.hasVerify = true
-	e.lastVerify = lastVerifyState{seq: e.stateSeq, report: rep}
-	if rep.Passed && rep.TaskID != "" && IsValidSHA40(rep.CurrentHeadSHA) {
-		if e.lastVerifiedHeadByTask == nil {
-			e.lastVerifiedHeadByTask = make(map[string]string)
-		}
-		e.lastVerifiedHeadByTask[rep.TaskID] = rep.CurrentHeadSHA
-	}
-	e.mu.Unlock()
 }

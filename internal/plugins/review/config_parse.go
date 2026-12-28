@@ -3,89 +3,11 @@ package review
 import (
 	"errors"
 	"fmt"
-	"github.com/Sternrassler/s0lite/internal/core"
-	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
-
-func ValidateGlob(pattern string) error {
-	trimmed := strings.TrimSpace(pattern)
-	if trimmed == "" {
-		return errors.New("leeres Glob-Muster")
-	}
-	if strings.ContainsRune(trimmed, 0) {
-		return errors.New("NUL-Byte im Glob-Muster unzulässig")
-	}
-	cleaned := strings.ReplaceAll(filepath.ToSlash(trimmed), "**", "*")
-	if _, err := path.Match(cleaned, "a"); err != nil {
-		return err
-	}
-	for seg := range strings.SplitSeq(filepath.ToSlash(trimmed), "/") {
-		if seg == "**" {
-			continue
-		}
-		if _, err := path.Match(seg, "a"); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// MatchGlob prüft, ob target auf das Glob-Muster pattern (inkl. "**"-Segmenten) passt.
-func MatchGlob(pattern, target string) bool {
-	pat := normalizeSlashPath(pattern)
-	tgt := normalizeRepoPath(target)
-	if pat == "" || tgt == "" {
-		return false
-	}
-	if !strings.Contains(pat, "**") {
-		ok, err := path.Match(pat, tgt)
-		return err == nil && ok
-	}
-	patSegs := strings.Split(pat, "/")
-	tgtSegs := strings.Split(tgt, "/")
-	return core.MatchGlobSegments(patSegs, tgtSegs)
-}
-
-// MatchAnyGlob meldet, ob target mindestens auf ein Muster in patterns passt.
-func MatchAnyGlob(patterns []string, target string) bool {
-	for _, pat := range patterns {
-		if MatchGlob(pat, target) {
-			return true
-		}
-	}
-	return false
-}
-
-func normalizeSlashPath(p string) string {
-	s := strings.TrimSpace(filepath.ToSlash(p))
-	for strings.HasPrefix(s, "./") {
-		s = strings.TrimPrefix(s, "./")
-	}
-	s = strings.Trim(s, "/")
-	if s == "." {
-		return ""
-	}
-	return s
-}
-
-// normalizeRepoPath normalisiert echte Git- und Dateisystempfade verlustfrei,
-// ohne führende oder nachgestellte Leerzeichen in Dateinamen zu entfernen.
-func normalizeRepoPath(p string) string {
-	s := filepath.ToSlash(p)
-	for strings.HasPrefix(s, "./") {
-		s = strings.TrimPrefix(s, "./")
-	}
-	s = strings.Trim(s, "/")
-	if s == "." {
-		return ""
-	}
-	return s
-}
 
 func parseReviewMode(raw string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {

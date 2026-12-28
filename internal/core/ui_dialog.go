@@ -268,7 +268,7 @@ func Asking(ctx context.Context, hooks *HookRegistry, ui *UI) bool {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	res, err := hooks.InvokeContext(ctx, "input.asking", func(_ context.Context, _ *Call) (any, error) {
+	res, err := hooks.InvokeContext(ctx, HookInputAsking, func(_ context.Context, _ *Call) (any, error) {
 		return false, nil
 	}, ui)
 	if err != nil {
@@ -300,7 +300,7 @@ func RunDialog(ctx context.Context, hooks *HookRegistry, ui *UI, box *DialogBox)
 		}
 		return "", false, nil
 	}
-	res, err := hooks.InvokeContext(ctx, "input.run", func(_ context.Context, _ *Call) (any, error) {
+	res, err := hooks.InvokeContext(ctx, HookInputRun, func(_ context.Context, _ *Call) (any, error) {
 		return "", ErrDialogCancelled
 	}, box, ui)
 	if err != nil {

@@ -53,7 +53,7 @@ func NewExtension(
 	ui *core.UI,
 ) *Extension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI
@@ -72,7 +72,7 @@ func (e *Extension) hooks() *core.HookRegistry {
 	if e != nil && e.Hooks != nil {
 		return e.Hooks
 	}
-	return core.Hooks
+	return nil
 }
 
 func (e *Extension) ui() *core.UI {
@@ -369,7 +369,7 @@ func (e *Extension) canAsk(ctx context.Context) bool {
 	u := e.ui()
 	if e.Input != nil {
 		if ctx != nil {
-			res, err := e.hooks().InvokeContext(ctx, "input.asking", func(_ context.Context, _ *core.Call) (any, error) {
+			res, err := e.hooks().InvokeContext(ctx, core.HookInputAsking, func(_ context.Context, _ *core.Call) (any, error) {
 				return e.Input.Asking(), nil
 			}, u)
 			if err == nil {
@@ -380,7 +380,7 @@ func (e *Extension) canAsk(ctx context.Context) bool {
 		}
 		return e.Input.Asking()
 	}
-	res, err := e.hooks().InvokeContext(ctx, "input.asking", func(_ context.Context, _ *core.Call) (any, error) {
+	res, err := e.hooks().InvokeContext(ctx, core.HookInputAsking, func(_ context.Context, _ *core.Call) (any, error) {
 		return u.TTY() && u.StdinIsTTY(), nil
 	}, u)
 	if err == nil {
@@ -399,7 +399,7 @@ func (e *Extension) runViewerDialog(ctx context.Context, box *core.DialogBox) er
 		}
 		return err
 	}
-	_, err := e.hooks().InvokeContext(ctx, "input.run", func(_ context.Context, _ *core.Call) (any, error) {
+	_, err := e.hooks().InvokeContext(ctx, core.HookInputRun, func(_ context.Context, _ *core.Call) (any, error) {
 		return "", core.ErrDialogCancelled
 	}, box, e.ui())
 	if errors.Is(err, core.ErrDialogCancelled) || errors.Is(err, io.EOF) {
@@ -483,12 +483,12 @@ func (e *Extension) Plugin() core.Plugin {
 			Description: "Zeitstempel-Tracking und vollständiger Transkript-Viewer (/transcript)",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.Before("agent.keep", 0, e.onBeforeMessages)
-			reg.Before("agent.restart", 0, e.onBeforeMessages)
-			reg.After("agent.keep", 0, e.onAfterKeep)
-			reg.Before("progress.begin", -10, e.onProgressBegin)
-			reg.Before("agent.stream", -10, e.onBeforeStream)
-			reg.Before("agent.say", -10, e.onBeforeSay)
+			reg.Before(core.HookAgentKeep, 0, e.onBeforeMessages)
+			reg.Before(core.HookAgentRestart, 0, e.onBeforeMessages)
+			reg.After(core.HookAgentKeep, 0, e.onAfterKeep)
+			reg.Before(core.HookProgressBegin, -10, e.onProgressBegin)
+			reg.Before(core.HookAgentStream, -10, e.onBeforeStream)
+			reg.Before(core.HookAgentSay, -10, e.onBeforeSay)
 			reg.RegisterCommand(e.transcriptCommand())
 		},
 	}

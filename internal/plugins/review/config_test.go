@@ -1,6 +1,7 @@
 package review
 
 import (
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -424,22 +425,22 @@ func TestResolveRunDirPathTraversalRejected(t *testing.T) {
 }
 
 func TestMatchGlob(t *testing.T) {
-	if !MatchGlob("docs/plans/**", "docs/plans/review-plugin.md") {
+	if !gitscope.MatchGlob("docs/plans/**", "docs/plans/review-plugin.md") {
 		t.Fatal("docs/plans/** muss docs/plans/review-plugin.md treffen")
 	}
-	if !MatchGlob("docs/plans/**", "docs/plans/sub/deep.md") {
+	if !gitscope.MatchGlob("docs/plans/**", "docs/plans/sub/deep.md") {
 		t.Fatal("docs/plans/** muss verschachtelte Dateien treffen")
 	}
-	if MatchGlob("docs/plans/**", "docs/reviews/a.md") {
+	if gitscope.MatchGlob("docs/plans/**", "docs/reviews/a.md") {
 		t.Fatal("docs/plans/** darf docs/reviews/a.md nicht treffen")
 	}
-	if !MatchGlob("**/*.go", "main.go") || !MatchGlob("**/*.go", "internal/plugins/review/git.go") {
+	if !gitscope.MatchGlob("**/*.go", "main.go") || !gitscope.MatchGlob("**/*.go", "internal/plugins/review/git.go") {
 		t.Fatal("**/*.go muss Root- und Unterverzeichnis-Go-Dateien treffen")
 	}
-	if !MatchGlob("AGENTS.md", "AGENTS.md") {
+	if !gitscope.MatchGlob("AGENTS.md", "AGENTS.md") {
 		t.Fatal("AGENTS.md muss exakt passen")
 	}
-	if MatchGlob("*.go", "evil.go ") {
+	if gitscope.MatchGlob("*.go", "evil.go ") {
 		t.Fatal("*.go darf Dateinamen mit nachgestelltem Leerzeichen nicht treffen")
 	}
 }

@@ -98,12 +98,12 @@ func (a *Adapter) Plugin() core.Plugin {
 			Description: "Google Gemini API Provider & OAuth Subscription Login (s0lite/gemini)",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.After("core.config.load", 0, a.onConfigLoad)
-			reg.Before("llm.auth", 0, a.onLLMAuth)
-			reg.Before("llm.auth_ready", 0, a.onLLMAuthReady)
-			reg.Before("llm.models", 0, a.onLLMModels)
-			reg.Before("llm.api", 0, a.onLLMAPI)
-			reg.After("model.choose_provider", 0, a.onChooseProvider)
+			reg.After(core.HookCoreConfigLoad, 0, a.onConfigLoad)
+			reg.Before(core.HookLLMAuth, 0, a.onLLMAuth)
+			reg.Before(core.HookLLMAuthReady, 0, a.onLLMAuthReady)
+			reg.Before(core.HookLLMModels, 0, a.onLLMModels)
+			reg.Before(core.HookLLMAPI, 0, a.onLLMAPI)
+			reg.After(core.HookModelChooseProvider, 0, a.onChooseProvider)
 		},
 	}
 }
@@ -157,73 +157,25 @@ func (a *Adapter) onLLMAuth(call *core.Call) error {
 }
 
 func (a *Adapter) onLLMAuthReady(call *core.Call) error {
-	if call == nil || len(call.Args) < 1 {
-		return nil
-	}
-	var handled *bool
-	if len(call.Args) > 1 {
-		handled, _ = call.Args[1].(*bool)
-	}
-	if handled != nil && *handled {
-		return nil
-	}
-	prov, ok := call.Args[0].(llm.Provider)
-	if !ok || prov.EffectiveAPI() != "gemini" {
-		return nil
-	}
-	var out *llm.AuthReadiness
-	if len(call.Args) > 2 {
-		out, _ = call.Args[2].(*llm.AuthReadiness)
-	}
-	var client *llm.Client
-	if len(call.Args) > 3 {
-		client, _ = call.Args[3].(*llm.Client)
-	}
-
-	res := a.checkAuthReady(prov, a.cfgCache.ResolveWithFallback(a.Config, client.EffectiveConfig()))
-	if handled != nil {
-		*handled = true
-	}
-	if out != nil {
-		*out = res
-	}
-	call.SetResult(res)
-	return nil
+	return llm.HandleAuthReadyHook(
+		call,
+		func(prov llm.Provider) bool { return prov.EffectiveAPI() == "gemini" },
+		func(prov llm.Provider, client *llm.Client) llm.AuthReadiness {
+			return a.checkAuthReady(prov, a.cfgCache.ResolveWithFallback(a.Config, client.EffectiveConfig()))
+		},
+	)
 }
 
 func (a *Adapter) onLLMModels(call *core.Call) error {
-	if call == nil || len(call.Args) < 1 {
-		return nil
-	}
-	prov, ok := call.Args[0].(llm.Provider)
-	if !ok || prov.EffectiveAPI() != "gemini" {
-		return nil
-	}
-	var client *llm.Client
-	if len(call.Args) > 1 {
-		client, _ = call.Args[1].(*llm.Client)
-	}
-	if client == nil {
-		client = llm.DefaultClient
-	}
-	ids, err := a.Models(call.Context, client, prov)
-	if err != nil {
-		return err
-	}
-	call.SetResult(ids)
-	return nil
+	return llm.HandleModelsHook(
+		call,
+		func(prov llm.Provider) bool { return prov.EffectiveAPI() == "gemini" },
+		a.Models,
+	)
 }
 
 func (a *Adapter) onLLMAPI(call *core.Call) error {
-	if call == nil || len(call.Args) < 1 {
-		return nil
-	}
-	apiName, _ := call.Args[0].(string)
-	if strings.TrimSpace(apiName) != "gemini" {
-		return nil
-	}
-	call.SetResult(llm.APIFunc(a.Complete))
-	return nil
+	return llm.HandleAPIHook(call, "gemini", a.Complete)
 }
 
 // Models ruft GET /models?pageSize=1000 ab, filtert auf generateContent und entfernt das Präfix "models/".
@@ -235,7 +187,7 @@ func (a *Adapter) Models(ctx context.Context, client *llm.Client, provider llm.P
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
 		return nil, llm.ReadHTTPError(resp)
@@ -550,12 +502,7 @@ type geminiSSEState struct {
 	receivedToken bool
 	sawFinish     bool
 	blockedErr    error
-	bufferedBytes int
-}
-
-func (s *geminiSSEState) addBuffered(n int) error {
-	s.bufferedBytes += n
-	return llm.CheckBufferLimit(s.bufferedBytes)
+	bufferBudget  llm.StreamBufferBudget
 }
 
 func (s *geminiSSEState) processEvent(_, rawData string) error {
@@ -656,7 +603,7 @@ func (s *geminiSSEState) processTextPart(part map[string]any) error {
 	if txt == "" {
 		return nil
 	}
-	if err := s.addBuffered(len(txt)); err != nil {
+	if err := s.bufferBudget.Add(len(txt)); err != nil {
 		return err
 	}
 	s.receivedToken = true
@@ -691,7 +638,7 @@ func (s *geminiSSEState) processFunctionCallPart(part map[string]any) error {
 			argsStr = string(encoded)
 		}
 	}
-	if err := s.addBuffered(len(name) + len(argsStr) + len(callID)); err != nil {
+	if err := s.bufferBudget.Add(len(name) + len(argsStr) + len(callID)); err != nil {
 		return err
 	}
 	s.receivedToken = true
@@ -769,7 +716,7 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 	if err != nil {
 		return llm.Response{}, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
 		return llm.Response{}, llm.ReadHTTPError(resp)

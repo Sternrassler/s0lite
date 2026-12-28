@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,20 +15,20 @@ func setupCommitRepoForGate(t *testing.T) (repoDir, baseSHA, headSHA string, cov
 	t.Helper()
 	repoDir = setupTempGitRepo(t)
 	var err error
-	baseSHA, err = ResolveCommitSHA(context.Background(), repoDir, "HEAD")
+	baseSHA, err = gitscope.ResolveCommitSHA(context.Background(), repoDir, "HEAD")
 	if err != nil {
-		t.Fatalf("ResolveCommitSHA base: %v", err)
+		t.Fatalf("gitscope.ResolveCommitSHA base: %v", err)
 	}
 	writeTestFile(t, filepath.Join(repoDir, "internal", "service.go"), []byte("package internal\n\nfunc Run() int { return 42 }\n"), 0o644)
 	runTestGit(t, repoDir, "add", "internal/service.go")
 	runTestGit(t, repoDir, "commit", "-m", "add service")
-	headSHA, err = ResolveCommitSHA(context.Background(), repoDir, "HEAD")
+	headSHA, err = gitscope.ResolveCommitSHA(context.Background(), repoDir, "HEAD")
 	if err != nil {
-		t.Fatalf("ResolveCommitSHA head: %v", err)
+		t.Fatalf("gitscope.ResolveCommitSHA head: %v", err)
 	}
-	cov, err = CollectCommitCoverage(context.Background(), repoDir, baseSHA, headSHA)
+	cov, err = gitscope.CollectCommitCoverage(context.Background(), repoDir, baseSHA, headSHA)
 	if err != nil {
-		t.Fatalf("CollectCommitCoverage: %v", err)
+		t.Fatalf("gitscope.CollectCommitCoverage: %v", err)
 	}
 	return repoDir, baseSHA, headSHA, cov
 }

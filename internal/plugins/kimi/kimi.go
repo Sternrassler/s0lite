@@ -23,10 +23,6 @@ const (
 	DefaultURL = "https://api.kimi.com/coding/v1"
 )
 
-func init() {
-	llm.Presets.Register(Preset())
-}
-
 // Preset liefert das vorkonfigurierte Kimi-Provider-Preset.
 func Preset() llm.Provider {
 	return llm.Provider{
@@ -80,14 +76,13 @@ func (a *Adapter) Plugin() core.Plugin {
 			Description: "Kimi Chat Provider & OAuth Device Subscription Login (s0lite/kimi)",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			llm.Presets.Register(Preset())
-			reg.After("core.config.load", 0, a.onConfigLoad)
-			reg.Before("llm.auth", 0, a.onLLMAuth)
-			reg.Before("llm.auth_ready", 0, a.onLLMAuthReady)
-			reg.After("llm.complete", -5, a.onLLMComplete)
-			reg.Before("llm.rate_limits", 0, a.onRateLimits)
-			reg.Wrap("model.choose_provider", 0, a.wrapChooseProvider)
-			reg.Wrap("input.run", -100, a.wrapInputRun)
+			reg.After(core.HookCoreConfigLoad, 0, a.onConfigLoad)
+			reg.Before(core.HookLLMAuth, 0, a.onLLMAuth)
+			reg.Before(core.HookLLMAuthReady, 0, a.onLLMAuthReady)
+			reg.After(core.HookLLMComplete, -5, a.onLLMComplete)
+			reg.Before(core.HookLLMRateLimits, 0, a.onRateLimits)
+			reg.Wrap(core.HookModelChooseProvider, 0, a.wrapChooseProvider)
+			reg.Wrap(core.HookInputRun, -100, a.wrapInputRun)
 		},
 	}
 }
@@ -152,38 +147,13 @@ func isKimiProvider(prov llm.Provider) bool {
 }
 
 func (a *Adapter) onLLMAuthReady(call *core.Call) error {
-	if call == nil || len(call.Args) < 1 {
-		return nil
-	}
-	var handled *bool
-	if len(call.Args) > 1 {
-		handled, _ = call.Args[1].(*bool)
-	}
-	if handled != nil && *handled {
-		return nil
-	}
-	prov, ok := call.Args[0].(llm.Provider)
-	if !ok || !isKimiProvider(prov) {
-		return nil
-	}
-	var out *llm.AuthReadiness
-	if len(call.Args) > 2 {
-		out, _ = call.Args[2].(*llm.AuthReadiness)
-	}
-	var client *llm.Client
-	if len(call.Args) > 3 {
-		client, _ = call.Args[3].(*llm.Client)
-	}
-
-	res := a.checkAuthReady(prov, a.cfgCache.ResolveWithFallback(a.Config, client.EffectiveConfig()))
-	if handled != nil {
-		*handled = true
-	}
-	if out != nil {
-		*out = res
-	}
-	call.SetResult(res)
-	return nil
+	return llm.HandleAuthReadyHook(
+		call,
+		isKimiProvider,
+		func(prov llm.Provider, client *llm.Client) llm.AuthReadiness {
+			return a.checkAuthReady(prov, a.cfgCache.ResolveWithFallback(a.Config, client.EffectiveConfig()))
+		},
+	)
 }
 
 func isKimiProviderRequest(prov llm.Provider, req *http.Request) bool {

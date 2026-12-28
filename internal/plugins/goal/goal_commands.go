@@ -89,7 +89,7 @@ func (e *Extension) updateStateCommandLocked(newState, msg string) (int, error) 
 
 func (e *Extension) runGoalCommand(ctx context.Context, args string) (int, error) {
 	if h := core.ResolveHooks(e.Hooks, nil); h != nil {
-		_, _ = h.Invoke("stats.record", nil, "plugin", PluginName, true, 0)
+		_, _ = h.Invoke(core.HookStatsRecord, nil, "plugin", PluginName, true, 0)
 	}
 	if e == nil || e.Store == nil {
 		return 1, errors.New("kein aktiver Chat-Store verfügbar")
@@ -235,13 +235,13 @@ func (e *Extension) Plugin() core.Plugin {
 			Description: "Dauerhafte Gesprächsziele mit automatischen Runden (/goal)",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.Before("agent.turn", 0, e.onBeforeTurn)
-			reg.After("tools.start", 0, e.onToolsStart)
-			reg.After("agent.turn", 10, e.onAfterTurn)
-			reg.After("chat.new", 0, e.onChatReset)
-			reg.After("chat.start", 0, e.onChatReset)
-			reg.After("chat.end", 0, e.onChatReset)
-			reg.After("statusline.items", 1, e.onStatuslineItems)
+			reg.Before(core.HookAgentTurn, 0, e.onBeforeTurn)
+			reg.After(core.HookToolsStart, 0, e.onToolsStart)
+			reg.After(core.HookAgentTurn, 10, e.onAfterTurn)
+			reg.After(core.HookChatNew, 0, e.onChatReset)
+			reg.After(core.HookChatStart, 0, e.onChatReset)
+			reg.After(core.HookChatEnd, 0, e.onChatReset)
+			reg.After(core.HookStatuslineItems, 1, e.onStatuslineItems)
 			reg.RegisterCommand(e.goalCommand())
 		},
 	}

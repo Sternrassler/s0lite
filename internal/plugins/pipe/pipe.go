@@ -53,10 +53,10 @@ func NewExtension(
 	ui *core.UI,
 ) *Extension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if cmds == nil {
-		cmds = core.Commands
+		cmds = core.NewCommandRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI
@@ -79,7 +79,7 @@ func (e *Extension) commands() *core.CommandRegistry {
 	if e != nil && e.Kernel != nil && e.Kernel.Commands != nil {
 		return e.Kernel.Commands
 	}
-	return core.Commands
+	return nil
 }
 
 type jsonlWriter struct {
@@ -257,6 +257,94 @@ func (e *Extension) runSessionCommand(ctx context.Context, cmdText string) pipeR
 	return pipeReceipt{Code: code}
 }
 
+func sendPipeDone(jw *jsonlWriter) {
+	_ = jw.send(struct {
+		Done bool `json:"done"`
+	}{Done: true})
+}
+
+func sendPipeError(jw *jsonlWriter, msg string) {
+	_ = jw.send(struct {
+		Error string `json:"error"`
+	}{Error: msg})
+}
+
+func sendPipeTurnResult(jw *jsonlWriter, turnErr error) {
+	if turnErr != nil {
+		sendPipeError(jw, turnErr.Error())
+		return
+	}
+	sendPipeDone(jw)
+}
+
+func startPipeLineReader(ctx context.Context, u *core.UI) <-chan pipeLine {
+	lineCh := make(chan pipeLine)
+	go func() {
+		defer close(lineCh)
+		for {
+			line, err := u.ReadLine(ctx)
+			select {
+			case lineCh <- pipeLine{text: line, err: err}:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return lineCh
+}
+
+func parsePipeInputLine(raw string) (pipeInput, string) {
+	var in pipeInput
+	if err := json.Unmarshal([]byte(raw), &in); err != nil {
+		return pipeInput{}, fmt.Sprintf("ungültige JSON-Zeile: %v", err)
+	}
+	if in.Message != nil && in.Command != nil {
+		return pipeInput{}, "message und command dürfen nicht in derselben Zeile stehen"
+	}
+	if in.Message == nil && in.Command == nil {
+		return pipeInput{}, `erwartet {"message":...} oder {"command":...}`
+	}
+	return in, ""
+}
+
+func handlePipeReadError(ctx context.Context, jw *jsonlWriter, err error, messageSeen bool) (done bool) {
+	if errors.Is(err, io.EOF) {
+		if !messageSeen {
+			sendPipeDone(jw)
+			return true
+		}
+		return false
+	}
+	if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+		if !messageSeen {
+			sendPipeError(jw, ctx.Err().Error())
+			return true
+		}
+		return false
+	}
+	sendPipeError(jw, err.Error())
+	return !messageSeen
+}
+
+func (e *Extension) startPipeTurn(ctx context.Context, msgText string, turnWG *sync.WaitGroup) chan error {
+	turnDone := make(chan error, 1)
+	startedCh := e.prepareTurnStartSignal()
+	turnWG.Add(1)
+	go func(text string) {
+		defer turnWG.Done()
+		defer e.signalTurnStarted()
+		baseCtx, cleanup := detachedCommandContext(ctx)
+		defer cleanup()
+		turnCtx := core.WithAskingSuppressed(baseCtx)
+		turnDone <- e.Kernel.Handle(turnCtx, text)
+	}(msgText)
+	<-startedCh
+	return turnDone
+}
+
 func (e *Extension) runPipeCommand(ctx context.Context, args string) (int, error) {
 	fields := core.CommandArgs(ctx, args)
 	u := core.ResolveUI(e.UI)
@@ -268,14 +356,12 @@ func (e *Extension) runPipeCommand(ctx context.Context, args string) (int, error
 	if len(fields) > 0 {
 		return 1, fmt.Errorf("unbekannte Argumente für pipe: %s", strings.Join(fields, " "))
 	}
-
 	if u.StdinIsTTY() || u.TTY() {
 		return 1, errors.New("pipe erfordert nicht-interaktive stdin/stdout-Pipes (kein TTY)")
 	}
 	if e.Kernel == nil || e.Store == nil {
 		return 1, errors.New("pipe erfordert initialisierten Kernel und Chat-Store")
 	}
-
 	if e.Session != nil {
 		if err := e.Session.Claim(e.Store.ID()); err != nil {
 			return 1, err
@@ -301,22 +387,7 @@ func (e *Extension) runPipeCommand(ctx context.Context, args string) (int, error
 
 	readerCtx, readerCancel := context.WithCancel(ctx)
 	defer readerCancel()
-
-	lineCh := make(chan pipeLine)
-	go func() {
-		defer close(lineCh)
-		for {
-			line, err := u.ReadLine(readerCtx)
-			select {
-			case lineCh <- pipeLine{text: line, err: err}:
-			case <-readerCtx.Done():
-				return
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
+	lineCh := startPipeLineReader(readerCtx, u)
 
 	var (
 		messageSeen bool
@@ -330,86 +401,39 @@ func (e *Extension) runPipeCommand(ctx context.Context, args string) (int, error
 		case turnErr := <-turnDone:
 			readerCancel()
 			turnWG.Wait()
-			if turnErr != nil {
-				_ = jw.send(struct {
-					Error string `json:"error"`
-				}{Error: turnErr.Error()})
-			} else {
-				_ = jw.send(struct {
-					Done bool `json:"done"`
-				}{Done: true})
-			}
+			sendPipeTurnResult(jw, turnErr)
 			return 0, nil
 
 		case item, ok := <-lineCh:
 			if !ok {
 				lineCh = nil
 				if !messageSeen {
-					_ = jw.send(struct {
-						Done bool `json:"done"`
-					}{Done: true})
+					sendPipeDone(jw)
 					return 0, nil
 				}
 				continue
 			}
 			if item.err != nil {
-				if errors.Is(item.err, io.EOF) {
-					lineCh = nil
-					if !messageSeen {
-						_ = jw.send(struct {
-							Done bool `json:"done"`
-						}{Done: true})
-						return 0, nil
-					}
-					continue
-				}
-				if errors.Is(item.err, context.Canceled) && ctx.Err() != nil {
-					if !messageSeen {
-						_ = jw.send(struct {
-							Error string `json:"error"`
-						}{Error: ctx.Err().Error()})
-						return 0, nil
-					}
-					lineCh = nil
-					continue
-				}
-				_ = jw.send(struct {
-					Error string `json:"error"`
-				}{Error: item.err.Error()})
-				if !messageSeen {
+				if handlePipeReadError(ctx, jw, item.err, messageSeen) {
 					return 0, nil
 				}
 				lineCh = nil
 				continue
 			}
-
 			trimmed := strings.TrimSpace(item.text)
 			if trimmed == "" {
 				continue
 			}
-
-			var in pipeInput
-			if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
-				_ = jw.send(pipeReceipt{Code: 1, Error: fmt.Sprintf("ungültige JSON-Zeile: %v", err)})
+			in, parseErr := parsePipeInputLine(trimmed)
+			if parseErr != "" {
+				_ = jw.send(pipeReceipt{Code: 1, Error: parseErr})
 				continue
 			}
-			if in.Message != nil && in.Command != nil {
-				_ = jw.send(pipeReceipt{Code: 1, Error: "message und command dürfen nicht in derselben Zeile stehen"})
-				continue
-			}
-			if in.Message == nil && in.Command == nil {
-				_ = jw.send(pipeReceipt{Code: 1, Error: `erwartet {"message":...} oder {"command":...}`})
-				continue
-			}
-
 			if in.Command != nil {
-				receipt := e.runSessionCommand(ctx, *in.Command)
-				_ = jw.send(receipt)
+				_ = jw.send(e.runSessionCommand(ctx, *in.Command))
 				continue
 			}
-
-			msgText := *in.Message
-			if strings.TrimSpace(msgText) == "" {
+			if strings.TrimSpace(*in.Message) == "" {
 				_ = jw.send(pipeReceipt{Code: 1, Error: "Nachricht darf nicht leer sein"})
 				continue
 			}
@@ -417,39 +441,17 @@ func (e *Extension) runPipeCommand(ctx context.Context, args string) (int, error
 				_ = jw.send(pipeReceipt{Code: 1, Error: "Nachricht wurde bereits gesendet"})
 				continue
 			}
-
 			messageSeen = true
-			turnDone = make(chan error, 1)
-			startedCh := e.prepareTurnStartSignal()
-			turnWG.Add(1)
-			go func(text string) {
-				defer turnWG.Done()
-				defer e.signalTurnStarted()
-				baseCtx, cleanup := detachedCommandContext(ctx)
-				defer cleanup()
-				turnCtx := core.WithAskingSuppressed(baseCtx)
-				turnDone <- e.Kernel.Handle(turnCtx, text)
-			}(msgText)
-			<-startedCh
+			turnDone = e.startPipeTurn(ctx, *in.Message, &turnWG)
 
 		case <-ctx.Done():
 			if !messageSeen {
-				_ = jw.send(struct {
-					Error string `json:"error"`
-				}{Error: ctx.Err().Error()})
+				sendPipeError(jw, ctx.Err().Error())
 				return 0, nil
 			}
 			turnErr := <-turnDone
 			turnWG.Wait()
-			if turnErr != nil {
-				_ = jw.send(struct {
-					Error string `json:"error"`
-				}{Error: turnErr.Error()})
-			} else {
-				_ = jw.send(struct {
-					Done bool `json:"done"`
-				}{Done: true})
-			}
+			sendPipeTurnResult(jw, turnErr)
 			return 0, nil
 		}
 	}
@@ -475,11 +477,11 @@ func (e *Extension) Plugin() core.Plugin {
 			Description: "Steuerbares JSON-Lines-Turn-Protokoll (s0lite/pipe)",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.Before("progress.begin", 0, e.onProgressBegin)
-			reg.Before("kernel.message", -100, e.onBeforeKernelMessage)
-			reg.After("agent.stream", 0, e.onAgentStream)
-			reg.After("agent.say", 0, e.onAgentSay)
-			reg.After("tools.start", 10, e.onToolsStart)
+			reg.Before(core.HookProgressBegin, 0, e.onProgressBegin)
+			reg.Before(core.HookKernelMessage, -100, e.onBeforeKernelMessage)
+			reg.After(core.HookAgentStream, 0, e.onAgentStream)
+			reg.After(core.HookAgentSay, 0, e.onAgentSay)
+			reg.After(core.HookToolsStart, 10, e.onToolsStart)
 			reg.RegisterCommand(e.pipeCommand())
 		},
 	}

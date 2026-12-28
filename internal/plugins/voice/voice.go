@@ -144,7 +144,7 @@ func NewExtension(
 	ui *core.UI,
 ) *Extension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI
@@ -346,24 +346,13 @@ func applyVoicePositiveIntOption(cfg *core.Config, field string, dst *int) error
 		return nil
 	}
 	if val, ok := cfg.Get("voice", field); ok && val != nil {
-		n, err := parsePositiveInt(val, field)
-		if err != nil {
-			return err
+		n, ok := core.ParsePositiveInt(val)
+		if !ok {
+			return fmt.Errorf("voice.%s muss eine positive Ganzzahl sein (%v)", field, val)
 		}
 		*dst = n
 	}
 	return nil
-}
-
-func parsePositiveInt(val any, field string) (int, error) {
-	n, ok := core.ParseIntValue(val)
-	if !ok {
-		return 0, fmt.Errorf("voice.%s muss eine positive Ganzzahl sein (%v)", field, val)
-	}
-	if n <= 0 {
-		return 0, fmt.Errorf("voice.%s muss > 0 sein (bekam %d)", field, n)
-	}
-	return n, nil
 }
 
 func parseNonEmptyString(val any, field string) (string, error) {

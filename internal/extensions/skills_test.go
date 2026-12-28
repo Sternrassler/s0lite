@@ -28,7 +28,7 @@ func writeSkillMD(t *testing.T, root, dirName, content string) string {
 }
 
 func TestSkillsDiscoverPriorityTrustAndFirstLevelOnly(t *testing.T) {
-	base := canonicalTempDir(t)
+	base := testutil.CanonicalTempDir(t)
 	userHome := filepath.Join(base, "user")
 	s0Home := filepath.Join(base, "s0home")
 	t.Setenv("HOME", userHome)

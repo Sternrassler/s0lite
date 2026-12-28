@@ -19,7 +19,7 @@ type TodayExtension struct {
 // NewTodayExtension erzeugt eine konfigurierte TodayExtension.
 func NewTodayExtension(cfg *core.Config, hooks *core.HookRegistry) *TodayExtension {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	return &TodayExtension{
 		Config: cfg,
@@ -43,8 +43,8 @@ func (t *TodayExtension) now() time.Time {
 	return time.Now()
 }
 
-func (t *TodayExtension) loadPromptTemplate() string {
-	return loadPromptTemplate(t.config(), "date", "prompts/date.md", "Today is {date}.")
+func (t *TodayExtension) LoadPromptTemplate() string {
+	return LoadPromptTemplate(t.config(), "date", "prompts/date.md", "Today is {date}.")
 }
 
 func (t *TodayExtension) onAgentSections(call *core.Call) error {
@@ -55,7 +55,7 @@ func (t *TodayExtension) onAgentSections(call *core.Call) error {
 	if !ok || dst == nil {
 		return nil
 	}
-	tmpl := strings.TrimRight(t.loadPromptTemplate(), "\r\n")
+	tmpl := strings.TrimRight(t.LoadPromptTemplate(), "\r\n")
 	dateStr := t.now().Format("2006-01-02")
 	rendered := strings.ReplaceAll(tmpl, "{date}", dateStr)
 	*dst = append(*dst, agent.Section{
@@ -74,7 +74,7 @@ func (t *TodayExtension) Plugin() core.Plugin {
 			Description: "System-Prompt-Section date (YYYY-MM-DD)",
 		},
 		InitWith: func(reg *core.PluginRegistrar) {
-			reg.After("agent.sections", 0, t.onAgentSections)
+			reg.After(core.HookAgentSections, 0, t.onAgentSections)
 		},
 	}
 }

@@ -36,7 +36,7 @@ type Manager struct {
 // NewManager erzeugt einen Terminal-Manager mit Standard-Timeouts.
 func NewManager(hooks *core.HookRegistry, ui *core.UI) *Manager {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI

@@ -3,6 +3,7 @@ package review
 import (
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"path"
 	"slices"
 	"strings"
@@ -400,7 +401,7 @@ func collectStagePaths(files []string, manifest []ManifestEntry) []string {
 	seen := make(map[string]struct{}, len(files)+len(manifest))
 	var out []string
 	addPath := func(raw string) {
-		norm := normalizeRepoPath(raw)
+		norm := gitscope.NormalizeRepoPath(raw)
 		if norm == "" {
 			return
 		}
@@ -434,7 +435,7 @@ func resolveStageBundleCount(paths []string, bundles []Bundle, explicitCount int
 	}
 	seen := make(map[string]struct{}, len(paths))
 	for _, p := range paths {
-		seen[TopLevelBundle(p)] = struct{}{}
+		seen[gitscope.TopLevelBundle(p)] = struct{}{}
 	}
 	return len(seen)
 }
@@ -445,7 +446,7 @@ func matchGlobsForPaths(patterns, paths []string) []string {
 	}
 	var matched []string
 	for _, p := range paths {
-		if MatchAnyGlob(patterns, p) {
+		if gitscope.MatchAnyGlob(patterns, p) {
 			matched = append(matched, p)
 		}
 	}
@@ -472,7 +473,7 @@ func allNonNormativeDocs(paths []string) bool {
 // Weitere projektspezifische normative Dokumente (z. B. CONTRIBUTING.md, SECURITY.md) werden
 // über Config.PlanGlobs, Config.CriticalGlobs oder Config.Stage3Globs aus Stufe 0 ausgeschlossen.
 func isNonNormativeDocPath(p string) bool {
-	norm := normalizeRepoPath(p)
+	norm := gitscope.NormalizeRepoPath(p)
 	if norm == "" {
 		return false
 	}

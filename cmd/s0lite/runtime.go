@@ -11,6 +11,9 @@ import (
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/extensions/compact"
+	"github.com/Sternrassler/s0lite/internal/extensions/session"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/plugins/acp"
 	"github.com/Sternrassler/s0lite/internal/plugins/anthropic"
@@ -42,33 +45,33 @@ type bundledRuntime struct {
 	tools  *tools.Registry
 	agent  *agent.Agent
 
-	bg         *extensions.BackgroundExtension
+	bg         *session.BackgroundExtension
 	params     *extensions.ParamsExtension
 	reasoning  *extensions.ReasoningExtension
-	cache      *extensions.CacheExtension
+	cache      *compact.CacheExtension
 	model      *extensions.ModelExtension
 	cwd        *extensions.CwdExtension
-	branch     *extensions.BranchExtension
-	usage      *extensions.UsageExtension
+	branch     *session.BranchExtension
+	usage      *compact.UsageExtension
 	today      *extensions.TodayExtension
-	title      *extensions.TitleExtension
-	wait       *extensions.WaitExtension
+	title      *session.TitleExtension
+	wait       *session.WaitExtension
 	cmds       *extensions.CommandsExtension
 	trust      *extensions.TrustExtension
 	context    *extensions.ContextExtension
 	skills     *extensions.SkillsExtension
-	compact    *extensions.CompactExtension
+	compact    *compact.CompactExtension
 	header     *extensions.HeaderExtension
 	info       *extensions.InfoExtension
-	input      *extensions.InputExtension
+	input      *tui.InputExtension
 	paste      *extensions.PasteExtension
-	md         *extensions.MarkdownExtension
-	progress   *extensions.ProgressExtension
+	md         *tui.MarkdownExtension
+	progress   *tui.ProgressExtension
 	statusline *extensions.StatuslineExtension
 	plugins    *extensions.PluginsExtension
 	github     *extensions.GitHubExtension
-	session    *extensions.SessionExtension
-	steer      *extensions.SteerExtension
+	session    *session.SessionExtension
+	steer      *session.SteerExtension
 
 	acp        *acp.Extension
 	pipe       *pipe.Extension
@@ -105,26 +108,26 @@ func newBundledRuntime(initialCfg *core.Config, kernel *core.Kernel, store *chat
 
 func (rt *bundledRuntime) initCoreExtensions(initialCfg *core.Config, argv []string) {
 	k, s, ui := rt.kernel, rt.store, rt.ui
-	rt.bg = extensions.NewBackgroundExtension(rt.mgr, k.Hooks, k, ui)
+	rt.bg = session.NewBackgroundExtension(rt.mgr, k.Hooks, k, ui)
 	rt.params = extensions.NewParamsExtension(initialCfg, k.Hooks, ui)
 	rt.reasoning = extensions.NewReasoningExtension(initialCfg, k.Hooks, ui)
-	rt.cache = extensions.NewCacheExtension(initialCfg, k.Hooks)
+	rt.cache = compact.NewCacheExtension(initialCfg, k.Hooks)
 	rt.model = extensions.NewModelExtension(initialCfg, k.Hooks, rt.client, ui)
 	rt.cwd = extensions.NewCwdExtension(initialCfg, k.Hooks, k, s, ui)
-	rt.branch = extensions.NewBranchExtension(initialCfg, k.Hooks)
-	rt.usage = extensions.NewUsageExtension(initialCfg, k.Hooks, s)
+	rt.branch = session.NewBranchExtension(initialCfg, k.Hooks)
+	rt.usage = compact.NewUsageExtension(initialCfg, k.Hooks, s)
 	rt.today = extensions.NewTodayExtension(initialCfg, k.Hooks)
-	rt.title = extensions.NewTitleExtension(s, ui)
-	rt.wait = extensions.NewWaitExtension(k.Hooks, k, rt.agent, ui)
+	rt.title = session.NewTitleExtension(s, ui)
+	rt.wait = session.NewWaitExtension(k.Hooks, k, rt.agent, ui)
 	rt.cmds = extensions.NewCommandsExtension(initialCfg, k.Hooks, k.Commands, k, s, rt.agent, ui)
 	rt.trust = extensions.NewTrustExtension(initialCfg, k.Hooks, k.Commands, k, s, rt.agent, ui)
 	rt.trust.OrigArgs = append([]string(nil), argv...)
 	rt.context = extensions.NewContextExtension(initialCfg, k.Hooks)
 	rt.skills = extensions.NewSkillsExtension(initialCfg, k.Hooks, k.Plugins)
-	rt.compact = extensions.NewCompactExtension(initialCfg, k.Hooks, s, rt.client, rt.agent, ui, rt.context, rt.skills)
+	rt.compact = compact.NewCompactExtension(initialCfg, k.Hooks, s, rt.client, rt.agent, ui, rt.context, rt.skills)
 	rt.header = extensions.NewHeaderExtension(initialCfg, k.Hooks, k.Plugins, ui, rt.context, rt.skills)
 	rt.info = extensions.NewInfoExtension(initialCfg, k.Hooks, k.Plugins, s, rt.client, ui, rt.header, rt.context, rt.skills, rt.model)
-	rt.input = extensions.NewInputExtension(initialCfg, k.Hooks, k.Commands, k, s, ui)
+	rt.input = tui.NewInputExtension(initialCfg, k.Hooks, k.Commands, k, s, ui)
 	ui.SetAskingFunc(func() bool {
 		if !k.Plugins.IsLoaded("input") {
 			return false
@@ -138,14 +141,14 @@ func (rt *bundledRuntime) initCoreExtensions(initialCfg *core.Config, argv []str
 		return rt.input.RunDialog(callCtx, box)
 	})
 	rt.paste = extensions.NewPasteExtension(initialCfg, k.Hooks, s, rt.agent, ui)
-	rt.md = extensions.NewMarkdownExtension(k.Hooks, ui)
-	rt.progress = extensions.NewProgressExtension(initialCfg, k.Hooks, s, rt.client, rt.input, ui)
+	rt.md = tui.NewMarkdownExtension(k.Hooks, ui)
+	rt.progress = tui.NewProgressExtension(initialCfg, k.Hooks, s, rt.client, rt.input, ui)
 	rt.statusline = extensions.NewStatuslineExtension(initialCfg, k.Hooks, ui)
 	rt.plugins = extensions.NewPluginsExtension(initialCfg, k.Hooks, k.Commands, k.Plugins, k, rt.agent, ui, rt.skills)
 	rt.github = extensions.NewGitHubExtension(k.Hooks, ui)
-	rt.session = extensions.NewSessionExtension(initialCfg, k.Hooks, k.Commands, k, s, rt.input, ui)
+	rt.session = session.NewSessionExtension(initialCfg, k.Hooks, k.Commands, k, s, rt.input, ui)
 	rt.session.DisableForward = true
-	rt.steer = extensions.NewSteerExtension(initialCfg, k.Hooks, k.Commands, k, s, rt.agent, rt.input, rt.session, ui)
+	rt.steer = session.NewSteerExtension(initialCfg, k.Hooks, k.Commands, k, s, rt.agent, rt.input, rt.session, ui)
 	rt.cmds.Header = rt.header
 }
 
@@ -190,7 +193,7 @@ func (rt *bundledRuntime) wireLifecycle(cancel context.CancelFunc, cleanExit *at
 	}
 
 	registerPluginReloadHook(rt.kernel)
-	rt.kernel.Hooks.After("kernel.configure", -50, func(_ *core.Call) error {
+	rt.kernel.Hooks.After(core.HookKernelConfigure, -50, func(_ *core.Call) error {
 		if rt.kernel.Config != nil {
 			rt.syncConfig(rt.kernel.Config)
 		}

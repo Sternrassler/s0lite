@@ -23,6 +23,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/testutil"
 )
@@ -532,7 +533,7 @@ func testGeminiDialogInfo(t *testing.T, arg any) (label string, choices []core.C
 	case *core.Box:
 		ch, n := b.Snapshot()
 		return b.DialogLabel(), ch, n, true
-	case *extensions.Box:
+	case *tui.Box:
 		ch, n := b.Snapshot()
 		return b.DialogLabel(), ch, n, true
 	default:

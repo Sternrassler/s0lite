@@ -26,12 +26,7 @@ type chatStreamAccumulator struct {
 	receivedToken         bool
 	sawFinish             bool
 	sawDone               bool
-	bufferedBytes         int
-}
-
-func (a *chatStreamAccumulator) addBuffered(n int) error {
-	a.bufferedBytes += n
-	return CheckBufferLimit(a.bufferedBytes)
+	bufferBudget          StreamBufferBudget
 }
 
 func (a *chatStreamAccumulator) flushText(s string) {
@@ -84,7 +79,7 @@ func (a *chatStreamAccumulator) applyToolCalls(ctx context.Context, client *Clie
 		if maxToolCallIndex > 0 && idx >= maxToolCallIndex {
 			return fmt.Errorf("%w: Tool-Call-Index %d überschreitet Limit", ErrResponseTooLarge, idx)
 		}
-		if err := a.addBuffered(len(tcDelta.ID) + len(tcDelta.Type) + len(tcDelta.Function.Name) + len(tcDelta.Function.Arguments)); err != nil {
+		if err := a.bufferBudget.Add(len(tcDelta.ID) + len(tcDelta.Type) + len(tcDelta.Function.Name) + len(tcDelta.Function.Arguments)); err != nil {
 			return err
 		}
 		for len(a.toolCalls) <= idx {
@@ -109,7 +104,7 @@ func (a *chatStreamAccumulator) applyToolCalls(ctx context.Context, client *Clie
 }
 
 func (a *chatStreamAccumulator) applyContent(content string) error {
-	if err := a.addBuffered(len(content)); err != nil {
+	if err := a.bufferBudget.Add(len(content)); err != nil {
 		return err
 	}
 	if a.leadingWhitespaceDone {
@@ -146,7 +141,7 @@ func (a *chatStreamAccumulator) applyChoice(ctx context.Context, client *Client,
 		reasoning = delta.Reasoning
 	}
 	if reasoning != "" {
-		if err := a.addBuffered(len(reasoning)); err != nil {
+		if err := a.bufferBudget.Add(len(reasoning)); err != nil {
 			return err
 		}
 		a.receivedToken = true
@@ -275,7 +270,7 @@ func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error)
 	if err != nil {
 		return Response{}, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
 		return Response{}, readHTTPError(resp)
@@ -337,7 +332,7 @@ func (c *Client) applyCurrentHook(ctx context.Context, req Request) (Request, er
 		Model:    req.Model,
 		Body:     req.Body,
 	}
-	res, err := c.hooks().InvokeContext(ctx, "llm.current", func(_ context.Context, _ *core.Call) (any, error) {
+	res, err := c.hooks().InvokeContext(ctx, core.HookLLMCurrent, func(_ context.Context, _ *core.Call) (any, error) {
 		return initial, nil
 	}, initial)
 	if err != nil {
@@ -389,7 +384,7 @@ func (c *Client) invokeAPI(ctx context.Context, apiFn APIFunc, req Request) (Res
 		})
 	}
 	return c.Patient(ctx, func(callCtx context.Context) (Response, error) {
-		if _, err := c.hooks().InvokeContext(callCtx, "llm.calling", nil, req); err != nil {
+		if _, err := c.hooks().InvokeContext(callCtx, core.HookLLMCalling, nil, req); err != nil {
 			return Response{}, err
 		}
 		return apiFn(callCtx, c, req)
@@ -476,7 +471,7 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 	prepared.Provider.Normalize()
 
 	apiName := prepared.Provider.EffectiveAPI()
-	apiRes, err := c.hooks().InvokeContext(ctx, "llm.api", func(_ context.Context, _ *core.Call) (any, error) {
+	apiRes, err := c.hooks().InvokeContext(ctx, core.HookLLMAPI, func(_ context.Context, _ *core.Call) (any, error) {
 		fn, ok := c.apiFunc(apiName)
 		if !ok {
 			return nil, fmt.Errorf("unbekannte Provider-API %q", apiName)
@@ -525,7 +520,7 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 		return resp, nil
 	}
 	completeErr := err
-	hookRes, hookErr := c.hooks().InvokeContext(ctx, "llm.complete", func(_ context.Context, _ *core.Call) (any, error) {
+	hookRes, hookErr := c.hooks().InvokeContext(ctx, core.HookLLMComplete, func(_ context.Context, _ *core.Call) (any, error) {
 		if completeErr != nil {
 			return Response{}, completeErr
 		}

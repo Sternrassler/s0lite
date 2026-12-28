@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"github.com/Sternrassler/s0lite/internal/redact"
 	"slices"
 	"strings"
@@ -353,10 +354,10 @@ func computeReviewDeltaDiff(
 		prevRec.BaseSHA != snap.baseSHA || prevRec.HeadSHA == "" || prevRec.HeadSHA == snap.headSHA {
 		return "", nil, false
 	}
-	if EnsureAncestor(ctx, snap.repoDir, prevRec.HeadSHA, snap.headSHA) != nil {
+	if gitscope.EnsureAncestor(ctx, snap.repoDir, prevRec.HeadSHA, snap.headSHA) != nil {
 		return "", nil, false
 	}
-	deltaCov, deltaErr := CollectCommitCoverage(ctx, snap.repoDir, prevRec.HeadSHA, snap.headSHA)
+	deltaCov, deltaErr := gitscope.CollectCommitCoverage(ctx, snap.repoDir, prevRec.HeadSHA, snap.headSHA)
 	if deltaErr != nil {
 		return "", nil, false
 	}

@@ -161,7 +161,7 @@ func (e *Extension) Search(ctx context.Context, query string, model string) (Res
 	if err != nil {
 		return Result{}, fmt.Errorf("Google-Search-Aufruf fehlgeschlagen: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBytes+1))
 	if err != nil {

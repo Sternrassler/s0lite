@@ -3,6 +3,7 @@ package review
 import (
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"github.com/Sternrassler/s0lite/internal/redact"
 	"path/filepath"
 	"slices"
@@ -175,7 +176,7 @@ func ValidateSafeRepoPath(raw string) (string, error) {
 		}
 	}
 
-	norm := normalizeRepoPath(slashed)
+	norm := gitscope.NormalizeRepoPath(slashed)
 	if norm == "" || norm == "." {
 		return "", fmt.Errorf("%w: ungültiger Pfad %q", ErrPathNotAllowed, raw)
 	}
@@ -186,7 +187,7 @@ func ValidateSafeRepoPath(raw string) (string, error) {
 }
 
 func isReservedPath(relSlash string) bool {
-	if isReservedSnapshotDir(relSlash) {
+	if gitscope.IsReservedSnapshotDir(relSlash) {
 		return true
 	}
 	for seg := range strings.SplitSeq(relSlash, "/") {
@@ -206,12 +207,12 @@ func looksLikeGlob(pattern string) bool {
 // Harte Sperren (.git/**, .s0lite/**, ExcludeGlobs, Traversal) gelten immer vorrangig.
 func NewReadPolicy(cfg Config, manifest []ManifestEntry, explicitAllowedReads []string) (ReadPolicy, error) {
 	for idx, pat := range cfg.ExcludeGlobs {
-		if err := ValidateGlob(pat); err != nil {
+		if err := gitscope.ValidateGlob(pat); err != nil {
 			return ReadPolicy{}, fmt.Errorf("excludeGlobs[%d]: %w", idx, err)
 		}
 	}
 	for idx, pat := range cfg.AllowedReadGlobs {
-		if err := ValidateGlob(pat); err != nil {
+		if err := gitscope.ValidateGlob(pat); err != nil {
 			return ReadPolicy{}, fmt.Errorf("allowedReadGlobs[%d]: %w", idx, err)
 		}
 	}
@@ -228,7 +229,7 @@ func NewReadPolicy(cfg Config, manifest []ManifestEntry, explicitAllowedReads []
 				return ReadPolicy{}, fmt.Errorf("allowedReads[%d]: darf nicht leer sein", idx)
 			}
 			if looksLikeGlob(trimmed) {
-				if err := ValidateGlob(trimmed); err != nil {
+				if err := gitscope.ValidateGlob(trimmed); err != nil {
 					return ReadPolicy{}, fmt.Errorf("allowedReads[%d]: %w", idx, err)
 				}
 				policy.AllowedGlobs = append(policy.AllowedGlobs, trimmed)
@@ -265,13 +266,13 @@ func (p ReadPolicy) CheckPath(relPath string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if MatchAnyGlob(p.ExcludeGlobs, norm) {
+	if gitscope.MatchAnyGlob(p.ExcludeGlobs, norm) {
 		return "", fmt.Errorf("%w: Pfad %q durch excludeGlobs ausgeschlossen", ErrPathNotAllowed, norm)
 	}
 	if _, ok := p.AllowedExact[norm]; ok {
 		return norm, nil
 	}
-	if MatchAnyGlob(p.AllowedGlobs, norm) {
+	if gitscope.MatchAnyGlob(p.AllowedGlobs, norm) {
 		return norm, nil
 	}
 	return "", fmt.Errorf("%w: Pfad %q ist nicht in allowedReads enthalten", ErrPathNotAllowed, norm)

@@ -181,7 +181,7 @@ func (a *Agent) Work(job string, fn func() error) error {
 	}()
 
 	if hooks := a.hooks(); hooks != nil {
-		_, err := hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
+		_, err := hooks.Invoke(core.HookAgentWork, func(_ *core.Call) (any, error) {
 			return nil, runWorkFuncSafely(fn)
 		}, job)
 		return err
@@ -215,7 +215,7 @@ func (a *Agent) Ready(ctx context.Context) error {
 
 		ready := true
 		if hooks := a.hooks(); hooks != nil {
-			res, err := hooks.InvokeContext(ctx, "agent.ready", func(_ context.Context, _ *core.Call) (any, error) {
+			res, err := hooks.InvokeContext(ctx, core.HookAgentReady, func(_ context.Context, _ *core.Call) (any, error) {
 				return a.Idle(), nil
 			})
 			if err != nil {
@@ -343,7 +343,7 @@ func (a *Agent) Attach(ctx context.Context, part any) error {
 		return fmt.Errorf("nicht unterstützter Attach-Typ %T", part)
 	}
 
-	res, err := a.hooks().InvokeContext(ctx, "agent.attach", func(_ context.Context, _ *core.Call) (any, error) {
+	res, err := a.hooks().InvokeContext(ctx, core.HookAgentAttach, func(_ context.Context, _ *core.Call) (any, error) {
 		return cp, nil
 	}, cp)
 	if err != nil {
@@ -407,7 +407,7 @@ func (a *Agent) Note(ctx context.Context, cmd, result string) error {
 		defaultNote = fmt.Sprintf("[%s]", cmd)
 	}
 
-	res, err := a.hooks().InvokeContext(ctx, "agent.note", func(_ context.Context, _ *core.Call) (any, error) {
+	res, err := a.hooks().InvokeContext(ctx, core.HookAgentNote, func(_ context.Context, _ *core.Call) (any, error) {
 		return defaultNote, nil
 	}, cmd, result)
 	if err != nil {
@@ -457,7 +457,7 @@ func (a *Agent) State(ctx context.Context, state string, extra ...any) {
 		args := make([]any, 0, 1+len(extra))
 		args = append(args, state)
 		args = append(args, extra...)
-		_, _ = hooks.InvokeContext(ctx, "agent.state", nil, args...)
+		_, _ = hooks.InvokeContext(ctx, core.HookAgentState, nil, args...)
 	}
 }
 
@@ -472,7 +472,7 @@ func (a *Agent) Keep(ctx context.Context, msgs ...llm.Message) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	_, err := a.hooks().InvokeContext(ctx, "agent.keep", func(_ context.Context, c *core.Call) (any, error) {
+	_, err := a.hooks().InvokeContext(ctx, core.HookAgentKeep, func(_ context.Context, c *core.Call) (any, error) {
 		toKeep := msgs
 		if len(c.Args) > 0 {
 			switch passed := c.Args[0].(type) {
@@ -502,7 +502,7 @@ func (a *Agent) Count(ctx context.Context, usage llm.Usage) {
 		ctx = context.Background()
 	}
 	if hooks := a.hooks(); hooks != nil {
-		_, _ = hooks.InvokeContext(ctx, "agent.count", nil, usage)
+		_, _ = hooks.InvokeContext(ctx, core.HookAgentCount, nil, usage)
 	}
 }
 
@@ -515,7 +515,7 @@ func (a *Agent) Restart(ctx context.Context, msgs []llm.Message) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	_, err := a.hooks().InvokeContext(ctx, "agent.restart", func(_ context.Context, c *core.Call) (any, error) {
+	_, err := a.hooks().InvokeContext(ctx, core.HookAgentRestart, func(_ context.Context, c *core.Call) (any, error) {
 		nextMsgs := msgs
 		if len(c.Args) > 0 {
 			if passed, ok := c.Args[0].([]llm.Message); ok {

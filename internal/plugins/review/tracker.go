@@ -226,7 +226,7 @@ func (t *WriterTracker) RegisterHooks(hooks *core.HookRegistry) {
 	if t == nil || hooks == nil {
 		return
 	}
-	hooks.After("llm.complete", 0, t.onLLMComplete)
+	hooks.After(core.HookLLMComplete, 0, t.onLLMComplete)
 }
 
 // RegisterOnRegistrar registriert den After-Hook auf "llm.complete" über einen PluginRegistrar.
@@ -234,7 +234,7 @@ func (t *WriterTracker) RegisterOnRegistrar(reg *core.PluginRegistrar) {
 	if t == nil || reg == nil {
 		return
 	}
-	reg.After("llm.complete", 0, t.onLLMComplete)
+	reg.After(core.HookLLMComplete, 0, t.onLLMComplete)
 }
 
 func (t *WriterTracker) onLLMComplete(call *core.Call) error {

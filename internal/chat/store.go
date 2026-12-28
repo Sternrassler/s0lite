@@ -83,10 +83,10 @@ type Store struct {
 // NewStore erzeugt einen neuen Chat-Store mit verzögerter Persistierung bis zur ersten validen Nachricht.
 func NewStore(cfg *core.Config, hooks *core.HookRegistry, cmds *core.CommandRegistry, ui *core.UI) *Store {
 	if hooks == nil {
-		hooks = core.Hooks
+		hooks = core.NewHookRegistry()
 	}
 	if cmds == nil {
-		cmds = core.Commands
+		cmds = core.NewCommandRegistry()
 	}
 	if ui == nil {
 		ui = core.DefaultUI
@@ -204,14 +204,14 @@ func (s *Store) hooks() *core.HookRegistry {
 	if s != nil && s.Hooks != nil {
 		return s.Hooks
 	}
-	return core.Hooks
+	return nil
 }
 
 func (s *Store) commands() *core.CommandRegistry {
 	if s != nil && s.Commands != nil {
 		return s.Commands
 	}
-	return core.Commands
+	return nil
 }
 
 func (s *Store) ui() *core.UI {

@@ -424,7 +424,7 @@ func (a *Adapter) fetchUsages(ctx context.Context, cfg *core.Config, targetURL *
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
 		return nil, nil

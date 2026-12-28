@@ -321,7 +321,7 @@ func (c *Client) hooks() *core.HookRegistry {
 	if c != nil && c.Hooks != nil {
 		return c.Hooks
 	}
-	return core.Hooks
+	return nil
 }
 
 func (c *Client) config() *core.Config {
@@ -586,7 +586,7 @@ func (c *Client) Fetch(
 	effectiveKey := provider.EffectiveKey()
 	resolvedKey := core.Resolve(effectiveKey)
 
-	_, authErr := c.hooks().InvokeContext(ctx, "llm.auth", func(_ context.Context, _ *core.Call) (any, error) {
+	_, authErr := c.hooks().InvokeContext(ctx, core.HookLLMAuth, func(_ context.Context, _ *core.Call) (any, error) {
 		if resolvedKey != "" && req.Header.Get("Authorization") == "" {
 			req.Header.Set("Authorization", "Bearer "+resolvedKey)
 		}
@@ -596,7 +596,7 @@ func (c *Client) Fetch(
 		return nil, authErr
 	}
 
-	res, fetchErr := c.hooks().InvokeContext(ctx, "llm.fetch", func(callCtx context.Context, _ *core.Call) (any, error) {
+	res, fetchErr := c.hooks().InvokeContext(ctx, core.HookLLMFetch, func(callCtx context.Context, _ *core.Call) (any, error) {
 		resp, err := c.httpClient().Do(req) //nolint:bodyclose // caller of Fetch owns and closes the returned response body
 		if err != nil {
 			if callCtx.Err() != nil {

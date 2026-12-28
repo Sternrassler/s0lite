@@ -19,6 +19,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/chat"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
+	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/testutil"
 	"github.com/Sternrassler/s0lite/internal/tools"
@@ -44,7 +45,7 @@ type routerTestHarness struct {
 	paramsExt  *extensions.ParamsExtension
 	reasonExt  *extensions.ReasoningExtension
 	statusExt  *extensions.StatuslineExtension
-	inputExt   *extensions.InputExtension
+	inputExt   *tui.InputExtension
 	pluginsExt *extensions.PluginsExtension
 	routerExt  *Extension
 }
@@ -86,7 +87,6 @@ func newRouterTestHarness(t *testing.T, initialCfg map[string]any) *routerTestHa
 	hooks := core.NewHookRegistry()
 	cmds := core.NewCommandRegistry()
 	plugins := core.NewPluginRegistry()
-	llm.Presets.RegisterHooks(hooks)
 
 	var stdout, stderr bytes.Buffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
@@ -108,7 +108,7 @@ func newRouterTestHarness(t *testing.T, initialCfg map[string]any) *routerTestHa
 	paramsExt := extensions.NewParamsExtension(cfg, hooks, ui)
 	reasonExt := extensions.NewReasoningExtension(cfg, hooks, ui)
 	statusExt := extensions.NewStatuslineExtension(cfg, hooks, ui)
-	inputExt := extensions.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
+	inputExt := tui.NewInputExtension(cfg, hooks, cmds, kernel, store, ui)
 	pluginsExt := extensions.NewPluginsExtension(cfg, hooks, cmds, plugins, kernel, ag, ui, nil)
 	routerExt := NewExtension(cfg, hooks, kernel, ag, toolsReg, inputExt, ui)
 
@@ -812,7 +812,7 @@ func TestRouterStatuslineInputAboveAndSlashCommands(t *testing.T) {
 		},
 	})
 
-	bottomLines := func(b *extensions.Box) []string {
+	bottomLines := func(b *tui.Box) []string {
 		var lines []string
 		res, _ := h.hooks.Invoke("ui.bottom_lines", func(c *core.Call) (any, error) { return lines, nil }, b, &lines)
 		if out, ok := res.([]string); ok && len(out) > len(lines) {
