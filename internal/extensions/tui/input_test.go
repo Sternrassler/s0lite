@@ -845,7 +845,7 @@ func TestInputTabNormalizationColDirtyChunkedWritesAndDumbMarker(t *testing.T) {
 	}
 }
 
-func TestInputReviewRound2Fixes(t *testing.T) {
+func TestInputRawModeKeyboardProtocolsAndPasteHandling(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	t.Setenv("TERM", "xterm-256color")
 	t.Setenv("COLUMNS", "60")
