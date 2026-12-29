@@ -887,6 +887,110 @@ func TestUltraConfigLoadCustomAPIKeyBackwardCompat(t *testing.T) {
 	}
 }
 
+func TestUltraInteractiveChooseProviderCustomAPIKeyBackwardCompat(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unexpected token endpoint call", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	for _, tc := range []struct {
+		name     string
+		clientID string
+		provCfg  map[string]any
+		expect   string
+	}{
+		{
+			name:     "custom_key_without_client_id",
+			clientID: "",
+			provCfg: map[string]any{
+				"api": "gemini",
+				"key": "$GEMINI_API_KEY",
+			},
+			expect: "API Key ($GEMINI_API_KEY)",
+		},
+		{
+			name:     "custom_key_with_client_id",
+			clientID: "ultra-cid-unused",
+			provCfg: map[string]any{
+				"api": "gemini",
+				"key": "$GEMINI_API_KEY",
+			},
+			expect: "API Key ($GEMINI_API_KEY)",
+		},
+		{
+			name:     "explicit_auth_api_key",
+			clientID: "ultra-cid-unused",
+			provCfg: map[string]any{
+				"extras": map[string]any{"auth": "api-key"},
+			},
+			expect: "",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter := newAdapter()
+			adapter.TokenURL = srv.URL + "/token"
+			adapter.ClientID = tc.clientID
+			adapter.HTTPClient = srv.Client()
+			cfg, hooks, cmds := setupUltraTestPlugin(t, adapter)
+			t.Setenv("GEMINI_API_KEY", "AIza-legacy-ultra-key")
+
+			if err := cfg.Save(map[string]any{
+				"provider": "openai",
+				"providers": map[string]any{
+					UltraPresetName: tc.provCfg,
+				},
+			}, true); err != nil {
+				t.Fatal(err)
+			}
+			if err := cfg.Reload(); err != nil {
+				t.Fatal(err)
+			}
+
+			var stdout, stderr bytes.Buffer
+			ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
+			modelExt := extensions.NewModelExtension(cfg, hooks, llm.NewClient(cfg, hooks, srv.Client()), ui)
+			testutil.InitPlugin(modelExt.Plugin(), hooks, cmds)
+
+			hooks.After("input.asking", 0, func(c *core.Call) error {
+				c.Result = true
+				return nil
+			})
+			var dialogLabels []string
+			hooks.Before("input.run", 0, func(c *core.Call) error {
+				label, _, _, _, ok := testutil.ExtractDialogInfo(t, c.Args[0])
+				if !ok {
+					return core.ErrDialogCancelled
+				}
+				dialogLabels = append(dialogLabels, label)
+				switch label {
+				case "Provider":
+					c.SetResult(UltraPresetName)
+					return nil
+				case "API Key ($GEMINI_API_KEY)":
+					c.SetResult("use")
+					return nil
+				default:
+					t.Fatalf("Unerwarteter Dialog (Ultra OAuth Login darf nicht starten): %q", label)
+					return core.ErrDialogCancelled
+				}
+			})
+
+			if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
+				t.Fatalf("Interaktives /provider %s fehlgeschlagen (%d, %v)", UltraPresetName, code, err)
+			}
+			if prov, _ := modelExt.ActiveSelection(); prov != UltraPresetName {
+				t.Fatalf("Aktiver Provider = %q, erwartet %q", prov, UltraPresetName)
+			}
+			if tc.expect != "" && !slices.Contains(dialogLabels, tc.expect) {
+				t.Fatalf("Erwarteter Dialog %q fehlte in %v", tc.expect, dialogLabels)
+			}
+			if _, found, err := adapter.ultraStore(cfg).Load(context.Background(), UltraPresetName); err != nil || found {
+				t.Fatalf("Es dürfen keine Ultra-OAuth-Tokens angelegt werden: found=%v err=%v", found, err)
+			}
+		})
+	}
+}
+
 func TestUltraIDTokenValidationWithFastLocalClockSkew(t *testing.T) {
 	localNow := time.Unix(1_750_000_000, 0)
 	serverNow := localNow.Add(-2 * time.Hour) // Lokale Uhr geht 2h vor.

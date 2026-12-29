@@ -8,6 +8,7 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/termtext"
 )
 
@@ -157,6 +158,13 @@ func (a *geminiAdapter) onChooseProvider(call *core.Call) error {
 
 	if !core.Asking(ctx, hooks, ui) {
 		return nil
+	}
+
+	if isUltra {
+		prov, ok := llm.ProviderFromConfig(cfg, chosen)
+		if !ok || !isUltraMode(prov) || explicitGeminiAuthMode(prov, cfg) == "api-key" {
+			return nil
+		}
 	}
 
 	dialogLabel := "Google Gemini OAuth Login"
