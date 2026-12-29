@@ -707,6 +707,56 @@ func TestInteractionsSSEFunctionCallDeltaVariants(t *testing.T) {
 			`event: step.stop`,
 			`data: {"index":3}`,
 			``,
+			// Call 4: step.start mit function_call, danach type=signature mit Signatur UND arguments
+			`event: step.start`,
+			`data: {"index":4,"step":{"type":"function_call","id":"c4","name":"tool_sig_args"}}`,
+			``,
+			`event: step.delta`,
+			`data: {"index":4,"delta":{"type":"signature","signature":"sig-c4","arguments":{"path":"example.txt"}}}`,
+			``,
+			`event: step.stop`,
+			`data: {"index":4}`,
+			``,
+			// Call 5: step.start mit function_call, danach type=thought_summary mit partial_arguments und reines Signatur-Delta
+			`event: step.start`,
+			`data: {"index":5,"step":{"type":"function_call","id":"c5","name":"tool_thought_args"}}`,
+			``,
+			`event: step.delta`,
+			`data: {"index":5,"delta":{"type":"thought_summary","partial_arguments":"{\"cmd\":\"pwd\"}"}}`,
+			``,
+			`event: step.delta`,
+			`data: {"index":5,"delta":{"type":"signature","signature":"sig-pure-c5"}}`,
+			``,
+			`event: step.stop`,
+			`data: {"index":5}`,
+			``,
+			// Call 6: step.start mit function_call, danach type=thought mit arguments
+			`event: step.start`,
+			`data: {"index":6,"step":{"type":"function_call","id":"c6","name":"tool_thought_raw_args"}}`,
+			``,
+			`event: step.delta`,
+			`data: {"index":6,"delta":{"type":"thought","arguments":{"flag":true}}}`,
+			``,
+			`event: step.stop`,
+			`data: {"index":6}`,
+			``,
+			// Call 7: ohne step.start mit type=signature + Signatur + arguments
+			`event: step.delta`,
+			`data: {"index":7,"delta":{"type":"signature","id":"c7","name":"tool_sig_no_start","signature":"sig-c7","arguments":{"k":"v"}}}`,
+			``,
+			`event: step.stop`,
+			`data: {"index":7}`,
+			``,
+			// Step 8: reines Signatur-Delta auf einem thought-Step bleibt erhalten und erzeugt keinen Tool-Call
+			`event: step.start`,
+			`data: {"index":8,"step":{"type":"thought"}}`,
+			``,
+			`event: step.delta`,
+			`data: {"index":8,"delta":{"type":"signature","signature":"sig-pure-thought"}}`,
+			``,
+			`event: step.stop`,
+			`data: {"index":8}`,
+			``,
 			`event: interaction.completed`,
 			`data: {"interaction":{"status":"requires_action"}}`,
 			``,
@@ -739,6 +789,10 @@ func TestInteractionsSSEFunctionCallDeltaVariants(t *testing.T) {
 		{"c1", "tool_b", `{"b":"ok"}`},
 		{"c2", "tool_c", `{"c":true}`},
 		{"c3", "tool_d", `{"d":42}`},
+		{"c4", "tool_sig_args", `{"path":"example.txt"}`},
+		{"c5", "tool_thought_args", `{"cmd":"pwd"}`},
+		{"c6", "tool_thought_raw_args", `{"flag":true}`},
+		{"c7", "tool_sig_no_start", `{"k":"v"}`},
 	}
 	if len(resp.Message.ToolCalls) != len(want) {
 		t.Fatalf("ToolCalls len = %d, erwartet %d: %#v", len(resp.Message.ToolCalls), len(want), resp.Message.ToolCalls)
@@ -748,6 +802,30 @@ func TestInteractionsSSEFunctionCallDeltaVariants(t *testing.T) {
 		if got.ID != w.id || got.Function.Name != w.name || got.Function.Arguments != w.args {
 			t.Fatalf("ToolCall[%d] = %#v, erwartet id=%q name=%q args=%q", i, got, w.id, w.name, w.args)
 		}
+	}
+	savedSteps := llm.ExtractSavedItems(resp.Message.Extras[interactionsStepsExtrasKey])
+	if len(savedSteps) != 9 {
+		t.Fatalf("savedSteps len = %d, erwartet 9: %#v", len(savedSteps), savedSteps)
+	}
+	stepMap := func(i int) map[string]any {
+		t.Helper()
+		m, ok := savedSteps[i].(map[string]any)
+		if !ok {
+			t.Fatalf("savedSteps[%d] kein map[string]any: %#v", i, savedSteps[i])
+		}
+		return m
+	}
+	if stepMap(4)["signature"] != "sig-c4" {
+		t.Fatalf("Call 4 Signatur verloren: %#v", savedSteps[4])
+	}
+	if stepMap(5)["signature"] != "sig-pure-c5" {
+		t.Fatalf("Call 5 reine Signatur verloren: %#v", savedSteps[5])
+	}
+	if stepMap(7)["signature"] != "sig-c7" || stepMap(7)["type"] != "function_call" {
+		t.Fatalf("Call 7 gespeicherter Step unerwartet: %#v", savedSteps[7])
+	}
+	if stepMap(8)["type"] != "thought" || stepMap(8)["signature"] != "sig-pure-thought" {
+		t.Fatalf("Reines thought-Signatur-Delta unerwartet: %#v", savedSteps[8])
 	}
 }
 

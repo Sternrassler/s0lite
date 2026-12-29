@@ -623,7 +623,23 @@ func (s *interactionsSSEState) handleStepStart(idx int, meta *interactionsSSESte
 
 func hasRawJSONContent(raw json.RawMessage) bool {
 	trimmed := strings.TrimSpace(string(raw))
-	return trimmed != "" && trimmed != "null"
+	return trimmed != "" && trimmed != "null" && trimmed != `""`
+}
+
+func inferInteractionsDeltaStepType(deltaType string, hasArgs bool) string {
+	if hasArgs {
+		return "function_call"
+	}
+	switch deltaType {
+	case "thought_summary", "thought", "thought_signature", "signature":
+		return "thought"
+	case "arguments", "arguments_delta", "function_call":
+		return "function_call"
+	case "text":
+		return "model_output"
+	default:
+		return ""
+	}
 }
 
 func (s *interactionsSSEState) applyFunctionCallDelta(step *interactionsStepState, delta *interactionsSSEDelta) error {
@@ -646,25 +662,8 @@ func (s *interactionsSSEState) handleStepDelta(idx int, delta *interactionsSSEDe
 	}
 	deltaType := strings.ToLower(strings.TrimSpace(delta.Type))
 	hasArgs := delta.PartialArguments != "" || hasRawJSONContent(delta.Arguments)
-	inferredType := ""
-	switch deltaType {
-	case "thought_summary", "thought", "thought_signature", "signature":
-		inferredType = "thought"
-	case "arguments", "arguments_delta", "function_call":
-		inferredType = "function_call"
-	case "text":
-		if hasArgs {
-			inferredType = "function_call"
-		} else {
-			inferredType = "model_output"
-		}
-	default:
-		if hasArgs {
-			inferredType = "function_call"
-		}
-	}
 
-	step := s.getOrStartStep(idx, inferredType)
+	step := s.getOrStartStep(idx, inferInteractionsDeltaStepType(deltaType, hasArgs))
 	if delta.ID != "" {
 		step.id = delta.ID
 	}
@@ -676,6 +675,9 @@ func (s *interactionsSSEState) handleStepDelta(idx int, delta *interactionsSSEDe
 			return err
 		}
 	}
+	if hasArgs {
+		return s.applyFunctionCallDelta(step, delta)
+	}
 
 	switch deltaType {
 	case "thought_summary", "thought":
@@ -686,7 +688,7 @@ func (s *interactionsSSEState) handleStepDelta(idx int, delta *interactionsSSEDe
 	case "arguments", "arguments_delta", "function_call":
 		return s.applyFunctionCallDelta(step, delta)
 	default:
-		if step.stepType == "function_call" || hasArgs {
+		if step.stepType == "function_call" {
 			return s.applyFunctionCallDelta(step, delta)
 		}
 		txt := firstNonEmptyText(delta.Text, extractTextFromRawContent(delta.Content))
