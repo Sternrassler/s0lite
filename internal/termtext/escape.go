@@ -121,28 +121,15 @@ func SkipC1Sequence(s string, start int) int {
 func SkipNestedAPC(s string, start int) int {
 	depth := 1
 	for i := start; i < len(s); {
-		if s[i] == 0x1b && i+1 < len(s) {
-			switch s[i+1] {
-			case '_':
+		if i+1 < len(s) {
+			isOpen := (s[i] == 0x1b && s[i+1] == '_') || (s[i] == 0xc2 && s[i+1] == 0x9f)
+			isClose := (s[i] == 0x1b && s[i+1] == '\\') || (s[i] == 0xc2 && s[i+1] == 0x9c)
+			if isOpen {
 				depth++
 				i += 2
-				continue
-			case '\\':
-				depth--
-				i += 2
-				if depth == 0 {
-					return i
-				}
 				continue
 			}
-		}
-		if s[i] == 0xc2 && i+1 < len(s) {
-			switch s[i+1] {
-			case 0x9f:
-				depth++
-				i += 2
-				continue
-			case 0x9c:
+			if isClose {
 				depth--
 				i += 2
 				if depth == 0 {

@@ -65,9 +65,7 @@ func NewPasteExtension(cfg *core.Config, hooks *core.HookRegistry, store *chat.S
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &PasteExtension{
 		Config:         cfg,
 		Hooks:          hooks,

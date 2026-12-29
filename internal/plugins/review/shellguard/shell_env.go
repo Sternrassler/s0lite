@@ -647,24 +647,12 @@ func checkPrintfInvocation(args []shellWord) string {
 		}
 		break
 	}
-	if hasAssignTarget {
-		for _, arg := range args[i:] {
-			if arg.hasANSI {
-				return "ANSI-C-Zeichenkette bei printf -v ist im Modus enforce blockiert"
-			}
-			if reason := checkUnsafeValueString(arg.value, "printf -v"); reason != "" {
-				return reason
-			}
-			if decoded, hasEsc := decodePrintfEscapes(arg.value, false); hasEsc {
-				if reason := checkUnsafeValueString(decoded, "printf -v"); reason != "" {
-					return reason
-				}
-			}
-			if decoded, hasEsc := decodePrintfEscapes(arg.value, true); hasEsc {
-				if reason := checkUnsafeValueString(decoded, "printf -v"); reason != "" {
-					return reason
-				}
-			}
+	if !hasAssignTarget {
+		return ""
+	}
+	for _, arg := range args[i:] {
+		if reason := checkPrintfAssignedArg(arg); reason != "" {
+			return reason
 		}
 	}
 	return ""
@@ -766,4 +754,21 @@ func parseHexDigit(c byte) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+func checkPrintfAssignedArg(arg shellWord) string {
+	if arg.hasANSI {
+		return "ANSI-C-Zeichenkette bei printf -v ist im Modus enforce blockiert"
+	}
+	if reason := checkUnsafeValueString(arg.value, "printf -v"); reason != "" {
+		return reason
+	}
+	for _, formatMode := range []bool{false, true} {
+		if decoded, hasEsc := decodePrintfEscapes(arg.value, formatMode); hasEsc {
+			if reason := checkUnsafeValueString(decoded, "printf -v"); reason != "" {
+				return reason
+			}
+		}
+	}
+	return ""
 }

@@ -40,9 +40,7 @@ func NewWaitExtension(hooks *core.HookRegistry, kernel *core.Kernel, ag *agent.A
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &WaitExtension{
 		Hooks:  hooks,
 		Kernel: kernel,
@@ -50,20 +48,6 @@ func NewWaitExtension(hooks *core.HookRegistry, kernel *core.Kernel, ag *agent.A
 		UI:     ui,
 		Unit:   time.Minute,
 	}
-}
-
-func (w *WaitExtension) hooks() *core.HookRegistry {
-	if w != nil && w.Hooks != nil {
-		return w.Hooks
-	}
-	return nil
-}
-
-func (w *WaitExtension) ui() *core.UI {
-	if w == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(w.UI)
 }
 
 func (w *WaitExtension) unit() time.Duration {
@@ -154,7 +138,7 @@ func (w *WaitExtension) checkReadyOnce(ctx context.Context) (bool, error) {
 		}
 		return w.Kernel == nil || !w.Kernel.Busy(), nil
 	}
-	hooks := w.hooks()
+	hooks := w.Hooks
 	if hooks == nil {
 		return w.Kernel == nil || !w.Kernel.Busy(), nil
 	}
@@ -184,7 +168,7 @@ func (w *WaitExtension) triggerTurn(ctx context.Context, msg string) error {
 }
 
 func (w *WaitExtension) runWaitCommand(ctx context.Context, args string) (int, error) {
-	ui := w.ui()
+	ui := core.ResolveUI(w.UI)
 	fields := core.CommandFieldArgs(ctx, args)
 	if len(fields) == 0 {
 		return 1, errors.New("Verwendung: /wait <minutes>")
@@ -248,64 +232,63 @@ func (w *WaitExtension) runWaitCommand(ctx context.Context, args string) (int, e
 	w.deadline = time.Now().Add(dur)
 	w.mu.Unlock()
 
-	go func() {
-		defer func() {
-			w.mu.Lock()
-			if w.gen == myGen {
-				w.cancel = nil
-				w.turnCancel = nil
-				w.done = nil
-				w.deadline = time.Time{}
-			}
-			close(done)
-			w.mu.Unlock()
-		}()
-
-		timer := time.NewTimer(dur)
-		select {
-		case <-waitCtx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-			w.mu.Lock()
-			if w.gen == myGen {
-				w.deadline = time.Time{}
-			}
-			w.mu.Unlock()
-		}
-
-		if err := w.waitReady(waitCtx); err != nil {
-			return
-		}
-		if waitCtx.Err() != nil {
-			return
-		}
-		msg := fmt.Sprintf("Waited %s minutes", nStr)
-		ui.Write(msg+"\n", core.WriteOptions{})
-
-		turnCtx, turnCancel := context.WithCancel(waitCtx)
-		w.mu.Lock()
-		if w.gen == myGen {
-			w.turnCancel = turnCancel
-		}
-		w.mu.Unlock()
-
-		turnErr := w.triggerTurn(turnCtx, msg)
-		turnCancel()
-
-		w.mu.Lock()
-		if w.gen == myGen {
-			w.turnCancel = nil
-		}
-		w.mu.Unlock()
-
-		if turnErr != nil && !errors.Is(turnErr, context.Canceled) {
-			ui.Fail(turnErr)
-		}
-	}()
+	go w.runScheduledWaitTimer(waitCtx, done, ui, myGen, dur, nStr)
 
 	ui.Write(fmt.Sprintf("Warte %s Minuten\n", nStr), core.WriteOptions{})
 	return 0, nil
+}
+
+func (w *WaitExtension) runScheduledWaitTimer(waitCtx context.Context, done chan struct{}, ui *core.UI, myGen uint64, dur time.Duration, nStr string) {
+	defer func() {
+		w.mu.Lock()
+		if w.gen == myGen {
+			w.cancel = nil
+			w.turnCancel = nil
+			w.done = nil
+			w.deadline = time.Time{}
+		}
+		close(done)
+		w.mu.Unlock()
+	}()
+
+	timer := time.NewTimer(dur)
+	select {
+	case <-waitCtx.Done():
+		timer.Stop()
+		return
+	case <-timer.C:
+		w.mu.Lock()
+		if w.gen == myGen {
+			w.deadline = time.Time{}
+		}
+		w.mu.Unlock()
+	}
+
+	if err := w.waitReady(waitCtx); err != nil || waitCtx.Err() != nil {
+		return
+	}
+	msg := fmt.Sprintf("Waited %s minutes", nStr)
+	ui.Write(msg+"\n", core.WriteOptions{})
+
+	turnCtx, turnCancel := context.WithCancel(waitCtx)
+	w.mu.Lock()
+	if w.gen == myGen {
+		w.turnCancel = turnCancel
+	}
+	w.mu.Unlock()
+
+	turnErr := w.triggerTurn(turnCtx, msg)
+	turnCancel()
+
+	w.mu.Lock()
+	if w.gen == myGen {
+		w.turnCancel = nil
+	}
+	w.mu.Unlock()
+
+	if turnErr != nil && !errors.Is(turnErr, context.Canceled) {
+		ui.Fail(turnErr)
+	}
 }
 
 func (w *WaitExtension) waitCommand() core.Command {

@@ -195,9 +195,7 @@ func NewSessionExtension(
 	if cmds == nil {
 		cmds = core.NewCommandRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &SessionExtension{
 		Config:   cfg,
 		Hooks:    hooks,
@@ -207,27 +205,6 @@ func NewSessionExtension(
 		Input:    inp,
 		UI:       ui,
 	}
-}
-
-func (s *SessionExtension) hooks() *core.HookRegistry {
-	if s != nil && s.Hooks != nil {
-		return s.Hooks
-	}
-	return nil
-}
-
-func (s *SessionExtension) commands() *core.CommandRegistry {
-	if s == nil {
-		return nil
-	}
-	return core.ResolveCommands(s.Commands, s.Kernel)
-}
-
-func (s *SessionExtension) ui() *core.UI {
-	if s == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(s.UI)
 }
 
 // Local meldet true, solange kein externer IPC-Befehl über den Session-Socket ausgeführt wird.
@@ -258,13 +235,12 @@ func (s *SessionExtension) setSessionEnv(chatID string) {
 		return
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if !s.envSaved {
 		s.origSession, s.hadOrigSession = os.LookupEnv("S0LITE_SESSION")
 		s.origBin, s.hadOrigBin = os.LookupEnv("S0LITE")
 		s.envSaved = true
 	}
-	s.mu.Unlock()
-
 	_ = os.Setenv("S0LITE_SESSION", chatID)
 	_ = os.Setenv("S0LITE", core.CommandPath())
 }
@@ -274,24 +250,18 @@ func (s *SessionExtension) restoreSessionEnv() {
 		return
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if !s.envSaved {
-		s.mu.Unlock()
 		return
 	}
-	hadSession := s.hadOrigSession
-	origSession := s.origSession
-	hadBin := s.hadOrigBin
-	origBin := s.origBin
 	s.envSaved = false
-	s.mu.Unlock()
-
-	if hadSession {
-		_ = os.Setenv("S0LITE_SESSION", origSession)
+	if s.hadOrigSession {
+		_ = os.Setenv("S0LITE_SESSION", s.origSession)
 	} else {
 		_ = os.Unsetenv("S0LITE_SESSION")
 	}
-	if hadBin {
-		_ = os.Setenv("S0LITE", origBin)
+	if s.hadOrigBin {
+		_ = os.Setenv("S0LITE", s.origBin)
 	} else {
 		_ = os.Unsetenv("S0LITE")
 	}

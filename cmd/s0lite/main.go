@@ -229,21 +229,26 @@ func (f *fallbackStreamBuffer) handleState(ui *core.UI, c *core.Call) {
 
 func (f *fallbackStreamBuffer) handleSay(ui *core.UI, store *chat.Store, progressLoaded bool, text string) {
 	if !progressLoaded {
-		_, wasStreamed, endedNL := f.take()
-		if text != "" {
-			if wasStreamed {
-				if !endedNL && !strings.HasSuffix(text, "\n") {
-					ui.Write("\n", core.WriteOptions{})
-				}
-			} else {
-				ui.Write(strings.TrimRight(text, "\n")+"\n", core.WriteOptions{})
-			}
-		}
+		f.writeFallbackSay(ui, text)
 	}
 	if text != "" {
 		if err := store.AppendScrollback("out", strings.TrimRight(text, "\n")+"\n"); err != nil {
 			ui.Fail(err)
 		}
+	}
+}
+
+func (f *fallbackStreamBuffer) writeFallbackSay(ui *core.UI, text string) {
+	_, wasStreamed, endedNL := f.take()
+	if text == "" {
+		return
+	}
+	if !wasStreamed {
+		ui.Write(strings.TrimRight(text, "\n")+"\n", core.WriteOptions{})
+		return
+	}
+	if !endedNL && !strings.HasSuffix(text, "\n") {
+		ui.Write("\n", core.WriteOptions{})
 	}
 }
 

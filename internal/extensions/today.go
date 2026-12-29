@@ -28,22 +28,8 @@ func NewTodayExtension(cfg *core.Config, hooks *core.HookRegistry) *TodayExtensi
 	}
 }
 
-func (t *TodayExtension) config() *core.Config {
-	if t == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(t.Config, nil)
-}
-
-func (t *TodayExtension) now() time.Time {
-	if t != nil && t.Now != nil {
-		return t.Now()
-	}
-	return time.Now()
-}
-
 func (t *TodayExtension) LoadPromptTemplate() string {
-	return LoadPromptTemplate(t.config(), "date", "prompts/date.md", "Today is {date}.")
+	return LoadPromptTemplate(core.ResolveConfig(t.Config, nil), "date", "prompts/date.md", "Today is {date}.")
 }
 
 func (t *TodayExtension) onAgentSections(call *core.Call) error {
@@ -55,7 +41,7 @@ func (t *TodayExtension) onAgentSections(call *core.Call) error {
 		return nil
 	}
 	tmpl := strings.TrimRight(t.LoadPromptTemplate(), "\r\n")
-	dateStr := t.now().Format("2006-01-02")
+	dateStr := core.Now(t.Now).Format("2006-01-02")
 	rendered := strings.ReplaceAll(tmpl, "{date}", dateStr)
 	*dst = append(*dst, agent.Section{
 		Name:  "date",

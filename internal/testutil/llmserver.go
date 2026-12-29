@@ -181,3 +181,11 @@ func WriteSSEToolCalls(w http.ResponseWriter, calls ...SSEToolCall) {
 	raw, _ := json.Marshal(chunk)
 	_, _ = io.WriteString(w, "data: "+string(raw)+"\n\ndata: [DONE]\n\n")
 }
+
+// RoundTripFunc erlaubt kompakte http.RoundTripper-Stubs in Provider- und Netzwerktests.
+type RoundTripFunc func(*http.Request) (*http.Response, error)
+
+// RoundTrip erfüllt http.RoundTripper.
+func (f RoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}

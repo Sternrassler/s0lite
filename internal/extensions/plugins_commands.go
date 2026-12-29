@@ -88,7 +88,7 @@ func (p *PluginsExtension) formatPluginListLine(pl core.Plugin, enabled bool, pr
 }
 
 func (p *PluginsExtension) runList() (int, error) {
-	ui := p.ui()
+	ui := core.ResolveUI(p.UI)
 	reg := p.plugins()
 	cfg := p.config()
 	found := reg.Found(p.currentCwd())
@@ -104,21 +104,9 @@ func (p *PluginsExtension) runList() (int, error) {
 		ui.Write(ui.Cut(line, 0)+"\n", core.WriteOptions{})
 	}
 
-	if len(missing) > 0 {
-		for _, name := range missing {
-			state := ""
-			if rawVal, ok := cfg.Get("plugins", name); ok {
-				if enabled, parsed := core.ParsePluginEnabledValue(rawVal); parsed {
-					if enabled {
-						state = "on  "
-					} else {
-						state = "off  "
-					}
-				}
-			}
-			line := fmt.Sprintf("%s  %snot installed", termtext.SanitizeTerminalText(name), state)
-			ui.Write(ui.Cut(line, 0)+"\n", core.WriteOptions{})
-		}
+	for _, name := range missing {
+		line := fmt.Sprintf("%s  %snot installed", termtext.SanitizeTerminalText(name), configuredPluginStatePrefix(cfg, name))
+		ui.Write(ui.Cut(line, 0)+"\n", core.WriteOptions{})
 	}
 	return 0, nil
 }
@@ -156,7 +144,7 @@ func (p *PluginsExtension) buildToggleChoices(found []core.Plugin, cfg *core.Con
 }
 
 func (p *PluginsExtension) runToggleDialog(ctx context.Context) (int, error) {
-	ui := p.ui()
+	ui := core.ResolveUI(p.UI)
 	reg := p.plugins()
 	cwd := p.currentCwd()
 	found := reg.Found(cwd)
@@ -206,7 +194,7 @@ func (p *PluginsExtension) runToggleDialog(ctx context.Context) (int, error) {
 		return true
 	}
 
-	selected, cancelled, err := tui.RunHookDialog(ctx, p.hooks(), ui, box)
+	selected, cancelled, err := tui.RunHookDialog(ctx, p.Hooks, ui, box)
 	if err != nil {
 		return 1, err
 	}
@@ -268,7 +256,7 @@ func (p *PluginsExtension) runToggleSubcommand(ctx context.Context, name string,
 	if wantEnabled {
 		state = "on"
 	}
-	p.ui().Write(fmt.Sprintf("%s: %s\n", termtext.SanitizeTerminalText(target.Name), state), core.WriteOptions{})
+	core.ResolveUI(p.UI).Write(fmt.Sprintf("%s: %s\n", termtext.SanitizeTerminalText(target.Name), state), core.WriteOptions{})
 	if prevEnabled != wantEnabled {
 		if err := p.Changed(ctx, fmt.Sprintf("%s %s", target.Name, state)); err != nil {
 			return 1, err
@@ -282,7 +270,7 @@ func (p *PluginsExtension) runCheckSubcommand(ctx context.Context, source string
 	if err != nil {
 		return 1, err
 	}
-	ui := p.ui()
+	ui := core.ResolveUI(p.UI)
 	if rep := p.Report(nodes); rep != "" {
 		ui.Write(rep, core.WriteOptions{})
 	}
@@ -295,7 +283,7 @@ func (p *PluginsExtension) runCheckSubcommand(ctx context.Context, source string
 }
 
 func (p *PluginsExtension) downloadPlugin(ctx context.Context, src PluginSource, destDir string) (string, error) {
-	res, err := p.hooks().InvokeContext(ctx, core.HookPluginsDownload, func(_ context.Context, _ *core.Call) (any, error) {
+	res, err := p.Hooks.InvokeContext(ctx, core.HookPluginsDownload, func(_ context.Context, _ *core.Call) (any, error) {
 		return "", fmt.Errorf("kein Downloader für Plugin-Quelle %q registriert", src.Kind)
 	}, src, destDir)
 	if err != nil {
@@ -310,34 +298,7 @@ func writeInstallInfo(dir string, info installInfo) error {
 	if err != nil {
 		return err
 	}
-	encoded = append(encoded, '\n')
-	tmp, err := os.CreateTemp(dir, ".install-*.json")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(encoded); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, filepath.Join(dir, ".install.json")); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return core.AtomicWriteFileFixedMode(filepath.Join(dir, ".install.json"), append(encoded, '\n'), 0o600)
 }
 
 func readInstallInfo(dir string) (installInfo, bool, error) {
@@ -376,7 +337,7 @@ func (p *PluginsExtension) runInstallSubcommand(ctx context.Context, args []stri
 	if err != nil {
 		return 1, err
 	}
-	ui := p.ui()
+	ui := core.ResolveUI(p.UI)
 	if rep := p.Report(nodes); rep != "" {
 		ui.Write(rep, core.WriteOptions{})
 	}
@@ -407,7 +368,7 @@ func (p *PluginsExtension) runInstallSubcommand(ctx context.Context, args []stri
 	ui.Write("CAUTION: Plugins erweitern Konfiguration, Prompts und Skills. Nur vertrauenswürdige Quellen installieren.\n", core.WriteOptions{Color: "warning"})
 
 	if !yes {
-		if !core.Asking(ctx, p.hooks(), ui) {
+		if !core.Asking(ctx, p.Hooks, ui) {
 			return 1, errors.New("Installation abgebrochen: im Non-TTY-Modus ist -y erforderlich")
 		}
 		names := make([]string, len(toInstall))
@@ -421,7 +382,7 @@ func (p *PluginsExtension) runInstallSubcommand(ctx context.Context, args []stri
 			{Value: "cancel", Label: "no", Description: "Cancel installation", Current: true},
 			{Value: "install", Label: "yes", Description: "Download and install plugin(s)"},
 		}
-		chosen, cancelled, dlgErr := tui.RunHookDialog(ctx, p.hooks(), ui, box)
+		chosen, cancelled, dlgErr := tui.RunHookDialog(ctx, p.Hooks, ui, box)
 		if dlgErr != nil {
 			return 1, dlgErr
 		}
@@ -479,49 +440,12 @@ func swapDirAtomic(stageDir, targetDir string) error {
 }
 
 func (p *PluginsExtension) runUpdateSubcommand(ctx context.Context, name string) (int, error) {
-	ui := p.ui()
+	ui := core.ResolveUI(p.UI)
 	found := p.plugins().Found(p.currentCwd())
 
-	type candidate struct {
-		plugin core.Plugin
-		info   installInfo
-	}
-	var targets []candidate
-
-	if strings.TrimSpace(name) != "" {
-		trimmed := strings.TrimSpace(name)
-		var matched *core.Plugin
-		for i := range found {
-			if found[i].Name == trimmed {
-				matched = &found[i]
-				break
-			}
-		}
-		if matched == nil {
-			return 1, fmt.Errorf("Plugin %q nicht gefunden", trimmed)
-		}
-		if matched.Path == "" {
-			return 1, fmt.Errorf("Bundled-Plugin %q hat keine .install.json und kann nicht aktualisiert werden", trimmed)
-		}
-		info, ok, err := readInstallInfo(matched.Path)
-		if err != nil {
-			return 1, err
-		}
-		if !ok {
-			return 1, fmt.Errorf("Plugin %q hat keine .install.json", trimmed)
-		}
-		targets = append(targets, candidate{plugin: *matched, info: info})
-	} else {
-		for _, pl := range found {
-			if pl.Path == "" {
-				continue
-			}
-			info, ok, err := readInstallInfo(pl.Path)
-			if err != nil || !ok {
-				continue
-			}
-			targets = append(targets, candidate{plugin: pl, info: info})
-		}
+	targets, err := collectPluginUpdateTargets(found, name)
+	if err != nil {
+		return 1, err
 	}
 
 	if len(targets) == 0 {
@@ -623,7 +547,7 @@ func (p *PluginsExtension) runRemoveSubcommand(ctx context.Context, name string)
 		}
 	}
 
-	p.ui().Write(fmt.Sprintf("Removed %s\n", termtext.SanitizeTerminalText(trimmed)), core.WriteOptions{})
+	core.ResolveUI(p.UI).Write(fmt.Sprintf("Removed %s\n", termtext.SanitizeTerminalText(trimmed)), core.WriteOptions{})
 	if err := p.Changed(ctx, "removed "+trimmed); err != nil {
 		return 1, err
 	}
@@ -636,7 +560,7 @@ func (p *PluginsExtension) runPluginsCommand(ctx context.Context, args string) (
 
 	fields := core.CommandFieldArgs(ctx, args)
 	if len(fields) == 0 {
-		if core.Asking(ctx, p.hooks(), p.ui()) {
+		if core.Asking(ctx, p.Hooks, core.ResolveUI(p.UI)) {
 			return p.runToggleDialog(ctx)
 		}
 		return p.runList()
@@ -717,4 +641,61 @@ func (p *PluginsExtension) Plugin() core.Plugin {
 			reg.RegisterCommand(p.pluginsCommand())
 		},
 	}
+}
+
+type pluginUpdateCandidate struct {
+	plugin core.Plugin
+	info   installInfo
+}
+
+func configuredPluginStatePrefix(cfg *core.Config, name string) string {
+	rawVal, ok := cfg.Get("plugins", name)
+	if !ok {
+		return ""
+	}
+	enabled, parsed := core.ParsePluginEnabledValue(rawVal)
+	if !parsed {
+		return ""
+	}
+	if enabled {
+		return "on  "
+	}
+	return "off  "
+}
+
+func collectPluginUpdateTargets(found []core.Plugin, name string) ([]pluginUpdateCandidate, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		var targets []pluginUpdateCandidate
+		for _, pl := range found {
+			if pl.Path == "" {
+				continue
+			}
+			if info, ok, err := readInstallInfo(pl.Path); err == nil && ok {
+				targets = append(targets, pluginUpdateCandidate{plugin: pl, info: info})
+			}
+		}
+		return targets, nil
+	}
+	var matched *core.Plugin
+	for i := range found {
+		if found[i].Name == trimmed {
+			matched = &found[i]
+			break
+		}
+	}
+	if matched == nil {
+		return nil, fmt.Errorf("Plugin %q nicht gefunden", trimmed)
+	}
+	if matched.Path == "" {
+		return nil, fmt.Errorf("Bundled-Plugin %q hat keine .install.json und kann nicht aktualisiert werden", trimmed)
+	}
+	info, ok, err := readInstallInfo(matched.Path)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("Plugin %q hat keine .install.json", trimmed)
+	}
+	return []pluginUpdateCandidate{{plugin: *matched, info: info}}, nil
 }

@@ -30,7 +30,7 @@ func (i *InputExtension) menuItemsForBox(box *Box) (items []menuItem, isChoiceMe
 	if !box.Session || !strings.HasPrefix(box.Text, "/") || strings.Contains(box.Text, "\n") {
 		return nil, false
 	}
-	cmds := i.commands()
+	cmds := core.ResolveCommands(i.Commands, i.Kernel)
 	if cmds == nil {
 		return nil, false
 	}
@@ -192,7 +192,7 @@ func boxContentWidth(cols int) int {
 }
 
 func (i *InputExtension) renderBoxLines(box *Box, cols int, final bool) []string {
-	u := i.ui()
+	u := core.ResolveUI(i.UI)
 	if cols < 10 {
 		cols = 10
 	}
@@ -348,33 +348,6 @@ func renderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int,
 	}
 	descWidth := max(availCols-2-labelWidth-2, 8)
 
-	buildItemLines := func(idx int, _ menuItem) []string {
-		lbl := cut(cleanLabels[idx], labelWidth)
-		desc := cleanDescs[idx]
-		pad := strings.Repeat(" ", max(0, labelWidth-termtext.Cells(lbl)))
-		prefix := "  "
-		lblOut := lbl
-		if idx == selectedIdx {
-			prefix = u.Paint("▸ ", "highlight", true)
-			lblOut = u.Paint(lbl, "highlight", true)
-		}
-		if idx == selectedIdx && desc != "" {
-			wrappedDesc := termtext.WrapText(desc, descWidth)
-			out := make([]string, len(wrappedDesc))
-			out[0] = cut(prefix+lblOut+pad+"  "+wrappedDesc[0], availCols)
-			contPrefix := strings.Repeat(" ", 2+labelWidth+2)
-			for wi := 1; wi < len(wrappedDesc); wi++ {
-				out[wi] = cut(contPrefix+wrappedDesc[wi], availCols)
-			}
-			return out
-		}
-		line := prefix + lblOut + pad
-		if desc != "" {
-			line += "  " + u.Paint(desc, "muted", false)
-		}
-		return []string{cut(line, availCols)}
-	}
-
 	// Stelle sicher, dass selectedIdx im sichtbaren Zeilenbudget liegt
 	var rendered [][]string
 	for {
@@ -382,7 +355,7 @@ func renderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int,
 		usedRows := 0
 		fitsSelected := false
 		for idx := start; idx < len(items); idx++ {
-			itemLines := buildItemLines(idx, items[idx])
+			itemLines := formatMenuItemLines(u, cleanLabels[idx], cleanDescs[idx], idx == selectedIdx, labelWidth, descWidth, availCols)
 			if usedRows+len(itemLines) > maxRows && len(rendered) > 0 {
 				break
 			}
@@ -415,16 +388,42 @@ func renderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int,
 	if !needScrollbar || len(flat) == 0 {
 		return flat
 	}
+	return appendMenuScrollbar(u, flat, availCols, start, len(rendered), len(items))
+}
 
-	total := len(items)
-	vis := len(rendered)
+func formatMenuItemLines(u *core.UI, rawLabel, desc string, selected bool, labelWidth, descWidth, availCols int) []string {
+	lbl := cut(rawLabel, labelWidth)
+	pad := strings.Repeat(" ", max(0, labelWidth-termtext.Cells(lbl)))
+	prefix := "  "
+	lblOut := lbl
+	if selected {
+		prefix = u.Paint("▸ ", "highlight", true)
+		lblOut = u.Paint(lbl, "highlight", true)
+	}
+	if selected && desc != "" {
+		wrappedDesc := termtext.WrapText(desc, descWidth)
+		out := make([]string, len(wrappedDesc))
+		out[0] = cut(prefix+lblOut+pad+"  "+wrappedDesc[0], availCols)
+		contPrefix := strings.Repeat(" ", 2+labelWidth+2)
+		for wi := 1; wi < len(wrappedDesc); wi++ {
+			out[wi] = cut(contPrefix+wrappedDesc[wi], availCols)
+		}
+		return out
+	}
+	line := prefix + lblOut + pad
+	if desc != "" {
+		line += "  " + u.Paint(desc, "muted", false)
+	}
+	return []string{cut(line, availCols)}
+}
+
+func appendMenuScrollbar(u *core.UI, flat []string, availCols, start, vis, total int) []string {
 	barH := len(flat)
 	thumbLen := min(max(1, (vis*barH)/total), barH)
 	thumbStart := 0
 	if total > vis {
 		thumbStart = (start * (barH - thumbLen)) / (total - vis)
 	}
-
 	for r := range barH {
 		w := termtext.Cells(flat[r])
 		pad := strings.Repeat(" ", max(0, availCols-w))
@@ -440,7 +439,7 @@ func renderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int,
 func (i *InputExtension) RenderAllLines(box *Box, cols, rows int) []string {
 	box.syncPendingChoices()
 	box.syncPendingText()
-	u := i.ui()
+	u := core.ResolveUI(i.UI)
 	var lines []string
 
 	// Slots Above, Notes und Live bewahren bewusst SGR-/Cut-Formatierung (z. B. Statusline/Progress);

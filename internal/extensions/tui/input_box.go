@@ -699,20 +699,25 @@ func runeIndexAtCol(rs []rune, sp termtext.Span, targetCol int) int {
 	return bestIdx
 }
 
-// MoveHome springt an den Anfang der aktuellen visuellen Zeile.
-func (b *Box) MoveHome(width int, sel bool) {
+func (b *Box) moveVisualLineBoundary(width int, sel, end bool) {
 	b.ensureInit()
 	b.GoalCol = -1
 	row, _, spans := b.visualCursor(width)
-	b.applyMove(spans[row].RuneStart, sel)
+	pos := spans[row].RuneStart
+	if end {
+		pos = spans[row].RuneEnd
+	}
+	b.applyMove(pos, sel)
+}
+
+// MoveHome springt an den Anfang der aktuellen visuellen Zeile.
+func (b *Box) MoveHome(width int, sel bool) {
+	b.moveVisualLineBoundary(width, sel, false)
 }
 
 // MoveEnd springt ans Ende der aktuellen visuellen Zeile.
 func (b *Box) MoveEnd(width int, sel bool) {
-	b.ensureInit()
-	b.GoalCol = -1
-	row, _, spans := b.visualCursor(width)
-	b.applyMove(spans[row].RuneEnd, sel)
+	b.moveVisualLineBoundary(width, sel, true)
 }
 
 // MoveUp bewegt den Cursor eine visuelle Zeile nach oben unter Erhalt der Zielspalte.

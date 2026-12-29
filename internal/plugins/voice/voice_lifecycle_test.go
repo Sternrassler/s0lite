@@ -429,12 +429,6 @@ func TestVoiceFinalizationTimeoutRestoresDraftAndResetsState(t *testing.T) {
 	})
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
-	return f(r)
-}
-
 func TestVoiceMaxSecondsRaceWithCancelAndStopStopsRecorder(t *testing.T) {
 	for _, mode := range []string{"esc", "stop"} {
 		t.Run(mode, func(t *testing.T) {
@@ -449,7 +443,7 @@ func TestVoiceMaxSecondsRaceWithCancelAndStopStopsRecorder(t *testing.T) {
 
 			_ = h.cfg.Save(map[string]any{"voice": map[string]any{"url": "http://127.0.0.1:8178/transcribe"}}, false)
 			h.ext.HTTPClient = &http.Client{
-				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				Transport: testutil.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
 					_, _ = io.ReadAll(r.Body)
 					if r.URL.Query().Get("beam") == "1" {
 						close(pollEntered)
@@ -537,7 +531,7 @@ func TestVoiceLivePollCancelRacePreservesDraft(t *testing.T) {
 	pollStarted := make(chan struct{}, 1)
 	_ = h.cfg.Save(map[string]any{"voice": map[string]any{"url": "http://127.0.0.1:8178/transcribe"}}, false)
 	h.ext.HTTPClient = &http.Client{
-		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		Transport: testutil.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
 			_, _ = io.ReadAll(r.Body)
 			select {
 			case pollStarted <- struct{}{}:

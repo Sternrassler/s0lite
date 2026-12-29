@@ -617,5 +617,9 @@ func atomicWriteFileWithMode(path string, data []byte, defaultPerm os.FileMode, 
 		return err
 	}
 	cleanup = false
+	if dirFile, err := os.Open(dir); err == nil {
+		_ = dirFile.Sync()
+		_ = dirFile.Close()
+	}
 	return nil
 }

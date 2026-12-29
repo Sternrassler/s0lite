@@ -90,13 +90,6 @@ func NewWriterTracker(cfg *core.Config, store *chat.Store) *WriterTracker {
 	return t
 }
 
-func (t *WriterTracker) now() time.Time {
-	if t != nil && t.Now != nil {
-		return t.Now()
-	}
-	return time.Now().UTC()
-}
-
 // ReloadConfig lädt die Review-Konfiguration explizit (neu) und hält etwaige
 // Validierungsfehler für eine fail-closed Vendor-Auflösung sichtbar fest.
 func (t *WriterTracker) ReloadConfig() error {
@@ -303,7 +296,7 @@ func (t *WriterTracker) RecordCall(taskID, provider, model string, failed bool) 
 		Model:    strings.TrimSpace(model),
 		Vendor:   vendor,
 		Failed:   failed,
-		At:       t.now(),
+		At:       core.Now(t.Now).UTC(),
 	}
 
 	t.mu.Lock()

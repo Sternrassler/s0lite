@@ -207,7 +207,7 @@ func (s *SteerExtension) handleEsc(ctx context.Context, box *tui.Box, _ tui.KeyE
 		}
 	}
 
-	selected, cancelled, err := tui.RunHookDialog(ctx, s.hooks(), s.ui(), dlg)
+	selected, cancelled, err := tui.RunHookDialog(ctx, s.Hooks, core.ResolveUI(s.UI), dlg)
 	if err != nil || cancelled {
 		s.refresh()
 		return true
@@ -355,7 +355,7 @@ func (s *SteerExtension) onAgentMorePause(call *core.Call) error {
 	}
 	if s.Agent != nil {
 		s.Agent.State(call.Context, "paused")
-	} else if hooks := s.hooks(); hooks != nil {
+	} else if hooks := s.Hooks; hooks != nil {
 		_, _ = hooks.InvokeContext(call.Context, core.HookAgentState, nil, "paused")
 	}
 	s.refresh()
@@ -375,7 +375,7 @@ func (s *SteerExtension) onAgentMoreSteer(call *core.Call) error {
 	s.waiting = nil
 	s.mu.Unlock()
 
-	u := s.ui()
+	u := core.ResolveUI(s.UI)
 	for _, msg := range drained {
 		if s.Store != nil {
 			_ = s.Store.AddInput(msg)
@@ -473,7 +473,7 @@ func (s *SteerExtension) onInputNotes(call *core.Call) error {
 	queued := append([]string(nil), s.queued...)
 	s.mu.Unlock()
 
-	u := s.ui()
+	u := core.ResolveUI(s.UI)
 	if llmWaiting {
 		label := "⏳ LLM-Retry-Pause (Enter sendet sofort · F7 Stop)"
 		if llmWaitAttempt > 0 && llmWaitReason != "" {
@@ -555,7 +555,7 @@ func (s *SteerExtension) runPauseCommand(_ context.Context, _ string) (int, erro
 		return 1, errors.New("kein laufender Turn zum Pausieren")
 	}
 	s.RequestPause()
-	s.ui().Write("Turn wird nach Abschluss laufender Tools pausiert\n", core.WriteOptions{Color: "muted"})
+	core.ResolveUI(s.UI).Write("Turn wird nach Abschluss laufender Tools pausiert\n", core.WriteOptions{Color: "muted"})
 	return 0, nil
 }
 

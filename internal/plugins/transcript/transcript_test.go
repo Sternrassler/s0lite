@@ -211,10 +211,9 @@ func TestTranscriptInteractiveViewerLiveKeepBufferedOutputResizeAndRedraw(t *tes
 	}()
 
 	// Warten bis Viewer-Dialog aktiv ist.
-	deadline := time.Now().Add(2 * time.Second)
-	for inp.ActiveBox() == nil && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.WaitFor(t, 2*time.Second, "aktiver Viewer-Dialog", func() bool {
+		return inp.ActiveBox() != nil
+	})
 	box := inp.ActiveBox()
 	if box == nil {
 		t.Fatal("Interaktiver Viewer-Dialog wurde nicht geöffnet")

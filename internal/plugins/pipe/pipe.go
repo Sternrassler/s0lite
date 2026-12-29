@@ -58,9 +58,7 @@ func NewExtension(
 	if cmds == nil {
 		cmds = core.NewCommandRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &Extension{
 		Config:   cfg,
 		Hooks:    hooks,
@@ -70,16 +68,6 @@ func NewExtension(
 		Session:  session,
 		UI:       ui,
 	}
-}
-
-func (e *Extension) commands() *core.CommandRegistry {
-	if e != nil && e.Commands != nil {
-		return e.Commands
-	}
-	if e != nil && e.Kernel != nil && e.Kernel.Commands != nil {
-		return e.Kernel.Commands
-	}
-	return nil
 }
 
 type jsonlWriter struct {
@@ -247,7 +235,7 @@ func (e *Extension) runSessionCommand(ctx context.Context, cmdText string) pipeR
 	baseCtx, cleanup := detachedCommandContext(ctx)
 	defer cleanup()
 	cmdCtx := core.WithAskingSuppressed(baseCtx)
-	code, err := e.commands().Run(cmdCtx, trimmed)
+	code, err := core.ResolveCommands(e.Commands, e.Kernel).Run(cmdCtx, trimmed)
 	if err != nil {
 		if code == 0 {
 			code = 1

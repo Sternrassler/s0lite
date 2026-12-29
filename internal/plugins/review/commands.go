@@ -114,8 +114,8 @@ func (e *Extension) runReviewStatus(ctx context.Context) (int, error) {
 		Config:     rc,
 		CoreConfig: coreCfg,
 		Client:     e.client(),
-		Hooks:      e.hooks(),
-		Now:        e.now,
+		Hooks:      e.Hooks,
+		Now:        e.Now,
 	}
 	preflight, preErr := sel.PreflightCandidates(ctx, cascade.CascadeRequest{
 		WriterVendors: writerSnap.WriterVendors,
@@ -128,7 +128,7 @@ func (e *Extension) runReviewStatus(ctx context.Context) (int, error) {
 	hasRun, runRep := snap.hasRun, snap.lastRun.report
 	hasVerify, verifyRep := snap.hasVerify, snap.lastVerify.report
 
-	u := e.ui()
+	u := core.ResolveUI(e.UI)
 	u.Write(fmt.Sprintf("Review mode: %s (Herkunft: %s)\n", termtext.SanitizeTerminalText(rc.Mode), termtext.SanitizeTerminalText(modeSource)), core.WriteOptions{})
 	u.Write(fmt.Sprintf("Record dir: %s (repoId: %s, taskId: %s)\n",
 		termtext.SanitizeTerminalText(rc.RecordDir),
@@ -182,6 +182,11 @@ func (e *Extension) runReviewStatus(ctx context.Context) (int, error) {
 		}
 	}
 
+	writeReviewLastReports(u, scopeRep, hasScope, runRep, hasRun, verifyRep, hasVerify)
+	return 0, nil
+}
+
+func writeReviewLastReports(u *core.UI, scopeRep scopeReport, hasScope bool, runRep RunReport, hasRun bool, verifyRep VerifyReport, hasVerify bool) {
 	if hasScope {
 		u.Write(fmt.Sprintf("Last scope: stage=%s (%s), files=%d, bundles=%d, missing=%s\n",
 			termtext.SanitizeTerminalText(scopeRep.StageName),
@@ -220,8 +225,6 @@ func (e *Extension) runReviewStatus(ctx context.Context) (int, error) {
 	} else {
 		u.Write("Last verify: (keiner)\n", core.WriteOptions{})
 	}
-
-	return 0, nil
 }
 
 func resolveProviderTarget(cfg *core.Config, input string) (string, bool) {
@@ -309,7 +312,7 @@ func (e *Extension) runReviewProviderToggle(action, rawProvider string) (int, er
 			storageNote = " (In-Memory-Fallback, nicht persistent nach Neustart: keine persistente Konfiguration geladen)"
 		}
 	}
-	e.ui().Write(fmt.Sprintf("Review provider %s: %s%s\n", termtext.SanitizeTerminalText(canonical), action, storageNote), core.WriteOptions{})
+	core.ResolveUI(e.UI).Write(fmt.Sprintf("Review provider %s: %s%s\n", termtext.SanitizeTerminalText(canonical), action, storageNote), core.WriteOptions{})
 	return 0, nil
 }
 
@@ -344,7 +347,7 @@ func (e *Extension) runReviewCascade(args []string) (int, error) {
 		_ = e.Tracker.ReloadConfig()
 	}
 	e.refresh()
-	e.ui().Write(fmt.Sprintf("Review cascade: %s\n", formatStatusList(cascadeList)), core.WriteOptions{})
+	core.ResolveUI(e.UI).Write(fmt.Sprintf("Review cascade: %s\n", formatStatusList(cascadeList)), core.WriteOptions{})
 	return 0, nil
 }
 
@@ -380,7 +383,7 @@ func (e *Extension) runReviewMode(rawMode string) (int, error) {
 	} else if cfg == nil {
 		modeNote = " (Laufzeit-Override für diese Sitzung; keine persistente Konfiguration geladen)"
 	}
-	e.ui().Write(fmt.Sprintf("Review mode: %s%s\n", mode, modeNote), core.WriteOptions{})
+	core.ResolveUI(e.UI).Write(fmt.Sprintf("Review mode: %s%s\n", mode, modeNote), core.WriteOptions{})
 	return 0, nil
 }
 
@@ -449,7 +452,7 @@ func (e *Extension) runReviewRun(ctx context.Context, args []string) (int, error
 		return 1, err
 	}
 
-	e.ui().Write(fmt.Sprintf("Review run %s: stage=%s verdict=%s coverageDeficit=%t dir=%s\n",
+	core.ResolveUI(e.UI).Write(fmt.Sprintf("Review run %s: stage=%s verdict=%s coverageDeficit=%t dir=%s\n",
 		termtext.SanitizeTerminalText(rep.RunID),
 		termtext.SanitizeTerminalText(rep.StageName),
 		termtext.SanitizeTerminalText(rep.Verdict),
@@ -493,7 +496,7 @@ func (e *Extension) runReviewApprove(ctx context.Context, args []string) (int, e
 	updated, err := AttachUserApproval(rc, repoRoot, repoID, taskID, runID, cascade.UserApproval{
 		Approved:     true,
 		ApprovedBy:   approvedBy,
-		ApprovedAt:   e.now().UTC(),
+		ApprovedAt:   core.Now(e.Now).UTC().UTC(),
 		RunID:        prevRec.RunID,
 		RecordSHA256: prevRec.RecordSHA256,
 	})
@@ -502,7 +505,7 @@ func (e *Extension) runReviewApprove(ctx context.Context, args []string) (int, e
 	}
 
 	e.refresh()
-	e.ui().Write(fmt.Sprintf("Review approved: task=%s runId=%s stage=%s verdict=%s gaps=%d recordSha256=%s\n",
+	core.ResolveUI(e.UI).Write(fmt.Sprintf("Review approved: task=%s runId=%s stage=%s verdict=%s gaps=%d recordSha256=%s\n",
 		termtext.SanitizeTerminalText(updated.TaskID),
 		termtext.SanitizeTerminalText(updated.RunID),
 		termtext.SanitizeTerminalText(updated.Stage.String()),
@@ -533,7 +536,7 @@ func (e *Extension) runReviewVerify(ctx context.Context, args []string) (int, er
 		return 1, fmt.Errorf("Verify-Gate fehlgeschlagen: %s", termtext.SanitizeTerminalText(strings.Join(rep.Violations, "; ")))
 	}
 
-	e.ui().Write(fmt.Sprintf("Review verify PASSED: task=%s runId=%s stage=%s head=%s\n",
+	core.ResolveUI(e.UI).Write(fmt.Sprintf("Review verify PASSED: task=%s runId=%s stage=%s head=%s\n",
 		termtext.SanitizeTerminalText(rep.TaskID),
 		termtext.SanitizeTerminalText(rep.RunID),
 		termtext.SanitizeTerminalText(rep.StageName),

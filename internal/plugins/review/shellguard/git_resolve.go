@@ -277,29 +277,27 @@ func FindGitSubcommandBinary(ctx context.Context, dir, sub string) (string, bool
 			}
 		}
 	}
-	if pathEnv, hasPath := os.LookupEnv("PATH"); hasPath {
-		for entry := range strings.SplitSeq(pathEnv, string(os.PathListSeparator)) {
-			searchDir := entry
-			if searchDir == "" {
-				searchDir = "."
+	pathEnv, hasPath := os.LookupEnv("PATH")
+	if !hasPath {
+		pathEnv = "/usr/bin" + string(os.PathListSeparator) + "/bin"
+	}
+	for entry := range strings.SplitSeq(pathEnv, string(os.PathListSeparator)) {
+		searchDir := entry
+		if searchDir == "" {
+			if !hasPath {
+				continue
 			}
-			if !filepath.IsAbs(searchDir) {
-				if cleanDir == "" {
-					continue
-				}
-				searchDir = filepath.Join(cleanDir, searchDir)
-			}
-			candidate := filepath.Join(searchDir, binName)
-			if IsExecutableFile(candidate) {
-				return candidate, true
-			}
+			searchDir = "."
 		}
-	} else {
-		for _, searchDir := range []string{"/usr/bin", "/bin"} {
-			candidate := filepath.Join(searchDir, binName)
-			if IsExecutableFile(candidate) {
-				return candidate, true
+		if !filepath.IsAbs(searchDir) {
+			if cleanDir == "" {
+				continue
 			}
+			searchDir = filepath.Join(cleanDir, searchDir)
+		}
+		candidate := filepath.Join(searchDir, binName)
+		if IsExecutableFile(candidate) {
+			return candidate, true
 		}
 	}
 	return "", false
@@ -438,6 +436,29 @@ func parseGitAliasWords(aliasName, aliasVal string) ([]shellWord, string) {
 	return words, ""
 }
 
+func lookupConfiguredGitAliasValue(ctx context.Context, curCwd, sub, subKey string, inlineAliases map[string]string) (string, string) {
+	if binPath, ok := FindGitSubcommandBinary(ctx, curCwd, sub); ok {
+		return "", fmt.Sprintf("externes Git-Subkommando %q (%s) ist im Modus enforce blockiert", "git "+sub, binPath)
+	}
+	if isGitBuiltinSubcommand(ctx, curCwd, sub) {
+		return "", fmt.Sprintf("unbekanntes Git-Subkommando %q (nicht freigegebenes Builtin) ist im Modus enforce blockiert", sub)
+	}
+	if aliasVal, found := inlineAliases[subKey]; found {
+		return aliasVal, ""
+	}
+	if !isValidGitAliasConfigKey(sub) {
+		return "", fmt.Sprintf("unbekanntes Git-Subkommando %q ohne aufgelösten Alias ist im Modus enforce blockiert", sub)
+	}
+	aliasVal, found, err := queryGitConfigValue(ctx, curCwd, "--get", "alias."+sub)
+	if err != nil {
+		return "", fmt.Sprintf("Git-Alias alias.%s konnte nicht geprüft werden: %v", sub, err)
+	}
+	if !found {
+		return "", fmt.Sprintf("unbekanntes Git-Subkommando %q ohne aufgelösten Alias ist im Modus enforce blockiert", sub)
+	}
+	return aliasVal, ""
+}
+
 func resolveConfiguredGitAlias(ctx context.Context, effectiveCwd string, intent *DeliveryIntent) (*DeliveryIntent, bool, []DirChange, string) {
 	visited := maps.Clone(intent.GitAliasVisited)
 	if visited == nil {
@@ -464,25 +485,9 @@ func resolveConfiguredGitAlias(ctx context.Context, effectiveCwd string, intent 
 		}
 		visited[subKey] = true
 
-		if binPath, ok := FindGitSubcommandBinary(ctx, curCwd, sub); ok {
-			return nil, false, nil, fmt.Sprintf("externes Git-Subkommando %q (%s) ist im Modus enforce blockiert", "git "+sub, binPath)
-		}
-		if isGitBuiltinSubcommand(ctx, curCwd, sub) {
-			return nil, false, nil, fmt.Sprintf("unbekanntes Git-Subkommando %q (nicht freigegebenes Builtin) ist im Modus enforce blockiert", sub)
-		}
-		aliasVal, found := inlineAliases[subKey]
-		if !found {
-			if !isValidGitAliasConfigKey(sub) {
-				return nil, false, nil, fmt.Sprintf("unbekanntes Git-Subkommando %q ohne aufgelösten Alias ist im Modus enforce blockiert", sub)
-			}
-			var err error
-			aliasVal, found, err = queryGitConfigValue(ctx, curCwd, "--get", "alias."+sub)
-			if err != nil {
-				return nil, false, nil, fmt.Sprintf("Git-Alias alias.%s konnte nicht geprüft werden: %v", sub, err)
-			}
-			if !found {
-				return nil, false, nil, fmt.Sprintf("unbekanntes Git-Subkommando %q ohne aufgelösten Alias ist im Modus enforce blockiert", sub)
-			}
+		aliasVal, lookupReason := lookupConfiguredGitAliasValue(ctx, curCwd, sub, subKey, inlineAliases)
+		if lookupReason != "" {
+			return nil, false, nil, lookupReason
 		}
 
 		aliasWords, parseReason := parseGitAliasWords(sub, aliasVal)
@@ -711,29 +716,8 @@ func resolveImplicitGitPushTargetRef(ctx context.Context, repoRoot, explicitRemo
 	}
 
 	if remote != "" && !looksLikeRemoteURL(remote) && !strings.ContainsAny(remote, `/\`) {
-		if mirrorVal, found, err := queryGitConfigValue(ctx, repoRoot, "--bool", "--get", "remote."+remote+".mirror"); err != nil {
-			return "", fmt.Sprintf("remote.%s.mirror konnte nicht geprüft werden: %v", remote, err)
-		} else if found && strings.EqualFold(strings.TrimSpace(mirrorVal), "true") {
-			return "", fmt.Sprintf("git push mit remote.%s.mirror=true ist im Modus enforce wegen nicht eindeutiger Ziel-Ref blockiert", remote)
-		}
-
-		specs, found, err := queryGitConfigValues(ctx, repoRoot, "--get-all", "remote."+remote+".push")
-		if err != nil {
-			return "", fmt.Sprintf("remote.%s.push konnte nicht geprüft werden: %v", remote, err)
-		}
-		if found && len(specs) > 0 {
-			if len(specs) > 1 {
-				return "", fmt.Sprintf("mehrere konfigurierte Push-Refspecs in remote.%s.push sind im Modus enforce nicht eindeutig", remote)
-			}
-			rawSpec := strings.TrimSpace(specs[0])
-			parsedRef, specErr := parseGitPushRefspec(shellWord{
-				value:       rawSpec,
-				hasWildcard: strings.ContainsAny(rawSpec, "*?["),
-			})
-			if specErr != "" {
-				return "", fmt.Sprintf("konfigurierte Push-Refspec remote.%s.push=%q blockiert: %s", remote, rawSpec, specErr)
-			}
-			return parsedRef, ""
+		if parsedRef, hasSpec, blockReason := resolveConfiguredRemotePushRefspec(ctx, repoRoot, remote); blockReason != "" || hasSpec {
+			return parsedRef, blockReason
 		}
 	}
 
@@ -741,4 +725,31 @@ func resolveImplicitGitPushTargetRef(ctx context.Context, repoRoot, explicitRemo
 		return "", "git push ohne explizite Refspec auf detached HEAD ist im Modus enforce nicht eindeutig"
 	}
 	return "HEAD", ""
+}
+
+func resolveConfiguredRemotePushRefspec(ctx context.Context, repoRoot, remote string) (parsedRef string, hasSpec bool, blockReason string) {
+	if mirrorVal, found, err := queryGitConfigValue(ctx, repoRoot, "--bool", "--get", "remote."+remote+".mirror"); err != nil {
+		return "", false, fmt.Sprintf("remote.%s.mirror konnte nicht geprüft werden: %v", remote, err)
+	} else if found && strings.EqualFold(strings.TrimSpace(mirrorVal), "true") {
+		return "", false, fmt.Sprintf("git push mit remote.%s.mirror=true ist im Modus enforce wegen nicht eindeutiger Ziel-Ref blockiert", remote)
+	}
+	specs, found, err := queryGitConfigValues(ctx, repoRoot, "--get-all", "remote."+remote+".push")
+	if err != nil {
+		return "", false, fmt.Sprintf("remote.%s.push konnte nicht geprüft werden: %v", remote, err)
+	}
+	if !found || len(specs) == 0 {
+		return "", false, ""
+	}
+	if len(specs) > 1 {
+		return "", false, fmt.Sprintf("mehrere konfigurierte Push-Refspecs in remote.%s.push sind im Modus enforce nicht eindeutig", remote)
+	}
+	rawSpec := strings.TrimSpace(specs[0])
+	ref, specErr := parseGitPushRefspec(shellWord{
+		value:       rawSpec,
+		hasWildcard: strings.ContainsAny(rawSpec, "*?["),
+	})
+	if specErr != "" {
+		return "", false, fmt.Sprintf("konfigurierte Push-Refspec remote.%s.push=%q blockiert: %s", remote, rawSpec, specErr)
+	}
+	return ref, true, ""
 }

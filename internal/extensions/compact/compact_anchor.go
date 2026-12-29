@@ -43,7 +43,7 @@ func (c *CompactExtension) AnchorConfig() (enabled bool, recentCount int) {
 		Anchor:         DefaultAnchorEnabled,
 		AnchorMessages: DefaultAnchorMessages,
 	}
-	if ok, err := core.DecodeSection(c.config(), &sec, "context"); ok && err == nil {
+	if ok, err := core.DecodeSection(core.ResolveConfig(c.Config, nil), &sec, "context"); ok && err == nil {
 		sec.AnchorMessages = max(sec.AnchorMessages, 0)
 	}
 	return sec.Anchor, sec.AnchorMessages
@@ -138,7 +138,7 @@ func formatGitOutput(raw string, byteTruncated bool) string {
 
 func (c *CompactExtension) collectGitSnapshot(ctx context.Context) string {
 	dir := ""
-	if cfg := c.config(); cfg != nil {
+	if cfg := core.ResolveConfig(c.Config, nil); cfg != nil {
 		dir = strings.TrimSpace(cfg.Cwd)
 	}
 	if dir == "" {

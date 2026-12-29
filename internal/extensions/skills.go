@@ -53,26 +53,12 @@ func NewSkillsExtension(cfg *core.Config, hooks *core.HookRegistry, plugins *cor
 	}
 }
 
-func (s *SkillsExtension) config() *core.Config {
-	if s == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(s.Config, nil)
-}
-
-func (s *SkillsExtension) plugins() *core.PluginRegistry {
-	if s != nil && s.Plugins != nil {
-		return s.Plugins
-	}
-	return nil
-}
-
 func (s *SkillsExtension) currentCwd() string {
 	return ResolveExtensionCwd(s.Config, nil)
 }
 
 func (s *SkillsExtension) LoadPromptTemplate() string {
-	return LoadPromptTemplate(s.config(), "skills", "prompts/skills.md", "Read and follow only relevant skills, once each\npath | name | description\n{skills}")
+	return LoadPromptTemplate(core.ResolveConfig(s.Config, nil), "skills", "prompts/skills.md", "Read and follow only relevant skills, once each\npath | name | description\n{skills}")
 }
 
 func isPersonalConfigRoot(root, home string) bool {
@@ -280,7 +266,7 @@ func scanSkillsDirScoped(skillsDir, restrictWithinDir string, custom bool, byDir
 
 func (s *SkillsExtension) pluginSkillDirs(cfg *core.Config) []string {
 	var pluginSkillDirs []string
-	if reg := s.plugins(); reg != nil {
+	if reg := s.Plugins; reg != nil {
 		pluginSkillDirs = reg.Folders("skills")
 	}
 	if len(pluginSkillDirs) == 0 && cfg != nil && len(cfg.PluginDirs) > 0 {
@@ -298,7 +284,7 @@ func (s *SkillsExtension) pluginSkillDirs(cfg *core.Config) []string {
 // sowie anschließend aus core.Roots(cwd, true) von fernster zu nächster Ebene,
 // sodass Personal > .s0lite > .agents > Plugins eingehalten wird.
 func (s *SkillsExtension) Discover() []Skill {
-	cfg := s.config()
+	cfg := core.ResolveConfig(s.Config, nil)
 	cwd := s.currentCwd()
 	byDirName := make(map[string]Skill)
 
@@ -431,7 +417,7 @@ func (s *SkillsExtension) ListingConfig() (mode string, maxDesc int, include []s
 		Mode:                DefaultSkillsMode,
 		MaxDescriptionChars: DefaultSkillsMaxDescChars,
 	}
-	_, _ = core.DecodeSection(s.config(), &sec, "skills")
+	_, _ = core.DecodeSection(core.ResolveConfig(s.Config, nil), &sec, "skills")
 	normMode := strings.ToLower(strings.TrimSpace(sec.Mode))
 	switch normMode {
 	case "full", "compact", "names":
@@ -492,7 +478,7 @@ func (s *SkillsExtension) Listing() string {
 }
 
 func (s *SkillsExtension) onKernelConfigure(_ *core.Call) error {
-	cfg := s.config()
+	cfg := core.ResolveConfig(s.Config, nil)
 	cwd := s.currentCwd()
 	isolated := isContextIsolated(cfg)
 	pluginDirs := s.pluginSkillDirs(cfg)

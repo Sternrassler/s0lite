@@ -36,9 +36,7 @@ func NewBackgroundExtension(mgr *terminal.Manager, hooks *core.HookRegistry, ker
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &BackgroundExtension{
 		Manager:      mgr,
 		Hooks:        hooks,

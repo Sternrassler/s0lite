@@ -312,20 +312,6 @@ func (c *Client) EffectiveConfig() *core.Config {
 	return c.Config
 }
 
-func (c *Client) hooks() *core.HookRegistry {
-	if c != nil && c.Hooks != nil {
-		return c.Hooks
-	}
-	return nil
-}
-
-func (c *Client) config() *core.Config {
-	if c == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(c.Config, nil)
-}
-
 func checkSafeRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return errors.New("zu viele HTTP-Weiterleitungen")
@@ -415,13 +401,6 @@ func (c *Client) httpClient() *http.Client {
 	c.cachedHeaderTimeout = timeout
 	c.hasCachedHTTPClient = true
 	return hc
-}
-
-func (c *Client) now() time.Time {
-	if c != nil && c.Now != nil {
-		return c.Now()
-	}
-	return time.Now()
 }
 
 func (c *Client) sleep(ctx context.Context, d time.Duration) error {
@@ -582,7 +561,7 @@ func (c *Client) Fetch(
 	effectiveKey := provider.EffectiveKey()
 	resolvedKey := core.Resolve(effectiveKey)
 
-	_, authErr := c.hooks().InvokeContext(ctx, core.HookLLMAuth, func(_ context.Context, _ *core.Call) (any, error) {
+	_, authErr := c.Hooks.InvokeContext(ctx, core.HookLLMAuth, func(_ context.Context, _ *core.Call) (any, error) {
 		if resolvedKey != "" && req.Header.Get("Authorization") == "" {
 			req.Header.Set("Authorization", "Bearer "+resolvedKey)
 		}
@@ -592,7 +571,7 @@ func (c *Client) Fetch(
 		return nil, authErr
 	}
 
-	res, fetchErr := c.hooks().InvokeContext(ctx, core.HookLLMFetch, func(callCtx context.Context, _ *core.Call) (any, error) {
+	res, fetchErr := c.Hooks.InvokeContext(ctx, core.HookLLMFetch, func(callCtx context.Context, _ *core.Call) (any, error) {
 		resp, err := c.httpClient().Do(req) //nolint:bodyclose // caller of Fetch owns and closes the returned response body
 		if err != nil {
 			if callCtx.Err() != nil {

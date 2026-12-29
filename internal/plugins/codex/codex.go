@@ -285,9 +285,41 @@ func buildCodexPayload(req llm.Request) map[string]any {
 	return payload
 }
 
-func buildCodexInputItems(messages []llm.Message) []map[string]any {
+type codexMessageItem struct {
+	Role    string             `json:"role"`
+	Content []codexContentPart `json:"content"`
+}
+
+type codexContentPart struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	ImageURL string `json:"image_url,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+}
+
+type codexFuncCallItem struct {
+	Type      string `json:"type"`
+	CallID    string `json:"call_id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+type codexFuncOutputItem struct {
+	Type   string `json:"type"`
+	CallID string `json:"call_id"`
+	Output string `json:"output"`
+}
+
+type codexToolDef struct {
+	Type        string `json:"type"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Parameters  any    `json:"parameters"`
+}
+
+func buildCodexInputItems(messages []llm.Message) []any {
 	var sysTexts []string
-	inputItems := make([]map[string]any, 0, len(messages))
+	inputItems := make([]any, 0, len(messages))
 	for _, msg := range messages {
 		switch msg.Role {
 		case llm.RoleSystem, llm.RoleDeveloper:
@@ -296,61 +328,59 @@ func buildCodexInputItems(messages []llm.Message) []map[string]any {
 			}
 		case llm.RoleUser:
 			if content := buildCodexUserContent(msg.Parts()); len(content) > 0 {
-				inputItems = append(inputItems, map[string]any{"role": "user", "content": content})
+				inputItems = append(inputItems, codexMessageItem{Role: "user", Content: content})
 			}
 		case llm.RoleAssistant:
 			inputItems = appendCodexAssistantItems(inputItems, msg)
 		case llm.RoleTool:
-			inputItems = append(inputItems, map[string]any{
-				"type":    "function_call_output",
-				"call_id": msg.ToolCallID,
-				"output":  msg.Text(),
+			inputItems = append(inputItems, codexFuncOutputItem{
+				Type:   "function_call_output",
+				CallID: msg.ToolCallID,
+				Output: msg.Text(),
 			})
 		}
 	}
 	if len(sysTexts) > 0 {
-		devItem := map[string]any{
-			"role": "developer",
-			"content": []map[string]any{
-				{"type": "input_text", "text": strings.Join(sysTexts, "\n\n")},
-			},
+		devItem := codexMessageItem{
+			Role:    "developer",
+			Content: []codexContentPart{{Type: "input_text", Text: strings.Join(sysTexts, "\n\n")}},
 		}
-		inputItems = append([]map[string]any{devItem}, inputItems...)
+		inputItems = append([]any{devItem}, inputItems...)
 	}
 	return inputItems
 }
 
-func buildCodexUserContent(parts []llm.ContentPart) []map[string]any {
-	var content []map[string]any
+func buildCodexUserContent(parts []llm.ContentPart) []codexContentPart {
+	var content []codexContentPart
 	for _, p := range parts {
 		if p.Type == llm.ContentTypeImageURL || p.ImageURL != nil {
 			if p.ImageURL == nil || strings.TrimSpace(p.ImageURL.URL) == "" {
 				continue
 			}
-			img := map[string]any{"type": "input_image", "image_url": p.ImageURL.URL}
-			if p.ImageURL.Detail != "" {
-				img["detail"] = p.ImageURL.Detail
-			}
-			content = append(content, img)
+			content = append(content, codexContentPart{
+				Type:     "input_image",
+				ImageURL: p.ImageURL.URL,
+				Detail:   p.ImageURL.Detail,
+			})
 			continue
 		}
 		if p.Text != "" {
-			content = append(content, map[string]any{"type": "input_text", "text": p.Text})
+			content = append(content, codexContentPart{Type: "input_text", Text: p.Text})
 		}
 	}
 	return content
 }
 
-func appendCodexAssistantItems(inputItems []map[string]any, msg llm.Message) []map[string]any {
+func appendCodexAssistantItems(inputItems []any, msg llm.Message) []any {
 	if msg.Extras != nil {
-		if saved := llm.ExtractSavedMaps(msg.Extras["codex.reasoning"]); len(saved) > 0 {
+		if saved := llm.ExtractSavedItems(msg.Extras["codex.reasoning"]); len(saved) > 0 {
 			inputItems = append(inputItems, saved...)
 		}
 	}
 	if txt := msg.Text(); txt != "" {
-		inputItems = append(inputItems, map[string]any{
-			"role":    "assistant",
-			"content": []map[string]any{{"type": "output_text", "text": txt}},
+		inputItems = append(inputItems, codexMessageItem{
+			Role:    "assistant",
+			Content: []codexContentPart{{Type: "output_text", Text: txt}},
 		})
 	}
 	for _, tc := range msg.ToolCalls {
@@ -362,32 +392,32 @@ func appendCodexAssistantItems(inputItems []map[string]any, msg llm.Message) []m
 		if strings.TrimSpace(args) == "" {
 			args = "{}"
 		}
-		inputItems = append(inputItems, map[string]any{
-			"type":      "function_call",
-			"call_id":   callID,
-			"name":      tc.Function.Name,
-			"arguments": args,
+		inputItems = append(inputItems, codexFuncCallItem{
+			Type:      "function_call",
+			CallID:    callID,
+			Name:      tc.Function.Name,
+			Arguments: args,
 		})
 	}
 	return inputItems
 }
 
-func buildCodexToolDefs(tools []llm.ToolDef) []map[string]any {
-	toolsOut := make([]map[string]any, 0, len(tools))
+func buildCodexToolDefs(tools []llm.ToolDef) []codexToolDef {
+	toolsOut := make([]codexToolDef, 0, len(tools))
 	for _, td := range tools {
-		params := map[string]any{"type": "object", "properties": map[string]any{}}
+		var params any = struct {
+			Type       string   `json:"type"`
+			Properties struct{} `json:"properties"`
+		}{Type: "object"}
 		if td.Function.Parameters != nil {
-			params = llm.CloneAnyValue(td.Function.Parameters).(map[string]any)
+			params = llm.CloneAnyValue(td.Function.Parameters)
 		}
-		toolObj := map[string]any{
-			"type":       "function",
-			"name":       td.Function.Name,
-			"parameters": params,
-		}
-		if td.Function.Description != "" {
-			toolObj["description"] = td.Function.Description
-		}
-		toolsOut = append(toolsOut, toolObj)
+		toolsOut = append(toolsOut, codexToolDef{
+			Type:        "function",
+			Name:        td.Function.Name,
+			Description: td.Function.Description,
+			Parameters:  params,
+		})
 	}
 	return toolsOut
 }

@@ -128,43 +128,18 @@ func checkGitRebaseArgs(args []shellWord) string {
 		}
 		switch {
 		case val == "-x" || isGitLongOptAbbrev(val, "--exec"):
-			if strings.ContainsRune(val, '=') {
-				_, cmdStr, _ := strings.Cut(val, "=")
-				if subIntent, reason := analyzeShellScript(cmdStr, true); reason != "" {
+			if _, cmdStr, hasEq := strings.Cut(val, "="); hasEq {
+				if reason := analyzeInlineScriptForLabel(cmdStr, "git rebase --exec"); reason != "" {
 					return reason
-				} else if subIntent != nil {
-					return fmt.Sprintf("Delivery-Konstrukt über git rebase --exec (%s) ist im Modus enforce blockiert", subIntent.CommandLabel)
 				}
 				continue
 			}
-			if i+1 >= len(args) {
-				return fmt.Sprintf("git rebase %s ohne Kommando ist im Modus enforce blockiert", val)
-			}
-			next := args[i+1]
-			if next.isDynamic() {
-				return fmt.Sprintf("dynamisches Kommando bei git rebase %s ist im Modus enforce blockiert", val)
-			}
-			if subIntent, reason := analyzeShellScript(next.value, true); reason != "" {
+			if reason := checkNextArgInlineScript(args, &i, "git rebase "+val); reason != "" {
 				return reason
-			} else if subIntent != nil {
-				return fmt.Sprintf("Delivery-Konstrukt über git rebase %s (%s) ist im Modus enforce blockiert", val, subIntent.CommandLabel)
 			}
-			i++
 		case !strings.HasPrefix(val, "--") && len(val) > 1:
-			flags := val[1:]
-			for j := 0; j < len(flags); j++ {
-				switch flags[j] {
-				case 'x':
-					if reason := checkFlagInlineScript(flags, j, args, &i, "git rebase -x"); reason != "" {
-						return reason
-					}
-					j = len(flags)
-				case 's', 'X', 'S', 'C':
-					if j+1 >= len(flags) && i+1 < len(args) {
-						i++
-					}
-					j = len(flags)
-				}
+			if reason := consumeClusteredInlineScriptFlags(val[1:], args, &i, 'x', "sXSC", "git rebase -x"); reason != "" {
+				return reason
 			}
 		}
 	}

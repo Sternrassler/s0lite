@@ -139,25 +139,7 @@ func buildWorkingTreePatch(ctx context.Context, repoRoot string, snap *gitscope.
 	}
 	var buf strings.Builder
 	if snap.HeadSHA != "" {
-		var trackedPaths []string
-		seen := make(map[string]struct{})
-		addPath := func(p string) {
-			if p == "" {
-				return
-			}
-			if _, ok := seen[p]; ok {
-				return
-			}
-			seen[p] = struct{}{}
-			trackedPaths = append(trackedPaths, p)
-		}
-		for _, entry := range snap.Manifest {
-			if entry.Status == "?" {
-				continue
-			}
-			addPath(entry.OldPath)
-			addPath(entry.Path)
-		}
+		trackedPaths := collectTrackedManifestPaths(snap.Manifest)
 		if len(trackedPaths) > 0 {
 			extraCfgArgs, err := gitscope.CollectLocalConfigNeutralizationArgs(ctx, repoRoot)
 			if err != nil {
@@ -502,4 +484,27 @@ func collectScopeCoverageState(ctx context.Context, repoRoot string, rc cascade.
 		state.diffBytes += len(sf.Content)
 	}
 	return state, nil
+}
+
+func collectTrackedManifestPaths(manifest []gitscope.ManifestEntry) []string {
+	var trackedPaths []string
+	seen := make(map[string]struct{}, len(manifest))
+	addPath := func(p string) {
+		if p == "" {
+			return
+		}
+		if _, ok := seen[p]; ok {
+			return
+		}
+		seen[p] = struct{}{}
+		trackedPaths = append(trackedPaths, p)
+	}
+	for _, entry := range manifest {
+		if entry.Status == "?" {
+			continue
+		}
+		addPath(entry.OldPath)
+		addPath(entry.Path)
+	}
+	return trackedPaths
 }

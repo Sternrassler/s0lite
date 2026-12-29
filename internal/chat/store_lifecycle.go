@@ -174,7 +174,7 @@ func (s *Store) stopWorkers(releaseLock bool) bool {
 }
 
 func (s *Store) emitEndHook() {
-	if hooks := s.hooks(); hooks != nil {
+	if hooks := s.Hooks; hooks != nil {
 		_, _ = hooks.Invoke(core.HookChatEnd, nil, s)
 	}
 }
@@ -205,7 +205,7 @@ func (s *Store) Reopen() {
 		return
 	}
 	if s.restoreChatLifecycle() {
-		if hooks := s.hooks(); hooks != nil {
+		if hooks := s.Hooks; hooks != nil {
 			_, _ = hooks.Invoke(core.HookChatStart, nil, s)
 		}
 	}
@@ -218,7 +218,7 @@ func (s *Store) Farewell() string {
 		return ""
 	}
 	cmd := fmt.Sprintf("%s resume %s", quoteCommandPath(core.CommandPath()), s.ID())
-	s.ui().Write("Resume: "+cmd+"\n", core.WriteOptions{Color: "muted"})
+	core.ResolveUI(s.UI).Write("Resume: "+cmd+"\n", core.WriteOptions{Color: "muted"})
 	return cmd
 }
 
@@ -272,15 +272,15 @@ func (s *Store) ClearContext(ctx context.Context) error {
 			return err
 		}
 
-		if hooks := s.hooks(); hooks != nil {
+		if hooks := s.Hooks; hooks != nil {
 			_, _ = hooks.Invoke(core.HookChatNew, nil, s)
 			_, _ = hooks.Invoke(core.HookChatStart, nil, s)
 		}
-		s.ui().Clear()
+		core.ResolveUI(s.UI).Clear()
 		return nil
 	}
 
-	if hooks := s.hooks(); hooks != nil {
+	if hooks := s.Hooks; hooks != nil {
 		_, err := hooks.InvokeContext(ctx, core.HookChatChange, func(callCtx context.Context, _ *core.Call) (any, error) {
 			return nil, clearBody(callCtx)
 		}, "clear", "", s)
@@ -318,7 +318,7 @@ func (s *Store) reloadLocalConfigDir(localDir string) error {
 
 // Redraw leert die Anzeige und gibt den gespeicherten Scrollback bereinigt erneut aus (/redraw).
 func (s *Store) Redraw() {
-	ui := s.ui()
+	ui := core.ResolveUI(s.UI)
 	ui.Clear()
 	events := s.Scrollback()
 	for _, ev := range events {
@@ -338,7 +338,7 @@ func (s *Store) Redraw() {
 }
 
 func (s *Store) checkReady(ctx context.Context) error {
-	hooks := s.hooks()
+	hooks := s.Hooks
 	if hooks == nil {
 		return nil
 	}
@@ -358,7 +358,7 @@ func (s *Store) acquireReady(ctx context.Context) (func(), error) {
 	if err := s.checkReady(ctx); err != nil {
 		return nil, err
 	}
-	hooks := s.hooks()
+	hooks := s.Hooks
 	if hooks == nil {
 		return func() {}, nil
 	}
@@ -688,7 +688,7 @@ func (s *Store) loadAndSwitchResume(switchCtx context.Context, id, targetDir str
 		return err
 	}
 
-	if hooks := s.hooks(); hooks != nil {
+	if hooks := s.Hooks; hooks != nil {
 		_, _ = hooks.InvokeContext(switchCtx, core.HookChatStart, nil, s)
 	}
 	return nil
@@ -702,7 +702,7 @@ func (s *Store) resumeChatBody(callCtx context.Context, id string) error {
 	if err := validateResumeTarget(id, targetDir); err != nil {
 		return err
 	}
-	if hooks := s.hooks(); hooks != nil {
+	if hooks := s.Hooks; hooks != nil {
 		_, err := hooks.InvokeContext(callCtx, core.HookChatResume, func(switchCtx context.Context, _ *core.Call) (any, error) {
 			return nil, s.loadAndSwitchResume(switchCtx, id, targetDir)
 		}, id, s)
@@ -723,7 +723,7 @@ func (s *Store) Resume(ctx context.Context, id string) error {
 	s.switchMu.Lock()
 	defer s.switchMu.Unlock()
 
-	if hooks := s.hooks(); hooks != nil {
+	if hooks := s.Hooks; hooks != nil {
 		_, err := hooks.InvokeContext(ctx, core.HookChatChange, func(callCtx context.Context, _ *core.Call) (any, error) {
 			return nil, s.resumeChatBody(callCtx, trimmed)
 		}, "resume", trimmed, s)
@@ -751,7 +751,7 @@ func (s *Store) Old(days int) ([]string, error) {
 		}
 
 		activeID := s.ID()
-		cutoff := s.now().AddDate(0, 0, -days)
+		cutoff := core.Now(s.Now).AddDate(0, 0, -days)
 		var oldIDs []string
 		for _, entry := range entries {
 			if !entry.IsDir() || entry.Name() == activeID || !isValidChatID(entry.Name()) {
@@ -775,7 +775,7 @@ func (s *Store) Old(days int) ([]string, error) {
 		return oldIDs, nil
 	}
 
-	if hooks := s.hooks(); hooks != nil {
+	if hooks := s.Hooks; hooks != nil {
 		res, err := hooks.Invoke(core.HookChatOld, func(_ *core.Call) (any, error) {
 			return collect()
 		}, days)

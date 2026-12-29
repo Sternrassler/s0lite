@@ -401,17 +401,21 @@ func (b *BudgetTracker) RemainingToolCalls() int {
 	return b.remainingLocked(func() int { return b.maxToolCalls - b.usage.ToolCalls })
 }
 
+func (b *BudgetTracker) failReadBytesBudgetLocked() error {
+	b.deficit = true
+	reason := fmt.Sprintf("maxReadBytesTotal-Budget (%d Bytes) überschritten", b.maxReadBytes)
+	if !slices.Contains(b.deficitReasons, reason) {
+		b.deficitReasons = append(b.deficitReasons, reason)
+	}
+	return fmt.Errorf("%w: %s", ErrBudgetExceeded, reason)
+}
+
 // CheckReadBytes prüft vor dem Lesen, ob size Bytes in das verbleibende Lese-Budget passen.
 func (b *BudgetTracker) CheckReadBytes(size int64) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if size < 0 || int64(b.usage.ReadBytes)+size > int64(b.maxReadBytes) {
-		b.deficit = true
-		reason := fmt.Sprintf("maxReadBytesTotal-Budget (%d Bytes) überschritten", b.maxReadBytes)
-		if !slices.Contains(b.deficitReasons, reason) {
-			b.deficitReasons = append(b.deficitReasons, reason)
-		}
-		return fmt.Errorf("%w: %s", ErrBudgetExceeded, reason)
+		return b.failReadBytesBudgetLocked()
 	}
 	return nil
 }
@@ -424,12 +428,7 @@ func (b *BudgetTracker) ConsumeReadBytes(n int) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.usage.ReadBytes+n > b.maxReadBytes {
-		b.deficit = true
-		reason := fmt.Sprintf("maxReadBytesTotal-Budget (%d Bytes) überschritten", b.maxReadBytes)
-		if !slices.Contains(b.deficitReasons, reason) {
-			b.deficitReasons = append(b.deficitReasons, reason)
-		}
-		return fmt.Errorf("%w: %s", ErrBudgetExceeded, reason)
+		return b.failReadBytesBudgetLocked()
 	}
 	b.usage.ReadBytes += n
 	return nil

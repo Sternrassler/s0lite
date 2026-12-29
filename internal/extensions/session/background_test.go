@@ -48,16 +48,9 @@ func TestBackgroundEndedOnceAndAgentMoreSilent(t *testing.T) {
 	}
 
 	// Auf Abschluss der Background-Session warten.
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if mgr.EndedCount() > 0 {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	if mgr.EndedCount() == 0 {
-		t.Fatal("Background-Session wurde nicht rechtzeitig abgeschlossen")
-	}
+	testutil.WaitFor(t, 3*time.Second, "Abschluss der Background-Session", func() bool {
+		return mgr.EndedCount() > 0
+	})
 
 	// agent.more speist Ergebnisse still ein.
 	var injected []string
@@ -330,10 +323,9 @@ func TestBackgroundStatusItemForegroundAndMixed(t *testing.T) {
 			Command: "while [ ! -f '" + strings.ReplaceAll(gate, "'", "'\\''") + "' ]; do sleep 0.02; done",
 		})
 	}()
-	deadline := time.Now().Add(2 * time.Second)
-	for mgr.RunningCount() < 1 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.WaitFor(t, 2*time.Second, "laufende Foreground-Session", func() bool {
+		return mgr.RunningCount() >= 1
+	})
 	if got := bg.StatusItem(); got != "❯ 1" {
 		t.Fatalf("StatusItem bei 1 Foreground-Session = %q, erwartet \"❯ 1\"", got)
 	}

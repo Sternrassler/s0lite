@@ -480,25 +480,41 @@ func PublishRun(input PublishRunInput) (PublishRunResult, error) {
 		return PublishRunResult{}, err
 	}
 
-	// Alle Inhalte vor Persistierung strikt durch SanitizeAndScan bereinigen.
-	sanRec := sanitizeRecordCopy(&rec)
-	rec = *sanRec
+	reportName, diffBytes, reportBytes, recordBytes, err := prepareRecordArtifacts(&rec, input.DiffPatch, input.ReviewMarkdown)
+	if err != nil {
+		return PublishRunResult{}, err
+	}
 
-	sanDiff := redact.Scan(input.DiffPatch).Text
-	diffBytes := []byte(sanDiff)
+	if err := stageAndCommitRunDir(input.Config.RecordDir, baseDir, targetDir, reportName, diffBytes, reportBytes, recordBytes); err != nil {
+		return PublishRunResult{}, err
+	}
+
+	return PublishRunResult{
+		RunDir:        targetDir,
+		RecordPath:    filepath.Join(targetDir, RecordFileName),
+		DiffPatchPath: filepath.Join(targetDir, DiffPatchFileName),
+		ReportPath:    filepath.Join(targetDir, reportName),
+		Record:        rec,
+	}, nil
+}
+
+func prepareRecordArtifacts(rec *ReviewRecord, rawDiffPatch, rawReviewMarkdown string) (reportName string, diffBytes, reportBytes, recordBytes []byte, err error) {
+	// Alle Inhalte vor Persistierung strikt durch SanitizeAndScan bereinigen.
+	*rec = *sanitizeRecordCopy(rec)
+
+	diffBytes = []byte(redact.Scan(rawDiffPatch).Text)
 	diffPatchSHA := sha256HexBytes(diffBytes)
 	rec.DiffPatchSHA256 = diffPatchSHA
 	if strings.TrimSpace(rec.DiffSHA256) == "" {
 		rec.DiffSHA256 = diffPatchSHA
 	}
 
-	reportName := reviewReportFileName(rec.Round)
-	rawReport := input.ReviewMarkdown
+	reportName = reviewReportFileName(rec.Round)
+	rawReport := rawReviewMarkdown
 	if strings.TrimSpace(rawReport) == "" {
-		rawReport = renderReviewMarkdown(&rec)
+		rawReport = renderReviewMarkdown(rec)
 	}
-	sanReport := redact.Scan(rawReport).Text
-	reportBytes := []byte(sanReport)
+	reportBytes = []byte(redact.Scan(rawReport).Text)
 	reportSHA := sha256HexBytes(reportBytes)
 
 	for i := range rec.Reviewers {
@@ -511,68 +527,63 @@ func PublishRun(input PublishRunInput) (PublishRunResult, error) {
 	}
 
 	rec.Artifacts = []ArtifactDigest{
-		{
-			Name:   DiffPatchFileName,
-			SHA256: diffPatchSHA,
-			Size:   int64(len(diffBytes)),
-		},
-		{
-			Name:   reportName,
-			SHA256: reportSHA,
-			Size:   int64(len(reportBytes)),
-		},
+		{Name: DiffPatchFileName, SHA256: diffPatchSHA, Size: int64(len(diffBytes))},
+		{Name: reportName, SHA256: reportSHA, Size: int64(len(reportBytes))},
 	}
 	slices.SortFunc(rec.Artifacts, func(a, b ArtifactDigest) int {
 		return cmp.Compare(a.Name, b.Name)
 	})
 
-	digest, err := computeRecordSHA256(&rec)
+	digest, err := computeRecordSHA256(rec)
 	if err != nil {
-		return PublishRunResult{}, err
+		return "", nil, nil, nil, err
 	}
 	rec.RecordSHA256 = digest
 
 	if rec.UserApproval != nil && rec.UserApproval.Approved {
 		if err := validateUserApprovalBinding(rec.UserApproval, rec.RunID, rec.RecordSHA256); err != nil {
-			return PublishRunResult{}, err
+			return "", nil, nil, nil, err
 		}
 	}
 
-	recordBytes, err := json.MarshalIndent(rec, "", "  ")
+	recordBytes, err = json.MarshalIndent(*rec, "", "  ")
 	if err != nil {
-		return PublishRunResult{}, fmt.Errorf("record.json serialisieren: %w", err)
+		return "", nil, nil, nil, fmt.Errorf("record.json serialisieren: %w", err)
 	}
 	recordBytes = append(recordBytes, '\n')
+	return reportName, diffBytes, reportBytes, recordBytes, nil
+}
 
+func stageAndCommitRunDir(recordDirMode string, baseDir, targetDir, reportName string, diffBytes, reportBytes, recordBytes []byte) error {
 	runsDir := filepath.Dir(targetDir)
 	dirPerm := os.FileMode(0o755)
 	filePerm := os.FileMode(0o644)
-	if input.Config.RecordDir == cascade.RecordDirHome {
+	if recordDirMode == cascade.RecordDirHome {
 		dirPerm = 0o700
 		filePerm = 0o600
 	}
 
 	if err := os.MkdirAll(runsDir, dirPerm); err != nil {
-		return PublishRunResult{}, fmt.Errorf("Runs-Verzeichnis %q anlegen: %w", runsDir, err)
+		return fmt.Errorf("Runs-Verzeichnis %q anlegen: %w", runsDir, err)
 	}
 	if err := ensureNoSymlinkWithinBase(baseDir, runsDir); err != nil {
-		return PublishRunResult{}, err
+		return err
 	}
 
 	// Schnelle Vorab-Kollisionsprüfung vor dem Staging.
 	if _, statErr := os.Lstat(targetDir); statErr == nil {
-		return PublishRunResult{}, fmt.Errorf("%w: %s", ErrRunAlreadyExists, targetDir)
+		return fmt.Errorf("%w: %s", ErrRunAlreadyExists, targetDir)
 	} else if !errors.Is(statErr, os.ErrNotExist) {
-		return PublishRunResult{}, statErr
+		return statErr
 	}
 
 	tmpDir, err := os.MkdirTemp(runsDir, ".tmp-run-*")
 	if err != nil {
-		return PublishRunResult{}, fmt.Errorf("Staging-Verzeichnis anlegen: %w", err)
+		return fmt.Errorf("Staging-Verzeichnis anlegen: %w", err)
 	}
 	if err := os.Chmod(tmpDir, dirPerm); err != nil {
 		_ = os.RemoveAll(tmpDir)
-		return PublishRunResult{}, err
+		return err
 	}
 
 	published := false
@@ -583,19 +594,19 @@ func PublishRun(input PublishRunInput) (PublishRunResult, error) {
 	}()
 
 	if err := writeRegularFileSync(filepath.Join(tmpDir, DiffPatchFileName), diffBytes, filePerm); err != nil {
-		return PublishRunResult{}, err
+		return err
 	}
 	if err := writeRegularFileSync(filepath.Join(tmpDir, reportName), reportBytes, filePerm); err != nil {
-		return PublishRunResult{}, err
+		return err
 	}
 	if err := writeRegularFileSync(filepath.Join(tmpDir, RecordFileName), recordBytes, filePerm); err != nil {
-		return PublishRunResult{}, err
+		return err
 	}
 	_ = syncDirBestEffort(tmpDir)
 
 	// Atomare Veröffentlichung unter Verzeichnis-Lock verhindert Race-Conditions und
 	// stilles Überschreiben eines bereits existierenden (auch leeren) Zielordners.
-	publishErr := core.Locked(runsDir, func() error {
+	return core.Locked(runsDir, func() error {
 		if _, err := os.Lstat(targetDir); err == nil {
 			return fmt.Errorf("%w: %s", ErrRunAlreadyExists, targetDir)
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -608,17 +619,6 @@ func PublishRun(input PublishRunInput) (PublishRunResult, error) {
 		_ = syncDirBestEffort(runsDir)
 		return nil
 	})
-	if publishErr != nil {
-		return PublishRunResult{}, publishErr
-	}
-
-	return PublishRunResult{
-		RunDir:        targetDir,
-		RecordPath:    filepath.Join(targetDir, RecordFileName),
-		DiffPatchPath: filepath.Join(targetDir, DiffPatchFileName),
-		ReportPath:    filepath.Join(targetDir, reportName),
-		Record:        rec,
-	}, nil
 }
 
 // AttachUserApproval bindet eine Benutzerfreigabe strikt an runId + recordSha256 eines bereits
@@ -693,37 +693,9 @@ func AttachUserApproval(cfg cascade.Config, repoRoot, repoID, taskID, runID stri
 		if cfg.RecordDir == cascade.RecordDirHome {
 			filePerm = 0o600
 		}
-		tmpFile, err := os.CreateTemp(runDir, ".tmp-record-*.json")
-		if err != nil {
+		if err := core.AtomicWriteFileFixedMode(recordPath, outBytes, filePerm); err != nil {
 			return err
 		}
-		tmpName := tmpFile.Name()
-		renamed := false
-		defer func() {
-			if !renamed {
-				_ = os.Remove(tmpName)
-			}
-		}()
-		if err := tmpFile.Chmod(filePerm); err != nil {
-			_ = tmpFile.Close()
-			return err
-		}
-		if _, err := tmpFile.Write(outBytes); err != nil {
-			_ = tmpFile.Close()
-			return err
-		}
-		if err := tmpFile.Sync(); err != nil {
-			_ = tmpFile.Close()
-			return err
-		}
-		if err := tmpFile.Close(); err != nil {
-			return err
-		}
-		if err := os.Rename(tmpName, recordPath); err != nil {
-			return err
-		}
-		renamed = true
-		_ = syncDirBestEffort(runDir)
 		updated = rec
 		return nil
 	})

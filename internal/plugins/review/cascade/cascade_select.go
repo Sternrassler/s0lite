@@ -64,22 +64,8 @@ func (r *cascadeRunContext) tryCandidate(cand CascadeCandidate, independent, sam
 	defer candCancel()
 
 	authRes := r.authCli.CheckAuthReady(candCtx, cand.Provider)
-	if errors.Is(r.ctx.Err(), context.Canceled) {
-		return false, true, false, context.Canceled
-	}
-	if r.totalCtx.Err() != nil {
-		att.Outcome = CandidateTimeout
-		att.ErrorCode = "timeout"
-		att.Reason = "Gesamt-Timeout (totalTimeoutSeconds) während Auth-Prüfung abgelaufen"
-		r.res.CandidatesTried = append(r.res.CandidatesTried, att)
-		return false, false, true, nil
-	}
-	if candCtx.Err() != nil {
-		att.Outcome = CandidateTimeout
-		att.ErrorCode = "timeout"
-		att.Reason = "Kandidaten-Timeout (candidateTimeoutSeconds) während Auth-Prüfung abgelaufen"
-		r.res.CandidatesTried = append(r.res.CandidatesTried, att)
-		return false, false, false, nil
+	if handled, canceled, totalTimedOut, err := r.checkPhaseContext(candCtx, &att, "Auth-Prüfung"); handled {
+		return false, canceled, totalTimedOut, err
 	}
 	att.AuthStatus = authRes.Status
 	att.AuthContextHash = authRes.AuthContextHash
@@ -91,22 +77,8 @@ func (r *cascadeRunContext) tryCandidate(cand CascadeCandidate, independent, sam
 	}
 
 	rlAss, rl := r.s.assessRateLimits(candCtx, cand, authRes, r.req)
-	if errors.Is(r.ctx.Err(), context.Canceled) {
-		return false, true, false, context.Canceled
-	}
-	if r.totalCtx.Err() != nil {
-		att.Outcome = CandidateTimeout
-		att.ErrorCode = "timeout"
-		att.Reason = "Gesamt-Timeout (totalTimeoutSeconds) während Rate-Limit-Prüfung abgelaufen"
-		r.res.CandidatesTried = append(r.res.CandidatesTried, att)
-		return false, false, true, nil
-	}
-	if candCtx.Err() != nil {
-		att.Outcome = CandidateTimeout
-		att.ErrorCode = "timeout"
-		att.Reason = "Kandidaten-Timeout (candidateTimeoutSeconds) während Rate-Limit-Prüfung abgelaufen"
-		r.res.CandidatesTried = append(r.res.CandidatesTried, att)
-		return false, false, false, nil
+	if handled, canceled, totalTimedOut, err := r.checkPhaseContext(candCtx, &att, "Rate-Limit-Prüfung"); handled {
+		return false, canceled, totalTimedOut, err
 	}
 	att.RateLimitStatus = rlAss.Status
 	att.RateLimits = rl
@@ -181,12 +153,7 @@ func (s *CascadeSelector) SelectAndRun(ctx context.Context, req CascadeRequest) 
 	sameVendorDiffAllowed := isSameVendorDifferentModelAllowed(req)
 	authCli := s.authClient()
 
-	var (
-		res                        CascadeResult
-		sameVendorDiffCandidates   []CascadeCandidate
-		independentBudgetExhausted bool
-	)
-
+	var res CascadeResult
 	runner := &cascadeRunContext{
 		s:           s,
 		ctx:         ctx,
@@ -199,131 +166,137 @@ func (s *CascadeSelector) SelectAndRun(ctx context.Context, req CascadeRequest) 
 	}
 
 	// Pass 1: Unabhängige Kandidaten anderer Vendoren entlang Config.Cascade prüfen.
-	for idx, cand := range candidates {
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return res, context.Canceled
-		}
-
-		vr := ResolveVendor(s.Config, cand.Provider.Name, cand.Model)
-		ind := CheckVendorIndependence(req.WriterVendors, vr.Vendor)
-
-		if !cand.IsActive() {
-			res.CandidatesTried = append(res.CandidatesTried, CandidateAttempt{
-				Candidate:        cand.Name,
-				Provider:         vr.Provider,
-				Model:            cand.Model,
-				Vendor:           vr.Vendor,
-				Endpoint:         candidateEndpoint(cand),
-				Active:           false,
-				Checked:          true,
-				Independent:      ind.Independent,
-				IndependenceOpen: ind.Open,
-				Outcome:          CandidateInactive,
-				Reason:           "Kandidat ist inaktiv",
-			})
-			continue
-		}
-
-		if !ind.Independent {
-			if sameVendorDiffAllowed && !ind.Open && isDifferentModelFromWriters(cand.Model, req.WriterModels) {
-				sameVendorDiffCandidates = append(sameVendorDiffCandidates, cand)
-			} else {
-				res.CandidatesTried = append(res.CandidatesTried, CandidateAttempt{
-					Candidate:        cand.Name,
-					Provider:         vr.Provider,
-					Model:            cand.Model,
-					Vendor:           vr.Vendor,
-					Endpoint:         candidateEndpoint(cand),
-					Active:           true,
-					Checked:          true,
-					Independent:      false,
-					IndependenceOpen: ind.Open,
-					Outcome:          CandidateNotIndependent,
-					Reason:           ind.Reason,
-				})
-			}
-			continue
-		}
-
-		if independentBudgetExhausted {
-			res.CandidatesTried = append(res.CandidatesTried, CandidateAttempt{
-				Candidate:   cand.Name,
-				Provider:    vr.Provider,
-				Model:       cand.Model,
-				Vendor:      vr.Vendor,
-				Endpoint:    candidateEndpoint(cand),
-				Active:      true,
-				Checked:     false,
-				Independent: true,
-				Outcome:     CandidateUntried,
-				Reason:      "Gesamt-Timeout (totalTimeoutSeconds) vor Prüfung abgelaufen",
-			})
-			continue
-		}
-
-		succeeded, canceled, totalTimedOut, err := runner.tryCandidate(cand, true, false)
-		if err != nil {
-			return res, err
-		}
-		if canceled {
-			return res, context.Canceled
-		}
-		if succeeded {
-			return res, nil
-		}
-		if totalTimedOut {
-			independentBudgetExhausted = true
-			for remIdx := idx + 1; remIdx < len(candidates); remIdx++ {
-				rem := candidates[remIdx]
-				if !rem.IsActive() {
-					continue
-				}
-				remVR := ResolveVendor(s.Config, rem.Provider.Name, rem.Model)
-				remInd := CheckVendorIndependence(req.WriterVendors, remVR.Vendor)
-				if remInd.Independent || remInd.Open {
-					res.CandidatesTried = append(res.CandidatesTried, CandidateAttempt{
-						Candidate:        rem.Name,
-						Provider:         remVR.Provider,
-						Model:            rem.Model,
-						Vendor:           remVR.Vendor,
-						Endpoint:         candidateEndpoint(rem),
-						Active:           true,
-						Checked:          false,
-						Independent:      remInd.Independent,
-						IndependenceOpen: remInd.Open,
-						Outcome:          CandidateUntried,
-						Reason:           "Gesamt-Timeout (totalTimeoutSeconds) vor Prüfung abgelaufen",
-					})
-				}
-			}
-			break
-		}
+	succeeded, budgetExhausted, sameVendorDiffCandidates, err := runner.runIndependentPass(candidates, sameVendorDiffAllowed)
+	if err != nil {
+		return res, err
+	}
+	if succeeded {
+		return res, nil
 	}
 
 	// Pass 2: Falls zulässig (Stufe 2 regulär oder Stufe 3 mit Override-Grund),
 	// auf gleiche Vendoren mit abweichendem Modell zurückfallen.
-	if !independentBudgetExhausted && len(sameVendorDiffCandidates) > 0 && totalCtx.Err() == nil {
-		for _, cand := range sameVendorDiffCandidates {
-			succeeded, canceled, totalTimedOut, err := runner.tryCandidate(cand, false, true)
-			if err != nil {
-				return res, err
-			}
-			if canceled {
-				return res, context.Canceled
-			}
-			if succeeded {
-				res.UsedSameVendorDifferentModel = true
-				return res, nil
-			}
-			if totalTimedOut {
-				break
-			}
+	if !budgetExhausted && len(sameVendorDiffCandidates) > 0 && totalCtx.Err() == nil {
+		succeeded, err := runner.runSameVendorFallbackPass(sameVendorDiffCandidates)
+		if err != nil {
+			return res, err
+		}
+		if succeeded {
+			return res, nil
 		}
 	}
 
 	// Pass 3: Kein Kandidat erfolgreich -> limitSelfReview streng bewerten.
 	res.LimitSelfReview = EvaluateLimitSelfReview(req.Stage, req.WriterVendors, candidates, res.CandidatesTried, s.Config)
 	return res, nil
+}
+
+func (r *cascadeRunContext) checkPhaseContext(candCtx context.Context, att *CandidateAttempt, phase string) (handled, canceled, totalTimedOut bool, err error) {
+	if errors.Is(r.ctx.Err(), context.Canceled) {
+		return true, true, false, context.Canceled
+	}
+	if r.totalCtx.Err() != nil {
+		att.Outcome = CandidateTimeout
+		att.ErrorCode = "timeout"
+		att.Reason = "Gesamt-Timeout (totalTimeoutSeconds) während " + phase + " abgelaufen"
+		r.res.CandidatesTried = append(r.res.CandidatesTried, *att)
+		return true, false, true, nil
+	}
+	if candCtx.Err() != nil {
+		att.Outcome = CandidateTimeout
+		att.ErrorCode = "timeout"
+		att.Reason = "Kandidaten-Timeout (candidateTimeoutSeconds) während " + phase + " abgelaufen"
+		r.res.CandidatesTried = append(r.res.CandidatesTried, *att)
+		return true, false, false, nil
+	}
+	return false, false, false, nil
+}
+
+func newPrecheckCandidateAttempt(cand CascadeCandidate, vr VendorResolution, ind IndependenceResult, active, checked bool, outcome CandidateOutcome, reason string) CandidateAttempt {
+	return CandidateAttempt{
+		Candidate:        cand.Name,
+		Provider:         vr.Provider,
+		Model:            cand.Model,
+		Vendor:           vr.Vendor,
+		Endpoint:         candidateEndpoint(cand),
+		Active:           active,
+		Checked:          checked,
+		Independent:      ind.Independent,
+		IndependenceOpen: ind.Open,
+		Outcome:          outcome,
+		Reason:           reason,
+	}
+}
+
+func (r *cascadeRunContext) runIndependentPass(candidates []CascadeCandidate, sameVendorDiffAllowed bool) (succeeded, budgetExhausted bool, sameVendorDiff []CascadeCandidate, err error) {
+	for idx, cand := range candidates {
+		if errors.Is(r.ctx.Err(), context.Canceled) {
+			return false, false, nil, context.Canceled
+		}
+		vr := ResolveVendor(r.s.Config, cand.Provider.Name, cand.Model)
+		ind := CheckVendorIndependence(r.req.WriterVendors, vr.Vendor)
+		if !cand.IsActive() {
+			r.res.CandidatesTried = append(r.res.CandidatesTried, newPrecheckCandidateAttempt(cand, vr, ind, false, true, CandidateInactive, "Kandidat ist inaktiv"))
+			continue
+		}
+		if !ind.Independent {
+			if sameVendorDiffAllowed && !ind.Open && isDifferentModelFromWriters(cand.Model, r.req.WriterModels) {
+				sameVendorDiff = append(sameVendorDiff, cand)
+			} else {
+				r.res.CandidatesTried = append(r.res.CandidatesTried, newPrecheckCandidateAttempt(cand, vr, ind, true, true, CandidateNotIndependent, ind.Reason))
+			}
+			continue
+		}
+
+		ok, canceled, totalTimedOut, tryErr := r.tryCandidate(cand, true, false)
+		if tryErr != nil {
+			return false, false, nil, tryErr
+		}
+		if canceled {
+			return false, false, nil, context.Canceled
+		}
+		if ok {
+			return true, false, sameVendorDiff, nil
+		}
+		if totalTimedOut {
+			r.recordUntriedIndependentCandidates(candidates[idx+1:])
+			return false, true, sameVendorDiff, nil
+		}
+	}
+	return false, false, sameVendorDiff, nil
+}
+
+func (r *cascadeRunContext) recordUntriedIndependentCandidates(remaining []CascadeCandidate) {
+	for _, rem := range remaining {
+		if !rem.IsActive() {
+			continue
+		}
+		remVR := ResolveVendor(r.s.Config, rem.Provider.Name, rem.Model)
+		remInd := CheckVendorIndependence(r.req.WriterVendors, remVR.Vendor)
+		if remInd.Independent || remInd.Open {
+			r.res.CandidatesTried = append(r.res.CandidatesTried, newPrecheckCandidateAttempt(rem, remVR, remInd, true, false, CandidateUntried, "Gesamt-Timeout (totalTimeoutSeconds) vor Prüfung abgelaufen"))
+		}
+	}
+}
+
+func (r *cascadeRunContext) runSameVendorFallbackPass(candidates []CascadeCandidate) (bool, error) {
+	for _, cand := range candidates {
+		ok, canceled, totalTimedOut, err := r.tryCandidate(cand, false, true)
+		if err != nil {
+			return false, err
+		}
+		if canceled {
+			return false, context.Canceled
+		}
+		if ok {
+			r.res.UsedSameVendorDifferentModel = true
+			return true, nil
+		}
+		if totalTimedOut {
+			break
+		}
+	}
+	return false, nil
 }
 
 func isSameVendorDifferentModelAllowed(req CascadeRequest) bool {

@@ -20,7 +20,6 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
-	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/testutil"
 )
@@ -401,21 +400,6 @@ func TestCodexResponsesPayloadStreamingReasoningRoundtripAndCodexOnly(t *testing
 	}
 }
 
-func testCodexDialogInfo(t *testing.T, arg any) (label string, choices []core.Choice, note string, ok bool) {
-	t.Helper()
-	switch b := arg.(type) {
-	case *core.Box:
-		ch, n := b.Snapshot()
-		return b.DialogLabel(), ch, n, true
-	case *tui.Box:
-		ch, n := b.Snapshot()
-		return b.DialogLabel(), ch, n, true
-	default:
-		t.Errorf("unerwarteter Dialog-Typ %T", arg)
-		return "", nil, "", false
-	}
-}
-
 func TestCodexDeviceLoginDialogKeepEscAndCLINoLogin(t *testing.T) {
 	fakeNow := time.Unix(1_750_000_000, 0)
 	loginJWT := makeTestJWT(t, fakeNow.Add(1*time.Hour).Unix(), "acct-login")
@@ -497,7 +481,7 @@ func TestCodexDeviceLoginDialogKeepEscAndCLINoLogin(t *testing.T) {
 	})
 	var seenNote string
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		label, _, note, ok := testCodexDialogInfo(t, c.Args[0])
+		label, _, note, _, ok := testutil.ExtractDialogInfo(t, c.Args[0])
 		if !ok {
 			return core.ErrDialogCancelled
 		}
@@ -537,7 +521,7 @@ func TestCodexDeviceLoginDialogKeepEscAndCLINoLogin(t *testing.T) {
 	hooks.Clear("input.run")
 	var sawExistingChoice bool
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		label, choices, _, ok := testCodexDialogInfo(t, c.Args[0])
+		label, choices, _, _, ok := testutil.ExtractDialogInfo(t, c.Args[0])
 		if !ok {
 			return core.ErrDialogCancelled
 		}
@@ -566,7 +550,7 @@ func TestCodexDeviceLoginDialogKeepEscAndCLINoLogin(t *testing.T) {
 	cancelAfterFirstPoll.Store(true)
 	hooks.Clear("input.run")
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		label, choices, _, ok := testCodexDialogInfo(t, c.Args[0])
+		label, choices, _, _, ok := testutil.ExtractDialogInfo(t, c.Args[0])
 		if !ok {
 			return core.ErrDialogCancelled
 		}
@@ -607,7 +591,7 @@ func TestCodexDeviceLoginDialogKeepEscAndCLINoLogin(t *testing.T) {
 	hooks.Clear("input.run")
 	var sawDeviceDialog atomic.Bool
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		label, choices, _, ok := testCodexDialogInfo(t, c.Args[0])
+		label, choices, _, _, ok := testutil.ExtractDialogInfo(t, c.Args[0])
 		if !ok {
 			return core.ErrDialogCancelled
 		}

@@ -35,7 +35,7 @@ func (p *ProgressExtension) onAgentState(call *core.Call) error {
 		p.turnState = "thinking"
 		p.clearLLMWaitLocked()
 		p.mu.Unlock()
-		if p.ui().TTY() {
+		if core.ResolveUI(p.UI).TTY() {
 			p.updateLive(p.pendingStreamText())
 		}
 		return nil
@@ -44,7 +44,7 @@ func (p *ProgressExtension) onAgentState(call *core.Call) error {
 		p.turnState = "working"
 		p.clearLLMWaitLocked()
 		p.mu.Unlock()
-		if p.ui().TTY() {
+		if core.ResolveUI(p.UI).TTY() {
 			p.updateLive(p.pendingStreamText())
 		}
 		return nil
@@ -60,8 +60,8 @@ func (p *ProgressExtension) onAgentState(call *core.Call) error {
 		p.streamedInRound = false
 		p.streamEndedNL = false
 		p.mu.Unlock()
-		if !p.ui().TTY() && wasStreamed && !endedNL {
-			p.ui().Write("\n", core.WriteOptions{})
+		if !core.ResolveUI(p.UI).TTY() && wasStreamed && !endedNL {
+			core.ResolveUI(p.UI).Write("\n", core.WriteOptions{})
 		}
 		return nil
 
@@ -69,7 +69,7 @@ func (p *ProgressExtension) onAgentState(call *core.Call) error {
 		p.turnState = "working"
 		p.clearLLMWaitLocked()
 		p.mu.Unlock()
-		if p.ui().TTY() {
+		if core.ResolveUI(p.UI).TTY() {
 			p.updateLive(p.pendingStreamText())
 		}
 		return nil
@@ -102,7 +102,7 @@ func (p *ProgressExtension) onAgentStream(call *core.Call) error {
 	}
 	p.turnState = "writing"
 	p.clearLLMWaitLocked()
-	tty := p.ui().TTY()
+	tty := core.ResolveUI(p.UI).TTY()
 	if tty {
 		normalized := strings.ReplaceAll(strings.ReplaceAll(chunk, "\r\n", "\n"), "\r", "\n")
 		p.streamBuf.WriteString(normalized)
@@ -117,7 +117,7 @@ func (p *ProgressExtension) onAgentStream(call *core.Call) error {
 	}
 	p.mu.Unlock()
 
-	p.ui().Write(chunk, core.WriteOptions{})
+	core.ResolveUI(p.UI).Write(chunk, core.WriteOptions{})
 	return nil
 }
 
@@ -158,7 +158,7 @@ func (p *ProgressExtension) onLLMCalling(call *core.Call) error {
 	}
 	p.turnState = "thinking"
 	p.clearLLMWaitLocked()
-	tty := p.ui().TTY()
+	tty := core.ResolveUI(p.UI).TTY()
 	pending := p.streamBuf.String()
 	p.mu.Unlock()
 
@@ -186,7 +186,7 @@ func (p *ProgressExtension) onLLMWaiting(call *core.Call) error {
 		}
 	}
 	reason := llm.FormatWaitReason(waitErr)
-	now := p.now()
+	now := core.Now(p.Now)
 
 	p.mu.Lock()
 	if p.skipped {
@@ -197,7 +197,7 @@ func (p *ProgressExtension) onLLMWaiting(call *core.Call) error {
 	p.waitUntil = now.Add(wait)
 	p.waitAttempt = attempt
 	p.waitReason = reason
-	tty := p.ui().TTY()
+	tty := core.ResolveUI(p.UI).TTY()
 	pending := p.streamBuf.String()
 	p.mu.Unlock()
 
@@ -206,9 +206,9 @@ func (p *ProgressExtension) onLLMWaiting(call *core.Call) error {
 		return nil
 	}
 	if attempt > 0 {
-		p.ui().Write(fmt.Sprintf("Warte %s vor Retry #%d (%s)...\n", core.FormatElapsed(wait), attempt, reason), core.WriteOptions{Color: "warning"})
+		core.ResolveUI(p.UI).Write(fmt.Sprintf("Warte %s vor Retry #%d (%s)...\n", core.FormatElapsed(wait), attempt, reason), core.WriteOptions{Color: "warning"})
 	} else {
-		p.ui().Write(fmt.Sprintf("Warte %s vor Retry (%s)...\n", core.FormatElapsed(wait), reason), core.WriteOptions{Color: "warning"})
+		core.ResolveUI(p.UI).Write(fmt.Sprintf("Warte %s vor Retry (%s)...\n", core.FormatElapsed(wait), reason), core.WriteOptions{Color: "warning"})
 	}
 	return nil
 }
@@ -227,7 +227,7 @@ func (p *ProgressExtension) onAgentSay(call *core.Call) error {
 		p.mu.Unlock()
 		return nil
 	}
-	tty := p.ui().TTY()
+	tty := core.ResolveUI(p.UI).TTY()
 	wasStreamed := p.streamedInRound
 	endedNL := p.streamEndedNL
 	remaining := p.streamBuf.String()
@@ -241,7 +241,7 @@ func (p *ProgressExtension) onAgentSay(call *core.Call) error {
 	if tty {
 		for _, st := range p.steps[p.compactStartIdx:] {
 			if st.verbosity == "compact" {
-				compactLine = p.compactLineLocked(p.now(), p.ui().Columns())
+				compactLine = p.compactLineLocked(core.Now(p.Now), core.ResolveUI(p.UI).Columns())
 				p.compactStartIdx = len(p.steps)
 				break
 			}
@@ -250,30 +250,17 @@ func (p *ProgressExtension) onAgentSay(call *core.Call) error {
 	p.mu.Unlock()
 
 	if tty {
-		if compactLine != "" {
-			p.writeScrollbackLine(compactLine)
-		}
-		if wasStreamed {
-			if remaining != "" {
-				if !strings.HasSuffix(remaining, "\n") {
-					remaining += "\n"
-				}
-				p.writeScrollbackText(remaining, true)
-			}
-		} else if text != "" {
-			p.writeScrollbackText(strings.TrimRight(text, "\n")+"\n", true)
-		}
-		p.updateLive("")
+		p.flushSayTTY(compactLine, text, remaining, wasStreamed)
 		return nil
 	}
 
 	if text != "" {
 		if wasStreamed {
 			if !endedNL && !strings.HasSuffix(text, "\n") {
-				p.ui().Write("\n", core.WriteOptions{})
+				core.ResolveUI(p.UI).Write("\n", core.WriteOptions{})
 			}
 		} else {
-			p.ui().Write(strings.TrimRight(text, "\n")+"\n", core.WriteOptions{})
+			core.ResolveUI(p.UI).Write(strings.TrimRight(text, "\n")+"\n", core.WriteOptions{})
 		}
 	}
 	return nil
@@ -337,7 +324,7 @@ func (p *ProgressExtension) onToolsStart(call *core.Call) error {
 		step:      step,
 		tool:      step.Tool,
 		title:     step.Title,
-		startedAt: p.now(),
+		startedAt: core.Now(p.Now),
 		groupIdx:  groupIdx,
 		groupSize: groupSize,
 		groupID:   groupID,
@@ -348,7 +335,7 @@ func (p *ProgressExtension) onToolsStart(call *core.Call) error {
 	}
 	p.steps = append(p.steps, entry)
 	p.stepByPtr[step] = entry
-	tty := p.ui().TTY()
+	tty := core.ResolveUI(p.UI).TTY()
 	pending := p.streamBuf.String()
 	p.mu.Unlock()
 
@@ -367,8 +354,8 @@ func (p *ProgressExtension) onToolsFinish(call *core.Call) error {
 		return nil
 	}
 
-	now := p.now()
-	width := p.ui().Columns()
+	now := core.Now(p.Now)
+	width := core.ResolveUI(p.UI).Columns()
 	if width <= 0 {
 		width = 80
 	}
@@ -405,7 +392,7 @@ func (p *ProgressExtension) onToolsFinish(call *core.Call) error {
 	entry.ok = copyBoolPtr(step.OK)
 	entry.output = step.Output
 
-	tty := p.ui().TTY()
+	tty := core.ResolveUI(p.UI).TTY()
 	verbosity := entry.verbosity
 	var snap *tools.Step
 	var dur time.Duration
@@ -426,7 +413,7 @@ func (p *ProgressExtension) onToolsFinish(call *core.Call) error {
 			bracket := p.GroupBracket(groupIdx, groupSize)
 			p.writeScrollbackLine(p.Row(snap, false, dur, bracket, width))
 			if verbosity == "preview" && outText != "" {
-				for _, pl := range formatStepPreviewLines(p.ui(), outText, groupIdx, groupSize, width) {
+				for _, pl := range formatStepPreviewLines(core.ResolveUI(p.UI), outText, groupIdx, groupSize, width) {
 					p.writeScrollbackLine(pl)
 				}
 			}
@@ -452,16 +439,16 @@ func (p *ProgressExtension) verbosityCommand() core.Command {
 }
 
 func (p *ProgressExtension) runVerbosityCommand(ctx context.Context, args string) (int, error) {
-	cfg := p.config()
+	cfg := core.ResolveConfig(p.Config, nil)
 	if cfg == nil {
 		return 1, errors.New("keine Konfiguration verfügbar")
 	}
-	ui := p.ui()
+	ui := core.ResolveUI(p.UI)
 	fields := core.CommandFieldArgs(ctx, args)
 
 	if len(fields) == 0 {
 		cur := p.Verbosity()
-		if core.Asking(ctx, p.hooks(), ui) {
+		if core.Asking(ctx, p.Hooks, ui) {
 			opts := p.verbosityCommand().Options
 			choices := make([]Choice, len(validVerbosityLevels))
 			for i, lvl := range validVerbosityLevels {
@@ -475,7 +462,7 @@ func (p *ProgressExtension) runVerbosityCommand(ctx context.Context, args string
 			box := NewBox()
 			box.Label = "Verbosity"
 			box.Choices = choices
-			selected, cancelled, err := RunHookDialog(ctx, p.hooks(), ui, box)
+			selected, cancelled, err := RunHookDialog(ctx, p.Hooks, ui, box)
 			if err != nil {
 				return 1, err
 			}
@@ -551,7 +538,7 @@ func (p *ProgressExtension) handleAgentRetryState(args []any) {
 	p.clearLLMWaitLocked()
 	p.mu.Unlock()
 
-	tty := p.ui().TTY()
+	tty := core.ResolveUI(p.UI).TTY()
 	if tty {
 		if p.Input != nil {
 			p.Input.ClearLive()
@@ -563,17 +550,34 @@ func (p *ProgressExtension) handleAgentRetryState(args []any) {
 			// EraseLines nutzt relative Cursor-Bewegung (\x1b[NA); Zeilen, die bei sehr
 			// langen Teilantworten bereits aus dem sichtbaren Terminal-Viewport gescrollt
 			// sind, können bauartbedingt nicht rückwirkend gelöscht werden.
-			p.ui().EraseLines(flushedLines)
+			core.ResolveUI(p.UI).EraseLines(flushedLines)
 		}
 	} else if wasStreamed && !endedNL {
-		p.ui().Write("\n", core.WriteOptions{})
+		core.ResolveUI(p.UI).Write("\n", core.WriteOptions{})
 	}
 	if attempt > 0 && maxAttempts > 0 {
-		p.ui().Write(fmt.Sprintf("Verbindung unterbrochen, neuer Versuch (%d/%d)\n", attempt, maxAttempts), core.WriteOptions{Color: "warning"})
+		core.ResolveUI(p.UI).Write(fmt.Sprintf("Verbindung unterbrochen, neuer Versuch (%d/%d)\n", attempt, maxAttempts), core.WriteOptions{Color: "warning"})
 	} else {
-		p.ui().Write("Verbindung unterbrochen, neuer Versuch\n", core.WriteOptions{Color: "warning"})
+		core.ResolveUI(p.UI).Write("Verbindung unterbrochen, neuer Versuch\n", core.WriteOptions{Color: "warning"})
 	}
 	if p.Input != nil && tty {
 		p.updateLive("")
 	}
+}
+
+func (p *ProgressExtension) flushSayTTY(compactLine, text, remaining string, wasStreamed bool) {
+	if compactLine != "" {
+		p.writeScrollbackLine(compactLine)
+	}
+	if wasStreamed {
+		if remaining != "" {
+			if !strings.HasSuffix(remaining, "\n") {
+				remaining += "\n"
+			}
+			p.writeScrollbackText(remaining, true)
+		}
+	} else if text != "" {
+		p.writeScrollbackText(strings.TrimRight(text, "\n")+"\n", true)
+	}
+	p.updateLive("")
 }

@@ -152,7 +152,7 @@ func (e *Extension) runRouterCheck() (int, error) {
 		}
 	}
 
-	u := e.ui()
+	u := core.ResolveUI(e.UI)
 	if len(rc.Errors) > 0 {
 		u.Write(fmt.Sprintf("Errors (%d):\n", len(rc.Errors)), core.WriteOptions{Color: "warning"})
 		for _, errMsg := range rc.Errors {
@@ -322,7 +322,7 @@ func (e *Extension) runRouterTest(prompt string) (int, error) {
 	}
 	cacheDesc := e.cacheGuardContextReport(rc, tierMap, cfg, baseProv, baseModel, selectedTier)
 
-	u := e.ui()
+	u := core.ResolveUI(e.UI)
 	u.Write(termtext.SanitizeSingleLineTrimmed("Router test: prompt="+termtext.SanitizeSingleLineTrimmed(prompt))+"\n", core.WriteOptions{})
 	u.Write(termtext.SanitizeSingleLineTrimmed("  mode: "+modeDesc)+"\n", core.WriteOptions{})
 	u.Write(termtext.SanitizeSingleLineTrimmed("  cache_guard: "+cacheDesc)+"\n", core.WriteOptions{})

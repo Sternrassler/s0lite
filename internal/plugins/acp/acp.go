@@ -138,9 +138,7 @@ func NewExtension(
 	if cmds == nil {
 		cmds = core.NewCommandRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &Extension{
 		Config:      cfg,
 		Hooks:       hooks,
@@ -153,23 +151,9 @@ func NewExtension(
 	}
 }
 
-func (e *Extension) ui() *core.UI {
-	if e == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(e.UI)
-}
-
-func (e *Extension) config() *core.Config {
-	if e == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(e.Config, e.Kernel)
-}
-
 func (e *Extension) runACPCommand(ctx context.Context, args string) (int, error) {
 	fields := core.CommandArgs(ctx, args)
-	u := e.ui()
+	u := core.ResolveUI(e.UI)
 	if u.StdinIsTTY() || u.TTY() {
 		return 1, errors.New("acp erfordert nicht-interaktive stdin/stdout-Pipes (kein TTY)")
 	}

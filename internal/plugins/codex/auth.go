@@ -223,25 +223,6 @@ type deviceCodeStart struct {
 	VerificationURL string `json:"verification_url"`
 }
 
-func parsePollInterval(v any) time.Duration {
-	const fallback = 5 * time.Second
-	switch val := v.(type) {
-	case float64:
-		if val > 0 {
-			return time.Duration(val) * time.Second
-		}
-	case int:
-		if val > 0 {
-			return time.Duration(val) * time.Second
-		}
-	case string:
-		if n, err := strconv.Atoi(strings.TrimSpace(val)); err == nil && n > 0 {
-			return time.Duration(n) * time.Second
-		}
-	}
-	return fallback
-}
-
 func (a *codexAdapter) requestDeviceCode(ctx context.Context, httpClient *http.Client) (deviceAuthID, userCode, verifyURL string, interval time.Duration, err error) {
 	bodyBytes, err := json.Marshal(map[string]any{
 		"client_id": a.clientID(),
@@ -286,7 +267,7 @@ func (a *codexAdapter) requestDeviceCode(ctx context.Context, httpClient *http.C
 	if deviceAuthID == "" || userCode == "" {
 		return "", "", "", 0, errors.New("Device-Code-Antwort unvollständig")
 	}
-	return deviceAuthID, userCode, verifyURL, parsePollInterval(parsed.Interval), nil
+	return deviceAuthID, userCode, verifyURL, auth.ParseDurationSeconds(parsed.Interval, 5*time.Second), nil
 }
 
 func (a *codexAdapter) pollDeviceToken(ctx context.Context, httpClient *http.Client, deviceAuthID, userCode string, interval time.Duration) (auth.TokenResponse, error) {
@@ -403,15 +384,11 @@ func (a *codexAdapter) onChooseProvider(call *core.Call) error {
 	if len(call.Args) > 3 {
 		ui, _ = call.Args[3].(*core.UI)
 	}
-	if cfg == nil {
-		cfg, _ = core.DefaultConfig()
-	}
+	cfg = core.ResolveConfig(cfg, nil)
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 
 	if !core.Asking(ctx, hooks, ui) {
 		return nil

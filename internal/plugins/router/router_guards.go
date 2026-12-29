@@ -205,21 +205,25 @@ func guardMatchesArgs(guard GuardSpec, args map[string]any) bool {
 		}
 	}
 
-	if len(guard.argRegexps) > 0 {
-		for _, re := range guard.argRegexps {
-			if slices.ContainsFunc(rawStrings, re.MatchString) {
-				return true
-			}
+	if len(guard.argRegexps) == 0 {
+		return false
+	}
+	for _, re := range guard.argRegexps {
+		if slices.ContainsFunc(rawStrings, re.MatchString) {
+			return true
 		}
-		if len(args) > 0 {
-			if encoded, err := json.Marshal(args); err == nil {
-				jsonStr := string(encoded)
-				for _, re := range guard.argRegexps {
-					if re.MatchString(jsonStr) {
-						return true
-					}
-				}
-			}
+	}
+	if len(args) == 0 {
+		return false
+	}
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		return false
+	}
+	jsonStr := string(encoded)
+	for _, re := range guard.argRegexps {
+		if re.MatchString(jsonStr) {
+			return true
 		}
 	}
 	return false
@@ -348,7 +352,7 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 		blockMsg := fmt.Sprintf("Fehler: Router-Guard blockiert Tool %q — %s %s",
 			tool.Name, detailSentence, actionHint)
 
-		if core.Asking(call.Context, e.hooks(), e.ui()) {
+		if core.Asking(call.Context, e.Hooks, core.ResolveUI(e.UI)) {
 			box := core.NewBox()
 			box.Label = fmt.Sprintf("Router Guard (%s)", termtext.SanitizeSingleLineTrimmed(tool.Name))
 			box.Note = termtext.SanitizeTerminalText(detail)
@@ -364,7 +368,7 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 					Description: termtext.SanitizeSingleLineTrimmed(fmt.Sprintf("Ausführung blockieren (erfordert %s)", minLabel)),
 				},
 			}
-			chosen, cancelled, err := core.RunDialog(call.Context, e.hooks(), e.ui(), box)
+			chosen, cancelled, err := core.RunDialog(call.Context, e.Hooks, core.ResolveUI(e.UI), box)
 			if err == nil && !cancelled {
 				switch strings.ToLower(strings.TrimSpace(chosen)) {
 				case "allow", "yes", "y":

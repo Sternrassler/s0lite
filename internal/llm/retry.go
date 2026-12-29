@@ -18,7 +18,7 @@ func (c *Client) Patient(ctx context.Context, fn func(context.Context) (Response
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	start := c.now()
+	start := core.Now(c.Now)
 	maxDuration := c.maxRetryDuration()
 	parentCtx := ctx
 	if maxDuration > 0 {
@@ -48,7 +48,7 @@ func (c *Client) Patient(ctx context.Context, fn func(context.Context) (Response
 			return Response{}, fmt.Errorf("%w (maxAttempts=%d): %w", ErrRetryBudgetExceeded, maxAttempts, err)
 		}
 
-		elapsed := c.now().Sub(start)
+		elapsed := core.Now(c.Now).Sub(start)
 		var httpErr *HTTPError
 		if errors.As(err, &httpErr) && httpErr != nil && httpErr.StatusCode == http.StatusTooManyRequests {
 			if reqRA := requestedRetryAfter(httpErr); reqRA > 0 && exceedsDurationBudget(elapsed, reqRA, maxDuration) {
@@ -66,42 +66,43 @@ func (c *Client) Patient(ctx context.Context, fn func(context.Context) (Response
 
 		wait, minWait := c.computePatientWait(attempt, localTimeout, localTimeouts, httpErr, maxDuration, elapsed)
 
-		paceRes, paceErr := c.hooks().InvokeContext(ctx, core.HookLLMPace, func(_ context.Context, _ *core.Call) (any, error) {
-			return true, nil
-		}, attempt+1, wait, err)
-		if paceErr != nil {
-			return Response{}, mapRetryBudgetErr(parentCtx, ctx, maxDuration > 0, paceErr)
-		}
-		if cont, ok := paceRes.(bool); ok && !cont {
-			return Response{}, err
-		}
-		if customWait, ok := paceRes.(time.Duration); ok && customWait >= 0 {
-			wait = customWait
-			if minWait > 0 && wait < minWait {
-				wait = minWait
-			}
-		}
-
-		if attempt >= 1 || wait > 0 {
-			_, waitErr := c.hooks().InvokeContext(ctx, core.HookLLMWaiting, func(_ context.Context, _ *core.Call) (any, error) {
-				return nil, nil
-			}, wait, err, attempt+1)
-			if waitErr != nil {
-				return Response{}, mapRetryBudgetErr(parentCtx, ctx, maxDuration > 0, waitErr)
-			}
-		}
-
-		elapsed = c.now().Sub(start)
-		if exceedsDurationBudget(elapsed, wait, maxDuration) {
-			return Response{}, fmt.Errorf("%w (maxDuration=%s): %w", ErrRetryBudgetExceeded, maxDuration, err)
-		}
-
-		if wait > 0 {
-			if sleepErr := c.sleep(ctx, wait); sleepErr != nil {
-				return Response{}, mapRetryBudgetErr(parentCtx, ctx, maxDuration > 0, sleepErr)
-			}
+		if retryErr := c.paceAndSleepPatient(parentCtx, ctx, start, maxDuration, attempt, wait, minWait, err); retryErr != nil {
+			return Response{}, retryErr
 		}
 	}
+}
+
+func (c *Client) paceAndSleepPatient(parentCtx, ctx context.Context, start time.Time, maxDuration time.Duration, attempt int, wait, minWait time.Duration, cause error) error {
+	hasBudget := maxDuration > 0
+	paceRes, paceErr := c.Hooks.InvokeContext(ctx, core.HookLLMPace, func(_ context.Context, _ *core.Call) (any, error) {
+		return true, nil
+	}, attempt+1, wait, cause)
+	if paceErr != nil {
+		return mapRetryBudgetErr(parentCtx, ctx, hasBudget, paceErr)
+	}
+	if cont, ok := paceRes.(bool); ok && !cont {
+		return cause
+	}
+	if customWait, ok := paceRes.(time.Duration); ok && customWait >= 0 {
+		wait = max(customWait, minWait)
+	}
+	if attempt >= 1 || wait > 0 {
+		_, waitErr := c.Hooks.InvokeContext(ctx, core.HookLLMWaiting, func(_ context.Context, _ *core.Call) (any, error) {
+			return nil, nil
+		}, wait, cause, attempt+1)
+		if waitErr != nil {
+			return mapRetryBudgetErr(parentCtx, ctx, hasBudget, waitErr)
+		}
+	}
+	if exceedsDurationBudget(core.Now(c.Now).Sub(start), wait, maxDuration) {
+		return fmt.Errorf("%w (maxDuration=%s): %w", ErrRetryBudgetExceeded, maxDuration, cause)
+	}
+	if wait > 0 {
+		if sleepErr := c.sleep(ctx, wait); sleepErr != nil {
+			return mapRetryBudgetErr(parentCtx, ctx, hasBudget, sleepErr)
+		}
+	}
+	return nil
 }
 
 func (c *Client) computePatientWait(attempt int, localTimeout bool, localTimeouts int, httpErr *HTTPError, maxDuration, elapsed time.Duration) (time.Duration, time.Duration) {
@@ -257,7 +258,7 @@ func (c *Client) isolatedRetry(ctx context.Context, req Request, fn func(context
 			wait = max(wait, minWait)
 		}
 		wait = c.applyRetryJitter(wait, minWait)
-		paceRes, paceErr := c.hooks().InvokeContext(ctx, core.HookLLMPace, func(_ context.Context, _ *core.Call) (any, error) {
+		paceRes, paceErr := c.Hooks.InvokeContext(ctx, core.HookLLMPace, func(_ context.Context, _ *core.Call) (any, error) {
 			return true, nil
 		}, attempt+1, wait, err)
 		if paceErr != nil {
@@ -270,7 +271,7 @@ func (c *Client) isolatedRetry(ctx context.Context, req Request, fn func(context
 			wait = max(customWait, minWait)
 		}
 
-		_, waitErr := c.hooks().InvokeContext(ctx, core.HookLLMWaiting, func(_ context.Context, _ *core.Call) (any, error) {
+		_, waitErr := c.Hooks.InvokeContext(ctx, core.HookLLMWaiting, func(_ context.Context, _ *core.Call) (any, error) {
 			return nil, nil
 		}, wait, err, attempt+1)
 		if waitErr != nil {
@@ -401,7 +402,7 @@ func (c *Client) lookupConfigFloat(key string) (float64, bool) {
 	if c == nil {
 		return 0, false
 	}
-	cfg := c.config()
+	cfg := core.ResolveConfig(c.Config, nil)
 	if cfg == nil {
 		return 0, false
 	}
@@ -489,7 +490,7 @@ func (c *Client) retryJitter() float64 {
 	if c.RetryJitter > 0 {
 		return min(c.RetryJitter, 1)
 	}
-	cfg := c.config()
+	cfg := core.ResolveConfig(c.Config, nil)
 	if cfg == nil {
 		return DefaultRetryJitter
 	}

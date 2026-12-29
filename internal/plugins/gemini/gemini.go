@@ -212,11 +212,59 @@ func (a *geminiAdapter) Models(ctx context.Context, client *llm.Client, provider
 }
 
 type geminiContent struct {
-	Role  string           `json:"role"`
-	Parts []map[string]any `json:"parts"`
+	Role  string `json:"role,omitempty"`
+	Parts []any  `json:"parts"`
 }
 
-func appendGeminiTurn(contents []geminiContent, role string, parts []map[string]any) []geminiContent {
+type geminiPart struct {
+	Text             string              `json:"text,omitempty"`
+	InlineData       *geminiInlineData   `json:"inlineData,omitempty"`
+	FileData         *geminiFileData     `json:"fileData,omitempty"`
+	FunctionCall     *geminiFuncCall     `json:"functionCall,omitempty"`
+	FunctionResponse *geminiFuncResponse `json:"functionResponse,omitempty"`
+}
+
+type geminiInlineData struct {
+	MimeType string `json:"mimeType"`
+	Data     string `json:"data"`
+}
+
+type geminiFileData struct {
+	FileURI string `json:"fileUri"`
+}
+
+type geminiFuncCall struct {
+	Name string `json:"name"`
+	Args any    `json:"args"`
+}
+
+type geminiFuncResponse struct {
+	Name     string               `json:"name"`
+	Response geminiFuncResultBody `json:"response"`
+}
+
+type geminiFuncResultBody struct {
+	Result string `json:"result"`
+}
+
+type geminiToolSet struct {
+	FunctionDeclarations []geminiFuncDecl `json:"functionDeclarations"`
+}
+
+type geminiFuncDecl struct {
+	Name                 string `json:"name"`
+	Description          string `json:"description,omitempty"`
+	ParametersJSONSchema any    `json:"parametersJsonSchema"`
+}
+
+func emptyJSONObjectSchema() any {
+	return struct {
+		Type       string   `json:"type"`
+		Properties struct{} `json:"properties"`
+	}{Type: "object"}
+}
+
+func appendGeminiTurn(contents []geminiContent, role string, parts []any) []geminiContent {
 	if len(parts) == 0 {
 		return contents
 	}
@@ -261,34 +309,30 @@ func buildGeminiPayload(req llm.Request) map[string]any {
 			if fnName == "" && msg.ToolCallID != "" {
 				fnName = callNames[msg.ToolCallID]
 			}
-			parts := []map[string]any{
-				{
-					"functionResponse": map[string]any{
-						"name": fnName,
-						"response": map[string]any{
-							"result": msg.Text(),
-						},
-					},
+			parts := []any{geminiPart{
+				FunctionResponse: &geminiFuncResponse{
+					Name:     fnName,
+					Response: geminiFuncResultBody{Result: msg.Text()},
 				},
-			}
+			}}
 			contents = appendGeminiTurn(contents, "user", parts)
 
 		case llm.RoleAssistant:
 			if msg.Extras != nil {
-				if saved := llm.ExtractSavedMaps(msg.Extras["gemini.parts"]); len(saved) > 0 {
+				if saved := llm.ExtractSavedItems(msg.Extras["gemini.parts"]); len(saved) > 0 {
 					contents = appendGeminiTurn(contents, "model", saved)
 					continue
 				}
 			}
-			var parts []map[string]any
+			var parts []any
 			if txt := msg.Text(); txt != "" {
-				parts = append(parts, map[string]any{"text": txt})
+				parts = append(parts, geminiPart{Text: txt})
 			}
 			for _, tc := range msg.ToolCalls {
-				parts = append(parts, map[string]any{
-					"functionCall": map[string]any{
-						"name": tc.Function.Name,
-						"args": llm.ParseJSONObjectArgs(tc.Function.Arguments),
+				parts = append(parts, geminiPart{
+					FunctionCall: &geminiFuncCall{
+						Name: tc.Function.Name,
+						Args: llm.ParseJSONObjectArgs(tc.Function.Arguments),
 					},
 				})
 			}
@@ -297,10 +341,8 @@ func buildGeminiPayload(req llm.Request) map[string]any {
 	}
 
 	if len(sysParts) > 0 {
-		payload["systemInstruction"] = map[string]any{
-			"parts": []map[string]any{
-				{"text": strings.Join(sysParts, "\n\n")},
-			},
+		payload["systemInstruction"] = geminiContent{
+			Parts: []any{geminiPart{Text: strings.Join(sysParts, "\n\n")}},
 		}
 	} else {
 		delete(payload, "systemInstruction")
@@ -309,9 +351,7 @@ func buildGeminiPayload(req llm.Request) map[string]any {
 	payload["contents"] = contents
 
 	if len(req.Tools) > 0 {
-		payload["tools"] = []map[string]any{
-			{"functionDeclarations": buildGeminiFunctionDeclarations(req.Tools)},
-		}
+		payload["tools"] = []geminiToolSet{{FunctionDeclarations: buildGeminiFunctionDeclarations(req.Tools)}}
 	} else {
 		delete(payload, "tools")
 	}
@@ -320,8 +360,8 @@ func buildGeminiPayload(req llm.Request) map[string]any {
 	return payload
 }
 
-func buildGeminiUserParts(contentParts []llm.ContentPart) []map[string]any {
-	var parts []map[string]any
+func buildGeminiUserParts(contentParts []llm.ContentPart) []any {
+	var parts []any
 	for _, p := range contentParts {
 		if p.Type == llm.ContentTypeImageURL || p.ImageURL != nil {
 			if p.ImageURL == nil {
@@ -332,38 +372,31 @@ func buildGeminiUserParts(contentParts []llm.ContentPart) []map[string]any {
 				continue
 			}
 			if mime, data, ok := llm.ParseBase64DataURI(imgURL); ok {
-				parts = append(parts, map[string]any{
-					"inlineData": map[string]any{"mimeType": mime, "data": data},
-				})
+				parts = append(parts, geminiPart{InlineData: &geminiInlineData{MimeType: mime, Data: data}})
 			} else {
-				parts = append(parts, map[string]any{
-					"fileData": map[string]any{"fileUri": imgURL},
-				})
+				parts = append(parts, geminiPart{FileData: &geminiFileData{FileURI: imgURL}})
 			}
 			continue
 		}
 		if p.Text != "" {
-			parts = append(parts, map[string]any{"text": p.Text})
+			parts = append(parts, geminiPart{Text: p.Text})
 		}
 	}
 	return parts
 }
 
-func buildGeminiFunctionDeclarations(tools []llm.ToolDef) []map[string]any {
-	decls := make([]map[string]any, 0, len(tools))
+func buildGeminiFunctionDeclarations(tools []llm.ToolDef) []geminiFuncDecl {
+	decls := make([]geminiFuncDecl, 0, len(tools))
 	for _, td := range tools {
-		schema := map[string]any{"type": "object", "properties": map[string]any{}}
+		schema := emptyJSONObjectSchema()
 		if td.Function.Parameters != nil {
-			schema = llm.CloneAnyValue(td.Function.Parameters).(map[string]any)
+			schema = llm.CloneAnyValue(td.Function.Parameters)
 		}
-		decl := map[string]any{
-			"name":                 td.Function.Name,
-			"parametersJsonSchema": schema,
-		}
-		if td.Function.Description != "" {
-			decl["description"] = td.Function.Description
-		}
-		decls = append(decls, decl)
+		decls = append(decls, geminiFuncDecl{
+			Name:                 td.Function.Name,
+			Description:          td.Function.Description,
+			ParametersJSONSchema: schema,
+		})
 	}
 	return decls
 }

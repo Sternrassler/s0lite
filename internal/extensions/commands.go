@@ -53,20 +53,6 @@ func newSessionExtensionDeps(
 	}
 }
 
-func (d *sessionExtensionDeps) hooks() *core.HookRegistry {
-	if d == nil {
-		return nil
-	}
-	return core.ResolveHooks(d.Hooks, nil)
-}
-
-func (d *sessionExtensionDeps) commands() *core.CommandRegistry {
-	if d == nil {
-		return nil
-	}
-	return core.ResolveCommands(d.Commands, d.Kernel)
-}
-
 func newAfterHookPlugin(name, desc, hook string, fn core.AfterFunc) core.Plugin {
 	return core.Plugin{
 		Name: name,
@@ -85,20 +71,6 @@ func newCommandPlugin(name, desc string, cmd core.Command) core.Plugin {
 			reg.RegisterCommand(cmd)
 		},
 	}
-}
-
-func (d *sessionExtensionDeps) ui() *core.UI {
-	if d == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(d.UI)
-}
-
-func (d *sessionExtensionDeps) config() *core.Config {
-	if d == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(d.Config, d.Kernel)
 }
 
 type CommandsExtension struct {
@@ -146,7 +118,7 @@ func (c *CommandsExtension) writeCommandOptions(options map[string]string) {
 	if len(options) == 0 {
 		return
 	}
-	ui := c.ui()
+	ui := core.ResolveUI(c.UI)
 	optNames := make([]string, 0, len(options))
 	optWidth := 0
 	for opt := range options {
@@ -163,7 +135,7 @@ func (c *CommandsExtension) writeCommandOptions(options map[string]string) {
 }
 
 func (c *CommandsExtension) writeCommandDetail(cmd *core.Command) {
-	ui := c.ui()
+	ui := core.ResolveUI(c.UI)
 	if cmd.Description != "" {
 		ui.Write(fmt.Sprintf("%s  %s\n", cmd.Name, cmd.Description), core.WriteOptions{})
 	} else {
@@ -179,8 +151,8 @@ func (c *CommandsExtension) writeCommandDetail(cmd *core.Command) {
 }
 
 func (c *CommandsExtension) runHelpCommand(ctx context.Context, args string) (int, error) {
-	ui := c.ui()
-	cmdsReg := c.commands()
+	ui := core.ResolveUI(c.UI)
+	cmdsReg := core.ResolveCommands(c.Commands, c.Kernel)
 	fields := core.CommandFieldArgs(ctx, args)
 	if len(fields) > 0 {
 		target := strings.TrimSpace(fields[0])
@@ -240,7 +212,7 @@ func (c *CommandsExtension) runHelpCommand(ctx context.Context, args string) (in
 }
 
 func (c *CommandsExtension) runInitCommand(ctx context.Context, args string) (int, error) {
-	ui := c.ui()
+	ui := core.ResolveUI(c.UI)
 	fields := core.CommandFieldArgs(ctx, args)
 	cwd := ResolveExtensionCwd(c.Config, c.Kernel)
 
@@ -289,13 +261,13 @@ func (c *CommandsExtension) runInitCommand(ctx context.Context, args string) (in
 	if c.Header != nil {
 		if c.Header.Config == nil {
 			cp := *c.Header
-			cp.Config = c.config()
+			cp.Config = core.ResolveConfig(c.Config, c.Kernel)
 			hierarchy = cp.Hierarchy(false)
 		} else {
 			hierarchy = c.Header.Hierarchy(false)
 		}
 	} else {
-		hierarchy = NewHeaderExtension(c.config(), c.hooks(), nil, ui, nil, nil).Hierarchy(false)
+		hierarchy = NewHeaderExtension(core.ResolveConfig(c.Config, c.Kernel), c.Hooks, nil, ui, nil, nil).Hierarchy(false)
 	}
 	for _, line := range hierarchy {
 		ui.Write("  "+line+"\n", core.WriteOptions{Color: "muted"})
@@ -312,7 +284,7 @@ func (c *CommandsExtension) runCleanupCommand(ctx context.Context, args string) 
 			return 1, fmt.Errorf("ungültige Tagesanzahl %q", fields[0])
 		}
 		days = parsed
-	} else if core.Asking(ctx, c.hooks(), c.ui()) {
+	} else if core.Asking(ctx, c.Hooks, core.ResolveUI(c.UI)) {
 		box := tui.NewBox()
 		box.Label = "Cleanup inactive chats older than (days)"
 		box.Text = "7"
@@ -325,7 +297,7 @@ func (c *CommandsExtension) runCleanupCommand(ctx context.Context, args string) 
 			}
 			return ""
 		}
-		entered, cancelled, err := tui.RunHookDialog(ctx, c.hooks(), c.ui(), box)
+		entered, cancelled, err := tui.RunHookDialog(ctx, c.Hooks, core.ResolveUI(c.UI), box)
 		if err != nil {
 			return 1, err
 		}
@@ -339,7 +311,7 @@ func (c *CommandsExtension) runCleanupCommand(ctx context.Context, args string) 
 		days = parsed
 	}
 
-	if _, err := c.hooks().InvokeContext(ctx, core.HookCommandsCleanup, nil, days); err != nil {
+	if _, err := c.Hooks.InvokeContext(ctx, core.HookCommandsCleanup, nil, days); err != nil {
 		return 1, err
 	}
 	return 0, nil
@@ -368,8 +340,8 @@ func (d *sessionExtensionDeps) reloadProcess(ctx context.Context, execFunc func(
 	}
 	if err := core.ReloadProcess(
 		ctx,
-		d.config(),
-		d.hooks(),
+		core.ResolveConfig(d.Config, d.Kernel),
+		d.Hooks,
 		session,
 		hasMessages,
 		notes,
@@ -387,7 +359,7 @@ func (c *CommandsExtension) runReloadCommand(ctx context.Context, _ string) (int
 }
 
 func (c *CommandsExtension) runExitCommand(ctx context.Context, _ string) (int, error) {
-	if _, err := c.hooks().InvokeContext(ctx, core.HookCommandsShutdown, nil, false); err != nil {
+	if _, err := c.Hooks.InvokeContext(ctx, core.HookCommandsShutdown, nil, false); err != nil {
 		return 1, err
 	}
 	if c.ExitFunc != nil {

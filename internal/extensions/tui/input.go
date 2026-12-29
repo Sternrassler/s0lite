@@ -66,9 +66,7 @@ func NewInputExtension(
 	if cmds == nil {
 		cmds = core.NewCommandRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &InputExtension{
 		Config:    cfg,
 		Hooks:     hooks,
@@ -79,30 +77,6 @@ func NewInputExtension(
 		Keys:      make(map[string]KeyHandler),
 		refreshCh: make(chan struct{}, 4),
 	}
-}
-
-func (i *InputExtension) hooks() *core.HookRegistry {
-	if i != nil && i.Hooks != nil {
-		return i.Hooks
-	}
-	return nil
-}
-
-func (i *InputExtension) commands() *core.CommandRegistry {
-	if i != nil && i.Commands != nil {
-		return i.Commands
-	}
-	if i != nil && i.Kernel != nil && i.Kernel.Commands != nil {
-		return i.Kernel.Commands
-	}
-	return nil
-}
-
-func (i *InputExtension) ui() *core.UI {
-	if i == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(i.UI)
 }
 
 var _ core.InputPort = (*InputExtension)(nil)
@@ -190,7 +164,7 @@ func (i *InputExtension) Asking() bool {
 	if i.AskingFunc != nil {
 		return i.AskingFunc()
 	}
-	u := i.ui()
+	u := core.ResolveUI(i.UI)
 	return u != nil && u.TTY() && u.StdinIsTTY()
 }
 
@@ -208,7 +182,7 @@ func (i *InputExtension) Screen() *Screen {
 	i.mu.Unlock()
 
 	out := io.Discard
-	if u := i.ui(); u != nil {
+	if u := core.ResolveUI(i.UI); u != nil {
 		if stdout, _ := u.Writers(); stdout != nil {
 			out = stdout
 		}
@@ -228,7 +202,7 @@ func (i *InputExtension) Screen() *Screen {
 }
 
 func (i *InputExtension) layoutForScreen(text, mark string) string {
-	return i.LayoutMarked(text, mark, i.ui().Columns())
+	return i.LayoutMarked(text, mark, core.ResolveUI(i.UI).Columns())
 }
 
 // LayoutMarked formatiert markierte Ausgaben über den Hook core.HookInputLayout auf die Zielbreite.
@@ -237,9 +211,9 @@ func (i *InputExtension) LayoutMarked(text, mark string, width int) string {
 		return text
 	}
 	if width <= 0 {
-		width = i.ui().Columns()
+		width = core.ResolveUI(i.UI).Columns()
 	}
-	res, err := i.hooks().Invoke(core.HookInputLayout, func(c *core.Call) (any, error) {
+	res, err := i.Hooks.Invoke(core.HookInputLayout, func(c *core.Call) (any, error) {
 		t, _ := c.Args[0].(string)
 		w, _ := c.Args[2].(int)
 		if w <= 0 {
@@ -325,7 +299,7 @@ func (i *InputExtension) Hints(box *Box) []string {
 	default:
 		defaults = []string{"↵ Confirm  Esc Cancel"}
 	}
-	res, err := i.hooks().Invoke(core.HookInputHints, func(c *core.Call) (any, error) {
+	res, err := i.Hooks.Invoke(core.HookInputHints, func(c *core.Call) (any, error) {
 		if len(c.Args) > 1 {
 			if passed, ok := c.Args[1].([]string); ok {
 				return passed, nil
@@ -347,7 +321,7 @@ func (i *InputExtension) collectHookLines(hookName string, arg any) []string {
 	} else {
 		args = []any{&initial}
 	}
-	res, err := i.hooks().Invoke(hookName, func(_ *core.Call) (any, error) {
+	res, err := i.Hooks.Invoke(hookName, func(_ *core.Call) (any, error) {
 		return nil, nil
 	}, args...)
 	if err != nil {
@@ -411,7 +385,7 @@ func (i *InputExtension) Resized() {
 		return
 	}
 	if ab := i.ActiveBox(); ab != nil && ab.OnResize != nil {
-		cols, rows := i.ui().Size()
+		cols, rows := core.ResolveUI(i.UI).Size()
 		ab.OnResize(cols, rows)
 		i.Refresh()
 		return
@@ -491,7 +465,7 @@ func (i *InputExtension) startResizeWatcher(ctx context.Context, boxHeightFn fun
 			case <-timerC:
 				timer = nil
 				timerC = nil
-				cols, rows := i.ui().Size()
+				cols, rows := core.ResolveUI(i.UI).Size()
 				bh := 0
 				if boxHeightFn != nil {
 					bh = boxHeightFn()

@@ -31,36 +31,13 @@ func NewModelExtension(cfg *core.Config, hooks *core.HookRegistry, client *llm.C
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &ModelExtension{
 		Config: cfg,
 		Hooks:  hooks,
 		Client: client,
 		UI:     ui,
 	}
-}
-
-func (m *ModelExtension) hooks() *core.HookRegistry {
-	if m != nil && m.Hooks != nil {
-		return m.Hooks
-	}
-	return nil
-}
-
-func (m *ModelExtension) ui() *core.UI {
-	if m == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(m.UI)
-}
-
-func (m *ModelExtension) config() *core.Config {
-	if m == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(m.Config, nil)
 }
 
 func (m *ModelExtension) client() *llm.Client {
@@ -72,7 +49,7 @@ func (m *ModelExtension) client() *llm.Client {
 
 // ActiveSelection liest den aktuell konfigurierten Provider-Namen und die Modell-ID.
 func (m *ModelExtension) ActiveSelection() (providerName, modelID string) {
-	return core.ActiveProviderAndModel(m.config())
+	return core.ActiveProviderAndModel(core.ResolveConfig(m.Config, nil))
 }
 
 // Current ermittelt den aktuellen Provider, das Modell und den zusammengeführten Body
@@ -84,7 +61,7 @@ func (m *ModelExtension) Current(ctx context.Context) (llm.Current, error) {
 	provName, modelID := m.ActiveSelection()
 	var prov llm.Provider
 	if provName != "" {
-		if loaded, ok := llm.ProviderFromConfig(m.config(), provName); ok {
+		if loaded, ok := llm.ProviderFromConfig(core.ResolveConfig(m.Config, nil), provName); ok {
 			prov = loaded
 		} else {
 			prov = llm.Provider{Name: provName}
@@ -95,7 +72,7 @@ func (m *ModelExtension) Current(ctx context.Context) (llm.Current, error) {
 		Provider: prov,
 		Model:    modelID,
 	}
-	res, err := m.hooks().InvokeContext(ctx, core.HookLLMCurrent, func(_ context.Context, _ *core.Call) (any, error) {
+	res, err := m.Hooks.InvokeContext(ctx, core.HookLLMCurrent, func(_ context.Context, _ *core.Call) (any, error) {
 		return initial, nil
 	}, initial)
 	if err != nil {
@@ -138,7 +115,7 @@ func (m *ModelExtension) onLLMCurrent(call *core.Call) error {
 	}
 
 	if cur.Provider.Name == "" && cur.Provider.URL == "" && provName != "" {
-		if loaded, ok := llm.ProviderFromConfig(m.config(), provName); ok {
+		if loaded, ok := llm.ProviderFromConfig(core.ResolveConfig(m.Config, nil), provName); ok {
 			cur.Provider = loaded
 		} else {
 			cur.Provider = llm.Provider{Name: provName}
@@ -173,11 +150,11 @@ func (m *ModelExtension) ChooseProvider(ctx context.Context) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cfg := m.config()
+	cfg := core.ResolveConfig(m.Config, nil)
 	providers := llm.ListProviders(cfg)
 	activeProv, _ := m.ActiveSelection()
-	ui := m.ui()
-	hooks := m.hooks()
+	ui := core.ResolveUI(m.UI)
+	hooks := m.Hooks
 	res, err := hooks.InvokeContext(ctx, core.HookModelChooseProvider, func(callCtx context.Context, _ *core.Call) (any, error) {
 		if m.ChooseProviderFunc != nil {
 			return m.ChooseProviderFunc(callCtx, providers)
@@ -202,12 +179,12 @@ func (m *ModelExtension) ChooseModel(ctx context.Context, providerName string) (
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cfg := m.config()
+	cfg := core.ResolveConfig(m.Config, nil)
 	_, prov, ok := resolveProviderKey(cfg, providerName)
 	if !ok {
 		return "", fmt.Errorf("unbekannter Provider %q", providerName)
 	}
-	res, err := m.hooks().InvokeContext(ctx, core.HookModelChooseModel, func(callCtx context.Context, _ *core.Call) (any, error) {
+	res, err := m.Hooks.InvokeContext(ctx, core.HookModelChooseModel, func(callCtx context.Context, _ *core.Call) (any, error) {
 		if m.ChooseModelFunc == nil {
 			return "", nil
 		}
@@ -231,7 +208,7 @@ func (m *ModelExtension) ChooseModel(ctx context.Context, providerName string) (
 }
 
 func (m *ModelExtension) setProvider(name string) (string, error) {
-	cfg := m.config()
+	cfg := core.ResolveConfig(m.Config, nil)
 	if cfg == nil {
 		return "", errors.New("keine Konfiguration verfügbar")
 	}
@@ -253,7 +230,7 @@ func (m *ModelExtension) setProvider(name string) (string, error) {
 }
 
 func (m *ModelExtension) setModel(id string) error {
-	cfg := m.config()
+	cfg := core.ResolveConfig(m.Config, nil)
 	if cfg == nil {
 		return errors.New("keine Konfiguration verfügbar")
 	}
@@ -265,12 +242,12 @@ func (m *ModelExtension) setModel(id string) error {
 }
 
 func (m *ModelExtension) runProviderCommand(ctx context.Context, args string) (int, error) {
-	cfg := m.config()
+	cfg := core.ResolveConfig(m.Config, nil)
 	if cfg == nil {
 		return 1, errors.New("keine Konfiguration verfügbar")
 	}
 	fields := core.CommandFieldArgs(ctx, args)
-	ui := m.ui()
+	ui := core.ResolveUI(m.UI)
 
 	if len(fields) > 0 {
 		target := strings.TrimSpace(fields[0])
@@ -282,7 +259,7 @@ func (m *ModelExtension) runProviderCommand(ctx context.Context, args string) (i
 		return 0, nil
 	}
 
-	isInteractive := core.Asking(ctx, m.hooks(), ui)
+	isInteractive := core.Asking(ctx, m.Hooks, ui)
 	chosen, err := m.ChooseProvider(ctx)
 	if err != nil {
 		return 1, err
@@ -346,7 +323,7 @@ func (m *ModelExtension) runProviderDialog(ctx context.Context, cfg *core.Config
 	box.Label = "Provider"
 	box.Choices = choices
 
-	selected, cancelled, err := tui.RunHookDialog(ctx, m.hooks(), ui, box)
+	selected, cancelled, err := tui.RunHookDialog(ctx, m.Hooks, ui, box)
 	if err != nil {
 		return "", err
 	}
@@ -372,7 +349,7 @@ func (m *ModelExtension) runProviderDialog(ctx context.Context, cfg *core.Config
 		askBox.Pos = utf8.RuneCountInString(curVal)
 		askBox.AllowEmpty = true
 
-		val, askCancelled, askErr := tui.RunHookDialog(ctx, m.hooks(), ui, askBox)
+		val, askCancelled, askErr := tui.RunHookDialog(ctx, m.Hooks, ui, askBox)
 		if askErr != nil {
 			return "", askErr
 		}
@@ -421,7 +398,7 @@ func (m *ModelExtension) promptProviderAPIKey(ctx context.Context, cfg *core.Con
 			{Value: "use", Label: "use", Description: fmt.Sprintf("Use existing key (%s)", keyDisplay)},
 			{Value: "change", Label: "change", Description: "Enter a new API key"},
 		}
-		act, cancelled, err := tui.RunHookDialog(ctx, m.hooks(), ui, actBox)
+		act, cancelled, err := tui.RunHookDialog(ctx, m.Hooks, ui, actBox)
 		if err != nil || cancelled || act != "change" {
 			return cancelled, err
 		}
@@ -430,7 +407,7 @@ func (m *ModelExtension) promptProviderAPIKey(ctx context.Context, cfg *core.Con
 	secBox.Label = fmt.Sprintf("API Key (%s)", keyDisplay)
 	secBox.Secret = true
 	secBox.AllowEmpty = resolved == "" && prov.Name == "custom"
-	newKey, cancelled, err := tui.RunHookDialog(ctx, m.hooks(), ui, secBox)
+	newKey, cancelled, err := tui.RunHookDialog(ctx, m.Hooks, ui, secBox)
 	if err != nil || cancelled {
 		return cancelled, err
 	}
@@ -449,12 +426,12 @@ func (m *ModelExtension) promptProviderAPIKey(ctx context.Context, cfg *core.Con
 }
 
 func (m *ModelExtension) runModelCommand(ctx context.Context, args string) (int, error) {
-	cfg := m.config()
+	cfg := core.ResolveConfig(m.Config, nil)
 	if cfg == nil {
 		return 1, errors.New("keine Konfiguration verfügbar")
 	}
 	fields := core.CommandFieldArgs(ctx, args)
-	ui := m.ui()
+	ui := core.ResolveUI(m.UI)
 
 	if len(fields) > 0 {
 		id := strings.TrimSpace(fields[0])
@@ -486,7 +463,7 @@ func (m *ModelExtension) runModelCommand(ctx context.Context, args string) (int,
 		return 0, nil
 	}
 
-	if core.Asking(ctx, m.hooks(), ui) {
+	if core.Asking(ctx, m.Hooks, ui) {
 		return m.runModelDialog(ctx, ui, prov, activeModel)
 	}
 
@@ -550,7 +527,7 @@ func (m *ModelExtension) runModelDialog(ctx context.Context, ui *core.UI, prov l
 	}
 	defer fetchCancel()
 
-	selected, cancelled, err := tui.RunHookDialog(ctx, m.hooks(), ui, box)
+	selected, cancelled, err := tui.RunHookDialog(ctx, m.Hooks, ui, box)
 	if err != nil {
 		return 1, err
 	}
@@ -586,7 +563,7 @@ func (m *ModelExtension) onStatuslineItems(call *core.Call) error {
 	short := llm.ShortModelName(modelID)
 	text := ""
 	if short != "" {
-		effort := core.ModelReasoningLevel(m.config(), provName, modelID)
+		effort := core.ModelReasoningLevel(core.ResolveConfig(m.Config, nil), provName, modelID)
 		text = "✻ " + core.FormatModelWithReasoning(short, effort)
 	}
 	core.AppendStatusItem(call, Item{

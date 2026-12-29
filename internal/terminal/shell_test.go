@@ -327,15 +327,11 @@ func TestShellContextCancelOutputLimitBackgroundAndChatEnd(t *testing.T) {
 		t.Fatalf("Langsamer BG-Befehl = %#v, erwartet %q mit OK=nil", slowBG, BackgroundRunningMessage)
 	}
 
-	deadline := time.Now().Add(3 * time.Second)
 	var ended []BackgroundCompletion
-	for time.Now().Before(deadline) {
+	testutil.WaitFor(t, 3*time.Second, "DrainEnded liefert slow-bg-done", func() bool {
 		ended = mgr.DrainEnded()
-		if len(ended) > 0 {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return len(ended) > 0
+	})
 	if len(ended) != 1 || ended[0].Output != "slow-bg-done" || !ended[0].OK {
 		t.Fatalf("DrainEnded = %#v, erwartet slow-bg-done", ended)
 	}
@@ -424,16 +420,9 @@ func TestShellKillDuringWaitReturnsSessionClosedNotStaleResult(t *testing.T) {
 			resCh <- mgr.Execute(context.Background(), Request{Session: 0, Command: "sleep 10"})
 		}()
 
-		deadline := time.Now().Add(2 * time.Second)
-		for time.Now().Before(deadline) {
-			if mgr.RunningCount() > 0 {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		if mgr.RunningCount() == 0 {
-			t.Fatalf("Lauf %d: sleep 10 wurde nicht als laufend erkannt", i)
-		}
+		testutil.WaitFor(t, 2*time.Second, "sleep 10 als laufend erkannt", func() bool {
+			return mgr.RunningCount() > 0
+		})
 
 		mgr.Kill(0)
 
@@ -457,16 +446,9 @@ func TestShellQueuedExecuteReResolvesAfterKill(t *testing.T) {
 		firstDone <- mgr.Execute(context.Background(), Request{Session: 0, Command: "sleep 10"})
 	}()
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if mgr.RunningCount() > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if mgr.RunningCount() == 0 {
-		t.Fatal("Erster Befehl lief nicht an")
-	}
+	testutil.WaitFor(t, 2*time.Second, "erster Befehl läuft", func() bool {
+		return mgr.RunningCount() > 0
+	})
 
 	oldShell := mgr.getOrCreateShell(0)
 

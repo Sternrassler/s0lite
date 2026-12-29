@@ -126,29 +126,13 @@ func NewGitHubExtension(hooks *core.HookRegistry, ui *core.UI) *GitHubExtension 
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &GitHubExtension{
 		Hooks:      hooks,
 		UI:         ui,
 		RawBaseURL: DefaultGitHubRawBaseURL,
 		APIBaseURL: DefaultGitHubAPIBaseURL,
 	}
-}
-
-func (g *GitHubExtension) hooks() *core.HookRegistry {
-	if g != nil && g.Hooks != nil {
-		return g.Hooks
-	}
-	return nil
-}
-
-func (g *GitHubExtension) ui() *core.UI {
-	if g == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(g.UI)
 }
 
 func (g *GitHubExtension) httpClient() *http.Client {
@@ -185,14 +169,14 @@ func escapeGitRef(ref string) string {
 }
 
 func (g *GitHubExtension) promptSecretToken(ctx context.Context, src PluginSource) (string, bool, error) {
-	if !core.Asking(ctx, g.hooks(), g.ui()) {
+	if !core.Asking(ctx, g.Hooks, core.ResolveUI(g.UI)) {
 		return "", false, nil
 	}
 	box := tui.NewBox()
 	box.Label = "GitHub token"
 	box.Secret = true
 	box.Note = fmt.Sprintf("401/404 for %s — enter GITHUB_TOKEN for this command (not saved)", termtext.SanitizeTerminalText(src.Name))
-	entered, cancelled, err := tui.RunHookDialog(ctx, g.hooks(), g.ui(), box)
+	entered, cancelled, err := tui.RunHookDialog(ctx, g.Hooks, core.ResolveUI(g.UI), box)
 	if err != nil {
 		return "", false, err
 	}
@@ -366,11 +350,8 @@ func extractGitHubTarball(body io.Reader, destDir string) (string, error) {
 	}
 	defer func() { _ = gz.Close() }()
 
+	state := githubTarExtractState{stagingDir: stagingDir}
 	tr := tar.NewReader(gz)
-	var rootDir string
-	var totalBytes int64
-	var fileCount int
-
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -379,90 +360,12 @@ func extractGitHubTarball(body io.Reader, destDir string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("Tarball-Lesefehler: %w", err)
 		}
-
-		switch hdr.Typeflag {
-		case tar.TypeXGlobalHeader, tar.TypeXHeader:
-			continue
-		case tar.TypeSymlink:
-			return "", fmt.Errorf("Symlink in Tarball blockiert: %q", hdr.Name)
-		case tar.TypeLink:
-			return "", fmt.Errorf("Hardlink in Tarball blockiert: %q", hdr.Name)
-		case tar.TypeDir, tar.TypeReg:
-		default:
-			return "", fmt.Errorf("nicht unterstützter Tar-Eintragstyp %q für %q", hdr.Typeflag, hdr.Name)
-		}
-
-		cleaned, err := validateTarEntryPath(hdr.Name)
-		if err != nil {
+		if err := state.extractEntry(tr, hdr); err != nil {
 			return "", err
 		}
-		if cleaned == "." {
-			continue
-		}
-
-		parts := strings.Split(cleaned, "/")
-		top := parts[0]
-		if top == "" || top == "." || top == ".." {
-			return "", fmt.Errorf("ungültiger Tar-Root-Ordner %q", hdr.Name)
-		}
-		if rootDir == "" {
-			rootDir = top
-		} else if top != rootDir {
-			return "", fmt.Errorf("unerwarteter zweiter Tar-Root-Ordner %q (erwartet %q)", top, rootDir)
-		}
-
-		if len(parts) == 1 {
-			if hdr.Typeflag == tar.TypeDir {
-				continue
-			}
-			return "", fmt.Errorf("Datei außerhalb des Tar-Root-Ordners blockiert: %q", hdr.Name)
-		}
-
-		relParts := parts[1:]
-		targetPath := filepath.Join(append([]string{stagingDir}, relParts...)...)
-		relCheck, err := filepath.Rel(stagingDir, targetPath)
-		if err != nil || relCheck == "." || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
-			return "", fmt.Errorf("Zielpfad außerhalb Staging-Verzeichnis blockiert: %q", hdr.Name)
-		}
-
-		if hdr.Typeflag == tar.TypeDir {
-			if err := os.MkdirAll(targetPath, 0o755); err != nil {
-				return "", err
-			}
-			continue
-		}
-
-		fileCount++
-		if fileCount > maxGitHubTarballFiles {
-			return "", fmt.Errorf("Tarball überschreitet Dateianzahl-Limit (%d)", maxGitHubTarballFiles)
-		}
-		if hdr.Size < 0 || totalBytes+hdr.Size > maxGitHubTarballBytes {
-			return "", errors.New("Tarball überschreitet Größenlimit")
-		}
-
-		if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
-			return "", err
-		}
-		outFile, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, safeTarFilePerm(hdr.Mode))
-		if err != nil {
-			return "", err
-		}
-		remaining := maxGitHubTarballBytes - totalBytes
-		n, copyErr := io.Copy(outFile, io.LimitReader(tr, remaining+1))
-		closeErr := outFile.Close()
-		if copyErr != nil {
-			return "", copyErr
-		}
-		if closeErr != nil {
-			return "", closeErr
-		}
-		if n > remaining {
-			return "", errors.New("Tarball überschreitet Größenlimit")
-		}
-		totalBytes += n
 	}
 
-	if rootDir == "" {
+	if state.rootDir == "" {
 		return "", errors.New("leerer Tarball ohne Root-Ordner")
 	}
 	if err := gz.Close(); err != nil {
@@ -473,7 +376,93 @@ func extractGitHubTarball(body io.Reader, destDir string) (string, error) {
 		return "", err
 	}
 	cleanup = false
-	return extractRevisionFromRootDir(rootDir), nil
+	return extractRevisionFromRootDir(state.rootDir), nil
+}
+
+type githubTarExtractState struct {
+	stagingDir string
+	rootDir    string
+	totalBytes int64
+	fileCount  int
+}
+
+func (s *githubTarExtractState) extractEntry(tr *tar.Reader, hdr *tar.Header) error {
+	switch hdr.Typeflag {
+	case tar.TypeXGlobalHeader, tar.TypeXHeader:
+		return nil
+	case tar.TypeSymlink:
+		return fmt.Errorf("Symlink in Tarball blockiert: %q", hdr.Name)
+	case tar.TypeLink:
+		return fmt.Errorf("Hardlink in Tarball blockiert: %q", hdr.Name)
+	case tar.TypeDir, tar.TypeReg:
+	default:
+		return fmt.Errorf("nicht unterstützter Tar-Eintragstyp %q für %q", hdr.Typeflag, hdr.Name)
+	}
+
+	cleaned, err := validateTarEntryPath(hdr.Name)
+	if err != nil || cleaned == "." {
+		return err
+	}
+
+	parts := strings.Split(cleaned, "/")
+	top := parts[0]
+	if top == "" || top == "." || top == ".." {
+		return fmt.Errorf("ungültiger Tar-Root-Ordner %q", hdr.Name)
+	}
+	if s.rootDir == "" {
+		s.rootDir = top
+	} else if top != s.rootDir {
+		return fmt.Errorf("unerwarteter zweiter Tar-Root-Ordner %q (erwartet %q)", top, s.rootDir)
+	}
+
+	if len(parts) == 1 {
+		if hdr.Typeflag == tar.TypeDir {
+			return nil
+		}
+		return fmt.Errorf("Datei außerhalb des Tar-Root-Ordners blockiert: %q", hdr.Name)
+	}
+
+	targetPath := filepath.Join(append([]string{s.stagingDir}, parts[1:]...)...)
+	relCheck, err := filepath.Rel(s.stagingDir, targetPath)
+	if err != nil || relCheck == "." || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("Zielpfad außerhalb Staging-Verzeichnis blockiert: %q", hdr.Name)
+	}
+
+	if hdr.Typeflag == tar.TypeDir {
+		return os.MkdirAll(targetPath, 0o755)
+	}
+	return s.writeRegularEntry(tr, hdr, targetPath)
+}
+
+func (s *githubTarExtractState) writeRegularEntry(tr *tar.Reader, hdr *tar.Header, targetPath string) error {
+	s.fileCount++
+	if s.fileCount > maxGitHubTarballFiles {
+		return fmt.Errorf("Tarball überschreitet Dateianzahl-Limit (%d)", maxGitHubTarballFiles)
+	}
+	if hdr.Size < 0 || s.totalBytes+hdr.Size > maxGitHubTarballBytes {
+		return errors.New("Tarball überschreitet Größenlimit")
+	}
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+		return err
+	}
+	outFile, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, safeTarFilePerm(hdr.Mode))
+	if err != nil {
+		return err
+	}
+	remaining := maxGitHubTarballBytes - s.totalBytes
+	n, copyErr := io.Copy(outFile, io.LimitReader(tr, remaining+1))
+	closeErr := outFile.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if n > remaining {
+		return errors.New("Tarball überschreitet Größenlimit")
+	}
+	s.totalBytes += n
+	return nil
 }
 
 func (g *GitHubExtension) onDownload(call *core.Call) error {

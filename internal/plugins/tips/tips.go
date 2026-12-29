@@ -37,9 +37,7 @@ func NewExtension(cfg *core.Config, hooks *core.HookRegistry, plugins *core.Plug
 	if plugins == nil {
 		plugins = core.NewPluginRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &Extension{
 		Config:  cfg,
 		Hooks:   hooks,
@@ -47,13 +45,6 @@ func NewExtension(cfg *core.Config, hooks *core.HookRegistry, plugins *core.Plug
 		UI:      ui,
 		Now:     time.Now,
 	}
-}
-
-func (e *Extension) plugins() *core.PluginRegistry {
-	if e != nil && e.Plugins != nil {
-		return e.Plugins
-	}
-	return nil
 }
 
 func isPersonalRootPath(root string) bool {
@@ -152,7 +143,7 @@ func (e *Extension) Tips() []string {
 		out = appendTipsFromFile(filepath.Join(safeRoot, "tips.txt"), seen, out)
 	}
 
-	for _, dir := range e.plugins().Folders("") {
+	for _, dir := range e.Plugins.Folders("") {
 		out = appendTipsFromFile(filepath.Join(dir, "tips.txt"), seen, out)
 	}
 

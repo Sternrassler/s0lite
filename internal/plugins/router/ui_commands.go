@@ -124,18 +124,8 @@ func (e *Extension) compactStatuslineText(rc RouterConfig) string {
 
 	mode := strings.ToLower(strings.TrimSpace(rc.Mode))
 	if mode == ModeAuto && activeName != "" {
-		if spec, ok := tierMap[activeName]; ok {
-			targetModel := strings.TrimSpace(spec.Model)
-			if targetModel == "" {
-				targetModel = baseModel
-			}
-			targetLabel := formatTierModel(spec, targetModel)
-			if baseModel != "" && targetModel != "" && (baseModel != targetModel || baseLabel != targetLabel) {
-				return termtext.SanitizeSingleLineTrimmed("⇄ " + baseLabel + " -> " + targetLabel)
-			}
-			if targetModel != "" {
-				return termtext.SanitizeSingleLineTrimmed("⇄ " + activeName + ":" + targetLabel)
-			}
+		if s := formatAutoTierStatus(tierMap, activeName, baseModel, baseLabel, formatTierModel); s != "" {
+			return s
 		}
 	}
 	if mode == ModeHint && hintTier != "" {
@@ -178,7 +168,7 @@ func (e *Extension) onInputNotes(call *core.Call) error {
 	e.mu.Unlock()
 
 	var notes []string
-	u := e.ui()
+	u := core.ResolveUI(e.UI)
 	if rc.Mode == ModeHint && hintTier != "" {
 		msg := fmt.Sprintf("Router-Hinweis: empfiehlt Tier %q", termtext.SanitizeSingleLineTrimmed(hintTier))
 		if hintReason != "" {
@@ -264,7 +254,7 @@ func (e *Extension) runRouterCommand(ctx context.Context, args string) (int, err
 			if rc.Statusline {
 				state = "on"
 			}
-			e.ui().Write(fmt.Sprintf("Router statusline: %s\n", state), core.WriteOptions{})
+			core.ResolveUI(e.UI).Write(fmt.Sprintf("Router statusline: %s\n", state), core.WriteOptions{})
 			return 0, nil
 		}
 		if len(rest) != 1 {
@@ -306,7 +296,7 @@ func (e *Extension) runRouterStatus() (int, error) {
 		activeTier = "base"
 	}
 
-	u := e.ui()
+	u := core.ResolveUI(e.UI)
 	modeNote := termtext.SanitizeSingleLineTrimmed(rc.Mode)
 	if rc.ModeFromRuntime {
 		modeNote += " (Laufzeit-Override)"
@@ -418,7 +408,7 @@ func (e *Extension) runRouterMode(mode string) (int, error) {
 
 	e.syncTools()
 	e.refresh()
-	e.ui().Write(fmt.Sprintf("Router mode: %s\n", mode), core.WriteOptions{})
+	core.ResolveUI(e.UI).Write(fmt.Sprintf("Router mode: %s\n", mode), core.WriteOptions{})
 	return 0, nil
 }
 
@@ -457,7 +447,7 @@ func (e *Extension) runRouterSet(tierName string) (int, error) {
 	e.refresh()
 
 	if rc.Mode == ModeOff {
-		e.ui().Write(fmt.Sprintf("Warnung: Router ist aus (Modus off) — Tier %s -> %s/%s [%s] wurde nur vorgemerkt und ist inaktiv; zuerst /router auto oder /router hint ausführen.\n",
+		core.ResolveUI(e.UI).Write(fmt.Sprintf("Warnung: Router ist aus (Modus off) — Tier %s -> %s/%s [%s] wurde nur vorgemerkt und ist inaktiv; zuerst /router auto oder /router hint ausführen.\n",
 			termtext.SanitizeSingleLineTrimmed(tier.Name),
 			termtext.SanitizeSingleLineTrimmed(emptyDash(targetProv.Name)),
 			termtext.SanitizeSingleLineTrimmed(emptyDash(targetModel)),
@@ -475,7 +465,7 @@ func (e *Extension) runRouterSet(tierName string) (int, error) {
 		}
 	}
 
-	e.ui().Write(fmt.Sprintf("Router tier: %s -> %s/%s [%s]%s\n",
+	core.ResolveUI(e.UI).Write(fmt.Sprintf("Router tier: %s -> %s/%s [%s]%s\n",
 		termtext.SanitizeSingleLineTrimmed(tier.Name),
 		termtext.SanitizeSingleLineTrimmed(emptyDash(targetProv.Name)),
 		termtext.SanitizeSingleLineTrimmed(emptyDash(targetModel)),
@@ -496,7 +486,7 @@ func (e *Extension) runRouterReset() (int, error) {
 	if tier == "" {
 		tier = "base"
 	}
-	e.ui().Write(fmt.Sprintf("Router reset: %s\n", termtext.SanitizeSingleLineTrimmed(tier)), core.WriteOptions{})
+	core.ResolveUI(e.UI).Write(fmt.Sprintf("Router reset: %s\n", termtext.SanitizeSingleLineTrimmed(tier)), core.WriteOptions{})
 	return 0, nil
 }
 
@@ -523,7 +513,7 @@ func (e *Extension) runRouterStatusline(arg string) (int, error) {
 	e.mu.Unlock()
 
 	e.refresh()
-	e.ui().Write(fmt.Sprintf("Router statusline: %s\n", boolOnOff(enabled)), core.WriteOptions{})
+	core.ResolveUI(e.UI).Write(fmt.Sprintf("Router statusline: %s\n", boolOnOff(enabled)), core.WriteOptions{})
 	return 0, nil
 }
 
@@ -608,4 +598,23 @@ func (e *Extension) Plugin() core.Plugin {
 			e.syncTools()
 		},
 	}
+}
+
+func formatAutoTierStatus(tierMap map[string]TierSpec, activeName, baseModel, baseLabel string, formatTierModel func(TierSpec, string) string) string {
+	spec, ok := tierMap[activeName]
+	if !ok {
+		return ""
+	}
+	targetModel := strings.TrimSpace(spec.Model)
+	if targetModel == "" {
+		targetModel = baseModel
+	}
+	if targetModel == "" {
+		return ""
+	}
+	targetLabel := formatTierModel(spec, targetModel)
+	if baseModel != "" && (baseModel != targetModel || baseLabel != targetLabel) {
+		return termtext.SanitizeSingleLineTrimmed("⇄ " + baseLabel + " -> " + targetLabel)
+	}
+	return termtext.SanitizeSingleLineTrimmed("⇄ " + activeName + ":" + targetLabel)
 }

@@ -48,13 +48,6 @@ func NewCacheExtension(cfg *core.Config, hooks *core.HookRegistry) *CacheExtensi
 	}
 }
 
-func (c *CacheExtension) config() *core.Config {
-	if c == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(c.Config, nil)
-}
-
 func calcCachePercent(cached, known int) int {
 	if known <= 0 || cached <= 0 {
 		return 0
@@ -125,7 +118,7 @@ func (c *CacheExtension) statuslineEnabled() bool {
 	if c.ShowInStatusline {
 		return true
 	}
-	cfg := c.config()
+	cfg := core.ResolveConfig(c.Config, nil)
 	if cfg == nil {
 		return false
 	}

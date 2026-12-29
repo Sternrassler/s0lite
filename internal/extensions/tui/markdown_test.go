@@ -128,7 +128,7 @@ func TestMarkdownInlineStylesAcrossLineWraps(t *testing.T) {
 		t.Fatalf("Link-URL nicht in muted gepaintet: %q", rendered)
 	}
 	// snake_case darf nicht als Kursiv zerstört werden.
-	if got := renderInlineTop(md.ui(), "foo_bar_baz"); got != "foo_bar_baz" {
+	if got := renderInlineTop(core.ResolveUI(md.UI), "foo_bar_baz"); got != "foo_bar_baz" {
 		t.Fatalf("snake_case wurde fälschlich geparst: %q", got)
 	}
 }

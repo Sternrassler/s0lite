@@ -43,29 +43,8 @@ func NewReasoningExtension(cfg *core.Config, hooks *core.HookRegistry, ui *core.
 	}
 }
 
-func (r *ReasoningExtension) hooks() *core.HookRegistry {
-	if r != nil && r.Hooks != nil {
-		return r.Hooks
-	}
-	return nil
-}
-
-func (r *ReasoningExtension) ui() *core.UI {
-	if r == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(r.UI)
-}
-
-func (r *ReasoningExtension) config() *core.Config {
-	if r == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(r.Config, nil)
-}
-
 func (r *ReasoningExtension) resolveCurrentProviderAndModel(ctx context.Context) (llm.Provider, string, error) {
-	cfg := r.config()
+	cfg := core.ResolveConfig(r.Config, nil)
 	provName, modelID := core.ActiveProviderAndModel(cfg)
 	var prov llm.Provider
 	if provName != "" {
@@ -80,7 +59,7 @@ func (r *ReasoningExtension) resolveCurrentProviderAndModel(ctx context.Context)
 		Provider: prov,
 		Model:    modelID,
 	}
-	res, err := r.hooks().InvokeContext(ctx, core.HookLLMCurrent, func(_ context.Context, _ *core.Call) (any, error) {
+	res, err := r.Hooks.InvokeContext(ctx, core.HookLLMCurrent, func(_ context.Context, _ *core.Call) (any, error) {
 		return initial, nil
 	}, initial)
 	if err != nil {
@@ -113,11 +92,11 @@ func allowedReasoningLevels(prov llm.Provider) []string {
 }
 
 func (r *ReasoningExtension) runReasoningCommand(ctx context.Context, args string) (int, error) {
-	cfg := r.config()
+	cfg := core.ResolveConfig(r.Config, nil)
 	if cfg == nil {
 		return 1, errors.New("keine Konfiguration verfügbar")
 	}
-	ui := r.ui()
+	ui := core.ResolveUI(r.UI)
 	prov, modelID, err := r.resolveCurrentProviderAndModel(ctx)
 	if err != nil {
 		return 1, err
@@ -135,7 +114,7 @@ func (r *ReasoningExtension) runReasoningCommand(ctx context.Context, args strin
 
 	if len(fields) == 0 {
 		cur := core.CurrentReasoningLevel(cfg, prov.Name, modelID, fieldPath)
-		if core.Asking(ctx, r.hooks(), ui) {
+		if core.Asking(ctx, r.Hooks, ui) {
 			opts := r.reasoningCommand().Options
 			choices := make([]tui.Choice, len(allowed))
 			for idx, lvl := range allowed {
@@ -149,7 +128,7 @@ func (r *ReasoningExtension) runReasoningCommand(ctx context.Context, args strin
 			box := tui.NewBox()
 			box.Label = fmt.Sprintf("Reasoning (%s)", strings.Join(fieldPath, "/"))
 			box.Choices = choices
-			selected, cancelled, dlgErr := tui.RunHookDialog(ctx, r.hooks(), ui, box)
+			selected, cancelled, dlgErr := tui.RunHookDialog(ctx, r.Hooks, ui, box)
 			if dlgErr != nil {
 				return 1, dlgErr
 			}

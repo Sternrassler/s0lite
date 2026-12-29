@@ -21,20 +21,11 @@ type TitleExtension struct {
 
 // NewTitleExtension erzeugt eine konfigurierte TitleExtension.
 func NewTitleExtension(store *chat.Store, ui *core.UI) *TitleExtension {
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &TitleExtension{
 		Store: store,
 		UI:    ui,
 	}
-}
-
-func (t *TitleExtension) ui() *core.UI {
-	if t == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(t.UI)
 }
 
 func (t *TitleExtension) hooks() *core.HookRegistry {
@@ -51,7 +42,7 @@ func (t *TitleExtension) runTitleCommand(ctx context.Context, args string) (int,
 	if t == nil || t.Store == nil {
 		return 1, errors.New("kein aktiver Chat-Store verfügbar")
 	}
-	ui := t.ui()
+	ui := core.ResolveUI(t.UI)
 
 	var text string
 	if raw, ok := core.CommandArgsFromContext(ctx); ok {

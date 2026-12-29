@@ -26,56 +26,16 @@ func scanBraceExpansion(src string, start int, w *shellWord) (int, error) {
 			}
 			i += end + 1
 		case '"':
-			i++
-			closed := false
-			for i < n {
-				if src[i] == '\\' && i+1 < n {
-					i += 2
-					continue
-				}
-				if src[i] == '"' {
-					i++
-					closed = true
-					break
-				}
-				if src[i] == '$' {
-					if endPos, handled, err := scanDollarExpansion(src, i, w); err != nil {
-						return 0, err
-					} else if handled {
-						i = endPos
-						continue
-					}
-				}
-				if src[i] == '`' {
-					inner, endPos, err := scanBacktick(src, i+1)
-					if err != nil {
-						return 0, err
-					}
-					w.hasCmdSub = true
-					w.cmdSubs = append(w.cmdSubs, inner)
-					i = endPos
-					continue
-				}
-				i++
-			}
-			if !closed {
-				return 0, errors.New("ungeschlossenes Zitat in ${...}")
-			}
-		case '$':
-			if endPos, handled, err := scanDollarExpansion(src, i, w); err != nil {
-				return 0, err
-			} else if handled {
-				i = endPos
-				continue
-			}
-			i++
-		case '`':
-			inner, endPos, err := scanBacktick(src, i+1)
+			endPos, err := scanDoubleQuotedInBrace(src, i+1, w)
 			if err != nil {
 				return 0, err
 			}
-			w.hasCmdSub = true
-			w.cmdSubs = append(w.cmdSubs, inner)
+			i = endPos
+		case '$', '`':
+			endPos, err := scanEmbeddedSubstitution(src, i, w)
+			if err != nil {
+				return 0, err
+			}
 			i = endPos
 		case '{':
 			depth++
@@ -92,6 +52,49 @@ func scanBraceExpansion(src string, start int, w *shellWord) (int, error) {
 		}
 	}
 	return 0, errors.New("ungeschlossene Variablenexpansion ${...}")
+}
+
+func scanEmbeddedSubstitution(src string, i int, w *shellWord) (int, error) {
+	if src[i] == '$' {
+		endPos, handled, err := scanDollarExpansion(src, i, w)
+		if err != nil {
+			return 0, err
+		}
+		if handled {
+			return endPos, nil
+		}
+		return i + 1, nil
+	}
+	inner, endPos, err := scanBacktick(src, i+1)
+	if err != nil {
+		return 0, err
+	}
+	w.hasCmdSub = true
+	w.cmdSubs = append(w.cmdSubs, inner)
+	return endPos, nil
+}
+
+func scanDoubleQuotedInBrace(src string, start int, w *shellWord) (int, error) {
+	n := len(src)
+	for i := start; i < n; {
+		if src[i] == '\\' && i+1 < n {
+			i += 2
+			continue
+		}
+		if src[i] == '"' {
+			return i + 1, nil
+		}
+		if src[i] == '$' || src[i] == '`' {
+			endPos, err := scanEmbeddedSubstitution(src, i, w)
+			if err != nil {
+				return 0, err
+			}
+			i = endPos
+			continue
+		}
+		i++
+	}
+	return 0, errors.New("ungeschlossenes Zitat in ${...}")
 }
 
 func analyzeBraceExpansionBody(body string, w *shellWord) {
@@ -140,20 +143,9 @@ func analyzeBraceExpansionBody(body string, w *shellWord) {
 	}
 
 	if i < n && body[i] == '[' {
-		sub, nextIdx, ok := scanBalancedBracketSubscript(body, i)
+		nextIdx, ok := consumeBraceSubscript(body, i, isIndirect, w)
 		if !ok {
-			w.blockReasons = append(w.blockReasons, "ungeschlossenes Array-Subskript in ${...} ist im Modus enforce blockiert")
 			return
-		}
-		trimmedSub := strings.TrimSpace(sub)
-		if trimmedSub != "@" && trimmedSub != "*" {
-			if isIndirect {
-				if reason := checkArithExpr(sub, "${...[...]}"); reason != "" {
-					w.blockReasons = append(w.blockReasons, reason)
-				}
-			} else {
-				w.arithExprs = append(w.arithExprs, shellArithExpr{expr: sub, label: "${...[...]}"})
-			}
 		}
 		i = nextIdx
 	}
@@ -364,4 +356,24 @@ func scanDollarExpansion(src string, i int, w *shellWord) (int, bool, error) {
 	default:
 		return i, false, nil
 	}
+}
+
+func consumeBraceSubscript(body string, start int, isIndirect bool, w *shellWord) (int, bool) {
+	sub, nextIdx, ok := scanBalancedBracketSubscript(body, start)
+	if !ok {
+		w.blockReasons = append(w.blockReasons, "ungeschlossenes Array-Subskript in ${...} ist im Modus enforce blockiert")
+		return 0, false
+	}
+	trimmedSub := strings.TrimSpace(sub)
+	if trimmedSub == "@" || trimmedSub == "*" {
+		return nextIdx, true
+	}
+	if isIndirect {
+		if reason := checkArithExpr(sub, "${...[...]}"); reason != "" {
+			w.blockReasons = append(w.blockReasons, reason)
+		}
+	} else {
+		w.arithExprs = append(w.arithExprs, shellArithExpr{expr: sub, label: "${...[...]}"})
+	}
+	return nextIdx, true
 }

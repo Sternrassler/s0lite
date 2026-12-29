@@ -48,17 +48,7 @@ func (a *Agent) maxRepeatedToolErrors() int {
 	if a.MaxRepeatedToolErrors > 0 {
 		return a.MaxRepeatedToolErrors
 	}
-	if cfg := a.config(); cfg != nil {
-		if raw, ok := cfg.Get("agent", "maxRepeatedToolErrors"); ok && raw != nil {
-			if n, valid := parseAgentLimit(raw); valid {
-				if n <= 0 {
-					return 0
-				}
-				return n
-			}
-		}
-	}
-	return DefaultMaxRepeatedToolErrors
+	return a.configuredAgentLimit("maxRepeatedToolErrors", DefaultMaxRepeatedToolErrors)
 }
 
 func parseAgentLimit(raw any) (int, bool) {

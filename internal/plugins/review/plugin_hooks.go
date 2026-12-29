@@ -276,7 +276,7 @@ func (e *Extension) refreshDiscoveredConfig() {
 		return
 	}
 	if e.Kernel == nil && e.Config == nil {
-		if defCfg, err := core.DefaultConfig(); err == nil && defCfg != nil {
+		if defCfg := core.ResolveConfig(nil, nil); defCfg != nil {
 			e.lifecycle.discoveredCfg.Store(defCfg)
 		}
 	}
@@ -338,7 +338,7 @@ func (e *Extension) ensureCleanupHook() {
 	if e == nil {
 		return
 	}
-	h := e.hooks()
+	h := e.Hooks
 	if h == nil {
 		return
 	}

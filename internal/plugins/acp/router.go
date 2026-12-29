@@ -76,22 +76,13 @@ type acpRouter struct {
 
 // newRouter erzeugt einen konfigurierten ACP-Router.
 func newRouter(cfg *core.Config, ui *core.UI) *acpRouter {
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &acpRouter{
 		Config:         cfg,
 		UI:             ui,
 		StartupTimeout: defaultWorkerStartTimeout,
 		workers:        make(map[string]*workerProc),
 	}
-}
-
-func (r *acpRouter) ui() *core.UI {
-	if r == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(r.UI)
 }
 
 func (r *acpRouter) startupTimeout() time.Duration {
@@ -109,7 +100,7 @@ func (r *acpRouter) executable() (string, error) {
 }
 
 func (r *acpRouter) stderrSyncWriter() io.Writer {
-	_, errOut := r.ui().Writers()
+	_, errOut := core.ResolveUI(r.UI).Writers()
 	if errOut == nil {
 		errOut = os.Stderr
 	}
@@ -519,7 +510,7 @@ func (r *acpRouter) Run(ctx context.Context, protoOut io.Writer) error {
 		ctx = context.Background()
 	}
 	lw := &lineWriter{w: protoOut}
-	u := r.ui()
+	u := core.ResolveUI(r.UI)
 
 	var reqWG sync.WaitGroup
 	defer func() {
@@ -580,11 +571,11 @@ func (r *acpRouter) Run(ctx context.Context, protoOut io.Writer) error {
 }
 
 func (e *Extension) runRouter(ctx context.Context) (int, error) {
-	u := e.ui()
+	u := core.ResolveUI(e.UI)
 	protoOut, restoreFD := core.IsolateProtocolStdout(u)
 	defer restoreFD()
 
-	router := newRouter(e.config(), u)
+	router := newRouter(core.ResolveConfig(e.Config, e.Kernel), u)
 	router.ExecutableFunc = e.ExecutableFunc
 	if err := router.Run(ctx, protoOut); err != nil && !errors.Is(err, context.Canceled) {
 		return 1, err

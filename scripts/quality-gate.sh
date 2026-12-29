@@ -13,6 +13,14 @@ if [[ -n "$UNFORMATTED" ]]; then
   exit 1
 fi
 
+echo "==> [Gate: $MODE] Repo-Root-Hygiene prüfen"
+for stray in s0lite nohup.out; do
+  if [[ -e "$ROOT_DIR/$stray" ]]; then
+    echo "Unerlaubtes Laufzeit-/Build-Artefakt im Repo-Root gefunden: ./$stray" >&2
+    exit 1
+  fi
+done
+
 echo "==> [Gate: $MODE] Zero-Dependency-Prüfung (go.mod)"
 if grep -qE '^require\b' go.mod; then
   echo "Unerwarteter externer require-Block in go.mod gefunden"

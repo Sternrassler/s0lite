@@ -28,19 +28,12 @@ func NewContextExtension(cfg *core.Config, hooks *core.HookRegistry) *ContextExt
 	}
 }
 
-func (c *ContextExtension) config() *core.Config {
-	if c == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(c.Config, nil)
-}
-
 func (c *ContextExtension) currentCwd() string {
 	return ResolveExtensionCwd(c.Config, nil)
 }
 
 func (c *ContextExtension) LoadPromptTemplate() string {
-	return LoadPromptTemplate(c.config(), "context", "prompts/context.md", "Instructions from AGENTS.md files that apply here. Follow them; later file overrides earlier.\n\n{files}")
+	return LoadPromptTemplate(core.ResolveConfig(c.Config, nil), "context", "prompts/context.md", "Instructions from AGENTS.md files that apply here. Follow them; later file overrides earlier.\n\n{files}")
 }
 
 // Files sammelt alle existierenden AGENTS.md-Dateien nächstgelegener-zuerst je Verzeichnis
@@ -55,7 +48,7 @@ func (c *ContextExtension) Files(cwd string) []string {
 	personalGlobal := core.AbsClean(core.Personal("/"))
 	isTrusted := core.NewLazyTrustChecker()
 
-	isolated := isContextIsolated(c.config())
+	isolated := isContextIsolated(core.ResolveConfig(c.Config, nil))
 	seen := make(map[string]struct{})
 	var files []string
 	addFile := func(path string) {
