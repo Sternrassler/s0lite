@@ -94,10 +94,13 @@ func verifyUltraDPoPHeader(t *testing.T, proof string) (jwkX, jwkY string, claim
 	if err != nil || len(sigRaw) != 64 {
 		t.Fatalf("DPoP Signatur ungültig: len=%d err=%v", len(sigRaw), err)
 	}
-	pub := &ecdsa.PublicKey{
-		Curve: elliptic.P256(),
-		X:     new(big.Int).SetBytes(xRaw),
-		Y:     new(big.Int).SetBytes(yRaw),
+	uncompressed := make([]byte, 1+len(xRaw)+len(yRaw))
+	uncompressed[0] = 0x04
+	copy(uncompressed[1:], xRaw)
+	copy(uncompressed[1+len(xRaw):], yRaw)
+	pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), uncompressed)
+	if err != nil {
+		t.Fatalf("DPoP Public-Key ungültig: %v", err)
 	}
 	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
 	if !ecdsa.Verify(pub, digest[:], new(big.Int).SetBytes(sigRaw[:32]), new(big.Int).SetBytes(sigRaw[32:])) {

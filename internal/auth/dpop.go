@@ -113,36 +113,41 @@ func GenerateOIDCNonce() (string, error) {
 	return nonce, nil
 }
 
-func validateP256PrivateKey(key *ecdsa.PrivateKey) error {
+func p256PublicKeyBytes(key *ecdsa.PrivateKey) ([]byte, error) {
 	if key == nil {
-		return errors.New("dpop: Privatschlüssel ist nil")
+		return nil, errors.New("dpop: Privatschlüssel ist nil")
 	}
 	if key.Curve != elliptic.P256() {
-		return errors.New("dpop: nur ECDSA P-256 wird unterstützt")
+		return nil, errors.New("dpop: nur ECDSA P-256 wird unterstützt")
 	}
 	if _, err := key.ECDH(); err != nil {
-		return fmt.Errorf("dpop: ungültiger P-256-Schlüssel: %w", err)
+		return nil, fmt.Errorf("dpop: ungültiger P-256-Schlüssel: %w", err)
 	}
-	if key.X == nil || key.Y == nil || key.X.Sign() < 0 || key.Y.Sign() < 0 ||
-		key.X.BitLen() > dpopJWKCoordinateBytes*8 || key.Y.BitLen() > dpopJWKCoordinateBytes*8 {
-		return errors.New("dpop: Public-Key-Koordinaten außerhalb P-256")
+	pubBytes, err := key.PublicKey.Bytes()
+	if err != nil || len(pubBytes) != 1+2*dpopJWKCoordinateBytes || pubBytes[0] != 0x04 {
+		return nil, errors.New("dpop: Public-Key-Koordinaten außerhalb P-256")
 	}
-	return nil
+	return pubBytes, nil
+}
+
+func validateP256PrivateKey(key *ecdsa.PrivateKey) error {
+	_, err := p256PublicKeyBytes(key)
+	return err
 }
 
 // PublicJWKFromDPoPKey erzeugt den kanonischen öffentlichen JWK (kty=EC, crv=P-256, 32-Byte x/y) ohne d-Feld.
 func PublicJWKFromDPoPKey(key *ecdsa.PrivateKey) (DPoPPublicJWK, error) {
-	if err := validateP256PrivateKey(key); err != nil {
+	pubBytes, err := p256PublicKeyBytes(key)
+	if err != nil {
 		return DPoPPublicJWK{}, err
 	}
-	var xBuf, yBuf [dpopJWKCoordinateBytes]byte
-	key.X.FillBytes(xBuf[:])
-	key.Y.FillBytes(yBuf[:])
+	xBuf := pubBytes[1 : 1+dpopJWKCoordinateBytes]
+	yBuf := pubBytes[1+dpopJWKCoordinateBytes:]
 	return DPoPPublicJWK{
 		Kty: "EC",
 		Crv: "P-256",
-		X:   base64.RawURLEncoding.EncodeToString(xBuf[:]),
-		Y:   base64.RawURLEncoding.EncodeToString(yBuf[:]),
+		X:   base64.RawURLEncoding.EncodeToString(xBuf),
+		Y:   base64.RawURLEncoding.EncodeToString(yBuf),
 	}, nil
 }
 

@@ -76,10 +76,13 @@ func verifyDPoPProofSignature(t *testing.T, token string) (map[string]any, map[s
 	if len(sig) != 64 {
 		t.Fatalf("ES256 IEEE P1363 Signatur muss 64 Bytes lang sein, bekam %d", len(sig))
 	}
-	pub := &ecdsa.PublicKey{
-		Curve: elliptic.P256(),
-		X:     new(big.Int).SetBytes(xRaw),
-		Y:     new(big.Int).SetBytes(yRaw),
+	uncompressed := make([]byte, 1+len(xRaw)+len(yRaw))
+	uncompressed[0] = 0x04
+	copy(uncompressed[1:], xRaw)
+	copy(uncompressed[1+len(xRaw):], yRaw)
+	pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), uncompressed)
+	if err != nil {
+		t.Fatalf("ParseUncompressedPublicKey fehlgeschlagen: %v", err)
 	}
 	r := new(big.Int).SetBytes(sig[:32])
 	s := new(big.Int).SetBytes(sig[32:])
@@ -135,7 +138,11 @@ func TestDPoPKeygenPublicJWKPaddedAndRoundtrip(t *testing.T) {
 		if genErr != nil {
 			t.Fatal(genErr)
 		}
-		if len(cand.X.Bytes()) < 32 || len(cand.Y.Bytes()) < 32 {
+		pubBytes, pubErr := cand.PublicKey.Bytes()
+		if pubErr != nil {
+			t.Fatal(pubErr)
+		}
+		if pubBytes[1] == 0 || pubBytes[1+dpopJWKCoordinateBytes] == 0 {
 			paddedJWK, jwkErr := PublicJWKFromDPoPKey(cand)
 			if jwkErr != nil {
 				t.Fatal(jwkErr)
@@ -144,6 +151,9 @@ func TestDPoPKeygenPublicJWKPaddedAndRoundtrip(t *testing.T) {
 			yb, _ := base64.RawURLEncoding.DecodeString(paddedJWK.Y)
 			if len(xb) != 32 || len(yb) != 32 {
 				t.Fatalf("Zero-Padding fehlgeschlagen: len(x)=%d len(y)=%d", len(xb), len(yb))
+			}
+			if xb[0] != pubBytes[1] || yb[0] != pubBytes[1+dpopJWKCoordinateBytes] {
+				t.Fatal("führendes Null-Byte beim Zero-Padding nicht erhalten")
 			}
 			break
 		}
@@ -158,7 +168,7 @@ func TestDPoPKeygenPublicJWKPaddedAndRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseDPoPKey: %v", err)
 	}
-	if decoded.D.Cmp(key.D) != 0 || decoded.X.Cmp(key.X) != 0 || decoded.Y.Cmp(key.Y) != 0 {
+	if !decoded.Equal(key) {
 		t.Fatal("Schlüssel-Roundtrip ist nicht verlustfrei")
 	}
 
