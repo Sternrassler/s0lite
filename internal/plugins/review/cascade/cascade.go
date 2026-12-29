@@ -127,6 +127,8 @@ func EffectiveCandidateEndpoint(prov llm.Provider, model string) string {
 			return ""
 		}
 		return fmt.Sprintf("%s/models/%s:streamGenerateContent?alt=sse", base, url.PathEscape(modelID))
+	case "google-interactions":
+		return base + "/interactions:createPerUserQuota"
 	default:
 		return base + "/chat/completions"
 	}

@@ -69,6 +69,8 @@ func buildInteractionsPayload(req llm.Request) map[string]any {
 	for k, v := range req.Body {
 		payload[k] = llm.CloneAnyValue(v)
 	}
+	// OpenAI Chat-Completions-Feld response_format wird von interactions:createPerUserQuota nicht unterstützt.
+	delete(payload, "response_format")
 
 	if modelID := strings.TrimPrefix(strings.TrimSpace(req.Model), "models/"); modelID != "" {
 		payload["model"] = modelID
@@ -619,19 +621,43 @@ func (s *interactionsSSEState) handleStepStart(idx int, meta *interactionsSSESte
 	return s.applyStepMetadata(step, meta)
 }
 
+func hasRawJSONContent(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	return trimmed != "" && trimmed != "null"
+}
+
+func (s *interactionsSSEState) applyFunctionCallDelta(step *interactionsStepState, delta *interactionsSSEDelta) error {
+	if delta.PartialArguments != "" {
+		if err := s.bufferBudget.Add(len(delta.PartialArguments)); err != nil {
+			return err
+		}
+		step.argsBuf.WriteString(delta.PartialArguments)
+	} else if err := s.applyRawArguments(step, delta.Arguments); err != nil {
+		return err
+	}
+	s.receivedToken = true
+	s.client.Calling(s.ctx, step.name)
+	return nil
+}
+
 func (s *interactionsSSEState) handleStepDelta(idx int, delta *interactionsSSEDelta) error {
 	if delta == nil {
 		return nil
 	}
 	deltaType := strings.ToLower(strings.TrimSpace(delta.Type))
+	hasArgs := delta.PartialArguments != "" || hasRawJSONContent(delta.Arguments)
 	inferredType := ""
 	switch deltaType {
 	case "thought_summary", "thought", "thought_signature", "signature":
 		inferredType = "thought"
-	case "arguments", "function_call":
+	case "arguments", "arguments_delta", "function_call":
 		inferredType = "function_call"
 	case "text":
 		inferredType = "model_output"
+	default:
+		if hasArgs {
+			inferredType = "function_call"
+		}
 	}
 
 	step := s.getOrStartStep(idx, inferredType)
@@ -653,19 +679,12 @@ func (s *interactionsSSEState) handleStepDelta(idx int, delta *interactionsSSEDe
 		return s.appendThoughtText(step, txt)
 	case "thought_signature", "signature":
 		return nil
-	case "arguments", "function_call":
-		if delta.PartialArguments != "" {
-			if err := s.bufferBudget.Add(len(delta.PartialArguments)); err != nil {
-				return err
-			}
-			step.argsBuf.WriteString(delta.PartialArguments)
-		} else if err := s.applyRawArguments(step, delta.Arguments); err != nil {
-			return err
-		}
-		s.receivedToken = true
-		s.client.Calling(s.ctx, step.name)
-		return nil
+	case "arguments", "arguments_delta", "function_call":
+		return s.applyFunctionCallDelta(step, delta)
 	default:
+		if step.stepType == "function_call" || hasArgs {
+			return s.applyFunctionCallDelta(step, delta)
+		}
 		txt := firstNonEmptyText(delta.Text, extractTextFromRawContent(delta.Content))
 		if step.stepType == "thought" {
 			return s.appendThoughtText(step, txt)
@@ -711,13 +730,18 @@ func (s *interactionsSSEState) handleCompleted(env *interactionsSSEEnvelope) err
 		if env.Interaction.Error != nil && env.Interaction.Error.hasContent() {
 			return s.wrapError(env.Interaction.Error)
 		}
-		status := strings.TrimSpace(env.Interaction.Status)
-		if strings.EqualFold(status, "failed") {
+		status := strings.ToLower(strings.TrimSpace(env.Interaction.Status))
+		switch status {
+		case "", "completed", "requires_action":
+		case "incomplete":
+			if isBlockedFinishReason(env.Interaction.IncompleteReason) {
+				s.blockedErr = fmt.Errorf("Gemini-Antwort blockiert (%s)", env.Interaction.IncompleteReason)
+				return llm.ErrStopSSE
+			}
+		case "failed":
 			return s.wrapError(&interactionsSSEError{Status: "INTERNAL", Message: "Google-Interactions-Anfrage fehlgeschlagen"})
-		}
-		if strings.EqualFold(status, "incomplete") && isBlockedFinishReason(env.Interaction.IncompleteReason) {
-			s.blockedErr = fmt.Errorf("Gemini-Antwort blockiert (%s)", env.Interaction.IncompleteReason)
-			return llm.ErrStopSSE
+		default:
+			return s.wrapError(&interactionsSSEError{Status: "INTERNAL", Message: fmt.Sprintf("Google-Interactions-Anfrage nicht erfolgreich abgeschlossen (%s)", status)})
 		}
 		if model := strings.TrimPrefix(strings.TrimSpace(env.Interaction.Model), "models/"); model != "" {
 			s.model = model

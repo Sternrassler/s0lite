@@ -133,17 +133,34 @@ func (a *geminiAdapter) Plugin() core.Plugin {
 	}
 }
 
-func hasCustomProviderKey(data map[string]any, name string) bool {
-	providers, ok := data["providers"].(map[string]any)
-	if !ok || providers == nil {
+func nestedStringMap(root any, keys ...string) map[string]any {
+	cur, _ := root.(map[string]any)
+	for _, k := range keys {
+		if cur == nil {
+			return nil
+		}
+		cur, _ = cur[k].(map[string]any)
+	}
+	return cur
+}
+
+func hasCustomAPIKeyConfig(data any, name string) bool {
+	existing := nestedStringMap(data, "providers", name)
+	if existing == nil {
 		return false
 	}
-	existing, ok := providers[name].(map[string]any)
-	if !ok || existing == nil {
-		return false
+	if key, _ := existing["key"].(string); strings.TrimSpace(key) != "" {
+		return true
 	}
-	key, _ := existing["key"].(string)
-	return strings.TrimSpace(key) != ""
+	if extras := nestedStringMap(existing, "extras"); extras != nil {
+		if authMode, _ := extras["auth"].(string); authMode != "" {
+			switch strings.ToLower(strings.TrimSpace(authMode)) {
+			case "api-key", "apikey", "api_key":
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isGeminiAPI(prov llm.Provider) bool {
@@ -153,11 +170,9 @@ func isGeminiAPI(prov llm.Provider) bool {
 
 func (a *geminiAdapter) onConfigLoad(call *core.Call) error {
 	ultra := ultraPreset()
-	if call != nil {
-		if m, ok := call.Result.(map[string]any); ok && hasCustomProviderKey(m, UltraPresetName) {
-			ultra.Extras = nil
-			ultra.API = PresetName
-		}
+	if call != nil && hasCustomAPIKeyConfig(call.Result, UltraPresetName) {
+		ultra.Extras = nil
+		ultra.API = PresetName
 	}
 	return llm.MergePresetOnConfigLoad(call, a.cfgCache.Remember, preset(), oAuthPreset(), ultra)
 }

@@ -62,6 +62,11 @@ func TestInteractionsPresetRoutingAndBackwardCompat(t *testing.T) {
 			_, _ = io.WriteString(w, `{"models":[{"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]}]}`)
 			return
 		}
+		if strings.HasSuffix(r.URL.Path, ":streamGenerateContent") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"gemini-compat-ok\"}]},\"finishReason\":\"STOP\"}]}\n\n")
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, strings.Join([]string{
 			`event: step.start`,
@@ -126,6 +131,45 @@ func TestInteractionsPresetRoutingAndBackwardCompat(t *testing.T) {
 	// Leeres Modell wird abgelehnt.
 	if _, err := adapter.CompleteInteractions(context.Background(), client, llm.Request{Provider: interKeyProv, Model: "  "}); err == nil {
 		t.Fatal("Leeres Modell hätte Fehler liefern müssen")
+	}
+
+	// Abwärtskompatibilität für extras.auth="api-key" + Header-Key ohne explizites key/api-Feld.
+	if err := cfg.Save(map[string]any{
+		"providers": map[string]any{
+			UltraPresetName: map[string]any{
+				"key":     "",
+				"url":     srv.URL,
+				"extras":  map[string]any{"auth": "api-key"},
+				"headers": map[string]any{"x-goog-api-key": "$GEMINI_API_KEY"},
+			},
+		},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	extrasAuthProv, _ := llm.ProviderFromConfig(cfg, UltraPresetName)
+	if extrasAuthProv.EffectiveAPI() != PresetName {
+		t.Fatalf("extras.auth=api-key ohne explizites api muss auf %q zurückfallen, bekam %q", PresetName, extrasAuthProv.EffectiveAPI())
+	}
+	if ready := client.CheckAuthReady(context.Background(), extrasAuthProv); ready.Status != llm.AuthStatusAvailable || ready.Mode != llm.AuthModeAPIKey {
+		t.Fatalf("CheckAuthReady für extras.auth=api-key unerwartet: %+v", ready)
+	}
+	seenPath, seenGoogKey, seenAuth = "", "", ""
+	compatResp, err := client.Complete(context.Background(), llm.Request{
+		Provider: extrasAuthProv,
+		Model:    "gemini-2.5-pro",
+		Messages: []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
+	})
+	if err != nil {
+		t.Fatalf("Complete für extras.auth=api-key fehlgeschlagen: %v", err)
+	}
+	if seenPath != "/models/gemini-2.5-pro:streamGenerateContent" || seenGoogKey != "AIza-compat-key" || seenAuth != "" {
+		t.Fatalf("extras.auth=api-key muss über streamGenerateContent mit x-goog-api-key laufen: path=%q key=%q auth=%q", seenPath, seenGoogKey, seenAuth)
+	}
+	if compatResp.Message.Text() != "gemini-compat-ok" {
+		t.Fatalf("Antworttext für extras.auth=api-key = %q, erwartet gemini-compat-ok", compatResp.Message.Text())
 	}
 }
 
@@ -247,6 +291,9 @@ func TestInteractionsBuildPayloadMapping(t *testing.T) {
 	payload := buildInteractionsPayload(llm.Request{
 		Model: "models/gemini-3-pro",
 		Body: map[string]any{
+			"response_format": map[string]any{
+				"type": "json_object",
+			},
 			"generationConfig": map[string]any{
 				"thinkingConfig": map[string]any{
 					"thinkingLevel": "HIGH",
@@ -317,6 +364,9 @@ func TestInteractionsBuildPayloadMapping(t *testing.T) {
 
 	if p["model"] != "gemini-3-pro" || p["store"] != false || p["stream"] != true {
 		t.Fatalf("Basis-Felder unerwartet: %#v", p)
+	}
+	if _, hasRF := p["response_format"]; hasRF {
+		t.Fatalf("OpenAI response_format muss für interactions:createPerUserQuota herausgefiltert werden: %#v", p["response_format"])
 	}
 	if p["system_instruction"] != "System 1\n\nDeveloper 2" {
 		t.Fatalf("system_instruction = %#v", p["system_instruction"])
@@ -602,6 +652,96 @@ func TestInteractionsSSETextReasoningMultiTurnAndToolCalls(t *testing.T) {
 	}
 }
 
+func TestInteractionsSSEFunctionCallDeltaVariants(t *testing.T) {
+	cfg, hooks, _ := setupUltraTestPlugin(t, newAdapter())
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, strings.Join([]string{
+			// Call 0: delta.type = "arguments_delta" mit partial_arguments
+			`event: step.start`,
+			`data: {"index":0,"step":{"type":"function_call","id":"c0","name":"tool_a"}}`,
+			``,
+			`event: step.delta`,
+			`data: {"index":0,"delta":{"type":"arguments_delta","partial_arguments":"{\"a\":"}}`,
+			``,
+			`event: step.delta`,
+			`data: {"index":0,"delta":{"type":"arguments_delta","partial_arguments":"1}"}}`,
+			``,
+			`event: step.stop`,
+			`data: {"index":0}`,
+			``,
+			// Call 1: step.start mit function_call, delta.type fehlt (leer) + partial_arguments
+			`event: step.start`,
+			`data: {"index":1,"step":{"type":"function_call","id":"c1","name":"tool_b"}}`,
+			``,
+			`event: step.delta`,
+			`data: {"index":1,"delta":{"partial_arguments":"{\"b\":\"ok\"}"}}`,
+			``,
+			`event: step.stop`,
+			`data: {"index":1}`,
+			``,
+			// Call 2: step.start mit function_call, unbekannter delta.type + arguments
+			`event: step.start`,
+			`data: {"index":2,"step":{"type":"function_call","id":"c2","name":"tool_c"}}`,
+			``,
+			`event: step.delta`,
+			`data: {"index":2,"delta":{"type":"custom_args_delta","arguments":{"c":true}}}`,
+			``,
+			`event: step.stop`,
+			`data: {"index":2}`,
+			``,
+			// Call 3: ohne step.start und ohne delta.type, aber mit arguments-Feld
+			`event: step.delta`,
+			`data: {"index":3,"delta":{"id":"c3","name":"tool_d","partial_arguments":"{\"d\":42}"}}`,
+			``,
+			`event: step.stop`,
+			`data: {"index":3}`,
+			``,
+			`event: interaction.completed`,
+			`data: {"interaction":{"status":"requires_action"}}`,
+			``,
+		}, "\n"))
+	}))
+	defer srv.Close()
+
+	prov := llm.Provider{
+		Name:   "custom-interactions",
+		URL:    srv.URL,
+		Key:    "AIza-test",
+		HasKey: true,
+		API:    InteractionsAPI,
+	}
+	client := llm.NewClient(cfg, hooks, srv.Client())
+	resp, err := client.Complete(context.Background(), llm.Request{
+		Provider: prov,
+		Model:    "gemini-2.5-pro",
+		Messages: []llm.Message{{Role: llm.RoleUser, Content: "run tools"}},
+	})
+	if err != nil {
+		t.Fatalf("Complete fehlgeschlagen: %v", err)
+	}
+	want := []struct {
+		id   string
+		name string
+		args string
+	}{
+		{"c0", "tool_a", `{"a":1}`},
+		{"c1", "tool_b", `{"b":"ok"}`},
+		{"c2", "tool_c", `{"c":true}`},
+		{"c3", "tool_d", `{"d":42}`},
+	}
+	if len(resp.Message.ToolCalls) != len(want) {
+		t.Fatalf("ToolCalls len = %d, erwartet %d: %#v", len(resp.Message.ToolCalls), len(want), resp.Message.ToolCalls)
+	}
+	for i, w := range want {
+		got := resp.Message.ToolCalls[i]
+		if got.ID != w.id || got.Function.Name != w.name || got.Function.Arguments != w.args {
+			t.Fatalf("ToolCall[%d] = %#v, erwartet id=%q name=%q args=%q", i, got, w.id, w.name, w.args)
+		}
+	}
+}
+
 func TestInteractionsSSEErrorsEmptyAbortedAndBufferBudget(t *testing.T) {
 	adapter := newAdapter()
 	noRetryClient := func(srv *httptest.Server) *llm.Client {
@@ -726,6 +866,21 @@ func TestInteractionsSSEErrorsEmptyAbortedAndBufferBudget(t *testing.T) {
 		})
 		if blockedErr == nil || !strings.Contains(blockedErr.Error(), "SAFETY") {
 			t.Fatalf("Blocked interaction erwartet SAFETY-Fehler, bekam: %v", blockedErr)
+		}
+
+		srvCancelled := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "event: interaction.completed\ndata: {\"interaction\":{\"status\":\"cancelled\"}}\n\n")
+		}))
+		defer srvCancelled.Close()
+
+		_, cancelErr := adapter.CompleteInteractions(context.Background(), noRetryClient(srvCancelled), llm.Request{
+			Provider: provFor(srvCancelled),
+			Model:    "gemini-2.5-flash",
+			Messages: []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
+		})
+		if cancelErr == nil || !strings.Contains(cancelErr.Error(), "cancelled") {
+			t.Fatalf("Cancelled interaction erwartet Fehler, bekam: %v", cancelErr)
 		}
 	})
 
