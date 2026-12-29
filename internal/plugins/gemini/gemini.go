@@ -25,6 +25,8 @@ const (
 	PresetName = "gemini"
 	// OAuthPresetName ist der Provider-Preset-Schlüssel für Google-OAuth-/Subscription-Auth.
 	OAuthPresetName = "gemini-oauth"
+	// UltraPresetName ist der Provider-Preset-Schlüssel für Google-AI-Ultra-OAuth (PKCE + DPoP).
+	UltraPresetName = "google-ai-ultra"
 	// DefaultURL ist die Standard-Basis-URL der Google Gemini v1beta API.
 	DefaultURL = "https://generativelanguage.googleapis.com/v1beta"
 )
@@ -64,6 +66,26 @@ func oAuthPreset() llm.Provider {
 	}
 }
 
+// ultraPreset liefert das vorkonfigurierte Google-AI-Ultra-OAuth-Preset (PKCE + DPoP).
+func ultraPreset() llm.Provider {
+	return llm.Provider{
+		Name:   UltraPresetName,
+		Title:  "Google AI Ultra (OAuth)",
+		URL:    DefaultURL,
+		Key:    "",
+		HasKey: true,
+		API:    "gemini",
+		Extras: map[string]any{
+			"auth": "oauth",
+			"dpop": true,
+		},
+		Reasoning: llm.ReasoningConfig{
+			Field:  "generationConfig/thinkingConfig/thinkingLevel",
+			Levels: []string{"minimal", "low", "medium", "high"},
+		},
+	}
+}
+
 // geminiAdapter implementiert die Google Gemini API sowie Preset-, OAuth-, Auth- und Models-Hooks.
 type geminiAdapter struct {
 	AuthURL      string
@@ -74,6 +96,7 @@ type geminiAdapter struct {
 	HTTPClient   *http.Client
 	Now          func() time.Time
 	Config       *core.Config
+	UltraStore   auth.TokenStore
 
 	authMu   sync.Mutex
 	cfgCache auth.ConfigCache
@@ -109,7 +132,7 @@ func (a *geminiAdapter) Plugin() core.Plugin {
 }
 
 func (a *geminiAdapter) onConfigLoad(call *core.Call) error {
-	return llm.MergePresetOnConfigLoad(call, a.cfgCache.Remember, preset(), oAuthPreset())
+	return llm.MergePresetOnConfigLoad(call, a.cfgCache.Remember, preset(), oAuthPreset(), ultraPreset())
 }
 
 func (a *geminiAdapter) onLLMAuth(call *core.Call) error {
@@ -118,6 +141,18 @@ func (a *geminiAdapter) onLLMAuth(call *core.Call) error {
 		func(prov llm.Provider, _ *http.Request) bool { return prov.EffectiveAPI() == "gemini" },
 		func(ctx context.Context, req *http.Request, prov llm.Provider, resolvedKey string) error {
 			cfg := a.config()
+			if isUltraOAuthActive(prov, cfg, req, resolvedKey) {
+				accessToken, err := a.ensureFreshUltraToken(ctx, cfg)
+				if err != nil {
+					return err
+				}
+				if accessToken == "" {
+					return errors.New("nicht bei Google AI Ultra angemeldet (keine Google-AI-Ultra-Tokens gefunden) – wähle google-ai-ultra im interaktiven /provider-Dialog zur Anmeldung")
+				}
+				req.Header.Del("x-goog-api-key")
+				req.Header.Set("Authorization", "Bearer "+accessToken)
+				return nil
+			}
 			toks := auth.ReadEnvTokens(cfg, tokenSpec)
 			if isOAuthActive(prov, cfg, req, resolvedKey, toks) {
 				accessToken, err := a.ensureFreshToken(ctx, cfg)
