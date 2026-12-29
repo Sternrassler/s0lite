@@ -523,7 +523,7 @@ func TestUltraRefreshConcurrencyReadinessAndSecretHygiene(t *testing.T) {
 					"expires_in":    3600,
 				})
 			}
-		case r.Method == http.MethodGet && r.URL.Path == "/models":
+		case r.Method == http.MethodGet && (r.URL.Path == "/models" || r.URL.Path == "/v1beta/models"):
 			seenBearer.Store(r.Header.Get("Authorization"))
 			if r.Header.Get("x-goog-api-key") != "" {
 				t.Fatal("x-goog-api-key darf bei Ultra OAuth nicht gesendet werden")
@@ -597,16 +597,45 @@ func TestUltraRefreshConcurrencyReadinessAndSecretHygiene(t *testing.T) {
 		t.Fatalf("rotierte Ultra-Tokens unerwartet: %+v", persisted)
 	}
 
-	// LLM Models nutzt Bearer-Token (und entfernt x-goog-api-key).
+	// LLM Models nutzt Bearer-Token auf *.googleapis.com (und entfernt x-goog-api-key).
 	ultraProv, _ := llm.ProviderFromConfig(cfg, UltraPresetName)
-	ultraProv.URL = srv.URL
 	ultraProv.Headers = map[string]string{"x-goog-api-key": "strip-me"}
-	client := llm.NewClient(cfg, hooks, srv.Client())
+	srvURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	googleHTTP := &http.Client{
+		Transport: testutil.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			cloned := r.Clone(r.Context())
+			cloned.URL.Scheme = srvURL.Scheme
+			cloned.URL.Host = srvURL.Host
+			cloned.Host = srvURL.Host
+			tr := srv.Client().Transport
+			if tr == nil {
+				tr = http.DefaultTransport
+			}
+			return tr.RoundTrip(cloned)
+		}),
+	}
+	client := llm.NewClient(cfg, hooks, googleHTTP)
 	if _, err := client.Models(context.Background(), ultraProv); err != nil {
 		t.Fatalf("Models Fehler: %v", err)
 	}
 	if seenBearer.Load() != "Bearer ya29.ultra-refreshed" {
 		t.Fatalf("Authorization Header = %v", seenBearer.Load())
+	}
+
+	// Ungültige / Nicht-Google-Ziel-URLs müssen Ultra-Token-Versand und CheckAuthReady abweisen.
+	for _, badURL := range []string{"http://generativelanguage.googleapis.com/v1beta", "https://evil.example/v1beta", ""} {
+		badProv := ultraProv.Clone()
+		badProv.URL = badURL
+		if _, err := client.Models(context.Background(), badProv); err == nil {
+			t.Fatalf("Ungültige Ultra-Ziel-URL %q hätte abgelehnt werden müssen", badURL)
+		}
+		badURLReady := client.CheckAuthReady(context.Background(), badProv)
+		if badURLReady.Status != llm.AuthStatusExcluded || badURLReady.Mode != llm.AuthModeOAuth {
+			t.Fatalf("Ungültige Ultra-Ziel-URL %q muss Excluded liefern: %+v", badURL, badURLReady)
+		}
 	}
 
 	// Netzwerkfreies CheckAuthReady + Secret-Hygiene.
@@ -640,5 +669,362 @@ func TestUltraRefreshConcurrencyReadinessAndSecretHygiene(t *testing.T) {
 	missingReady := noNetClient.CheckAuthReady(context.Background(), ultraProv)
 	if missingReady.Status != llm.AuthStatusExcluded || missingReady.Mode != llm.AuthModeOAuth {
 		t.Fatalf("Fehlende Ultra-Credentials müssen Excluded liefern: %+v", missingReady)
+	}
+}
+
+func TestUltraIsolatedLocalDirFallbackAndSourceWriteback(t *testing.T) {
+	fakeNow := time.Unix(1_750_000_000, 0)
+	globalKey, err := auth.GenerateDPoPKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	globalKeyStr, err := auth.MarshalDPoPKey(globalKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localKey, err := auth.GenerateDPoPKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	localKeyStr, err := auth.MarshalDPoPKey(localKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var refreshSeq atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := refreshSeq.Add(1)
+		verifyUltraDPoPHeader(t, r.Header.Get("DPoP"))
+		w.Header().Set("DPoP-Nonce", "nonce-after-refresh")
+		if n == 1 {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "ya29.global-refreshed",
+				"refresh_token": "1//global-rt-rotated",
+				"expires_in":    3600,
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "ya29.local-refreshed",
+			"refresh_token": "1//local-rt-rotated",
+			"expires_in":    3600,
+		})
+	}))
+	defer srv.Close()
+
+	adapter := newAdapter()
+	adapter.TokenURL = srv.URL + "/token"
+	adapter.ClientID = "ultra-cid"
+	adapter.HTTPClient = srv.Client()
+	adapter.Now = func() time.Time { return fakeNow }
+	cfg, hooks, _ := setupUltraTestPlugin(t, adapter)
+
+	// 1. Globaler Login in core.Home().
+	homeStore := auth.NewFileTokenStore(core.Home())
+	if err := homeStore.Save(context.Background(), UltraPresetName, auth.TokenSet{
+		AccessToken:  "ya29.global-expiring",
+		RefreshToken: "1//global-rt-init",
+		TokenType:    "DPoP",
+		ExpiresAt:    fakeNow.Add(15 * time.Second),
+		DPoPKey:      globalKeyStr,
+		DPoPNonce:    "global-nonce",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Isolierter Chat setzt cfg.LocalDir auf eigenes Chat-Verzeichnis.
+	isolatedDir := filepath.Join(core.Home(), "chats", "isolated-chat-1")
+	if err := os.MkdirAll(isolatedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg.LocalDir = isolatedDir
+
+	ultraProv, _ := llm.ProviderFromConfig(cfg, UltraPresetName)
+	noNetClient := llm.NewClient(cfg, hooks, &http.Client{
+		Transport: testutil.RoundTripFunc(func(_ *http.Request) (*http.Response, error) {
+			t.Fatal("CheckAuthReady darf keinen Netzwerkaufruf machen")
+			return nil, nil
+		}),
+	})
+	// Ablaufendes Token mit Refresh-Token aus globalem Store -> Unknown (nicht Excluded!).
+	ready := noNetClient.CheckAuthReady(context.Background(), ultraProv)
+	if ready.Status != llm.AuthStatusUnknown || ready.Mode != llm.AuthModeOAuth {
+		t.Fatalf("Isolierter Chat mit globalem Ultra-Login erwartet Unknown (Refresh möglich), bekam: %+v", ready)
+	}
+	if !adapter.hasExistingLogin(context.Background(), cfg, true) {
+		t.Fatal("hasExistingLogin muss globalen Ultra-Login im isolierten Chat erkennen")
+	}
+
+	// Refresh lädt aus Home-Store und schreibt rotierte Tokens zurück in Home-Store (nicht LocalDir).
+	tok, err := adapter.ensureFreshUltraToken(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("ensureFreshUltraToken im isolierten Chat fehlgeschlagen: %v", err)
+	}
+	if tok != "ya29.global-refreshed" {
+		t.Fatalf("AccessToken = %q, erwartet ya29.global-refreshed", tok)
+	}
+	homeAfter, ok, err := homeStore.Load(context.Background(), UltraPresetName)
+	if err != nil || !ok || homeAfter.RefreshToken != "1//global-rt-rotated" || homeAfter.AccessToken != "ya29.global-refreshed" {
+		t.Fatalf("Home-Store wurde nicht aktualisiert: ok=%v err=%v toks=%+v", ok, err, homeAfter)
+	}
+	if _, statErr := os.Stat(filepath.Join(isolatedDir, "auth", "google-ai-ultra.json")); !os.IsNotExist(statErr) {
+		t.Fatalf("Isolierter Refresh aus Home-Store darf keine Datei in LocalDir anlegen: %v", statErr)
+	}
+	readyAfter := noNetClient.CheckAuthReady(context.Background(), ultraProv)
+	if readyAfter.Status != llm.AuthStatusAvailable || readyAfter.Mode != llm.AuthModeOAuth {
+		t.Fatalf("Isolierter Chat nach globalem Refresh erwartet Available, bekam: %+v", readyAfter)
+	}
+
+	// 3. Expliziter lokaler Override in LocalDir hat Vorrang und schreibt zurück nach LocalDir.
+	localStore := auth.NewFileTokenStore(isolatedDir)
+	if err := localStore.Save(context.Background(), UltraPresetName, auth.TokenSet{
+		AccessToken:  "ya29.local-expiring",
+		RefreshToken: "1//local-rt-init",
+		TokenType:    "DPoP",
+		ExpiresAt:    fakeNow.Add(10 * time.Second),
+		DPoPKey:      localKeyStr,
+		DPoPNonce:    "local-nonce",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tokLocal, err := adapter.ensureFreshUltraToken(context.Background(), cfg)
+	if err != nil || tokLocal != "ya29.local-refreshed" {
+		t.Fatalf("Lokaler Override Refresh unerwartet: tok=%q err=%v", tokLocal, err)
+	}
+	localAfter, ok, err := localStore.Load(context.Background(), UltraPresetName)
+	if err != nil || !ok || localAfter.RefreshToken != "1//local-rt-rotated" {
+		t.Fatalf("LocalDir-Store nicht aktualisiert: ok=%v err=%v toks=%+v", ok, err, localAfter)
+	}
+	homeStill, ok, err := homeStore.Load(context.Background(), UltraPresetName)
+	if err != nil || !ok || homeStill.RefreshToken != "1//global-rt-rotated" {
+		t.Fatalf("Home-Store darf durch lokalen Refresh nicht überschrieben werden: %+v", homeStill)
+	}
+}
+
+func TestUltraConfigLoadCustomAPIKeyBackwardCompat(t *testing.T) {
+	fakeNow := time.Unix(1_750_000_000, 0)
+	var gotAPIKey atomic.Value
+	var gotAuth atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAPIKey.Store(r.Header.Get("x-goog-api-key"))
+		gotAuth.Store(r.Header.Get("Authorization"))
+		_, _ = io.WriteString(w, `{"models":[{"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]}]}`)
+	}))
+	defer srv.Close()
+
+	adapter := newAdapter()
+	adapter.Now = func() time.Time { return fakeNow }
+	cfg, hooks, _ := setupUltraTestPlugin(t, adapter)
+
+	// 1. Echte config.json mit manuellem google-ai-ultra-Eintrag + $GEMINI_API_KEY ohne extras.
+	if err := cfg.Save(map[string]any{
+		"providers": map[string]any{
+			UltraPresetName: map[string]any{
+				"api": "gemini",
+				"key": "$GEMINI_API_KEY",
+				"url": srv.URL,
+			},
+		},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GEMINI_API_KEY", "AIza-legacy-ultra-key")
+
+	prov, ok := llm.ProviderFromConfig(cfg, UltraPresetName)
+	if !ok {
+		t.Fatal("google-ai-ultra fehlt nach Reload")
+	}
+	if isUltraMode(prov) {
+		t.Fatalf("Manueller google-ai-ultra mit $GEMINI_API_KEY darf nicht im Ultra-DPoP-Modus landen: %#v", prov)
+	}
+
+	client := llm.NewClient(cfg, hooks, srv.Client())
+	ready := client.CheckAuthReady(context.Background(), prov)
+	if ready.Status != llm.AuthStatusAvailable || ready.Mode != llm.AuthModeAPIKey {
+		t.Fatalf("CheckAuthReady für manuellen API-Key-Provider unerwartet: %+v", ready)
+	}
+	if _, err := client.Models(context.Background(), prov); err != nil {
+		t.Fatalf("Models für manuellen API-Key-Provider fehlgeschlagen: %v", err)
+	}
+	if gotAPIKey.Load() != "AIza-legacy-ultra-key" || gotAuth.Load() != "" {
+		t.Fatalf("Header unerwartet: x-goog-api-key=%v Authorization=%v", gotAPIKey.Load(), gotAuth.Load())
+	}
+
+	// 2. Echte config.json mit $GEMINI_API_KEY + extras.auth="oauth" (ohne dpop) nutzt weiterhin gemini-oauth.
+	if err := cfg.SetEnv(EnvAccessToken, "ya29.legacy-oauth-via-cfg"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SetEnv(EnvExpiresAt, "1750003600"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Save(map[string]any{
+		"providers": map[string]any{
+			UltraPresetName: map[string]any{
+				"api":    "gemini",
+				"key":    "$GEMINI_API_KEY",
+				"url":    srv.URL,
+				"extras": map[string]any{"auth": "oauth"},
+			},
+		},
+	}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	provOAuth, _ := llm.ProviderFromConfig(cfg, UltraPresetName)
+	if isUltraMode(provOAuth) {
+		t.Fatalf("Manueller google-ai-ultra mit extras.auth=oauth ohne dpop darf nicht im Ultra-DPoP-Modus landen: %#v", provOAuth)
+	}
+	if _, err := client.Models(context.Background(), provOAuth); err != nil {
+		t.Fatalf("Models für legacy extras.auth=oauth fehlgeschlagen: %v", err)
+	}
+	if gotAuth.Load() != "Bearer ya29.legacy-oauth-via-cfg" {
+		t.Fatalf("Legacy OAuth Bearer unerwartet: %v", gotAuth.Load())
+	}
+}
+
+func TestUltraIDTokenValidationWithFastLocalClockSkew(t *testing.T) {
+	localNow := time.Unix(1_750_000_000, 0)
+	serverNow := localNow.Add(-2 * time.Hour) // Lokale Uhr geht 2h vor.
+	key, err := auth.GenerateDPoPKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	makeExchangeServer := func(idExp time.Time) *httptest.Server {
+		var attempts atomic.Int32
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := attempts.Add(1)
+			_, _, claims := verifyUltraDPoPHeader(t, r.Header.Get("DPoP"))
+			if n == 1 {
+				w.Header().Set("Date", serverNow.UTC().Format(http.TimeFormat))
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "invalid_dpop_proof"})
+				return
+			}
+			if int64(claims["iat"].(float64)) != serverNow.Unix() {
+				t.Fatalf("Clock-Skew nicht korrigiert: got=%v want=%d", claims["iat"], serverNow.Unix())
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "ya29.fast-clock",
+				"refresh_token": "1//fast-clock-rt",
+				"id_token": makeUltraIDToken(t, map[string]any{
+					"iss":   "https://accounts.google.com",
+					"aud":   "ultra-client-skew",
+					"nonce": "session-nonce-1",
+					"exp":   idExp.Unix(),
+				}),
+				"expires_in": 3600,
+			})
+		}))
+	}
+
+	// Gültiges ID-Token (serverNow + 1h, also 1h vor localNow) muss nach Skew-Korrektur gelingen.
+	okSrv := makeExchangeServer(serverNow.Add(1 * time.Hour))
+	defer okSrv.Close()
+
+	adapter := newAdapter()
+	adapter.TokenURL = okSrv.URL + "/token"
+	adapter.ClientID = "ultra-client-skew"
+	adapter.HTTPClient = okSrv.Client()
+	adapter.Now = func() time.Time { return localNow }
+	cfg, _, _ := setupUltraTestPlugin(t, adapter)
+
+	res, err := adapter.exchangeUltraAuthCode(context.Background(), cfg, "code-1", "http://127.0.0.1:1234/cb", "ver", "session-nonce-1", key)
+	if err != nil {
+		t.Fatalf("exchangeUltraAuthCode bei 2h vorgehender lokaler Uhr fehlgeschlagen: %v", err)
+	}
+	if res.Token.AccessToken != "ya29.fast-clock" || res.ClockSkew != -2*time.Hour {
+		t.Fatalf("unerwartetes Exchange-Ergebnis: %+v", res)
+	}
+
+	// Auf dem Server tatsächlich abgelaufenes ID-Token (serverNow - 1m) muss weiterhin scheitern.
+	expSrv := makeExchangeServer(serverNow.Add(-1 * time.Minute))
+	defer expSrv.Close()
+	adapter.TokenURL = expSrv.URL + "/token"
+	adapter.HTTPClient = expSrv.Client()
+	if _, err := adapter.exchangeUltraAuthCode(context.Background(), cfg, "code-2", "http://127.0.0.1:1234/cb", "ver", "session-nonce-1", key); err == nil || !strings.Contains(err.Error(), "abgelaufen") {
+		t.Fatalf("Abgelaufenes ID-Token relativ zur Serverzeit hätte fehlschlagen müssen, bekam: %v", err)
+	}
+}
+
+func TestUltraRefreshDoesNotOverwriteConcurrentNewLogin(t *testing.T) {
+	fakeNow := time.Unix(1_750_000_000, 0)
+	oldKey, err := auth.GenerateDPoPKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldKeyStr, err := auth.MarshalDPoPKey(oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newKey, err := auth.GenerateDPoPKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	newKeyStr, err := auth.MarshalDPoPKey(newKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var cfg *core.Config
+	var adapter *geminiAdapter
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		verifyUltraDPoPHeader(t, r.Header.Get("DPoP"))
+		// Simuliere nebenläufigen Neu-Login (z. B. anderer Prozess) während Refresh läuft.
+		if saveErr := adapter.ultraStore(cfg).Save(context.Background(), UltraPresetName, auth.TokenSet{
+			AccessToken:  "ya29.brand-new-login",
+			RefreshToken: "1//brand-new-rt",
+			TokenType:    "DPoP",
+			ExpiresAt:    fakeNow.Add(1 * time.Hour),
+			DPoPKey:      newKeyStr,
+			DPoPNonce:    "brand-new-nonce",
+		}); saveErr != nil {
+			t.Errorf("concurrent login Save failed: %v", saveErr)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "ya29.stale-refresh",
+			"refresh_token": "1//stale-rotated-rt",
+			"expires_in":    3600,
+		})
+	}))
+	defer srv.Close()
+
+	adapter = newAdapter()
+	adapter.TokenURL = srv.URL + "/token"
+	adapter.ClientID = "ultra-cid"
+	adapter.HTTPClient = srv.Client()
+	adapter.Now = func() time.Time { return fakeNow }
+	cfg, _, _ = setupUltraTestPlugin(t, adapter)
+
+	if err := adapter.ultraStore(cfg).Save(context.Background(), UltraPresetName, auth.TokenSet{
+		AccessToken:  "ya29.old-expiring",
+		RefreshToken: "1//old-rt",
+		TokenType:    "DPoP",
+		ExpiresAt:    fakeNow.Add(10 * time.Second),
+		DPoPKey:      oldKeyStr,
+		DPoPNonce:    "old-nonce",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	tok, err := adapter.ensureFreshUltraToken(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("ensureFreshUltraToken Fehler: %v", err)
+	}
+	if tok != "ya29.brand-new-login" {
+		t.Fatalf("erwartete AccessToken des neuen Logins, bekam %q", tok)
+	}
+	persisted, ok, err := adapter.ultraStore(cfg).Load(context.Background(), UltraPresetName)
+	if err != nil || !ok {
+		t.Fatalf("Load Fehler: ok=%v err=%v", ok, err)
+	}
+	if persisted.AccessToken != "ya29.brand-new-login" || persisted.RefreshToken != "1//brand-new-rt" || persisted.DPoPKey != newKeyStr {
+		t.Fatalf("Refresh hat neuen Login überschrieben: %+v", persisted)
 	}
 }

@@ -329,8 +329,45 @@ func TestDPoPTokenExchangeRetriesAndBudget(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ExchangeDPoPToken fehlgeschlagen: %v", err)
 		}
-		if res.Token.AccessToken != "at-ok" || res.Token.IDToken != "id-tok-123" || res.Nonce != "nonce-final" {
+		if res.Token.AccessToken != "at-ok" || res.Token.IDToken != "id-tok-123" || res.Nonce != "nonce-final" || res.ClockSkew != 2*time.Hour {
 			t.Fatalf("unerwartetes Exchange-Ergebnis: %+v", res)
+		}
+	})
+
+	t.Run("negative clock skew (fast local clock) returns negative ClockSkew", func(t *testing.T) {
+		var attempts atomic.Int32
+		behindServerNow := localNow.Add(-2 * time.Hour)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := attempts.Add(1)
+			_, claims := verifyDPoPProofSignature(t, r.Header.Get("DPoP"))
+			if n == 1 {
+				w.Header().Set("Date", behindServerNow.Format(http.TimeFormat))
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": "invalid_dpop_proof"})
+				return
+			}
+			if int64(claims["iat"].(float64)) != behindServerNow.Unix() {
+				t.Fatalf("negativer Clock-Skew nicht korrigiert: got iat=%v want=%d", claims["iat"], behindServerNow.Unix())
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token": "at-fast-clock",
+				"expires_in":   3600,
+			})
+		}))
+		defer srv.Close()
+
+		res, err := ExchangeDPoPToken(context.Background(), DPoPTokenExchangeOptions{
+			HTTPClient: srv.Client(),
+			Endpoint:   srv.URL + "/token",
+			Form:       url.Values{"grant_type": {"authorization_code"}, "code": {"c-fast"}},
+			Key:        key,
+			Now:        func() time.Time { return localNow },
+		})
+		if err != nil {
+			t.Fatalf("ExchangeDPoPToken bei vorgehender Uhr fehlgeschlagen: %v", err)
+		}
+		if res.ClockSkew != -2*time.Hour {
+			t.Fatalf("ClockSkew = %v, erwartet -2h", res.ClockSkew)
 		}
 	})
 

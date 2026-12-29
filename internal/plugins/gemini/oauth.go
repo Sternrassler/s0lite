@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -157,6 +158,31 @@ func (a *geminiAdapter) ultraStore(cfg *core.Config) auth.TokenStore {
 	return auth.NewFileTokenStore(baseDir)
 }
 
+func (a *geminiAdapter) loadUltraTokens(ctx context.Context, cfg *core.Config) (auth.TokenSet, bool, auth.TokenStore, error) {
+	if a != nil && a.UltraStore != nil {
+		toks, ok, err := a.UltraStore.Load(ctx, UltraPresetName)
+		return toks, ok, a.UltraStore, err
+	}
+	localDir := ""
+	if cfg != nil {
+		localDir = strings.TrimSpace(cfg.LocalDir)
+	}
+	if localDir != "" {
+		localStore := auth.NewFileTokenStore(localDir)
+		toks, ok, err := localStore.Load(ctx, UltraPresetName)
+		if err != nil || ok {
+			return toks, ok, localStore, err
+		}
+	}
+	homeDir := strings.TrimSpace(core.Home())
+	if homeDir != "" && (localDir == "" || filepath.Clean(homeDir) != filepath.Clean(localDir)) {
+		homeStore := auth.NewFileTokenStore(homeDir)
+		toks, ok, err := homeStore.Load(ctx, UltraPresetName)
+		return toks, ok, homeStore, err
+	}
+	return auth.TokenSet{}, false, a.ultraStore(cfg), nil
+}
+
 func explicitGeminiAuthMode(prov llm.Provider, cfg *core.Config) string {
 	switch auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg) {
 	case "oauth":
@@ -177,8 +203,8 @@ func isUltraMode(prov llm.Provider) bool {
 		}
 	}
 	if strings.EqualFold(strings.TrimSpace(prov.Name), UltraPresetName) {
-		// Abwärtskompatibilität für manuelle Custom-Provider ohne dpop-Flag und mit Key="$GEMINI_API_KEY".
-		return strings.TrimSpace(prov.Key) != "$GEMINI_API_KEY"
+		// Abwärtskompatibilität für manuelle Custom-Provider ohne dpop-Flag und mit explizitem Key.
+		return strings.TrimSpace(prov.Key) == ""
 	}
 	return false
 }
@@ -239,12 +265,13 @@ func (a *geminiAdapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.
 }
 
 func (a *geminiAdapter) checkUltraAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthReadiness {
-	urlErr := auth.ValidateOAuthProviderURL(prov.URL, "Google AI Ultra")
+	parsedURL, _ := url.Parse(strings.TrimSpace(prov.URL))
+	urlErr := auth.ValidateOAuthTargetURL(parsedURL, isGoogleAPIURL, "Google AI Ultra", "*.googleapis.com")
 	urlReason := ""
 	if urlErr != nil {
 		urlReason = urlErr.Error()
 	}
-	toks, ok, loadErr := a.ultraStore(cfg).Load(context.Background(), UltraPresetName)
+	toks, ok, _, loadErr := a.loadUltraTokens(context.Background(), cfg)
 	hash := llm.BuildAuthContextHash(
 		prov.Name,
 		prov.EffectiveAPI(),
@@ -406,7 +433,7 @@ func (a *geminiAdapter) exchangeUltraAuthCode(
 	if err != nil {
 		return auth.DPoPTokenExchangeResult{}, err
 	}
-	if _, err := auth.ValidateGoogleIDToken(res.Token.IDToken, clientID, expectedNonce, core.Now(a.Now)); err != nil {
+	if _, err := auth.ValidateGoogleIDToken(res.Token.IDToken, clientID, expectedNonce, core.Now(a.Now).Add(res.ClockSkew)); err != nil {
 		return auth.DPoPTokenExchangeResult{}, err
 	}
 	return res, nil
@@ -435,9 +462,8 @@ func (a *geminiAdapter) ensureFreshUltraToken(ctx context.Context, cfg *core.Con
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	store := a.ultraStore(cfg)
 	now := core.Now(a.Now)
-	toks, ok, err := store.Load(ctx, UltraPresetName)
+	toks, ok, _, err := a.loadUltraTokens(ctx, cfg)
 	if err != nil {
 		return "", fmt.Errorf("Google-AI-Ultra-Token-Store lesen fehlgeschlagen: %w", err)
 	}
@@ -449,7 +475,7 @@ func (a *geminiAdapter) ensureFreshUltraToken(ctx context.Context, cfg *core.Con
 	defer a.authMu.Unlock()
 
 	now = core.Now(a.Now)
-	toks, ok, err = store.Load(ctx, UltraPresetName)
+	toks, ok, targetStore, err := a.loadUltraTokens(ctx, cfg)
 	if err != nil {
 		return "", fmt.Errorf("Google-AI-Ultra-Token-Store lesen fehlgeschlagen: %w", err)
 	}
@@ -467,7 +493,17 @@ func (a *geminiAdapter) ensureFreshUltraToken(ctx context.Context, cfg *core.Con
 	}
 
 	updated := buildRotatedUltraTokenSet(toks, res, core.Now(a.Now))
-	if err := store.Save(ctx, UltraPresetName, updated); err != nil {
+	latest, latestOK, latestErr := targetStore.Load(ctx, UltraPresetName)
+	if latestErr != nil {
+		return "", fmt.Errorf("Google-AI-Ultra-Token-Store prüfen fehlgeschlagen: %w", latestErr)
+	}
+	if latestOK && (latest.RefreshToken != toks.RefreshToken || latest.DPoPKey != toks.DPoPKey) {
+		if access, needRefresh, snapErr := validateUltraTokenSnapshot(latest, latestOK, core.Now(a.Now)); snapErr == nil && !needRefresh && access != "" {
+			return access, nil
+		}
+		return strings.TrimSpace(updated.AccessToken), nil
+	}
+	if err := targetStore.Save(ctx, UltraPresetName, updated); err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(updated.AccessToken), nil

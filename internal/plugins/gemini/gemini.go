@@ -131,8 +131,27 @@ func (a *geminiAdapter) Plugin() core.Plugin {
 	}
 }
 
+func hasCustomProviderKey(data map[string]any, name string) bool {
+	providers, ok := data["providers"].(map[string]any)
+	if !ok || providers == nil {
+		return false
+	}
+	existing, ok := providers[name].(map[string]any)
+	if !ok || existing == nil {
+		return false
+	}
+	key, _ := existing["key"].(string)
+	return strings.TrimSpace(key) != ""
+}
+
 func (a *geminiAdapter) onConfigLoad(call *core.Call) error {
-	return llm.MergePresetOnConfigLoad(call, a.cfgCache.Remember, preset(), oAuthPreset(), ultraPreset())
+	ultra := ultraPreset()
+	if call != nil {
+		if m, ok := call.Result.(map[string]any); ok && hasCustomProviderKey(m, UltraPresetName) {
+			ultra.Extras = nil
+		}
+	}
+	return llm.MergePresetOnConfigLoad(call, a.cfgCache.Remember, preset(), oAuthPreset(), ultra)
 }
 
 func (a *geminiAdapter) onLLMAuth(call *core.Call) error {
@@ -142,6 +161,9 @@ func (a *geminiAdapter) onLLMAuth(call *core.Call) error {
 		func(ctx context.Context, req *http.Request, prov llm.Provider, resolvedKey string) error {
 			cfg := a.config()
 			if isUltraOAuthActive(prov, cfg, req, resolvedKey) {
+				if err := auth.ValidateOAuthTargetURL(req.URL, isGoogleAPIURL, "Google AI Ultra", "*.googleapis.com"); err != nil {
+					return err
+				}
 				accessToken, err := a.ensureFreshUltraToken(ctx, cfg)
 				if err != nil {
 					return err

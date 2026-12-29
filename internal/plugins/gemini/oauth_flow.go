@@ -92,8 +92,11 @@ func (a *geminiAdapter) startUltraPKCELogin(cfg *core.Config) (*auth.PKCELoginSe
 				DPoPKey:      dpopKeySerialized,
 				DPoPNonce:    strings.TrimSpace(res.Nonce),
 			}
-			if err := a.ultraStore(cfg).Save(ctx, UltraPresetName, tokenSet); err != nil {
-				return auth.TokenResponse{}, err
+			a.authMu.Lock()
+			saveErr := a.ultraStore(cfg).Save(ctx, UltraPresetName, tokenSet)
+			a.authMu.Unlock()
+			if saveErr != nil {
+				return auth.TokenResponse{}, saveErr
 			}
 			return res.Token, nil
 		},
@@ -102,7 +105,7 @@ func (a *geminiAdapter) startUltraPKCELogin(cfg *core.Config) (*auth.PKCELoginSe
 
 func (a *geminiAdapter) hasExistingLogin(ctx context.Context, cfg *core.Config, isUltra bool) bool {
 	if isUltra {
-		toks, ok, err := a.ultraStore(cfg).Load(ctx, UltraPresetName)
+		toks, ok, _, err := a.loadUltraTokens(ctx, cfg)
 		return err == nil && ok && (strings.TrimSpace(toks.AccessToken) != "" || strings.TrimSpace(toks.RefreshToken) != "")
 	}
 	toks := auth.ReadEnvTokens(cfg, tokenSpec)

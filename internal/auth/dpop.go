@@ -78,10 +78,12 @@ type DPoPTokenExchangeOptions struct {
 	ErrorPrefix  string
 }
 
-// DPoPTokenExchangeResult bündelt die Token-Antwort und den zuletzt vom Server gelieferten DPoP-Nonce.
+// DPoPTokenExchangeResult bündelt die Token-Antwort, den zuletzt vom Server gelieferten DPoP-Nonce
+// sowie einen ggf. über den Server-Date-Header ermittelten Clock-Skew.
 type DPoPTokenExchangeResult struct {
-	Token TokenResponse
-	Nonce string
+	Token     TokenResponse
+	Nonce     string
+	ClockSkew time.Duration
 }
 
 // OIDCIDTokenClaims enthält validierte Basis-Claims eines Google-OIDC-ID-Tokens.
@@ -398,7 +400,7 @@ func ExchangeDPoPToken(ctx context.Context, opts DPoPTokenExchangeOptions) (DPoP
 			if strings.TrimSpace(res.parsed.AccessToken) == "" {
 				return DPoPTokenExchangeResult{}, fmt.Errorf("%s-Antwort enthält kein access_token", prefix)
 			}
-			return DPoPTokenExchangeResult{Token: res.parsed, Nonce: currentNonce}, nil
+			return DPoPTokenExchangeResult{Token: res.parsed, Nonce: currentNonce, ClockSkew: clockSkew}, nil
 		}
 
 		errCode := extractDPoPErrorCode(res)
