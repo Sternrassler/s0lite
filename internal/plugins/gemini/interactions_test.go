@@ -133,43 +133,52 @@ func TestInteractionsPresetRoutingAndBackwardCompat(t *testing.T) {
 		t.Fatal("Leeres Modell hätte Fehler liefern müssen")
 	}
 
-	// Abwärtskompatibilität für extras.auth="api-key" + Header-Key ohne explizites key/api-Feld.
-	if err := cfg.Save(map[string]any{
-		"providers": map[string]any{
-			UltraPresetName: map[string]any{
-				"key":     "",
-				"url":     srv.URL,
-				"extras":  map[string]any{"auth": "api-key"},
-				"headers": map[string]any{"x-goog-api-key": "$GEMINI_API_KEY"},
-			},
-		},
-	}, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := cfg.Reload(); err != nil {
-		t.Fatal(err)
-	}
-	extrasAuthProv, _ := llm.ProviderFromConfig(cfg, UltraPresetName)
-	if extrasAuthProv.EffectiveAPI() != PresetName {
-		t.Fatalf("extras.auth=api-key ohne explizites api muss auf %q zurückfallen, bekam %q", PresetName, extrasAuthProv.EffectiveAPI())
-	}
-	if ready := client.CheckAuthReady(context.Background(), extrasAuthProv); ready.Status != llm.AuthStatusAvailable || ready.Mode != llm.AuthModeAPIKey {
-		t.Fatalf("CheckAuthReady für extras.auth=api-key unerwartet: %+v", ready)
-	}
-	seenPath, seenGoogKey, seenAuth = "", "", ""
-	compatResp, err := client.Complete(context.Background(), llm.Request{
-		Provider: extrasAuthProv,
-		Model:    "gemini-2.5-pro",
-		Messages: []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
-	})
-	if err != nil {
-		t.Fatalf("Complete für extras.auth=api-key fehlgeschlagen: %v", err)
-	}
-	if seenPath != "/models/gemini-2.5-pro:streamGenerateContent" || seenGoogKey != "AIza-compat-key" || seenAuth != "" {
-		t.Fatalf("extras.auth=api-key muss über streamGenerateContent mit x-goog-api-key laufen: path=%q key=%q auth=%q", seenPath, seenGoogKey, seenAuth)
-	}
-	if compatResp.Message.Text() != "gemini-compat-ok" {
-		t.Fatalf("Antworttext für extras.auth=api-key = %q, erwartet gemini-compat-ok", compatResp.Message.Text())
+	// Abwärtskompatibilität für extras.auth in {api-key, apikey, api_key} + Header-Key ohne explizites key/api-Feld.
+	for _, authMode := range []string{"api-key", "apikey", "api_key"} {
+		t.Run("extras_auth_"+authMode, func(t *testing.T) {
+			freshCfg, freshHooks, _ := setupUltraTestPlugin(t, newAdapter())
+			t.Setenv("GEMINI_API_KEY", "AIza-compat-key")
+			if err := freshCfg.Save(map[string]any{
+				"providers": map[string]any{
+					UltraPresetName: map[string]any{
+						"url":     srv.URL,
+						"extras":  map[string]any{"auth": authMode},
+						"headers": map[string]any{"x-goog-api-key": "$GEMINI_API_KEY"},
+					},
+				},
+			}, true); err != nil {
+				t.Fatal(err)
+			}
+			if err := freshCfg.Reload(); err != nil {
+				t.Fatal(err)
+			}
+			extrasAuthProv, _ := llm.ProviderFromConfig(freshCfg, UltraPresetName)
+			if extrasAuthProv.EffectiveAPI() != PresetName || isUltraOAuthActive(extrasAuthProv, freshCfg, nil, "") {
+				t.Fatalf("extras.auth=%q ohne explizites api muss auf %q ohne Ultra-OAuth zurückfallen, bekam %#v", authMode, PresetName, extrasAuthProv)
+			}
+			if _, hasDPoP := extrasAuthProv.Extras["dpop"]; hasDPoP {
+				t.Fatalf("extras.auth=%q darf kein Preset-DPoP erben: %#v", authMode, extrasAuthProv.Extras)
+			}
+			freshClient := llm.NewClient(freshCfg, freshHooks, srv.Client())
+			if ready := freshClient.CheckAuthReady(context.Background(), extrasAuthProv); ready.Status != llm.AuthStatusAvailable || ready.Mode != llm.AuthModeAPIKey {
+				t.Fatalf("CheckAuthReady für extras.auth=%q unerwartet: %+v", authMode, ready)
+			}
+			seenPath, seenGoogKey, seenAuth = "", "", ""
+			compatResp, err := freshClient.Complete(context.Background(), llm.Request{
+				Provider: extrasAuthProv,
+				Model:    "gemini-2.5-pro",
+				Messages: []llm.Message{{Role: llm.RoleUser, Content: "hi"}},
+			})
+			if err != nil {
+				t.Fatalf("Complete für extras.auth=%q fehlgeschlagen: %v", authMode, err)
+			}
+			if seenPath != "/models/gemini-2.5-pro:streamGenerateContent" || seenGoogKey != "AIza-compat-key" || seenAuth != "" {
+				t.Fatalf("extras.auth=%q muss über streamGenerateContent mit x-goog-api-key laufen: path=%q key=%q auth=%q", authMode, seenPath, seenGoogKey, seenAuth)
+			}
+			if compatResp.Message.Text() != "gemini-compat-ok" {
+				t.Fatalf("Antworttext für extras.auth=%q = %q, erwartet gemini-compat-ok", authMode, compatResp.Message.Text())
+			}
+		})
 	}
 }
 

@@ -653,7 +653,11 @@ func (s *interactionsSSEState) handleStepDelta(idx int, delta *interactionsSSEDe
 	case "arguments", "arguments_delta", "function_call":
 		inferredType = "function_call"
 	case "text":
-		inferredType = "model_output"
+		if hasArgs {
+			inferredType = "function_call"
+		} else {
+			inferredType = "model_output"
+		}
 	default:
 		if hasArgs {
 			inferredType = "function_call"

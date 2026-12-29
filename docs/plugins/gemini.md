@@ -4,10 +4,10 @@ The Gemini plugin provides native support for Google Gemini API, Gemini OAuth PK
 
 ## Architecture
 
-- **Package:** `internal/plugins/gemini` (`gemini.go`, `interactions.go`, `oauth.go`, `oauth_flow.go`)
+- **Package:** `internal/plugins/gemini` (`gemini.go`, `oauth.go`, `oauth_flow.go`)
 - **Plugin ID:** `s0lite/gemini`
-- **Presets & API Modes:** Registers the standard API preset (`PresetName`: `gemini`, API `"gemini"` -> `models/<model>:streamGenerateContent?alt=sse`), the OAuth preset (`OAuthPresetName`: `gemini-oauth`, API `"gemini"`), and the Google AI Ultra OAuth+DPoP preset (`UltraPresetName`: `google-ai-ultra`, API `"google-interactions"` -> `POST <baseUrl>/interactions:createPerUserQuota` with `store: false` and `Authorization: Bearer <access_token>` without `DPoP` header).
-- **Reasoning:** Maps reasoning settings to `generationConfig/thinkingConfig/thinkingLevel` (for `"gemini"`) and normalizes them to `generation_config.thinking_level` with `generation_config.thinking_summaries: "auto"` (for `"google-interactions"`, unless `thinking_level` is `none`/`off` or `includeThoughts: false`).
+- **Presets:** Registers the standard API preset (`PresetName`: `gemini`), the OAuth preset (`OAuthPresetName`: `gemini-oauth`), and the Google AI Ultra OAuth+DPoP preset (`UltraPresetName`: `google-ai-ultra`).
+- **Reasoning:** Maps reasoning settings to `generationConfig/thinkingConfig/thinkingLevel`.
 - **Hooks:** Observes `core.config.load` to track active provider configuration and persists Ultra DPoP tokens (`access_token`, `refresh_token`, `dpop_key`, `dpop_nonce`) with `0600` permissions in `<S0LITE_HOME>/auth/google-ai-ultra.json` (or `LocalDir` for `--isolated`).
 
 ## Usage
