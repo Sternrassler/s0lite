@@ -186,8 +186,8 @@ func appendTextToMessage(msg *Message, extra string) {
 	}
 }
 
-// WriteWithConfig arbeitet wie Write, löst prompts/tools.md jedoch über cfg auf.
-func WriteWithConfig(cfg *core.Config, messages []Message, tools []ToolDef) []Message {
+// writeWithConfig arbeitet wie Write, löst prompts/tools.md jedoch über cfg auf.
+func writeWithConfig(cfg *core.Config, messages []Message, tools []ToolDef) []Message {
 	copied := CloneMessages(messages)
 	out := make([]Message, 0, len(copied)+1)
 
@@ -317,9 +317,9 @@ func mergeStringToolArgs(v string, extraTop map[string]any) (string, bool) {
 	return string(enc), err == nil
 }
 
-// Read extrahiert <tool_call>-Blöcke aus reply und gibt den sichtbaren Text sowie
+// read extrahiert <tool_call>-Blöcke aus reply und gibt den sichtbaren Text sowie
 // die geparsten ToolCalls zurück. Ungültige Blöcke liefern einen ToolCall mit leerem Namen.
-func Read(reply string) (string, []ToolCall) {
+func read(reply string) (string, []ToolCall) {
 	if reply == "" {
 		return "", nil
 	}
@@ -360,10 +360,10 @@ func Read(reply string) (string, []ToolCall) {
 	return strings.TrimSpace(visible.String()), calls
 }
 
-// StreamFilter filtert <tool_call>-Blöcke aus einem eingehenden Text-Stream,
+// llmStreamFilter filtert <tool_call>-Blöcke aus einem eingehenden Text-Stream,
 // unterdrückt Text-Streaming ab dem Beginn von <tool_call> (auch über Chunk-Grenzen)
 // und meldet vollständige Tool-Aufrufe an onCall.
-type StreamFilter struct {
+type llmStreamFilter struct {
 	onText     func(string)
 	onCall     func(ToolCall)
 	pending    strings.Builder
@@ -373,15 +373,15 @@ type StreamFilter struct {
 	suppressed bool
 }
 
-// VisibleStream erzeugt einen StreamFilter für Text-Tool-Call-Streams.
-func VisibleStream(onText func(string), onCall func(ToolCall)) *StreamFilter {
-	return &StreamFilter{
+// visibleStream erzeugt einen StreamFilter für Text-Tool-Call-Streams.
+func visibleStream(onText func(string), onCall func(ToolCall)) *llmStreamFilter {
+	return &llmStreamFilter{
 		onText: onText,
 		onCall: onCall,
 	}
 }
 
-func (f *StreamFilter) emitText(s string) {
+func (f *llmStreamFilter) emitText(s string) {
 	if s == "" {
 		return
 	}
@@ -391,7 +391,7 @@ func (f *StreamFilter) emitText(s string) {
 	}
 }
 
-func (f *StreamFilter) emitCall(tc ToolCall) {
+func (f *llmStreamFilter) emitCall(tc ToolCall) {
 	f.calls = append(f.calls, tc)
 	if f.onCall != nil {
 		f.onCall(tc)
@@ -408,7 +408,7 @@ func longestToolTagPrefixSuffix(s string) int {
 	return 0
 }
 
-func (f *StreamFilter) drainCompletedCalls() {
+func (f *llmStreamFilter) drainCompletedCalls() {
 	for {
 		buf := f.callBuf.String()
 		start := strings.Index(buf, toolCallOpenTag)
@@ -430,7 +430,7 @@ func (f *StreamFilter) drainCompletedCalls() {
 }
 
 // Write verarbeitet den nächsten Stream-Chunk.
-func (f *StreamFilter) Write(chunk string) {
+func (f *llmStreamFilter) Write(chunk string) {
 	if chunk == "" {
 		return
 	}
@@ -461,7 +461,7 @@ func (f *StreamFilter) Write(chunk string) {
 }
 
 // Flush schließt den Stream ab und gibt gepufferte Reste bzw. unvollständige Tags aus.
-func (f *StreamFilter) Flush() {
+func (f *llmStreamFilter) Flush() {
 	if !f.suppressed {
 		if f.pending.Len() > 0 {
 			f.emitText(f.pending.String())
@@ -486,6 +486,6 @@ func (f *StreamFilter) Flush() {
 }
 
 // Calls gibt eine Kopie aller bisher erkannten ToolCalls zurück.
-func (f *StreamFilter) Calls() []ToolCall {
+func (f *llmStreamFilter) Calls() []ToolCall {
 	return append([]ToolCall(nil), f.calls...)
 }

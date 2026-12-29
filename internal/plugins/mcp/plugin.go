@@ -79,7 +79,7 @@ func NewExtension(cfg *core.Config, hooks *core.HookRegistry, cmds *core.Command
 	store := auth.NewFileTokenStore(baseDir)
 	authMgr := auth.NewManager(store)
 	mcpMgr := mcpclient.NewManager(authMgr)
-	bridge := NewBridgeServer(mcpMgr)
+	bridge := newBridgeServer(mcpMgr)
 
 	ext := &Extension{
 		Config:        cfg,

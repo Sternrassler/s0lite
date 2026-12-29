@@ -3,7 +3,7 @@ package terminal
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"regexp"
 	"strconv"
 	"strings"
@@ -194,9 +194,9 @@ func ParseRequest(args map[string]any) (Request, error) {
 	return req, nil
 }
 
-// Clean entfernt ANSI-Sequenzen (CSI, OSC, APC/DCS/PM/SOS, ESC-Einzelsequenzen, 8-Bit-C1 und
+// clean entfernt ANSI-Sequenzen (CSI, OSC, APC/DCS/PM/SOS, ESC-Einzelsequenzen, 8-Bit-C1 und
 // Steuerzeichen außer \n/\t) und behält bei \r-Überschreibungen pro Zeile nur den letzten Zustand.
-func Clean(text string) string {
+func clean(text string) string {
 	if text == "" {
 		return ""
 	}
@@ -226,13 +226,13 @@ func stripANSIKeepingCR(s string) string {
 			}
 			switch s[i+1] {
 			case '[':
-				i = core.SkipCSIPayload(s, i+2)
+				i = termtext.SkipCSIPayload(s, i+2)
 			case ']':
-				i = core.SkipStringTerminated(s, i+2, true)
+				i = termtext.SkipStringTerminated(s, i+2, true)
 			case '_':
-				i = core.SkipNestedAPC(s, i+2)
+				i = termtext.SkipNestedAPC(s, i+2)
 			case 'P', 'X', '^':
-				i = core.SkipStringTerminated(s, i+2, false)
+				i = termtext.SkipStringTerminated(s, i+2, false)
 			default:
 				j := i + 1
 				for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2f {
@@ -249,13 +249,13 @@ func stripANSIKeepingCR(s string) string {
 		if s[i] == 0xc2 && i+1 < len(s) && s[i+1] >= 0x80 && s[i+1] <= 0x9f {
 			switch s[i+1] {
 			case 0x9b:
-				i = core.SkipCSIPayload(s, i+2)
+				i = termtext.SkipCSIPayload(s, i+2)
 			case 0x9d:
-				i = core.SkipStringTerminated(s, i+2, true)
+				i = termtext.SkipStringTerminated(s, i+2, true)
 			case 0x9f:
-				i = core.SkipNestedAPC(s, i+2)
+				i = termtext.SkipNestedAPC(s, i+2)
 			case 0x90, 0x98, 0x9e:
-				i = core.SkipStringTerminated(s, i+2, false)
+				i = termtext.SkipStringTerminated(s, i+2, false)
 			default:
 				i += 2
 			}
@@ -304,4 +304,4 @@ func isDialogOutput(cleaned string) bool {
 	return dialogRegex.MatchString(lastLine)
 }
 
-// Shell verwaltet eine einzelne persistente PTY-Bash-Instanz inklusive Turn-Zustand.
+// shell verwaltet eine einzelne persistente PTY-Bash-Instanz inklusive Turn-Zustand.

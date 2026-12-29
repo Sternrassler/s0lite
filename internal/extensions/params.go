@@ -21,12 +21,9 @@ type ParamsExtension struct {
 
 // NewParamsExtension erzeugt eine konfigurierte ParamsExtension.
 func NewParamsExtension(cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) *ParamsExtension {
-	if hooks == nil {
-		hooks = core.NewHookRegistry()
-	}
 	return &ParamsExtension{
 		Config: cfg,
-		Hooks:  hooks,
+		Hooks:  core.EnsureHooks(hooks),
 		UI:     core.ResolveUI(ui),
 	}
 }
@@ -64,9 +61,9 @@ func mapAtPath(cfg *core.Config, path ...string) map[string]any {
 	return m
 }
 
-// MergeBody führt providerBody, providers.<name>.body, providers.<name>.models.<id>.body
+// mergeBody führt providerBody, providers.<name>.body, providers.<name>.models.<id>.body
 // sowie extraBody zusammen und bereinigt rekursiv null und {}.
-func MergeBody(cfg *core.Config, providerName, modelID string, providerBody, extraBody map[string]any) map[string]any {
+func mergeBody(cfg *core.Config, providerName, modelID string, providerBody, extraBody map[string]any) map[string]any {
 	var merged map[string]any
 	if len(providerBody) > 0 {
 		merged = core.DeepMerge(merged, providerBody)
@@ -152,7 +149,7 @@ func (p *ParamsExtension) onLLMCurrent(call *core.Call) error {
 		cur.Model = cfgModel
 	}
 
-	cur.Body = MergeBody(cfg, cur.Provider.Name, cur.Model, cur.Provider.Body, cur.Body)
+	cur.Body = mergeBody(cfg, cur.Provider.Name, cur.Model, cur.Provider.Body, cur.Body)
 
 	if isPtr {
 		call.SetResult(&cur)

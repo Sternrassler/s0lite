@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"strconv"
 	"strings"
 
@@ -15,7 +16,7 @@ func (e *Extension) StatusItem() string {
 	if !ok {
 		return ""
 	}
-	clean := strings.Join(strings.Fields(core.SanitizeTerminalText(g.Text)), " ")
+	clean := strings.Join(strings.Fields(termtext.SanitizeTerminalText(g.Text)), " ")
 	if clean == "" {
 		return ""
 	}
@@ -24,7 +25,7 @@ func (e *Extension) StatusItem() string {
 	if g.State != StateActive {
 		suffix = " [" + g.State + "]"
 	}
-	avail := max(maxStatusWidth-core.Cells(prefix)-core.Cells(suffix), 1)
+	avail := max(maxStatusWidth-termtext.Cells(prefix)-termtext.Cells(suffix), 1)
 	short := e.ui().Cut(clean, avail)
 	return prefix + short + suffix
 }
@@ -107,7 +108,7 @@ func (e *Extension) runGoalCommand(ctx context.Context, args string) (int, error
 			ui.Write("Kein Ziel gesetzt\n", core.WriteOptions{})
 			return 0, nil
 		}
-		ui.Write(fmt.Sprintf("Ziel [%s]: %s\n", g.State, core.SanitizeTerminalText(g.Text)), core.WriteOptions{})
+		ui.Write(fmt.Sprintf("Ziel [%s]: %s\n", g.State, termtext.SanitizeTerminalText(g.Text)), core.WriteOptions{})
 		return 0, nil
 	}
 
@@ -199,7 +200,7 @@ func (e *Extension) runGoalCommand(ctx context.Context, args string) (int, error
 	if err != nil {
 		return 1, err
 	}
-	ui.Write(fmt.Sprintf("Ziel gesetzt (%s): %s\n", StateActive, core.SanitizeTerminalText(rawText)), core.WriteOptions{})
+	ui.Write(fmt.Sprintf("Ziel gesetzt (%s): %s\n", StateActive, termtext.SanitizeTerminalText(rawText)), core.WriteOptions{})
 	if isGoalSubcommandKeyword(fields[0]) {
 		ui.Write("Hinweis: Als Zieltext übernommen (Unterbefehle: pause, resume, finish, fail, clear, edit, limit <Runden>)\n", core.WriteOptions{Color: "muted"})
 	}

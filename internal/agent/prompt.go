@@ -28,8 +28,8 @@ func FormatSection(name, text string) string {
 	return "<" + name + ">\n" + trimmed + "\n</" + name + ">"
 }
 
-// SectionChecksum berechnet die ersten 16 Hex-Zeichen des SHA-256-Hashs von text.
-func SectionChecksum(text string) string {
+// sectionChecksum berechnet die ersten 16 Hex-Zeichen des SHA-256-Hashs von text.
+func sectionChecksum(text string) string {
 	trimmed := strings.TrimRight(text, "\r\n")
 	sum := sha256.Sum256([]byte(trimmed))
 	return hex.EncodeToString(sum[:])[:16]
@@ -110,7 +110,7 @@ func (a *Agent) BuildSystemPrompt(ctx context.Context) (string, map[string]strin
 	for _, sec := range sections {
 		b.WriteString("\n\n")
 		b.WriteString(FormatSection(sec.Name, sec.Text))
-		checksums[sec.Name] = SectionChecksum(sec.Text)
+		checksums[sec.Name] = sectionChecksum(sec.Text)
 	}
 	return b.String(), checksums, nil
 }
@@ -157,7 +157,7 @@ func (a *Agent) Renew(ctx context.Context) error {
 
 	for _, sec := range sections {
 		currNames[sec.Name] = struct{}{}
-		sum := SectionChecksum(sec.Text)
+		sum := sectionChecksum(sec.Text)
 		nextChecksums[sec.Name] = sum
 		if oldSum, existed := prev[sec.Name]; !existed || oldSum != sum {
 			changed = true

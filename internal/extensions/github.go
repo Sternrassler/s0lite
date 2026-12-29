@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"net/http"
 	"net/url"
@@ -190,7 +191,7 @@ func (g *GitHubExtension) promptSecretToken(ctx context.Context, src PluginSourc
 	box := tui.NewBox()
 	box.Label = "GitHub token"
 	box.Secret = true
-	box.Note = fmt.Sprintf("401/404 for %s — enter GITHUB_TOKEN for this command (not saved)", core.SanitizeTerminalText(src.Name))
+	box.Note = fmt.Sprintf("401/404 for %s — enter GITHUB_TOKEN for this command (not saved)", termtext.SanitizeTerminalText(src.Name))
 	entered, cancelled, err := tui.RunHookDialog(ctx, g.hooks(), g.ui(), box)
 	if err != nil {
 		return "", false, err

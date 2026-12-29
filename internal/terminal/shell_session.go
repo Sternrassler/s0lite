@@ -14,7 +14,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 )
 
-type Shell struct {
+type shell struct {
 	id      int
 	manager *Manager
 
@@ -22,7 +22,7 @@ type Shell struct {
 	turnSem chan struct{}
 	mu      sync.Mutex
 
-	pty        *PTY
+	pty        *terminalPTY
 	scriptPath string
 	booting    bool
 	readyCh    chan struct{}
@@ -45,15 +45,15 @@ type Shell struct {
 	pendingResult *Result
 }
 
-func newShell(id int, mgr *Manager) *Shell {
-	return &Shell{
+func newShell(id int, mgr *Manager) *shell {
+	return &shell{
 		id:      id,
 		manager: mgr,
 		turnSem: make(chan struct{}, 1),
 	}
 }
 
-func (s *Shell) ensureStarted(ctx context.Context) error {
+func (s *shell) ensureStarted(ctx context.Context) error {
 	s.startMu.Lock()
 	defer s.startMu.Unlock()
 
@@ -86,7 +86,7 @@ func (s *Shell) ensureStarted(ctx context.Context) error {
 		dir = s.manager.Dir()
 	}
 
-	p, err := SpawnPTY(ctx, hooks, dir)
+	p, err := spawnPTY(ctx, hooks, dir)
 	if err != nil {
 		_ = os.Remove(scriptPath)
 		return err
@@ -143,7 +143,7 @@ func (s *Shell) ensureStarted(ctx context.Context) error {
 	}
 }
 
-func (s *Shell) compactRawBufLocked() {
+func (s *shell) compactRawBufLocked() {
 	const maxRawBytes = 128 * 1024
 	const keepHead = 32 * 1024
 	const keepTail = 64 * 1024
@@ -171,7 +171,7 @@ func (s *Shell) compactRawBufLocked() {
 	}
 }
 
-func (s *Shell) readLoop(p *PTY, readyCh, readerDone chan struct{}) {
+func (s *shell) readLoop(p *terminalPTY, readyCh, readerDone chan struct{}) {
 	defer close(readerDone)
 	var readyOnce sync.Once
 	markReady := func() {
@@ -193,7 +193,7 @@ func (s *Shell) readLoop(p *PTY, readyCh, readerDone chan struct{}) {
 	}
 }
 
-func (s *Shell) handleChunk(p *PTY, chunk []byte, markReady func()) {
+func (s *shell) handleChunk(p *terminalPTY, chunk []byte, markReady func()) {
 	var bgDone *BackgroundCompletion
 
 	s.mu.Lock()
@@ -205,7 +205,7 @@ func (s *Shell) handleChunk(p *PTY, chunk []byte, markReady func()) {
 	s.compactRawBufLocked()
 
 	if s.booting {
-		cleaned := Clean(string(s.rawBuf))
+		cleaned := clean(string(s.rawBuf))
 		if p.MarkerRe.MatchString(cleaned) {
 			s.booting = false
 			s.rawBuf = s.rawBuf[:0]
@@ -219,7 +219,7 @@ func (s *Shell) handleChunk(p *PTY, chunk []byte, markReady func()) {
 	}
 
 	if s.running {
-		cleaned := Clean(string(s.rawBuf))
+		cleaned := clean(string(s.rawBuf))
 		if loc := p.MarkerRe.FindStringSubmatchIndex(cleaned); loc != nil {
 			code, _ := strconv.Atoi(cleaned[loc[2]:loc[3]])
 			markerText := cleaned[loc[0]:loc[1]]
@@ -267,7 +267,7 @@ func (s *Shell) handleChunk(p *PTY, chunk []byte, markReady func()) {
 	}
 }
 
-func (s *Shell) extractOutputBeforeMarkerLocked(fullClean string, markerIdx int, markerText string) string {
+func (s *shell) extractOutputBeforeMarkerLocked(fullClean string, markerIdx int, markerText string) string {
 	maxOut := MaxOutputChars
 	if s.manager != nil {
 		maxOut = s.manager.captureMaxOutput()
@@ -277,7 +277,7 @@ func (s *Shell) extractOutputBeforeMarkerLocked(fullClean string, markerIdx int,
 		return limitOutput(out, maxOut)
 	}
 	if s.deltaStart <= len(s.rawBuf) {
-		deltaClean := Clean(string(s.rawBuf[s.deltaStart:]))
+		deltaClean := clean(string(s.rawBuf[s.deltaStart:]))
 		if before, ok := strings.CutSuffix(deltaClean, markerText); ok {
 			out := before
 			out = strings.TrimRight(out, "\n")
@@ -287,7 +287,7 @@ func (s *Shell) extractOutputBeforeMarkerLocked(fullClean string, markerIdx int,
 	return ""
 }
 
-func (s *Shell) handleEOF(p *PTY, markReady func()) {
+func (s *shell) handleEOF(p *terminalPTY, markReady func()) {
 	var bgDone *BackgroundCompletion
 
 	s.mu.Lock()
@@ -309,7 +309,7 @@ func (s *Shell) handleEOF(p *PTY, markReady func()) {
 		}
 		var out string
 		if s.deltaStart <= len(s.rawBuf) {
-			out = strings.TrimRight(Clean(string(s.rawBuf[s.deltaStart:])), "\n")
+			out = strings.TrimRight(clean(string(s.rawBuf[s.deltaStart:])), "\n")
 			out = limitOutput(out, maxOut)
 		}
 		if out == "" {
@@ -354,7 +354,7 @@ func (s *Shell) handleEOF(p *PTY, markReady func()) {
 	}
 }
 
-func (s *Shell) snapshotDeltaLocked() string {
+func (s *shell) snapshotDeltaLocked() string {
 	if s.deltaStart >= len(s.rawBuf) {
 		return ""
 	}
@@ -363,10 +363,10 @@ func (s *Shell) snapshotDeltaLocked() string {
 	if s.manager != nil {
 		maxOut = s.manager.captureMaxOutput()
 	}
-	return limitOutput(Clean(raw), maxOut)
+	return limitOutput(clean(raw), maxOut)
 }
 
-func (s *Shell) consumeDeltaLocked() string {
+func (s *shell) consumeDeltaLocked() string {
 	if s.deltaStart >= len(s.rawBuf) {
 		return ""
 	}
@@ -394,22 +394,22 @@ func (s *Shell) consumeDeltaLocked() string {
 	if s.manager != nil {
 		maxOut = s.manager.captureMaxOutput()
 	}
-	return limitOutput(Clean(raw), maxOut)
+	return limitOutput(clean(raw), maxOut)
 }
 
 // Close beendet die Shell-Prozessgruppe, schließt das PTY und löscht das temporäre Skript.
-func (s *Shell) Close() {
+func (s *shell) Close() {
 	s.closeInternal(true)
 }
 
-func (s *Shell) retire() {
+func (s *shell) retire() {
 	s.mu.Lock()
 	s.retired = true
 	s.mu.Unlock()
 	s.closeInternal(true)
 }
 
-func (s *Shell) closeInternal(killed bool) {
+func (s *shell) closeInternal(killed bool) {
 	s.mu.Lock()
 	if killed {
 		s.killed = true
@@ -466,7 +466,7 @@ func formatInputPayload(input string) string {
 	return input + "\n"
 }
 
-func (s *Shell) waitForCommand(ctx context.Context, profile TimeoutProfile, background bool, grace time.Duration) Result {
+func (s *shell) waitForCommand(ctx context.Context, profile TimeoutProfile, background bool, grace time.Duration) Result {
 	callStart := time.Now()
 	lastOut := callStart
 	hasNewOut := false
@@ -517,7 +517,7 @@ func stopTimer(t *time.Timer) {
 	}
 }
 
-func (s *Shell) pollWaitState() (<-chan struct{}, <-chan struct{}, <-chan struct{}, string, bool, Result) {
+func (s *shell) pollWaitState() (<-chan struct{}, <-chan struct{}, <-chan struct{}, string, bool, Result) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.running {
@@ -528,7 +528,7 @@ func (s *Shell) pollWaitState() (<-chan struct{}, <-chan struct{}, <-chan struct
 	return s.doneCh, s.notifyCh, s.closedCh, s.snapshotDeltaLocked(), false, Result{}
 }
 
-func (s *Shell) finishWaitResult() Result {
+func (s *shell) finishWaitResult() Result {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	res := s.cmdResult
@@ -536,7 +536,7 @@ func (s *Shell) finishWaitResult() Result {
 	return res
 }
 
-func (s *Shell) clearFgWaiting() {
+func (s *shell) clearFgWaiting() {
 	s.mu.Lock()
 	s.fgWaiting = false
 	s.mu.Unlock()
@@ -574,7 +574,7 @@ func computeWaitDeadline(callStart, lastOut time.Time, hasNewOut bool, curDelta 
 	return nextDeadline, reason
 }
 
-func (s *Shell) handleWaitTimeout(background bool, reason string) Result {
+func (s *shell) handleWaitTimeout(background bool, reason string) Result {
 	s.mu.Lock()
 	if !s.running {
 		res := s.cmdResult
@@ -607,7 +607,7 @@ func appendCancelledNote(out string) string {
 	return "[Cancelled]"
 }
 
-func (s *Shell) handleWaitCancel(doneCh <-chan struct{}) Result {
+func (s *shell) handleWaitCancel(doneCh <-chan struct{}) Result {
 	s.mu.Lock()
 	pty := s.pty
 	s.mu.Unlock()

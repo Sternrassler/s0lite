@@ -1,6 +1,7 @@
 package review
 
 import (
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
 	"maps"
 	"sync"
 	"sync/atomic"
@@ -183,16 +184,16 @@ func (s *reviewSessionState) updateProviderFallback(normProv string, clear bool,
 	maps.Copy(existing, fallbackFlags)
 }
 
-func (s *reviewSessionState) applyProviderFallbacks(candidates []CascadeCandidate) []CascadeCandidate {
+func (s *reviewSessionState) applyProviderFallbacks(candidates []cascade.CascadeCandidate) []cascade.CascadeCandidate {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.providerExtrasFallback) == 0 {
 		return candidates
 	}
 	for i := range candidates {
-		normProv := NormalizeProviderName(candidates[i].Provider.Name)
+		normProv := cascade.NormalizeProviderName(candidates[i].Provider.Name)
 		if normProv == "" {
-			normProv = NormalizeProviderName(candidates[i].Name)
+			normProv = cascade.NormalizeProviderName(candidates[i].Name)
 		}
 		flags, ok := s.providerExtrasFallback[normProv]
 		if !ok {
@@ -253,7 +254,7 @@ func (s *reviewSessionState) lastVerifiedHead(taskID string) string {
 	return s.lastVerifiedHeadByTask[taskID]
 }
 
-func (s *reviewSessionState) recordScope(rep ScopeReport) {
+func (s *reviewSessionState) recordScope(rep scopeReport) {
 	s.mu.Lock()
 	s.stateSeq++
 	s.hasScope = true

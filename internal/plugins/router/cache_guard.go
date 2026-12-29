@@ -18,55 +18,35 @@ const (
 	DefaultCacheGuardAllowCold = true
 )
 
-// CacheGuardConfig enthält die aufgelöste router.cache_guard-Konfiguration.
-type CacheGuardConfig struct {
-	Enabled                   bool
-	DowngradeMaxContextTokens int
-	AllowOnColdCache          bool
+// cacheGuardConfig enthält die aufgelöste router.cache_guard-Konfiguration.
+type cacheGuardConfig struct {
+	Enabled                   bool `json:"enabled"`
+	DowngradeMaxContextTokens int  `json:"downgrade_max_context_tokens"`
+	AllowOnColdCache          bool `json:"allow_on_cold_cache"`
 }
 
-// DefaultCacheGuardConfig liefert die sofort aktiven Standardwerte.
-func DefaultCacheGuardConfig() CacheGuardConfig {
-	return CacheGuardConfig{
+// defaultCacheGuardConfig liefert die sofort aktiven Standardwerte.
+func defaultCacheGuardConfig() cacheGuardConfig {
+	return cacheGuardConfig{
 		Enabled:                   DefaultCacheGuardEnabled,
 		DowngradeMaxContextTokens: DefaultCacheGuardMaxTokens,
 		AllowOnColdCache:          DefaultCacheGuardAllowCold,
 	}
 }
 
-// LoadCacheGuardConfig liest router.cache_guard.* über cfg.Get gemäß Defaulting-Vertrag:
+// loadCacheGuardConfig liest router.cache_guard.* über core.DecodeSection gemäß Defaulting-Vertrag:
 // fehlende Schlüssel nutzen Defaults; explizites false oder 0 bleibt unverändert erhalten.
-func LoadCacheGuardConfig(cfg *core.Config) CacheGuardConfig {
-	out := DefaultCacheGuardConfig()
-	if cfg == nil {
-		return out
-	}
-	if raw, ok := cfg.Get("router", "cache_guard", "enabled"); ok {
-		if b, ok := raw.(bool); ok {
-			out.Enabled = b
-		}
-	}
-	if raw, ok := cfg.Get("router", "cache_guard", "downgrade_max_context_tokens"); ok {
-		switch n := raw.(type) {
-		case int:
-			out.DowngradeMaxContextTokens = max(0, n)
-		case int64:
-			out.DowngradeMaxContextTokens = max(0, int(n))
-		case float64:
-			out.DowngradeMaxContextTokens = max(0, int(n))
-		}
-	}
-	if raw, ok := cfg.Get("router", "cache_guard", "allow_on_cold_cache"); ok {
-		if b, ok := raw.(bool); ok {
-			out.AllowOnColdCache = b
-		}
+func loadCacheGuardConfig(cfg *core.Config) cacheGuardConfig {
+	out := defaultCacheGuardConfig()
+	if ok, err := core.DecodeSection(cfg, &out, "router", "cache_guard"); ok && err == nil {
+		out.DowngradeMaxContextTokens = max(0, out.DowngradeMaxContextTokens)
 	}
 	return out
 }
 
-// CacheTelemetry verfolgt den letzten gültigen Prompt-Cache-Zustand mit Generation-Schutz
+// cacheTelemetry verfolgt den letzten gültigen Prompt-Cache-Zustand mit Generation-Schutz
 // gegen verspätete Call-Antworten nach Resets oder A->B->A-Modellwechseln.
-type CacheTelemetry struct {
+type cacheTelemetry struct {
 	mu           sync.Mutex
 	gen          uint64
 	hasTelemetry bool
@@ -77,14 +57,14 @@ type CacheTelemetry struct {
 }
 
 // BeginCall liefert die aktuelle Generation für einen startenden LLM-Dispatch.
-func (t *CacheTelemetry) BeginCall() uint64 {
+func (t *cacheTelemetry) BeginCall() uint64 {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.gen
 }
 
 // Record speichert die Usage-Telemetrie nur, wenn gen noch aktuell ist.
-func (t *CacheTelemetry) Record(gen uint64, provider, model string, usage llm.Usage) {
+func (t *cacheTelemetry) Record(gen uint64, provider, model string, usage llm.Usage) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if gen != t.gen {
@@ -102,7 +82,7 @@ func (t *CacheTelemetry) Record(gen uint64, provider, model string, usage llm.Us
 }
 
 // Invalidate erhöht die Generation und verwirft die gespeicherte Cache-Telemetrie sofort.
-func (t *CacheTelemetry) Invalidate() {
+func (t *cacheTelemetry) Invalidate() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.gen++
@@ -114,8 +94,8 @@ func (t *CacheTelemetry) Invalidate() {
 }
 
 // CheckSwitch prüft gemäß Entscheidungstabelle, ob ein Modellwechsel zulässig ist.
-func (t *CacheTelemetry) CheckSwitch(
-	cfg CacheGuardConfig,
+func (t *cacheTelemetry) CheckSwitch(
+	cfg cacheGuardConfig,
 	curProv, curModel string,
 	curRank int,
 	targetProv, targetModel string,

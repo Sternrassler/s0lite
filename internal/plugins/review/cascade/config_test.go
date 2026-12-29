@@ -1,4 +1,4 @@
-package review
+package cascade
 
 import (
 	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"

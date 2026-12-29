@@ -255,7 +255,7 @@ func TestGitHubEphemeralSecretDialogOn401And404NotPersisted(t *testing.T) {
 			}))
 			defer srv.Close()
 
-			_, hooks, cmds, plugins, kernel, _, _, _, _, stdout, stderr := setupPluginsTestEnv(t)
+			_, hooks, cmds, plugins, kernel, _, _, stdout, stderr := setupPluginsTestEnv(t)
 			gh := NewGitHubExtension(hooks, nil)
 			gh.RawBaseURL = srv.URL
 			gh.APIBaseURL = srv.URL

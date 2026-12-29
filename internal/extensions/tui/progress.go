@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"math"
 	"slices"
 	"strings"
@@ -277,7 +278,7 @@ func (p *ProgressExtension) tintStepTitle(step *tools.Step) string {
 		return ""
 	}
 	res, err := p.hooks().Invoke(core.HookProgressTint, func(_ *core.Call) (any, error) {
-		clean := core.SanitizeTerminalText(strings.ReplaceAll(step.Title, "\n", " "))
+		clean := termtext.SanitizeTerminalText(strings.ReplaceAll(step.Title, "\n", " "))
 		if step.Tool == "terminal" {
 			return terminal.Highlight(u, clean), nil
 		}
@@ -288,7 +289,7 @@ func (p *ProgressExtension) tintStepTitle(step *tools.Step) string {
 			return s
 		}
 	}
-	clean := core.SanitizeTerminalText(strings.ReplaceAll(step.Title, "\n", " "))
+	clean := termtext.SanitizeTerminalText(strings.ReplaceAll(step.Title, "\n", " "))
 	return u.Paint(clean, "muted", false)
 }
 
@@ -314,13 +315,13 @@ func (p *ProgressExtension) Row(step *tools.Step, running bool, elapsed time.Dur
 	if !running && elapsed >= SLOW {
 		durSuffix = " " + u.Paint(core.FormatElapsed(elapsed), "muted", false)
 	}
-	maxTitleW := max(1, width-core.Cells(prefix)-core.Cells(hex+" ")-core.Cells(durSuffix))
+	maxTitleW := max(1, width-termtext.Cells(prefix)-termtext.Cells(hex+" ")-termtext.Cells(durSuffix))
 	cutTitle := u.Cut(tinted, maxTitleW)
 	return u.Cut(prefix+hex+" "+cutTitle+durSuffix, width)
 }
 
 func formatStepPreviewLines(u *core.UI, output string, groupIdx, groupSize, width int) []string {
-	clean := core.SanitizeTerminalText(strings.ReplaceAll(strings.ReplaceAll(output, "\r\n", "\n"), "\r", "\n"))
+	clean := termtext.SanitizeTerminalText(strings.ReplaceAll(strings.ReplaceAll(output, "\r\n", "\n"), "\r", "\n"))
 	rawLines := strings.Split(clean, "\n")
 	for len(rawLines) > 0 && strings.TrimSpace(rawLines[len(rawLines)-1]) == "" {
 		rawLines = rawLines[:len(rawLines)-1]
@@ -349,7 +350,7 @@ func formatStepPreviewLines(u *core.UI, output string, groupIdx, groupSize, widt
 		} else {
 			prefix = groupPad + "  "
 		}
-		avail := max(1, width-core.Cells(prefix))
+		avail := max(1, width-termtext.Cells(prefix))
 		line := u.Cut(rawLines[i], avail)
 		out = append(out, u.Cut(prefix+u.Paint(line, "muted", false), width))
 	}
@@ -430,7 +431,7 @@ func (p *ProgressExtension) Line(now time.Time) string {
 
 	parts := []string{p.Shine(label, tick)}
 	if model != "" {
-		parts = append(parts, u.Paint(core.SanitizeTerminalText(model), "muted", false))
+		parts = append(parts, u.Paint(termtext.SanitizeTerminalText(model), "muted", false))
 	}
 	parts = append(parts, u.Paint(core.FormatElapsed(elapsed), "muted", false))
 	if reqs > 0 {
@@ -477,7 +478,7 @@ func (p *ProgressExtension) FinishLine(now time.Time, err error) string {
 		u.Paint(now.Format("15:04"), "muted", false),
 	}
 	if model != "" {
-		parts = append(parts, u.Paint(core.SanitizeTerminalText(model), "muted", false))
+		parts = append(parts, u.Paint(termtext.SanitizeTerminalText(model), "muted", false))
 	}
 	parts = append(parts, u.Paint(core.FormatElapsed(elapsed), "muted", false))
 	if reqs > 0 {

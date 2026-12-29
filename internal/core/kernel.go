@@ -109,6 +109,25 @@ func ResolveHooks(hooks *HookRegistry, kernel *Kernel) *HookRegistry {
 	return nil
 }
 
+// EnsureHooks liefert hooks oder eine neue HookRegistry, falls hooks nil ist.
+func EnsureHooks(hooks *HookRegistry) *HookRegistry {
+	if hooks != nil {
+		return hooks
+	}
+	return NewHookRegistry()
+}
+
+// ResolveCommands liefert cmds, sonst kernel.Commands, sonst nil.
+func ResolveCommands(cmds *CommandRegistry, kernel *Kernel) *CommandRegistry {
+	if cmds != nil {
+		return cmds
+	}
+	if kernel != nil && kernel.Commands != nil {
+		return kernel.Commands
+	}
+	return nil
+}
+
 // ResolveConfig liefert cfg, sonst kernel.Config, sonst DefaultConfig().
 func ResolveConfig(cfg *Config, kernel *Kernel) *Config {
 	if cfg != nil {

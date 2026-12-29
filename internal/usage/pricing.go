@@ -103,7 +103,7 @@ func (e *PriceEntry) decimals() [5]Decimal {
 	rats := [5]*big.Rat{e.Input, e.CacheRead, e.CacheWriteShort, e.CacheWriteLong, e.Output}
 	var out [5]Decimal
 	for i, r := range rats {
-		out[i] = DecimalFromRat(r)
+		out[i] = decimalFromRat(r)
 	}
 	return out
 }
@@ -422,13 +422,13 @@ func parsePriceLiteral(value any, key, where string) (*big.Rat, Decimal, error) 
 	default:
 		return nil, Decimal{}, priceFail("'%s' in %s muss eine Zahl sein", key, where)
 	}
-	rat := ParseDecimalText(rawText)
+	rat := usageParseDecimalText(rawText)
 	if rat == nil || rat.Sign() < 0 {
 		return nil, Decimal{}, priceFail("'%s' in %s muss eine endliche Zahl >= 0 sein", key, where)
 	}
 	dec, ok := ParseDecimal(rawText)
 	if !ok {
-		dec = DecimalFromRat(rat)
+		dec = decimalFromRat(rat)
 	}
 	return rat, dec, nil
 }
@@ -594,9 +594,9 @@ func parseModel(rawAny any, position int) (*ModelPrices, error) {
 	return m, nil
 }
 
-// LoadPriceTableJSON lädt und validiert eine Preistabelle aus JSON-Bytes.
+// loadPriceTableJSON lädt und validiert eine Preistabelle aus JSON-Bytes.
 // Zahlen werden über json.Decoder.UseNumber() exakt als Dezimalliterale gelesen.
-func LoadPriceTableJSON(data []byte) (*PriceTable, error) {
+func loadPriceTableJSON(data []byte) (*PriceTable, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	var raw map[string]any
@@ -617,7 +617,7 @@ func LoadPriceTableJSON(data []byte) (*PriceTable, error) {
 	case json.Number:
 		if n, err := strconv.ParseInt(v.String(), 10, 64); err == nil {
 			versionOK = n == PricesSchemaVersion
-		} else if r := ParseDecimalText(v.String()); r != nil {
+		} else if r := usageParseDecimalText(v.String()); r != nil {
 			versionOK = r.Cmp(big.NewRat(PricesSchemaVersion, 1)) == 0
 		}
 	case float64:
@@ -770,7 +770,7 @@ func GetPriceTable() (*PriceTable, error) {
 	if err != nil {
 		return nil, err
 	}
-	table, err := LoadPriceTableJSON(data)
+	table, err := loadPriceTableJSON(data)
 	if err != nil {
 		return nil, err
 	}

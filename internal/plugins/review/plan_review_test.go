@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -66,7 +67,7 @@ func TestRunPlanReviewParallelDefaultLenses(t *testing.T) {
 		return llm.Response{Message: llm.Message{Role: "assistant", Content: "ok: " + req.Messages[1].Text()[:25]}}, nil
 	})
 
-	rep, err := RunPlanReview(context.Background(), cl, PlanReviewRequest{
+	rep, err := runPlanReview(context.Background(), cl, planReviewRequest{
 		RepoRoot:     dir,
 		PlanPath:     planPath,
 		ContextPaths: []string{"main.go"},
@@ -102,12 +103,12 @@ func TestRunPlanReviewCustomLensAndPartialFailure(t *testing.T) {
 		return llm.Response{Message: llm.Message{Role: "assistant", Content: "looks good"}}, nil
 	})
 
-	rep, err := RunPlanReview(context.Background(), cl, PlanReviewRequest{
+	rep, err := runPlanReview(context.Background(), cl, planReviewRequest{
 		RepoRoot: dir,
 		PlanPath: "plan.md",
 		Provider: llm.Provider{Name: "mock"},
 		Model:    "mock-model",
-		Lenses: []PlanLens{
+		Lenses: []planLens{
 			{ID: "security", Title: "Security", Instructions: "Check auth."},
 			{ID: "cost", Title: "Cost", Instructions: "Check cost."},
 		},
@@ -128,7 +129,7 @@ func TestRunPlanReviewRejectsPathTraversal(t *testing.T) {
 	cl := newPlanTestClient(t, func(ctx context.Context, req llm.Request) (llm.Response, error) {
 		return llm.Response{Message: llm.Message{Role: "assistant", Content: "should not run"}}, nil
 	})
-	_, err := RunPlanReview(context.Background(), cl, PlanReviewRequest{
+	_, err := runPlanReview(context.Background(), cl, planReviewRequest{
 		RepoRoot: dir,
 		PlanPath: "../secret.md",
 		Provider: llm.Provider{Name: "mock"},
@@ -193,14 +194,14 @@ func TestRunPlanReviewVerdictReasoningRedactionAndDedup(t *testing.T) {
 		return llm.Response{Message: llm.Message{Role: "assistant", Content: "Alles klar.\nUrteil: pass"}}, nil
 	})
 
-	rep, err := RunPlanReview(context.Background(), cl, PlanReviewRequest{
+	rep, err := runPlanReview(context.Background(), cl, planReviewRequest{
 		RepoRoot:     dir,
 		PlanPath:     planPath,
 		ContextPaths: []string{"a.go", "./a.go"},
 		Provider:     llm.Provider{Name: "codex", API: "codex", Reasoning: llm.ReasoningConfig{Field: "reasoning.effort"}},
 		Model:        "gpt-6-sol",
 		Reasoning:    "high",
-		Lenses: []PlanLens{
+		Lenses: []planLens{
 			{ID: "facts_risk", Title: "Fakten", Instructions: "Prüfe."},
 			{ID: "FACTS_RISK", Title: "Dup", Instructions: "Dup."},
 		},
@@ -245,12 +246,12 @@ func TestRunPlanReviewEmptyOutputAndBlockerVerdict(t *testing.T) {
 		}
 		return llm.Response{Message: llm.Message{Role: "assistant", Content: "Kritische Lücke.\nUrteil: blocker"}}, nil
 	})
-	rep, err := RunPlanReview(context.Background(), cl, PlanReviewRequest{
+	rep, err := runPlanReview(context.Background(), cl, planReviewRequest{
 		RepoRoot: dir,
 		PlanPath: "plan.md",
 		Provider: llm.Provider{Name: "mock"},
 		Model:    "mock-model",
-		Lenses: []PlanLens{
+		Lenses: []planLens{
 			{ID: "empty", Title: "Empty", Instructions: "x"},
 			{ID: "block", Title: "Block", Instructions: "y"},
 		},
@@ -295,7 +296,7 @@ func TestRunPlanReviewTotalPromptBudget(t *testing.T) {
 	cl := newPlanTestClient(t, func(ctx context.Context, req llm.Request) (llm.Response, error) {
 		return llm.Response{Message: llm.Message{Role: "assistant", Content: "Urteil: pass"}}, nil
 	})
-	_, err := RunPlanReview(context.Background(), cl, PlanReviewRequest{
+	_, err := runPlanReview(context.Background(), cl, planReviewRequest{
 		RepoRoot:  dir,
 		PlanPath:  "plan.md",
 		Objective: bigObjective,
@@ -309,27 +310,27 @@ func TestRunPlanReviewTotalPromptBudget(t *testing.T) {
 
 func TestFirstAllFailedLensErrorPreservesHTTPError(t *testing.T) {
 	httpErr := &llm.HTTPError{StatusCode: 429, Body: `{"resets_in_seconds":30}`}
-	got := firstAllFailedLensError([]PlanLensResult{
+	got := firstAllFailedLensError([]planLensResult{
 		{ID: "a", Error: httpErr.Error(), callErr: httpErr},
 		{ID: "b", Error: "other error"},
 	})
 	if !errors.Is(got, httpErr) {
 		t.Fatalf("expected original HTTPError preserved, got %v", got)
 	}
-	if ok := firstAllFailedLensError([]PlanLensResult{
+	if ok := firstAllFailedLensError([]planLensResult{
 		{ID: "a", Error: httpErr.Error(), callErr: httpErr},
 		{ID: "b", Verdict: PlanVerdictPass, Output: "ok"},
 	}); ok != nil {
 		t.Fatalf("expected nil when at least one lens succeeded, got %v", ok)
 	}
-	later429 := firstAllFailedLensError([]PlanLensResult{
+	later429 := firstAllFailedLensError([]planLensResult{
 		{ID: "a", Error: "generic error", callErr: errors.New("generic error")},
 		{ID: "b", Error: httpErr.Error(), callErr: httpErr},
 	})
 	if !errors.Is(later429, httpErr) {
 		t.Fatalf("expected later 429 HTTPError preferred, got %v", later429)
 	}
-	if rl := firstRateLimitLensError([]PlanLensResult{
+	if rl := firstRateLimitLensError([]planLensResult{
 		{ID: "a", Verdict: PlanVerdictPass, Output: "ok"},
 		{ID: "b", Error: httpErr.Error(), callErr: httpErr},
 	}); !errors.Is(rl, httpErr) {
@@ -345,17 +346,17 @@ func TestRunPlanReviewRedactsLensOutputAndError(t *testing.T) {
 	}
 	secret := "sk-" + "abcdefghijklmnopqrstuvwxyz1234567890"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeSSETextResponse(w, "Leak: "+secret+"\nUrteil: pass")
+		testutil.WriteSSEText(w, "Leak: "+secret+"\nUrteil: pass")
 	}))
 	defer srv.Close()
 
 	client := llm.NewClient(nil, core.NewHookRegistry(), srv.Client())
-	rep, err := RunPlanReview(context.Background(), client, PlanReviewRequest{
+	rep, err := runPlanReview(context.Background(), client, planReviewRequest{
 		RepoRoot: repo,
 		PlanPath: planPath,
 		Provider: llm.Provider{Name: "openai", URL: srv.URL, API: "openai-responses"},
 		Model:    "gpt-5.4",
-		Lenses:   []PlanLens{{ID: "l1", Title: "L1", Instructions: "check"}},
+		Lenses:   []planLens{{ID: "l1", Title: "L1", Instructions: "check"}},
 	})
 	if err != nil {
 		t.Fatalf("RunPlanReview error: %v", err)
@@ -452,13 +453,13 @@ func TestPlanReviewUsageOrderDeterministic(t *testing.T) {
 	})
 
 	client := llm.NewClient(nil, clientHooks, nil)
-	rep, err := RunPlanReview(context.Background(), client, PlanReviewRequest{
+	rep, err := runPlanReview(context.Background(), client, planReviewRequest{
 		RepoRoot: dir,
 		PlanPath: "plan.md",
 		Provider: llm.Provider{Name: "req-prov"},
 		Model:    "req-model",
 		Hooks:    reqHooks,
-		Lenses: []PlanLens{
+		Lenses: []planLens{
 			{ID: "lens-a", Title: "A", Instructions: "check a"},
 			{ID: "lens-b", Title: "B", Instructions: "check b"},
 			{ID: "lens-c", Title: "C", Instructions: "check c"},
@@ -507,12 +508,12 @@ func TestPlanReviewUsageOrderDeterministic(t *testing.T) {
 		return nil
 	})
 	fallbackClient := llm.NewClient(nil, fallbackHooks, nil)
-	if _, err := RunPlanReview(context.Background(), fallbackClient, PlanReviewRequest{
+	if _, err := runPlanReview(context.Background(), fallbackClient, planReviewRequest{
 		RepoRoot: dir,
 		PlanPath: "plan.md",
 		Provider: llm.Provider{Name: "fb-prov"},
 		Model:    "fb-model",
-		Lenses:   []PlanLens{{ID: "only", Title: "Only", Instructions: "check"}},
+		Lenses:   []planLens{{ID: "only", Title: "Only", Instructions: "check"}},
 	}); err != nil {
 		t.Fatalf("fallback RunPlanReview failed: %v", err)
 	}
@@ -562,12 +563,12 @@ func TestPlanReviewUsagePartialFailureAndEmptyResponse(t *testing.T) {
 	})
 
 	client := llm.NewClient(nil, hooks, nil)
-	rep, err := RunPlanReview(context.Background(), client, PlanReviewRequest{
+	rep, err := runPlanReview(context.Background(), client, planReviewRequest{
 		RepoRoot: dir,
 		PlanPath: "plan.md",
 		Provider: llm.Provider{Name: "mock"},
 		Model:    "mock-model",
-		Lenses: []PlanLens{
+		Lenses: []planLens{
 			{ID: "ok-lens", Title: "OK", Instructions: "ok"},
 			{ID: "empty-lens", Title: "Empty", Instructions: "empty"},
 			{ID: "err-lens", Title: "Err", Instructions: "err"},
@@ -634,12 +635,12 @@ func TestPlanReviewUsageSkipsEmptyUsage(t *testing.T) {
 	})
 
 	client := llm.NewClient(nil, hooks, nil)
-	if _, err := RunPlanReview(context.Background(), client, PlanReviewRequest{
+	if _, err := runPlanReview(context.Background(), client, planReviewRequest{
 		RepoRoot: dir,
 		PlanPath: "plan.md",
 		Provider: llm.Provider{Name: "mock"},
 		Model:    "mock-model",
-		Lenses: []PlanLens{
+		Lenses: []planLens{
 			{ID: "zero", Title: "Zero", Instructions: "z"},
 			{ID: "negative", Title: "Negative", Instructions: "n"},
 			{ID: "nonzero", Title: "NonZero", Instructions: "nz"},
@@ -754,8 +755,8 @@ func TestPlanReviewUsageViaRunReviewPlanToolE2E(t *testing.T) {
 		return nil
 	})
 
-	tracker := NewWriterTracker(cfg, nil)
-	tracker.recordCall("task-usage-e2e", "codex-rev", "gpt-6-sol", false)
+	tracker := cascade.NewWriterTracker(cfg, nil)
+	tracker.RecordCall("task-usage-e2e", "codex-rev", "gpt-6-sol", false)
 
 	ext := &Extension{
 		Config:   cfg,
@@ -776,7 +777,7 @@ func TestPlanReviewUsageViaRunReviewPlanToolE2E(t *testing.T) {
 		t.Fatalf("expected OK=true, got %+v", res)
 	}
 
-	var rep PlanReviewReport
+	var rep planReviewReport
 	if err := json.Unmarshal([]byte(res.Text), &rep); err != nil {
 		t.Fatalf("unmarshal report failed: %v", err)
 	}

@@ -72,7 +72,7 @@ type anthropicSSEUsage struct {
 }
 
 // Complete führt eine Anfrage gegen die Anthropic Messages API (POST /messages, SSE) aus.
-func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Request) (llm.Response, error) {
+func (a *anthropicAdapter) Complete(ctx context.Context, client *llm.Client, req llm.Request) (llm.Response, error) {
 	if client == nil {
 		client = llm.DefaultClient
 	}
@@ -457,7 +457,7 @@ func (st *anthropicSSEState) buildUsage() llm.Usage {
 	}
 }
 
-func (a *Adapter) readSSE(ctx context.Context, client *llm.Client, req llm.Request, body io.Reader) (llm.Response, error) {
+func (a *anthropicAdapter) readSSE(ctx context.Context, client *llm.Client, req llm.Request, body io.Reader) (llm.Response, error) {
 	st := &anthropicSSEState{
 		ctx:         ctx,
 		client:      client,
@@ -593,7 +593,7 @@ func parseAnthropicRateLimits(hdr http.Header, providerName, model string) *llm.
 	}
 }
 
-func (a *Adapter) populateAndCacheRateLimits(rl *llm.RateLimits, req llm.Request, resp *http.Response, client *llm.Client, model string) {
+func (a *anthropicAdapter) populateAndCacheRateLimits(rl *llm.RateLimits, req llm.Request, resp *http.Response, client *llm.Client, model string) {
 	if a == nil || rl == nil {
 		return
 	}

@@ -2,12 +2,11 @@ package tui
 
 import (
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"os"
 	"strconv"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/Sternrassler/s0lite/internal/core"
 )
 
 func modNamePrefix(mod int) string {
@@ -51,7 +50,7 @@ func normalizePasteText(raw string) string {
 }
 
 func sanitizeBoxText(s string) string {
-	cleaned := core.SanitizeTerminalText(s)
+	cleaned := termtext.SanitizeTerminalText(s)
 	cleaned = strings.ReplaceAll(cleaned, "\t", "    ")
 	var b strings.Builder
 	b.Grow(len(cleaned))

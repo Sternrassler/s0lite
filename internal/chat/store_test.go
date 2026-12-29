@@ -37,7 +37,7 @@ func setupChatTestEnv(t *testing.T) (*core.Config, *core.HookRegistry, *core.Com
 func TestGenerateIDFormatAndUniqueness(t *testing.T) {
 	seen := make(map[string]struct{})
 	for range 20 {
-		id, err := GenerateID()
+		id, err := generateID()
 		if err != nil {
 			t.Fatalf("GenerateID Fehler: %v", err)
 		}
@@ -306,9 +306,9 @@ func TestCommandsClearNewRedrawResumeLifecycleAndCleanup(t *testing.T) {
 	// Zeitstempel von Chat 1 älter setzen (10 Tage alt), Chat 2 bleibt aktuell.
 	oldTime := time.Now().Add(-10 * 24 * time.Hour)
 	for _, f := range []string{"meta.json", "messages.jsonl", "scrollback.jsonl", "inputs.json"} {
-		_ = os.Chtimes(filepath.Join(ChatsDir(), chat1ID, f), oldTime, oldTime)
+		_ = os.Chtimes(filepath.Join(chatsDir(), chat1ID, f), oldTime, oldTime)
 	}
-	_ = os.Chtimes(filepath.Join(ChatsDir(), chat1ID), oldTime, oldTime)
+	_ = os.Chtimes(filepath.Join(chatsDir(), chat1ID), oldTime, oldTime)
 
 	// /resume ohne ID listet Chat 2 vor Chat 1.
 	stdout.Reset()
@@ -343,7 +343,7 @@ func TestCommandsClearNewRedrawResumeLifecycleAndCleanup(t *testing.T) {
 	// commands.cleanup(7) darf den aktuell offenen Chat (chat1ID, 10 Tage alt!) NICHT löschen,
 	// und behält den neueren Chat (chat2ID); erst ein weiterer alter, nicht aktiver Chat wird gelöscht.
 	staleID := "stale12345"
-	staleDir := filepath.Join(ChatsDir(), staleID)
+	staleDir := filepath.Join(chatsDir(), staleID)
 	if err := os.MkdirAll(staleDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -363,10 +363,10 @@ func TestCommandsClearNewRedrawResumeLifecycleAndCleanup(t *testing.T) {
 	if _, err := os.Stat(staleDir); !os.IsNotExist(err) {
 		t.Fatalf("Alter inaktiver Chat %q hätte gelöscht werden müssen", staleID)
 	}
-	if _, err := os.Stat(filepath.Join(ChatsDir(), chat1ID)); err != nil {
+	if _, err := os.Stat(filepath.Join(chatsDir(), chat1ID)); err != nil {
 		t.Fatalf("Aktuell offener Chat %q darf niemals gelöscht werden: %v", chat1ID, err)
 	}
-	if _, err := os.Stat(filepath.Join(ChatsDir(), chat2ID)); err != nil {
+	if _, err := os.Stat(filepath.Join(chatsDir(), chat2ID)); err != nil {
 		t.Fatalf("Neuer Chat %q darf nicht gelöscht werden: %v", chat2ID, err)
 	}
 }
@@ -424,7 +424,7 @@ func TestHardeningResumeSanitizeTruncateDirIDPermissionsAndAge(t *testing.T) {
 
 	// Ordnername ist maßgebliche ID, selbst wenn meta.json eine andere id enthält.
 	dirID := "dirid12345"
-	chatDir := filepath.Join(ChatsDir(), dirID)
+	chatDir := filepath.Join(chatsDir(), dirID)
 	if err := os.MkdirAll(chatDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -468,7 +468,7 @@ func TestHardeningResumeSanitizeTruncateDirIDPermissionsAndAge(t *testing.T) {
 	if resumeErr == nil {
 		t.Fatal("Resume für fehlenden Chat hätte fehlschlagen müssen")
 	}
-	if strings.Contains(resumeErr.Error(), ChatsDir()) {
+	if strings.Contains(resumeErr.Error(), chatsDir()) {
 		t.Fatalf("Resume-Fehler gibt Dateisystempfad preis: %v", resumeErr)
 	}
 
@@ -913,7 +913,7 @@ func TestStoreApplyRetentionCleansOldChatsOnKernelStart(t *testing.T) {
 	recentStore.End()
 
 	// Unterbrochene Löschung (.deleting-*) ebenfalls bereitstellen.
-	deletingDir := filepath.Join(ChatsDir(), ".deleting-leftover")
+	deletingDir := filepath.Join(chatsDir(), ".deleting-leftover")
 	if err := os.MkdirAll(deletingDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -961,7 +961,7 @@ func TestStoreCleanupContinuesOnPartialErrorAndWarnsOnStart(t *testing.T) {
 	oldStore.End()
 
 	// Nicht löschbares .deleting-Verzeichnis simulieren.
-	stuckDir := filepath.Join(ChatsDir(), ".deleting-stuck")
+	stuckDir := filepath.Join(chatsDir(), ".deleting-stuck")
 	stuckSub := filepath.Join(stuckDir, "sub")
 	if err := os.MkdirAll(stuckSub, 0o700); err != nil {
 		t.Fatal(err)
@@ -1006,7 +1006,7 @@ func TestStoreCleanupSkipsMetadataLessUnlockedDir(t *testing.T) {
 	defer active.End()
 
 	emptyID := "20200101-000000-empty000"
-	emptyDir := filepath.Join(ChatsDir(), emptyID)
+	emptyDir := filepath.Join(chatsDir(), emptyID)
 	if err := os.MkdirAll(emptyDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

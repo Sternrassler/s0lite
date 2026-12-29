@@ -23,8 +23,8 @@ const (
 	DefaultURL = "https://api.kimi.com/coding/v1"
 )
 
-// Preset liefert das vorkonfigurierte Kimi-Provider-Preset.
-func Preset() llm.Provider {
+// preset liefert das vorkonfigurierte Kimi-Provider-Preset.
+func preset() llm.Provider {
 	return llm.Provider{
 		Name:        PresetName,
 		Title:       "Kimi",
@@ -36,9 +36,9 @@ func Preset() llm.Provider {
 	}
 }
 
-// Adapter implementiert das Kimi-Provider-Plugin (Preset, Device-Code-OAuth,
+// kimiAdapter implementiert das Kimi-Provider-Plugin (Preset, Device-Code-OAuth,
 // Token-Refresh, Auth-Header und interaktiven /provider-Dialog).
-type Adapter struct {
+type kimiAdapter struct {
 	AuthBaseURL string
 	DeviceURL   string
 	TokenURL    string
@@ -57,18 +57,18 @@ type Adapter struct {
 	usageCache map[string]*usageCacheEntry
 }
 
-// NewAdapter erzeugt einen neuen Kimi-Provider-Adapter.
-func NewAdapter() *Adapter {
-	return &Adapter{}
+// newAdapter erzeugt einen neuen Kimi-Provider-Adapter.
+func newAdapter() *kimiAdapter {
+	return &kimiAdapter{}
 }
 
 // Plugin liefert das gebündelte Plugin s0lite/kimi für die PluginRegistry.
 func Plugin() core.Plugin {
-	return NewAdapter().Plugin()
+	return newAdapter().Plugin()
 }
 
 // Plugin liefert das gebündelte core.Plugin für diesen Adapter.
-func (a *Adapter) Plugin() core.Plugin {
+func (a *kimiAdapter) Plugin() core.Plugin {
 	return core.Plugin{
 		Name: PluginName,
 		Meta: core.PluginMeta{
@@ -87,15 +87,15 @@ func (a *Adapter) Plugin() core.Plugin {
 	}
 }
 
-func (a *Adapter) onConfigLoad(call *core.Call) error {
-	return llm.MergePresetOnConfigLoad(call, a.cfgCache.Remember, Preset())
+func (a *kimiAdapter) onConfigLoad(call *core.Call) error {
+	return llm.MergePresetOnConfigLoad(call, a.cfgCache.Remember, preset())
 }
 
-func (a *Adapter) onLLMAuth(call *core.Call) error {
+func (a *kimiAdapter) onLLMAuth(call *core.Call) error {
 	return llm.HandleAuthHook(call, isKimiProviderRequest, func(ctx context.Context, req *http.Request, prov llm.Provider, resolvedKey string) error {
 		cfg := a.config()
 		toks := auth.ReadEnvTokens(cfg, tokenSpec)
-		if isSubscriptionAuthActive(prov, cfg, req, resolvedKey, toks) {
+		if auth.IsSubscriptionAuthActive(auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg), resolvedKey, req, toks, isKimiAPIURL, "Authorization") {
 			if err := auth.ValidateOAuthTargetURL(req.URL, isKimiAPIURL, "Kimi", "*.kimi.com, *.moonshot.ai oder *.moonshot.cn"); err != nil {
 				return err
 			}
@@ -124,7 +124,7 @@ func isKimiProvider(prov llm.Provider) bool {
 	return err == nil && isKimiDomainURL(u)
 }
 
-func (a *Adapter) onLLMAuthReady(call *core.Call) error {
+func (a *kimiAdapter) onLLMAuthReady(call *core.Call) error {
 	return llm.HandleAuthReadyHook(
 		call,
 		isKimiProvider,

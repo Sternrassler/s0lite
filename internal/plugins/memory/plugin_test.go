@@ -79,7 +79,7 @@ func newMockMemoryHTTPServer(t *testing.T, tools []string) *httptest.Server {
 func TestExtensionReserve(t *testing.T) {
 	t.Run("reserves configured server for memory owner", func(t *testing.T) {
 		reserver := &fakeServerReserver{}
-		cfg := DefaultConfig()
+		cfg := defaultConfig()
 		cfg.Server = "mem-srv"
 		ext := NewExtension(cfg, reserver, nil, false)
 
@@ -95,7 +95,7 @@ func TestExtensionReserve(t *testing.T) {
 
 	t.Run("ignores empty server, nil MCPExt, and nil Extension", func(t *testing.T) {
 		reserver := &fakeServerReserver{}
-		cfg := DefaultConfig()
+		cfg := defaultConfig()
 		cfg.Server = "   "
 		NewExtension(cfg, reserver, nil, false).Reserve()
 		if len(reserver.reserved) != 0 {
@@ -113,7 +113,7 @@ func TestExtensionReserve(t *testing.T) {
 func TestExtensionStart(t *testing.T) {
 	t.Run("disabled extension is a noop", func(t *testing.T) {
 		reserver := &fakeServerReserver{}
-		cfg := DefaultConfig()
+		cfg := defaultConfig()
 		cfg.Enabled = false
 		cfg.Server = "memory"
 		ext := NewExtension(cfg, reserver, nil, false)
@@ -128,13 +128,13 @@ func TestExtensionStart(t *testing.T) {
 
 	t.Run("empty server returns ErrUnavailable", func(t *testing.T) {
 		reserver := &fakeServerReserver{}
-		cfg := DefaultConfig()
+		cfg := defaultConfig()
 		cfg.Enabled = true
 		cfg.Server = "  "
 		ext := NewExtension(cfg, reserver, nil, false)
 
 		err := ext.Start(context.Background())
-		var merr *Error
+		var merr *memoryError
 		if !errors.As(err, &merr) || merr.Code != ErrUnavailable {
 			t.Fatalf("expected ErrUnavailable, got %v", err)
 		}
@@ -144,13 +144,13 @@ func TestExtensionStart(t *testing.T) {
 	})
 
 	t.Run("nil MCPExt returns ErrUnavailable", func(t *testing.T) {
-		cfg := DefaultConfig()
+		cfg := defaultConfig()
 		cfg.Enabled = true
 		cfg.Server = "memory"
 		ext := NewExtension(cfg, nil, nil, false)
 
 		err := ext.Start(context.Background())
-		var merr *Error
+		var merr *memoryError
 		if !errors.As(err, &merr) || merr.Code != ErrUnavailable {
 			t.Fatalf("expected ErrUnavailable, got %v", err)
 		}
@@ -163,13 +163,13 @@ func TestExtensionStart(t *testing.T) {
 		reserver := &fakeServerReserver{
 			resolveErr: errors.New("boom"),
 		}
-		cfg := DefaultConfig()
+		cfg := defaultConfig()
 		cfg.Enabled = true
 		cfg.Server = "memory"
 		ext := NewExtension(cfg, reserver, nil, false)
 
 		err := ext.Start(context.Background())
-		var merr *Error
+		var merr *memoryError
 		if !errors.As(err, &merr) || merr.Code != ErrUnavailable {
 			t.Fatalf("expected ErrUnavailable, got %v", err)
 		}
@@ -182,13 +182,13 @@ func TestExtensionStart(t *testing.T) {
 		reserver := &fakeServerReserver{
 			configs: map[string]mcpclient.ServerConfig{},
 		}
-		cfg := DefaultConfig()
+		cfg := defaultConfig()
 		cfg.Enabled = true
 		cfg.Server = "memory"
 		ext := NewExtension(cfg, reserver, nil, false)
 
 		err := ext.Start(context.Background())
-		var merr *Error
+		var merr *memoryError
 		if !errors.As(err, &merr) || merr.Code != ErrUnavailable {
 			t.Fatalf("expected ErrUnavailable, got %v", err)
 		}
@@ -209,13 +209,13 @@ func TestExtensionStart(t *testing.T) {
 				},
 			},
 		}
-		cfg := DefaultConfig()
+		cfg := defaultConfig()
 		cfg.Enabled = true
 		cfg.Server = "memory"
 		ext := NewExtension(cfg, reserver, nil, false)
 
 		err := ext.Start(context.Background())
-		var merr *Error
+		var merr *memoryError
 		if !errors.As(err, &merr) || merr.Code != ErrPermissionDenied {
 			t.Fatalf("expected ErrPermissionDenied, got %v", err)
 		}
@@ -233,13 +233,13 @@ func TestExtensionStart(t *testing.T) {
 				},
 			},
 		}
-		cfg := DefaultConfig()
+		cfg := defaultConfig()
 		cfg.Enabled = true
 		cfg.Server = "memory"
 		ext := NewExtension(cfg, reserver, nil, false)
 
 		err := ext.Start(context.Background())
-		var merr *Error
+		var merr *memoryError
 		if !errors.As(err, &merr) || merr.Code != ErrUnavailable {
 			t.Fatalf("expected ErrUnavailable, got %v", err)
 		}
@@ -260,7 +260,7 @@ func TestExtensionStart(t *testing.T) {
 				},
 			},
 		}
-		cfg := DefaultConfig()
+		cfg := defaultConfig()
 		cfg.Enabled = true
 		cfg.Server = "memory"
 		ext := NewExtension(cfg, reserver, nil, false)
@@ -303,7 +303,7 @@ func TestExtensionInfoSectionDirectories(t *testing.T) {
 				},
 			},
 		}
-		cfg := DefaultConfig()
+		cfg := defaultConfig()
 		cfg.Enabled = true
 		cfg.Server = "memory"
 		ext := NewExtension(cfg, reserver, nil, true)
@@ -330,7 +330,7 @@ func TestExtensionInfoSectionDirectories(t *testing.T) {
 		reserver := &fakeServerReserver{
 			resolveErr: errors.New("resolve failed"),
 		}
-		cfg := DefaultConfig()
+		cfg := defaultConfig()
 		cfg.Enabled = false
 		cfg.Server = "memory"
 		ext := NewExtension(cfg, reserver, nil, false)

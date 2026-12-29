@@ -52,11 +52,9 @@ type Step struct {
 	Extras   map[string]any
 }
 
-// Shorten kürzt text UTF-8-sicher auf maximal limit Runes unter Erhalt von Anfang und Ende.
-func Shorten(text string, limit int) string {
-	if limit <= 0 {
-		limit = MaxOutputChars
-	}
+// shorten kürzt text UTF-8-sicher auf maximal limit Runes unter Erhalt von Anfang und Ende.
+func shorten(text string) string {
+	const limit = MaxOutputChars
 	total := utf8.RuneCountInString(text)
 	if total <= limit {
 		return text
@@ -265,7 +263,7 @@ func formatInterruptedResult(res Result) Result {
 	if res.OK == nil {
 		res.OK = new(false)
 	}
-	res.Text = Shorten(res.Text, MaxOutputChars)
+	res.Text = shorten(res.Text)
 	return res
 }
 
@@ -277,7 +275,7 @@ func formatErrorResult(res Result, err error) Result {
 		res.Text = strings.TrimRight(res.Text, "\n") + "\n" + errLine
 	}
 	res.OK = new(false)
-	res.Text = Shorten(res.Text, MaxOutputChars)
+	res.Text = shorten(res.Text)
 	return res
 }
 
@@ -461,7 +459,7 @@ func (r *Registry) Run(ctx context.Context, call llm.ToolCall) (out Result) {
 		case invokeErr != nil:
 			result = formatErrorResult(result, invokeErr)
 		default:
-			result.Text = Shorten(result.Text, MaxOutputChars)
+			result.Text = shorten(result.Text)
 		}
 
 		finishStep(&result)
@@ -504,7 +502,7 @@ func (r *Registry) prepareToolExecution(runCtx context.Context, activeCall llm.T
 		res := invalidToolArgsResult("invalid JSON arguments", matched.Name, err)
 		return nil, nil, &res
 	}
-	if err := ValidateArgs(matched.Parameters, args); err != nil {
+	if err := validateArgs(matched.Parameters, args); err != nil {
 		res := invalidToolArgsResult("invalid arguments", matched.Name, err)
 		return nil, nil, &res
 	}
@@ -525,14 +523,14 @@ func unknownToolResult(toolName string, names []string) Result {
 		msg = "Error: invalid tool call (missing tool name). " + availText
 	}
 	return Result{
-		Text: Shorten(msg, MaxOutputChars),
+		Text: shorten(msg),
 		OK:   new(false),
 	}
 }
 
 func invalidToolArgsResult(kind, toolName string, err error) Result {
 	return Result{
-		Text: Shorten(fmt.Sprintf("Error: %s for tool %q: %v", kind, toolName, err), MaxOutputChars),
+		Text: shorten(fmt.Sprintf("Error: %s for tool %q: %v", kind, toolName, err)),
 		OK:   new(false),
 	}
 }

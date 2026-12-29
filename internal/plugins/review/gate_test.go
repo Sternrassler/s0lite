@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
 	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"os"
 	"path/filepath"
@@ -11,7 +12,7 @@ import (
 	"time"
 )
 
-func setupCommitRepoForGate(t *testing.T) (repoDir, baseSHA, headSHA string, cov *CommitCoverage) {
+func setupCommitRepoForGate(t *testing.T) (repoDir, baseSHA, headSHA string, cov *gitscope.CommitCoverage) {
 	t.Helper()
 	repoDir = setupTempGitRepo(t)
 	var err error
@@ -33,22 +34,22 @@ func setupCommitRepoForGate(t *testing.T) (repoDir, baseSHA, headSHA string, cov
 	return repoDir, baseSHA, headSHA, cov
 }
 
-func makeValidStage2Record(repoID, taskID, baseSHA, headSHA string, cov *CommitCoverage) ReviewRecord {
+func makeValidStage2Record(repoID, taskID, baseSHA, headSHA string, cov *gitscope.CommitCoverage) ReviewRecord {
 	return ReviewRecord{
 		RepoID:       repoID,
 		TaskID:       taskID,
 		Round:        1,
-		SnapshotMode: SnapshotModeCommit,
+		SnapshotMode: gitscope.SnapshotModeCommit,
 		BaseRef:      baseSHA,
 		HeadRef:      headSHA,
 		BaseSHA:      baseSHA,
 		HeadSHA:      headSHA,
 		ReviewedHead: headSHA,
-		Stage:        Stage2,
-		Trigger:      TriggerStage2,
+		Stage:        cascade.Stage2,
+		Trigger:      cascade.TriggerStage2,
 		Manifest:     cov.Manifest,
 		Bundles:      cov.Bundles,
-		Verdict:      VerdictErfuellt,
+		Verdict:      cascade.VerdictErfuellt,
 		DiffSHA256:   cov.DiffSHA256,
 		Reviewers: []ReviewerResult{
 			{
@@ -56,8 +57,8 @@ func makeValidStage2Record(repoID, taskID, baseSHA, headSHA string, cov *CommitC
 				Transport:  TransportNative,
 				Provider:   "anthropic",
 				Model:      "claude-sonnet-4",
-				Vendor:     VendorAnthropic,
-				Verdict:    VerdictErfuellt,
+				Vendor:     cascade.VendorAnthropic,
+				Verdict:    cascade.VerdictErfuellt,
 				Summary:    "Geprüft und erfüllt",
 			},
 		},
@@ -69,8 +70,8 @@ func TestVerifyGateSuccessAndCoreFailClosedChecks(t *testing.T) {
 	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
 	repoDir, baseSHA, headSHA, cov := setupCommitRepoForGate(t)
 
-	cfg := DefaultConfig()
-	cfg.RecordDir = RecordDirHome
+	cfg := cascade.DefaultConfig()
+	cfg.RecordDir = cascade.RecordDirHome
 
 	// 1. Gültiger Commit-Run bei reviewedHead == HEAD besteht Verify.
 	pub, err := PublishRun(PublishRunInput{
@@ -102,7 +103,7 @@ func TestVerifyGateSuccessAndCoreFailClosedChecks(t *testing.T) {
 	deficitRec := makeValidStage2Record("repo-g1", "task-deficit", baseSHA, headSHA, cov)
 	deficitRec.CoverageDeficit = true
 	deficitRec.CoverageDeficitReasons = []string{"maxDiffBytes überschritten"}
-	deficitRec.Verdict = VerdictErfuellt
+	deficitRec.Verdict = cascade.VerdictErfuellt
 	pubDeficit, err := PublishRun(PublishRunInput{
 		Config:    cfg,
 		RepoRoot:  repoDir,
@@ -124,8 +125,8 @@ func TestVerifyGateSuccessAndCoreFailClosedChecks(t *testing.T) {
 
 	// 3. Inkonsistentes Urteil (Reviewer sagte offen, Record sagt erfuellt) scheitert via AggregateVerdicts.
 	inconsRec := makeValidStage2Record("repo-g1", "task-incons", baseSHA, headSHA, cov)
-	inconsRec.Reviewers[0].Verdict = VerdictOffen
-	inconsRec.Verdict = VerdictErfuellt
+	inconsRec.Reviewers[0].Verdict = cascade.VerdictOffen
+	inconsRec.Verdict = cascade.VerdictErfuellt
 	pubIncons, err := PublishRun(PublishRunInput{
 		Config:    cfg,
 		RepoRoot:  repoDir,
@@ -147,7 +148,7 @@ func TestVerifyGateSuccessAndCoreFailClosedChecks(t *testing.T) {
 
 	// 4. working-tree-Modus wird beim finalen Verify abgelehnt.
 	wtRec := makeValidStage2Record("repo-g1", "task-wt", baseSHA, headSHA, cov)
-	wtRec.SnapshotMode = SnapshotModeWorkingTree
+	wtRec.SnapshotMode = gitscope.SnapshotModeWorkingTree
 	pubWT, err := PublishRun(PublishRunInput{
 		Config:    cfg,
 		RepoRoot:  repoDir,
@@ -173,8 +174,8 @@ func TestVerifyGateArtifactTamperingAndSymlinkDetection(t *testing.T) {
 	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
 	repoDir, baseSHA, headSHA, cov := setupCommitRepoForGate(t)
 
-	cfg := DefaultConfig()
-	cfg.RecordDir = RecordDirHome
+	cfg := cascade.DefaultConfig()
+	cfg.RecordDir = cascade.RecordDirHome
 
 	// 1. Manipulierte diff.patch wird über Digest erkannt.
 	pub1, err := PublishRun(PublishRunInput{
@@ -239,14 +240,14 @@ func TestVerifyGateStage3UserApprovalBinding(t *testing.T) {
 	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
 	repoDir, baseSHA, headSHA, cov := setupCommitRepoForGate(t)
 
-	cfg := DefaultConfig()
-	cfg.RecordDir = RecordDirHome
+	cfg := cascade.DefaultConfig()
+	cfg.RecordDir = cascade.RecordDirHome
 	cfg.Stage3Globs = []string{"internal/**"}
 
 	rec := makeValidStage2Record("repo-s3", "task-s3", baseSHA, headSHA, cov)
-	rec.Stage = Stage3
-	rec.Trigger = TriggerStage3
-	rec.Signals = &ReviewSignals{
+	rec.Stage = cascade.Stage3
+	rec.Trigger = cascade.TriggerStage3
+	rec.Signals = &cascade.ReviewSignals{
 		ContradictionResolved:   new(true),
 		ProviderIndependent:     new(true),
 		CoreAssumptionsVerified: new(true),
@@ -275,7 +276,7 @@ func TestVerifyGateStage3UserApprovalBinding(t *testing.T) {
 
 	// Manipulierte userApproval mit falscher recordSha256 direkt in record.json -> muss fehlschlagen.
 	badRec := pub.Record.Clone()
-	badRec.UserApproval = &UserApproval{
+	badRec.UserApproval = &cascade.UserApproval{
 		Approved:     true,
 		ApprovedBy:   "alice",
 		ApprovedAt:   time.Now().UTC(),
@@ -297,7 +298,7 @@ func TestVerifyGateStage3UserApprovalBinding(t *testing.T) {
 	}
 
 	// Korrekt gebundene userApproval (runId + recordSha256) via AttachUserApproval -> besteht!
-	if _, err := AttachUserApproval(cfg, repoDir, "repo-s3", "task-s3", pub.Record.RunID, UserApproval{
+	if _, err := AttachUserApproval(cfg, repoDir, "repo-s3", "task-s3", pub.Record.RunID, cascade.UserApproval{
 		Approved:     true,
 		ApprovedBy:   "alice",
 		ApprovedAt:   time.Date(2026, 12, 18, 8, 0, 0, 0, time.UTC),
@@ -321,8 +322,8 @@ func TestVerifyGateStage3UserApprovalBinding(t *testing.T) {
 func TestVerifyGateArtifactFollowUpCommitExceptionVsCodeExtraAndSymlinkCommits(t *testing.T) {
 	t.Run("allowed-artifact-only-followup-commit", func(t *testing.T) {
 		repoDir, baseSHA, headSHA, cov := setupCommitRepoForGate(t)
-		cfg := DefaultConfig()
-		cfg.RecordDir = RecordDirRepo
+		cfg := cascade.DefaultConfig()
+		cfg.RecordDir = cascade.RecordDirRepo
 
 		pub, err := PublishRun(PublishRunInput{
 			Config:    cfg,
@@ -352,8 +353,8 @@ func TestVerifyGateArtifactFollowUpCommitExceptionVsCodeExtraAndSymlinkCommits(t
 
 	t.Run("rejected-code-followup-commit", func(t *testing.T) {
 		repoDir, baseSHA, headSHA, cov := setupCommitRepoForGate(t)
-		cfg := DefaultConfig()
-		cfg.RecordDir = RecordDirRepo
+		cfg := cascade.DefaultConfig()
+		cfg.RecordDir = cascade.RecordDirRepo
 
 		pub, err := PublishRun(PublishRunInput{
 			Config:    cfg,
@@ -383,8 +384,8 @@ func TestVerifyGateArtifactFollowUpCommitExceptionVsCodeExtraAndSymlinkCommits(t
 
 	t.Run("rejected-extra-file-in-run-dir-followup-commit", func(t *testing.T) {
 		repoDir, baseSHA, headSHA, cov := setupCommitRepoForGate(t)
-		cfg := DefaultConfig()
-		cfg.RecordDir = RecordDirRepo
+		cfg := cascade.DefaultConfig()
+		cfg.RecordDir = cascade.RecordDirRepo
 
 		pub, err := PublishRun(PublishRunInput{
 			Config:    cfg,
@@ -414,8 +415,8 @@ func TestVerifyGateArtifactFollowUpCommitExceptionVsCodeExtraAndSymlinkCommits(t
 
 	t.Run("rejected-symlink-in-followup-commit", func(t *testing.T) {
 		repoDir, baseSHA, headSHA, cov := setupCommitRepoForGate(t)
-		cfg := DefaultConfig()
-		cfg.RecordDir = RecordDirRepo
+		cfg := cascade.DefaultConfig()
+		cfg.RecordDir = cascade.RecordDirRepo
 
 		pub, err := PublishRun(PublishRunInput{
 			Config:    cfg,
@@ -454,8 +455,8 @@ func TestVerifyGateArtifactFollowUpCommitExceptionVsCodeExtraAndSymlinkCommits(t
 		t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
 		repoDir, baseSHA, headSHA, cov := setupCommitRepoForGate(t)
 
-		cfg := DefaultConfig()
-		cfg.RecordDir = RecordDirHome
+		cfg := cascade.DefaultConfig()
+		cfg.RecordDir = cascade.RecordDirHome
 
 		pub, err := PublishRun(PublishRunInput{
 			Config:    cfg,

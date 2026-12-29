@@ -18,11 +18,11 @@ import (
 )
 
 func TestNewMarkerAndRegex(t *testing.T) {
-	m1, err := NewMarker()
+	m1, err := newMarker()
 	if err != nil {
 		t.Fatalf("NewMarker fehlgeschlagen: %v", err)
 	}
-	m2, err := NewMarker()
+	m2, err := newMarker()
 	if err != nil {
 		t.Fatalf("NewMarker (2) fehlgeschlagen: %v", err)
 	}
@@ -34,7 +34,7 @@ func TestNewMarkerAndRegex(t *testing.T) {
 		t.Fatalf("Marker-Format ungültig: %q", m1)
 	}
 
-	re := MarkerRegex(m1)
+	re := markerRegex(m1)
 	match := re.FindStringSubmatch("ausgabe\n" + m1 + "42]")
 	if len(match) != 2 || match[1] != "42" {
 		t.Fatalf("MarkerRegex-Match = %#v, erwartet Exit-Code 42", match)
@@ -62,7 +62,9 @@ func startPTYChunkReader(r io.Reader) <-chan string {
 	return ch
 }
 
-func readUntilMarker(t *testing.T, chunks <-chan string, re *regexp.Regexp, timeout time.Duration) (string, string) {
+func readUntilMarker(t *testing.T, chunks <-chan string, re *regexp.Regexp) (string, string) {
+	timeout := 5 * time.Second
+
 	t.Helper()
 	var acc strings.Builder
 	deadline := time.NewTimer(timeout)
@@ -74,7 +76,7 @@ func readUntilMarker(t *testing.T, chunks <-chan string, re *regexp.Regexp, time
 				t.Fatalf("PTY unerwartet geschlossen vor Marker; bisher: %q", acc.String())
 			}
 			acc.WriteString(data)
-			cleaned := Clean(acc.String())
+			cleaned := clean(acc.String())
 			if m := re.FindStringSubmatch(cleaned); len(m) == 2 {
 				return cleaned, m[1]
 			}
@@ -103,7 +105,7 @@ func TestSpawnPTYSetupEnvTermiosWinsizeAndHook(t *testing.T) {
 		return nil
 	})
 
-	p, err := SpawnPTY(context.Background(), hooks, t.TempDir())
+	p, err := spawnPTY(context.Background(), hooks, t.TempDir())
 	if err != nil {
 		t.Fatalf("SpawnPTY fehlgeschlagen: %v", err)
 	}
@@ -166,7 +168,7 @@ func TestSpawnPTYSetupEnvTermiosWinsizeAndHook(t *testing.T) {
 
 	// Initialen Bash-Prompt abwarten und laufende Shell inklusive Cwd + Controlling-TTY prüfen.
 	chunks := startPTYChunkReader(p.Master)
-	_, code := readUntilMarker(t, chunks, p.MarkerRe, 5*time.Second)
+	_, code := readUntilMarker(t, chunks, p.MarkerRe)
 	if code != "0" {
 		t.Fatalf("Initialer Exit-Code = %q, erwartet \"0\"", code)
 	}
@@ -174,7 +176,7 @@ func TestSpawnPTYSetupEnvTermiosWinsizeAndHook(t *testing.T) {
 	if _, err := io.WriteString(p.Master, "pwd; printf '%s|%s|%s' \"$HISTFILE\" \"$PAGER\" \"$S0LITE_SPAWN_TEST\"; (exit 42)\n"); err != nil {
 		t.Fatalf("Schreiben in PTY fehlgeschlagen: %v", err)
 	}
-	out, code := readUntilMarker(t, chunks, p.MarkerRe, 5*time.Second)
+	out, code := readUntilMarker(t, chunks, p.MarkerRe)
 	if code != "42" {
 		t.Fatalf("Exit-Code = %q, erwartet \"42\"; out=%q", code, out)
 	}
@@ -207,11 +209,11 @@ func TestSpawnPTYHookCanOverrideCommand(t *testing.T) {
 		return nil
 	})
 
-	p, err := SpawnPTY(context.Background(), hooks, "")
+	p, err := spawnPTY(context.Background(), hooks, "")
 	if err != nil {
 		t.Fatalf("SpawnPTY mit Kommando-Override fehlgeschlagen: %v", err)
 	}
-	defer p.Close()
+	defer func() { _ = p.Close() }()
 
 	select {
 	case <-p.WaitDone():
@@ -258,21 +260,21 @@ func TestSpawnPTYIsolatesConfigManagedEnvSecrets(t *testing.T) {
 		t.Fatal("S0LITE_PTY_SECRET_API_KEY sollte im Host-Prozess gesetzt sein")
 	}
 
-	p, err := SpawnPTY(context.Background(), core.NewHookRegistry(), base)
+	p, err := spawnPTY(context.Background(), core.NewHookRegistry(), base)
 	if err != nil {
 		t.Fatalf("SpawnPTY fehlgeschlagen: %v", err)
 	}
 	defer func() { _ = p.Close() }()
 
 	chunks := startPTYChunkReader(p.Master)
-	_, initCode := readUntilMarker(t, chunks, p.MarkerRe, 5*time.Second)
+	_, initCode := readUntilMarker(t, chunks, p.MarkerRe)
 	if initCode != "0" {
 		t.Fatalf("Initialer Exit-Code = %q, erwartet 0", initCode)
 	}
 	if _, err := io.WriteString(p.Master, `printf "SECRET=%s KEEP=%s\n" "${S0LITE_PTY_SECRET_API_KEY:-}" "${S0LITE_PTY_KEEP_VAR:-}"`+"\n"); err != nil {
 		t.Fatalf("Schreiben in PTY fehlgeschlagen: %v", err)
 	}
-	out, code := readUntilMarker(t, chunks, p.MarkerRe, 5*time.Second)
+	out, code := readUntilMarker(t, chunks, p.MarkerRe)
 	if code != "0" {
 		t.Fatalf("PTY Exit-Code = %q, erwartet 0; out=%q", code, out)
 	}

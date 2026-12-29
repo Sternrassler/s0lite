@@ -155,20 +155,20 @@ func TestComputeCostExactPartsAndFallback(t *testing.T) {
 }
 
 func TestFormatUSDAndFormatCostTotal(t *testing.T) {
-	if got := FormatUSD(nil); got != "unbekannt" {
+	if got := formatUSD(nil); got != "unbekannt" {
 		t.Fatalf("nil -> %q, erwartet unbekannt", got)
 	}
-	if got := FormatUSD(big.NewRat(0, 1)); got != "0,00 $" {
+	if got := formatUSD(big.NewRat(0, 1)); got != "0,00 $" {
 		t.Fatalf("0 -> %q", got)
 	}
-	if got := FormatUSD(big.NewRat(1, 200)); got != "< 0,01 $" {
+	if got := formatUSD(big.NewRat(1, 200)); got != "< 0,01 $" {
 		t.Fatalf("0.005 -> %q", got)
 	}
 	// ROUND_HALF_UP: 0.015 -> 0,02 $
-	if got := FormatUSD(big.NewRat(15, 1000)); got != "0,02 $" {
+	if got := formatUSD(big.NewRat(15, 1000)); got != "0,02 $" {
 		t.Fatalf("0.015 -> %q", got)
 	}
-	if got := FormatUSD(big.NewRat(1234567, 1000)); got != "1.234,57 $" {
+	if got := formatUSD(big.NewRat(1234567, 1000)); got != "1.234,57 $" {
 		t.Fatalf("1234.567 -> %q", got)
 	}
 	if got := FormatCostTotal(nil, 1); got != "unbekannt" {
@@ -213,7 +213,7 @@ func TestApplyConfigOverridesAndValidation(t *testing.T) {
 	}
 
 	// Ungültiges JSON / unbekannter Schlüssel wird abgelehnt
-	if _, err := LoadPriceTableJSON([]byte(`{"schema_version": 1, "models": [], "extra": 1}`)); err == nil || !strings.Contains(err.Error(), "extra") {
+	if _, err := loadPriceTableJSON([]byte(`{"schema_version": 1, "models": [], "extra": 1}`)); err == nil || !strings.Contains(err.Error(), "extra") {
 		t.Fatalf("Unbekannter Schlüssel hätte abgelehnt werden müssen: %v", err)
 	}
 }

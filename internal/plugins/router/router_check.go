@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"strings"
 
 	"github.com/Sternrassler/s0lite/internal/core"
@@ -90,7 +91,7 @@ func evaluateGoldenTests(rules []RuleSpec, tests []RouterTestSpec) []goldenTestR
 			continue
 		}
 
-		firstIdx, _ := EvaluateRules(rules, test.Prompt)
+		firstIdx, _ := evaluateRules(rules, test.Prompt)
 		res := goldenTestResult{
 			Index:          cfgIdx,
 			ExpectTier:     test.ExpectTier,
@@ -102,7 +103,7 @@ func evaluateGoldenTests(rules []RuleSpec, tests []RouterTestSpec) []goldenTestR
 				res.Warning = fmt.Sprintf(
 					"router.tests[%d]: erwartetes Tier %q, tatsächlich unmatched",
 					cfgIdx,
-					core.SanitizeSingleLineTrimmed(test.ExpectTier),
+					termtext.SanitizeSingleLineTrimmed(test.ExpectTier),
 				)
 			}
 		} else {
@@ -113,7 +114,7 @@ func evaluateGoldenTests(rules []RuleSpec, tests []RouterTestSpec) []goldenTestR
 				res.Warning = fmt.Sprintf(
 					"router.tests[%d]: erwartetes unmatched, tatsächlich Tier %q (router.rules[%d])",
 					cfgIdx,
-					core.SanitizeSingleLineTrimmed(res.ActualTier),
+					termtext.SanitizeSingleLineTrimmed(res.ActualTier),
 					res.MatchedRuleIdx,
 				)
 			} else {
@@ -122,8 +123,8 @@ func evaluateGoldenTests(rules []RuleSpec, tests []RouterTestSpec) []goldenTestR
 					res.Warning = fmt.Sprintf(
 						"router.tests[%d]: erwartetes Tier %q, tatsächlich Tier %q (router.rules[%d])",
 						cfgIdx,
-						core.SanitizeSingleLineTrimmed(test.ExpectTier),
-						core.SanitizeSingleLineTrimmed(res.ActualTier),
+						termtext.SanitizeSingleLineTrimmed(test.ExpectTier),
+						termtext.SanitizeSingleLineTrimmed(res.ActualTier),
 						res.MatchedRuleIdx,
 					)
 				}
@@ -136,7 +137,7 @@ func evaluateGoldenTests(rules []RuleSpec, tests []RouterTestSpec) []goldenTestR
 
 func (e *Extension) runRouterCheck() (int, error) {
 	rc := e.LoadConfig()
-	reachabilityWarnings := ValidateRuleReachability(rc.Rules)
+	reachabilityWarnings := validateRuleReachability(rc.Rules)
 	goldenResults := evaluateGoldenTests(rc.Rules, rc.Tests)
 
 	var passedCount, failedCount, skippedCount int
@@ -155,13 +156,13 @@ func (e *Extension) runRouterCheck() (int, error) {
 	if len(rc.Errors) > 0 {
 		u.Write(fmt.Sprintf("Errors (%d):\n", len(rc.Errors)), core.WriteOptions{Color: "warning"})
 		for _, errMsg := range rc.Errors {
-			u.Write("  - "+core.SanitizeSingleLineTrimmed(errMsg)+"\n", core.WriteOptions{Color: "warning"})
+			u.Write("  - "+termtext.SanitizeSingleLineTrimmed(errMsg)+"\n", core.WriteOptions{Color: "warning"})
 		}
 	}
 	if len(reachabilityWarnings) > 0 {
 		u.Write(fmt.Sprintf("Reachability warnings (%d):\n", len(reachabilityWarnings)), core.WriteOptions{Color: "warning"})
 		for _, warnMsg := range reachabilityWarnings {
-			u.Write("  - "+core.SanitizeSingleLineTrimmed(warnMsg)+"\n", core.WriteOptions{Color: "warning"})
+			u.Write("  - "+termtext.SanitizeSingleLineTrimmed(warnMsg)+"\n", core.WriteOptions{Color: "warning"})
 		}
 	}
 
@@ -173,17 +174,17 @@ func (e *Extension) runRouterCheck() (int, error) {
 			switch {
 			case r.Skipped:
 				line := fmt.Sprintf("  SKIP router.tests[%d]: ungültiges Schema (siehe Errors)", r.Index)
-				u.Write(core.SanitizeSingleLineTrimmed(line)+"\n", core.WriteOptions{Color: "warning"})
+				u.Write(termtext.SanitizeSingleLineTrimmed(line)+"\n", core.WriteOptions{Color: "warning"})
 			case r.Passed:
 				line := fmt.Sprintf("  PASS router.tests[%d]: expect=%s actual=%s",
 					r.Index,
 					tierLabelOrUnmatched(r.ExpectTier),
 					tierLabelOrUnmatched(r.ActualTier),
 				)
-				u.Write(core.SanitizeSingleLineTrimmed(line)+"\n", core.WriteOptions{})
+				u.Write(termtext.SanitizeSingleLineTrimmed(line)+"\n", core.WriteOptions{})
 			default:
 				line := "  FAIL " + r.Warning
-				u.Write(core.SanitizeSingleLineTrimmed(line)+"\n", core.WriteOptions{Color: "warning"})
+				u.Write(termtext.SanitizeSingleLineTrimmed(line)+"\n", core.WriteOptions{Color: "warning"})
 			}
 		}
 	}
@@ -204,7 +205,7 @@ func (e *Extension) runRouterCheck() (int, error) {
 		len(rc.Errors),
 		len(reachabilityWarnings),
 	)
-	u.Write(core.SanitizeSingleLineTrimmed(summaryLine)+"\n", summaryOpts)
+	u.Write(termtext.SanitizeSingleLineTrimmed(summaryLine)+"\n", summaryOpts)
 
 	if !ok {
 		return 1, fmt.Errorf("Router-Check fehlgeschlagen (%d Fehler, %d Golden-Abweichungen)", len(rc.Errors), failedCount)
@@ -237,7 +238,7 @@ func (e *Extension) cacheGuardContextReport(
 	baseProv, baseModel string,
 	selectedTier *TierSpec,
 ) string {
-	cg := LoadCacheGuardConfig(cfg)
+	cg := loadCacheGuardConfig(cfg)
 
 	e.cacheTel.mu.Lock()
 	hasTel := e.cacheTel.hasTelemetry
@@ -286,7 +287,7 @@ func (e *Extension) runRouterTest(prompt string) (int, error) {
 	baseProv, baseModel := core.ActiveProviderAndModel(cfg)
 	tierMap, _ := tiersForProvider(rc, baseProv)
 
-	firstIdx, _ := EvaluateRules(rc.Rules, prompt)
+	firstIdx, _ := evaluateRules(rc.Rules, prompt)
 	var matches []ruleMatchInfo
 	if firstIdx >= 0 {
 		for i := firstIdx; i < len(rc.Rules); i++ {
@@ -322,9 +323,9 @@ func (e *Extension) runRouterTest(prompt string) (int, error) {
 	cacheDesc := e.cacheGuardContextReport(rc, tierMap, cfg, baseProv, baseModel, selectedTier)
 
 	u := e.ui()
-	u.Write(core.SanitizeSingleLineTrimmed("Router test: prompt="+core.SanitizeSingleLineTrimmed(prompt))+"\n", core.WriteOptions{})
-	u.Write(core.SanitizeSingleLineTrimmed("  mode: "+modeDesc)+"\n", core.WriteOptions{})
-	u.Write(core.SanitizeSingleLineTrimmed("  cache_guard: "+cacheDesc)+"\n", core.WriteOptions{})
+	u.Write(termtext.SanitizeSingleLineTrimmed("Router test: prompt="+termtext.SanitizeSingleLineTrimmed(prompt))+"\n", core.WriteOptions{})
+	u.Write(termtext.SanitizeSingleLineTrimmed("  mode: "+modeDesc)+"\n", core.WriteOptions{})
+	u.Write(termtext.SanitizeSingleLineTrimmed("  cache_guard: "+cacheDesc)+"\n", core.WriteOptions{})
 
 	if selectedMatch != nil && selectedTier != nil {
 		targetProv := effectiveProviderForTier(cfg, llm.Provider{Name: baseProv}, baseProv, *selectedTier)
@@ -338,7 +339,7 @@ func (e *Extension) runRouterTest(prompt string) (int, error) {
 			targetReasoning,
 			selectedMatch.cfgIdx,
 		)
-		u.Write(core.SanitizeSingleLineTrimmed(selectedLine)+"\n", core.WriteOptions{})
+		u.Write(termtext.SanitizeSingleLineTrimmed(selectedLine)+"\n", core.WriteOptions{})
 	} else {
 		selectedNote := "unmatched"
 		if len(matches) > 0 {
@@ -348,7 +349,7 @@ func (e *Extension) runRouterTest(prompt string) (int, error) {
 				selectedNote = "unmatched (kein treffendes Tier im aktiven Provider-Mapping)"
 			}
 		}
-		u.Write(core.SanitizeSingleLineTrimmed("  Selected: "+selectedNote)+"\n", core.WriteOptions{})
+		u.Write(termtext.SanitizeSingleLineTrimmed("  Selected: "+selectedNote)+"\n", core.WriteOptions{})
 	}
 
 	if len(matches) == 0 {
@@ -361,7 +362,7 @@ func (e *Extension) runRouterTest(prompt string) (int, error) {
 				reason = "-"
 			}
 			line := fmt.Sprintf("    - router.rules[%d]: tier=%s, reason=%s", m.cfgIdx, m.rule.Tier, reason)
-			u.Write(core.SanitizeSingleLineTrimmed(line)+"\n", core.WriteOptions{})
+			u.Write(termtext.SanitizeSingleLineTrimmed(line)+"\n", core.WriteOptions{})
 		}
 	}
 

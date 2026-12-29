@@ -15,7 +15,7 @@ func TestLoadCacheGuardConfigDefaultsAndExplicitZeroFalse(t *testing.T) {
 		t.Fatalf("NewConfig: %v", err)
 	}
 
-	got := LoadCacheGuardConfig(cfg)
+	got := loadCacheGuardConfig(cfg)
 	if !got.Enabled || got.DowngradeMaxContextTokens != DefaultCacheGuardMaxTokens || !got.AllowOnColdCache {
 		t.Fatalf("unexpected defaults: %+v", got)
 	}
@@ -31,15 +31,15 @@ func TestLoadCacheGuardConfigDefaultsAndExplicitZeroFalse(t *testing.T) {
 	}, true); err != nil {
 		t.Fatalf("cfg.Save: %v", err)
 	}
-	got = LoadCacheGuardConfig(cfg)
+	got = loadCacheGuardConfig(cfg)
 	if got.Enabled || got.DowngradeMaxContextTokens != 0 || got.AllowOnColdCache {
 		t.Fatalf("explicit false/0 overwritten: %+v", got)
 	}
 }
 
 func TestCacheTelemetryDecisionTableAndGenerationGuard(t *testing.T) {
-	var tel CacheTelemetry
-	cfg := DefaultCacheGuardConfig()
+	var tel cacheTelemetry
+	cfg := defaultCacheGuardConfig()
 
 	// Unknown / cold cache allowed when allow_on_cold_cache=true.
 	if ok, _ := tel.CheckSwitch(cfg, "gemini", "pro", 2, "codex", "mini", 1, false, false); !ok {

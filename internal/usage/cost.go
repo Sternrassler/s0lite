@@ -59,7 +59,7 @@ func priceRef(modelID string, entry *PriceEntry) string {
 }
 
 func tokensTimes(tokens int, price Decimal) Decimal {
-	return NewDecimal(int64(tokens), 0).Mul(price).Scaleb(-6)
+	return newDecimal(int64(tokens), 0).Mul(price).Scaleb(-6)
 }
 
 func normalizeServiceMode(mode string) string {
@@ -127,8 +127,8 @@ func ComputeCost(use TokenUsage, table *PriceTable, on Date) (CostResult, error)
 		big.NewInt(int64(use.CacheWriteUnspecified)),
 	)
 	price := entry.decimals()
-	cacheWrite := DecimalFromInt(cacheWriteShortTokens).Mul(price[2]).
-		Add(NewDecimal(int64(use.CacheWriteLong), 0).Mul(price[3])).Scaleb(-6)
+	cacheWrite := decimalFromInt(cacheWriteShortTokens).Mul(price[2]).
+		Add(newDecimal(int64(use.CacheWriteLong), 0).Mul(price[3])).Scaleb(-6)
 	partDecimals := [4]Decimal{
 		tokensTimes(use.InputUncached, price[0]),
 		tokensTimes(use.CacheRead, price[1]),

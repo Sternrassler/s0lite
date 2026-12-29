@@ -51,7 +51,7 @@ func TestCleanANSIAndCarriageReturn(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := Clean(tc.in); got != tc.want {
+			if got := clean(tc.in); got != tc.want {
 				t.Fatalf("Clean(%q) = %q, erwartet %q", tc.in, got, tc.want)
 			}
 		})
@@ -104,9 +104,9 @@ func TestShellPersistenceExitCodesSyntaxErrorAndFragmentedReads(t *testing.T) {
 	// Fragmentierte Reads über Chunk-Grenzen direkt auf handleChunk prüfen.
 	sh := newShell(99, mgr)
 	marker := "[s0:deadbeef:"
-	p := &PTY{
+	p := &terminalPTY{
 		Marker:   marker,
-		MarkerRe: MarkerRegex(marker),
+		MarkerRe: markerRegex(marker),
 	}
 	sh.pty = p
 	sh.running = true
@@ -662,7 +662,7 @@ func TestManagerSessionCwdAndTerminalCwdHook(t *testing.T) {
 	// 6. Bei fehlender/unlesbarer PID einer laufenden Shell liefert SessionCwd false und terminal.cwd einen Fehler.
 	badShell := mgr.getOrCreateShell(99)
 	badShell.mu.Lock()
-	badShell.pty = &PTY{PID: 0}
+	badShell.pty = &terminalPTY{PID: 0}
 	badShell.mu.Unlock()
 	if cwdBad, okBad := mgr.SessionCwd(99); okBad || cwdBad != "" {
 		t.Fatalf("SessionCwd(99) mit PID=0 = (%q, %v), erwartet (\"\", false)", cwdBad, okBad)
@@ -673,7 +673,7 @@ func TestManagerSessionCwdAndTerminalCwdHook(t *testing.T) {
 
 	// 6b. Ohne lesbares procfs (/proc/<pid>/cwd) oder bei gelöschtem Verzeichnis liefert SessionCwd fail-closed false.
 	badShell.mu.Lock()
-	badShell.pty = &PTY{PID: os.Getpid()}
+	badShell.pty = &terminalPTY{PID: os.Getpid()}
 	badShell.mu.Unlock()
 
 	origReadProcCwdLink := readProcCwdLink

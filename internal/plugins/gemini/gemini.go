@@ -29,8 +29,8 @@ const (
 	DefaultURL = "https://generativelanguage.googleapis.com/v1beta"
 )
 
-// Preset liefert das vorkonfigurierte Google-Gemini-Provider-Preset.
-func Preset() llm.Provider {
+// preset liefert das vorkonfigurierte Google-Gemini-Provider-Preset.
+func preset() llm.Provider {
 	return llm.Provider{
 		Name:   PresetName,
 		Title:  "Google Gemini",
@@ -45,8 +45,8 @@ func Preset() llm.Provider {
 	}
 }
 
-// OAuthPreset liefert das vorkonfigurierte Google-Gemini-OAuth-Provider-Preset.
-func OAuthPreset() llm.Provider {
+// oAuthPreset liefert das vorkonfigurierte Google-Gemini-OAuth-Provider-Preset.
+func oAuthPreset() llm.Provider {
 	return llm.Provider{
 		Name:   OAuthPresetName,
 		Title:  "Google Gemini (OAuth)",
@@ -64,8 +64,8 @@ func OAuthPreset() llm.Provider {
 	}
 }
 
-// Adapter implementiert die Google Gemini API sowie Preset-, OAuth-, Auth- und Models-Hooks.
-type Adapter struct {
+// geminiAdapter implementiert die Google Gemini API sowie Preset-, OAuth-, Auth- und Models-Hooks.
+type geminiAdapter struct {
 	AuthURL      string
 	TokenURL     string
 	ClientID     string
@@ -79,18 +79,18 @@ type Adapter struct {
 	cfgCache auth.ConfigCache
 }
 
-// NewAdapter erzeugt einen neuen Gemini-Provider-Adapter.
-func NewAdapter() *Adapter {
-	return &Adapter{}
+// newAdapter erzeugt einen neuen Gemini-Provider-Adapter.
+func newAdapter() *geminiAdapter {
+	return &geminiAdapter{}
 }
 
 // Plugin liefert das gebündelte Plugin s0lite/gemini für die PluginRegistry.
 func Plugin() core.Plugin {
-	return NewAdapter().Plugin()
+	return newAdapter().Plugin()
 }
 
 // Plugin liefert das gebündelte core.Plugin für diesen Adapter.
-func (a *Adapter) Plugin() core.Plugin {
+func (a *geminiAdapter) Plugin() core.Plugin {
 	return core.Plugin{
 		Name: PluginName,
 		Meta: core.PluginMeta{
@@ -108,11 +108,11 @@ func (a *Adapter) Plugin() core.Plugin {
 	}
 }
 
-func (a *Adapter) onConfigLoad(call *core.Call) error {
-	return llm.MergePresetOnConfigLoad(call, a.cfgCache.Remember, Preset(), OAuthPreset())
+func (a *geminiAdapter) onConfigLoad(call *core.Call) error {
+	return llm.MergePresetOnConfigLoad(call, a.cfgCache.Remember, preset(), oAuthPreset())
 }
 
-func (a *Adapter) onLLMAuth(call *core.Call) error {
+func (a *geminiAdapter) onLLMAuth(call *core.Call) error {
 	return llm.HandleAuthHook(
 		call,
 		func(prov llm.Provider, _ *http.Request) bool { return prov.EffectiveAPI() == "gemini" },
@@ -139,7 +139,7 @@ func (a *Adapter) onLLMAuth(call *core.Call) error {
 	)
 }
 
-func (a *Adapter) onLLMAuthReady(call *core.Call) error {
+func (a *geminiAdapter) onLLMAuthReady(call *core.Call) error {
 	return llm.HandleAuthReadyHook(
 		call,
 		func(prov llm.Provider) bool { return prov.EffectiveAPI() == "gemini" },
@@ -149,7 +149,7 @@ func (a *Adapter) onLLMAuthReady(call *core.Call) error {
 	)
 }
 
-func (a *Adapter) onLLMModels(call *core.Call) error {
+func (a *geminiAdapter) onLLMModels(call *core.Call) error {
 	return llm.HandleModelsHook(
 		call,
 		func(prov llm.Provider) bool { return prov.EffectiveAPI() == "gemini" },
@@ -157,12 +157,12 @@ func (a *Adapter) onLLMModels(call *core.Call) error {
 	)
 }
 
-func (a *Adapter) onLLMAPI(call *core.Call) error {
+func (a *geminiAdapter) onLLMAPI(call *core.Call) error {
 	return llm.HandleAPIHook(call, "gemini", a.Complete)
 }
 
 // Models ruft GET /models?pageSize=1000 ab, filtert auf generateContent und entfernt das Präfix "models/".
-func (a *Adapter) Models(ctx context.Context, client *llm.Client, provider llm.Provider) ([]string, error) {
+func (a *geminiAdapter) Models(ctx context.Context, client *llm.Client, provider llm.Provider) ([]string, error) {
 	if client == nil {
 		client = llm.DefaultClient
 	}
@@ -683,7 +683,7 @@ func (s *geminiSSEState) buildResponse(modelID string) (llm.Response, error) {
 
 // Complete führt eine Anfrage gegen die Gemini Streaming API
 // (POST /models/<model>:streamGenerateContent?alt=sse) aus.
-func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Request) (llm.Response, error) {
+func (a *geminiAdapter) Complete(ctx context.Context, client *llm.Client, req llm.Request) (llm.Response, error) {
 	if client == nil {
 		client = llm.DefaultClient
 	}

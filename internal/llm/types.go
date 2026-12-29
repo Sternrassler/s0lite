@@ -249,8 +249,8 @@ func CloneMessages(messages []Message) []Message {
 	return out
 }
 
-// Plain gibt eine tiefe Kopie von messages ohne _extras zurück, ohne die Eingabe zu mutieren.
-func Plain(messages []Message) []Message {
+// llmPlain gibt eine tiefe Kopie von messages ohne _extras zurück, ohne die Eingabe zu mutieren.
+func llmPlain(messages []Message) []Message {
 	if messages == nil {
 		return nil
 	}
@@ -554,7 +554,7 @@ func MergePresetOnConfigLoad(call *core.Call, remember func(*core.Config), prese
 	}
 	m, _ := call.Result.(map[string]any)
 	for _, preset := range presets {
-		m = MergeProviderPreset(m, preset)
+		m = mergeProviderPreset(m, preset)
 	}
 	call.Result = m
 	return nil

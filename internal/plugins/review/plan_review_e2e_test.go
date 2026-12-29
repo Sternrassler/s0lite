@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"encoding/json"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -74,8 +75,8 @@ func TestRunReviewPlanToolCrossVendorAnd429Fallback(t *testing.T) {
 	})
 
 	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
-	tracker := NewWriterTracker(cfg, nil)
-	tracker.recordCall("task-e2e", "codex-rev", "gpt-6-sol", false)
+	tracker := cascade.NewWriterTracker(cfg, nil)
+	tracker.RecordCall("task-e2e", "codex-rev", "gpt-6-sol", false)
 
 	ext := &Extension{
 		Config:   cfg,
@@ -98,7 +99,7 @@ func TestRunReviewPlanToolCrossVendorAnd429Fallback(t *testing.T) {
 		t.Fatalf("expected OK=true, got %+v", res)
 	}
 
-	var rep PlanReviewReport
+	var rep planReviewReport
 	if err := json.Unmarshal([]byte(res.Text), &rep); err != nil {
 		t.Fatalf("unmarshal report failed: %v (text=%q)", err, res.Text)
 	}
@@ -220,8 +221,8 @@ func TestRunReviewPlanToolPartial429AndTimeoutFailover(t *testing.T) {
 			TaskID:   "plan-partial-task",
 			Now:      func() time.Time { return now },
 		}
-		ext.Tracker = NewWriterTracker(cfg, nil)
-		ext.Tracker.recordCall("plan-partial-task", "codex", "gpt-6.2-sol", false)
+		ext.Tracker = cascade.NewWriterTracker(cfg, nil)
+		ext.Tracker.RecordCall("plan-partial-task", "codex", "gpt-6.2-sol", false)
 		return ext
 	}
 
@@ -237,7 +238,7 @@ func TestRunReviewPlanToolPartial429AndTimeoutFailover(t *testing.T) {
 	if res1.OK == nil || !*res1.OK {
 		t.Fatalf("erwartete OK=true nach Failover auf zweiten Reviewer, bekam: %+v", res1)
 	}
-	var rep1 PlanReviewReport
+	var rep1 planReviewReport
 	if err := json.Unmarshal([]byte(res1.Text), &rep1); err != nil {
 		t.Fatalf("unmarshal rep1: %v", err)
 	}
@@ -260,7 +261,7 @@ func TestRunReviewPlanToolPartial429AndTimeoutFailover(t *testing.T) {
 	if res2.OK == nil || !*res2.OK {
 		t.Fatalf("erwartete OK=true nach Timeout-Failover, bekam: %+v", res2)
 	}
-	var rep2 PlanReviewReport
+	var rep2 planReviewReport
 	if err := json.Unmarshal([]byte(res2.Text), &rep2); err != nil {
 		t.Fatalf("unmarshal rep2: %v", err)
 	}
@@ -280,7 +281,7 @@ func TestRunReviewPlanToolPartial429AndTimeoutFailover(t *testing.T) {
 	if res3.OK == nil || *res3.OK {
 		t.Fatalf("erwartete OK=false bei Partial-Fallback, bekam: %+v", res3)
 	}
-	var rep3 PlanReviewReport
+	var rep3 planReviewReport
 	if err := json.Unmarshal([]byte(res3.Text), &rep3); err != nil {
 		t.Fatalf("unmarshal rep3: %v", err)
 	}

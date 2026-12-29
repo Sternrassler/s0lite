@@ -48,38 +48,18 @@ type Provider struct {
 	Extras      map[string]any    `json:"extras,omitempty"`
 }
 
+type providerAlias Provider
+
 type providerJSON struct {
-	Name        string            `json:"name,omitempty"`
-	Title       string            `json:"title,omitempty"`
-	Description string            `json:"description,omitempty"`
-	URL         string            `json:"url,omitempty"`
-	Key         *string           `json:"key,omitempty"`
-	API         string            `json:"api,omitempty"`
-	Body        map[string]any    `json:"body,omitempty"`
-	Headers     map[string]string `json:"headers,omitempty"`
-	Ask         []string          `json:"ask,omitempty"`
-	Placement   string            `json:"placement,omitempty"`
-	Reasoning   *ReasoningConfig  `json:"reasoning,omitempty"`
-	Models      map[string]any    `json:"models,omitempty"`
-	Extras      map[string]any    `json:"extras,omitempty"`
+	providerAlias
+	Key       *string          `json:"key,omitempty"`
+	Reasoning *ReasoningConfig `json:"reasoning,omitempty"`
 }
 
 // MarshalJSON serialisiert Provider unter Bewahrung des Unterschieds zwischen
 // fehlendem Key und explizit leerem Key ("").
 func (p Provider) MarshalJSON() ([]byte, error) {
-	wire := providerJSON{
-		Name:        p.Name,
-		Title:       p.Title,
-		Description: p.Description,
-		URL:         p.URL,
-		API:         p.API,
-		Body:        p.Body,
-		Headers:     p.Headers,
-		Ask:         p.Ask,
-		Placement:   p.Placement,
-		Models:      p.Models,
-		Extras:      p.Extras,
-	}
+	wire := providerJSON{providerAlias: providerAlias(p)}
 	if p.Key != "" {
 		k := p.Key
 		wire.Key = &k
@@ -101,19 +81,10 @@ func (p *Provider) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	*p = Provider{
-		Name:        wire.Name,
-		Title:       wire.Title,
-		Description: wire.Description,
-		URL:         wire.URL,
-		API:         wire.API,
-		Body:        wire.Body,
-		Headers:     wire.Headers,
-		Ask:         wire.Ask,
-		Placement:   wire.Placement,
-		Models:      wire.Models,
-		Extras:      wire.Extras,
-	}
+	*p = Provider(wire.providerAlias)
+	p.Key = ""
+	p.HasKey = false
+	p.Reasoning = ReasoningConfig{}
 	if wire.Reasoning != nil {
 		p.Reasoning = *wire.Reasoning
 	}
@@ -203,8 +174,8 @@ func (p Provider) Clone() Provider {
 	return cp
 }
 
-// ProviderFromMap erzeugt einen normalisierten Provider aus einer Konfigurations-Map.
-func ProviderFromMap(name string, m map[string]any) Provider {
+// providerFromMap erzeugt einen normalisierten Provider aus einer Konfigurations-Map.
+func providerFromMap(name string, m map[string]any) Provider {
 	p := Provider{Name: name}
 	if m == nil {
 		p.Normalize()
@@ -277,7 +248,7 @@ func ProviderFromConfig(cfg *core.Config, name string) (Provider, bool) {
 	if !ok {
 		return Provider{}, false
 	}
-	return ProviderFromMap(name, m), true
+	return providerFromMap(name, m), true
 }
 
 func placementRank(p string) int {
@@ -304,7 +275,7 @@ func ListProviders(cfg *core.Config) []Provider {
 	out := make([]Provider, 0, len(raw))
 	for name, entry := range raw {
 		m, _ := entry.(map[string]any)
-		out = append(out, ProviderFromMap(name, m))
+		out = append(out, providerFromMap(name, m))
 	}
 	slices.SortFunc(out, func(a, b Provider) int {
 		if c := cmp.Compare(placementRank(a.Placement), placementRank(b.Placement)); c != 0 {
@@ -377,9 +348,9 @@ func providerToMap(p Provider) map[string]any {
 	return out
 }
 
-// MergeProviderPreset führt ein einzelnes Provider-Preset als Basis unter die in data
+// mergeProviderPreset führt ein einzelnes Provider-Preset als Basis unter die in data
 // geladenen Provider-Einstellungen aus config.json zusammen (config.json hat Vorrang).
-func MergeProviderPreset(data map[string]any, preset Provider) map[string]any {
+func mergeProviderPreset(data map[string]any, preset Provider) map[string]any {
 	if data == nil {
 		data = make(map[string]any)
 	}

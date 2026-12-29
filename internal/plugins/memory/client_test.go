@@ -49,9 +49,9 @@ func TestClientConnectMissingToolClosesTransport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cli := NewClient(2 * time.Second)
+	cli := newClient(2 * time.Second)
 	err = cli.Connect(context.Background(), mcpCli)
-	var merr *Error
+	var merr *memoryError
 	if !errors.As(err, &merr) || merr.Code != ErrUnavailable {
 		t.Fatalf("expected unavailable for missing required tools, got %v", err)
 	}
@@ -71,9 +71,9 @@ func TestClientConnectTimeoutReturnsTimeoutAndCloses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cli := NewClient(50 * time.Millisecond)
+	cli := newClient(50 * time.Millisecond)
 	err = cli.Connect(context.Background(), mcpCli)
-	var merr *Error
+	var merr *memoryError
 	if !errors.As(err, &merr) || merr.Code != ErrTimeout {
 		t.Fatalf("expected timeout on slow tools/list, got %v", err)
 	}
@@ -95,7 +95,7 @@ func TestClientConnectAndCallSuccessAndClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cli := NewClient(2 * time.Second)
+	cli := newClient(2 * time.Second)
 	if err := cli.Connect(context.Background(), mcpCli); err != nil {
 		t.Fatalf("Connect failed: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestClientConnectAndCallSuccessAndClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CallTool failed: %v", err)
 	}
-	res, err := UnmarshalResult[RecallResult](raw)
+	res, err := unmarshalResult[recallResult](raw)
 	if err != nil || len(res.Items) != 1 || res.Items[0].ID != "1" {
 		t.Fatalf("unexpected recall result: %+v err=%v", res, err)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"net/url"
 	"slices"
 	"strings"
@@ -31,9 +32,9 @@ func IsOAuthMode(mode string, hasKey, hasAuthHeader bool, targetURL *url.URL, to
 	return targetURL != nil && urlMatch != nil && urlMatch(targetURL)
 }
 
-// ValidateStaticToken prüft, ob mindestens ein Token vorhanden ist und ein Access-Token
+// validateStaticToken prüft, ob mindestens ein Token vorhanden ist und ein Access-Token
 // ohne Refresh-Token noch nicht abgelaufen ist.
-func ValidateStaticToken(toks EnvTokens, now time.Time, fallbackJWTExp bool, missingMsg, expiredMsg string) error {
+func validateStaticToken(toks EnvTokens, now time.Time, fallbackJWTExp bool, missingMsg, expiredMsg string) error {
 	if toks.AccessToken == "" && toks.RefreshToken == "" {
 		return errors.New(missingMsg)
 	}
@@ -41,34 +42,24 @@ func ValidateStaticToken(toks EnvTokens, now time.Time, fallbackJWTExp bool, mis
 		return nil
 	}
 	if strings.TrimSpace(toks.ExpiresAt) != "" {
-		if exp, ok := ParseExpiresAt(toks.ExpiresAt); ok && !exp.After(now) {
+		if exp, ok := parseExpiresAt(toks.ExpiresAt); ok && !exp.After(now) {
 			return errors.New(expiredMsg)
 		}
 		return nil
 	}
 	if fallbackJWTExp {
-		if expUnix, ok := ParseJWTExp(toks.AccessToken); ok && !time.Unix(expUnix, 0).After(now) {
+		if expUnix, ok := parseJWTExp(toks.AccessToken); ok && !time.Unix(expUnix, 0).After(now) {
 			return errors.New(expiredMsg)
 		}
 	}
 	return nil
 }
 
-// NeedsTokenRefresh prüft, ob das Access-Token erneuert werden muss (optional inkl. JWT-exp-Fallback).
-func NeedsTokenRefresh(toks EnvTokens, now time.Time, skew time.Duration, fallbackJWTExp bool) bool {
-	if !fallbackJWTExp {
-		return NeedsRefresh(toks, now, skew)
+func needsTokenRefresh(toks EnvTokens, now time.Time, skew time.Duration, fallbackJWTExp bool) bool {
+	if !fallbackJWTExp || strings.TrimSpace(toks.ExpiresAt) != "" || toks.RefreshToken == "" || toks.AccessToken == "" {
+		return needsRefresh(toks, now, skew)
 	}
-	if toks.RefreshToken == "" {
-		return false
-	}
-	if toks.AccessToken == "" {
-		return true
-	}
-	if strings.TrimSpace(toks.ExpiresAt) != "" {
-		return TokenExpiringSoon(toks.ExpiresAt, now, skew)
-	}
-	if expUnix, ok := ParseJWTExp(toks.AccessToken); ok {
+	if expUnix, ok := parseJWTExp(toks.AccessToken); ok {
 		return time.Unix(expUnix, 0).Sub(now) < skew
 	}
 	return false
@@ -91,10 +82,10 @@ type RefreshTokenSpec struct {
 func EnsureFreshEnvToken(ctx context.Context, cfg *core.Config, mu *sync.Mutex, spec RefreshTokenSpec) (string, error) {
 	now := core.Now(spec.Now)
 	toks := ReadEnvTokens(cfg, spec.TokenSpec)
-	if err := ValidateStaticToken(toks, now, spec.FallbackJWTExp, spec.MissingMsg, spec.ExpiredMsg); err != nil {
+	if err := validateStaticToken(toks, now, spec.FallbackJWTExp, spec.MissingMsg, spec.ExpiredMsg); err != nil {
 		return "", err
 	}
-	if !NeedsTokenRefresh(toks, now, spec.RefreshSkew, spec.FallbackJWTExp) {
+	if !needsTokenRefresh(toks, now, spec.RefreshSkew, spec.FallbackJWTExp) {
 		return toks.AccessToken, nil
 	}
 
@@ -103,10 +94,10 @@ func EnsureFreshEnvToken(ctx context.Context, cfg *core.Config, mu *sync.Mutex, 
 
 	now = core.Now(spec.Now)
 	toks = ReadEnvTokens(cfg, spec.TokenSpec)
-	if err := ValidateStaticToken(toks, now, spec.FallbackJWTExp, spec.MissingMsg, spec.ExpiredMsg); err != nil {
+	if err := validateStaticToken(toks, now, spec.FallbackJWTExp, spec.MissingMsg, spec.ExpiredMsg); err != nil {
 		return "", err
 	}
-	if !NeedsTokenRefresh(toks, now, spec.RefreshSkew, spec.FallbackJWTExp) {
+	if !needsTokenRefresh(toks, now, spec.RefreshSkew, spec.FallbackJWTExp) {
 		return toks.AccessToken, nil
 	}
 
@@ -198,7 +189,7 @@ func HandleChooseAuthMode(ctx context.Context, call *core.Call, cfg *core.Config
 	normalized := strings.ToLower(strings.TrimSpace(selectedMode))
 	switch normalized {
 	case "api_key", "api-key", "apikey":
-		return HandleAPIKeyAuth(ctx, call, cfg, hooks, ui, spec.PresetName, spec.ProviderLabel, spec.DefaultKeyEnv, spec.EffectiveKeyExpr)
+		return handleAPIKeyAuth(ctx, call, cfg, hooks, ui, spec.PresetName, spec.ProviderLabel, spec.DefaultKeyEnv, spec.EffectiveKeyExpr)
 	}
 	for _, oc := range spec.OAuthChoices {
 		if normalized == oc.Value {
@@ -212,9 +203,9 @@ func HandleChooseAuthMode(ctx context.Context, call *core.Call, cfg *core.Config
 	return nil
 }
 
-// HandleAPIKeyAuth führt den interaktiven API-Key-Dialog (beibehalten/ersetzen/neu eingeben)
+// handleAPIKeyAuth führt den interaktiven API-Key-Dialog (beibehalten/ersetzen/neu eingeben)
 // und speichert Schlüssel sowie Auth-Modus "api-key".
-func HandleAPIKeyAuth(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI, presetName, providerLabel, defaultEnvName, effectiveKeyExpr string) error {
+func handleAPIKeyAuth(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI, presetName, providerLabel, defaultEnvName, effectiveKeyExpr string) error {
 	keyExpr := effectiveKeyExpr
 	if keyExpr == "" {
 		keyExpr = "$" + defaultEnvName
@@ -298,7 +289,7 @@ func PromptKeepOrNewOAuthLogin(ctx context.Context, call *core.Call, cfg *core.C
 	}
 	choiceBox := core.NewBox()
 	choiceBox.Label = dialogLabel
-	choiceBox.Note = core.SanitizeTerminalText(note)
+	choiceBox.Note = termtext.SanitizeTerminalText(note)
 	choiceBox.Choices = []core.Choice{
 		{Value: "keep", Label: "keep", Description: "Bestehenden Login beibehalten", Current: true},
 		{Value: "new", Label: "new", Description: newDesc},
@@ -322,10 +313,10 @@ func PromptKeepOrNewOAuthLogin(ctx context.Context, call *core.Call, cfg *core.C
 // ResolveTokenExpiry ermittelt den Ablaufzeitpunkt aus ExpiresAt oder optional per JWT-exp-Fallback.
 func ResolveTokenExpiry(toks EnvTokens, fallbackJWTExp bool) (time.Time, bool) {
 	if strings.TrimSpace(toks.ExpiresAt) != "" {
-		return ParseExpiresAt(toks.ExpiresAt)
+		return parseExpiresAt(toks.ExpiresAt)
 	}
 	if fallbackJWTExp {
-		if expUnix, ok := ParseJWTExp(toks.AccessToken); ok {
+		if expUnix, ok := parseJWTExp(toks.AccessToken); ok {
 			return time.Unix(expUnix, 0), true
 		}
 	}

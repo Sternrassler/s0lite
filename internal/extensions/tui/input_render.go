@@ -3,6 +3,7 @@ package tui
 import (
 	"cmp"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"os"
 	"slices"
 	"strings"
@@ -42,7 +43,7 @@ func (i *InputExtension) menuItemsForBox(box *Box) (items []menuItem, isChoiceMe
 }
 
 func buildChoiceMenuItems(choices []core.Choice, text string, freeInput bool) []menuItem {
-	filtered := FilterChoices(choices, text)
+	filtered := filterChoices(choices, text)
 	var items []menuItem
 	if freeInput {
 		if trimmed := strings.TrimSpace(text); trimmed != "" {
@@ -198,12 +199,12 @@ func (i *InputExtension) renderBoxLines(box *Box, cols int, final bool) []string
 	ruleText := strings.Repeat("─", cols)
 	topRule := ruleText
 	if box.Label != "" {
-		prefix := "─ " + core.SanitizeSingleLine(box.Label) + " "
-		rem := cols - core.Cells(prefix)
+		prefix := "─ " + termtext.SanitizeSingleLine(box.Label) + " "
+		rem := cols - termtext.Cells(prefix)
 		if rem > 0 {
 			topRule = prefix + strings.Repeat("─", rem)
 		} else {
-			topRule = Cut(prefix, cols)
+			topRule = cut(prefix, cols)
 		}
 	}
 	topRule = u.Paint(topRule, "rule", false)
@@ -213,7 +214,7 @@ func (i *InputExtension) renderBoxLines(box *Box, cols int, final bool) []string
 
 	disp := box.displayText()
 	rs := []rune(disp)
-	spans := wrapWithSpans(disp, contentWidth)
+	spans := termtext.WrapSpans(disp, contentWidth)
 	selStart, selEnd, hasSel := box.Selection()
 	cursorRow, _, _ := box.visualCursor(contentWidth)
 	dumbMode := !final && !box.KeysOnly && u != nil && u.TTY() && isDumbTerm()
@@ -228,7 +229,7 @@ func (i *InputExtension) renderBoxLines(box *Box, cols int, final bool) []string
 		} else {
 			lineBuf.WriteString("  ")
 		}
-		for rIdx := sp.runeStart; rIdx < sp.runeEnd && rIdx < len(rs); rIdx++ {
+		for rIdx := sp.RuneStart; rIdx < sp.RuneEnd && rIdx < len(rs); rIdx++ {
 			chStr := string(rs[rIdx])
 			if dumbMode {
 				if rIdx == box.Pos {
@@ -260,14 +261,14 @@ func (i *InputExtension) renderBoxLines(box *Box, cols int, final bool) []string
 			lineBuf.WriteByte(']')
 			selClosed = true
 		}
-		if !final && !box.KeysOnly && rowIdx == cursorRow && box.Pos >= sp.runeEnd {
+		if !final && !box.KeysOnly && rowIdx == cursorRow && box.Pos >= sp.RuneEnd {
 			if dumbMode {
 				lineBuf.WriteByte('|')
 			} else {
 				lineBuf.WriteString(renderCursorCell(u, " "))
 			}
 		}
-		bodyLines = append(bodyLines, Cut(lineBuf.String(), cols))
+		bodyLines = append(bodyLines, cut(lineBuf.String(), cols))
 	}
 
 	lines := make([]string, 0, len(bodyLines)+2)
@@ -282,7 +283,7 @@ func renderCursorCell(u *core.UI, cell string) string {
 		return cell
 	}
 	if os.Getenv("NO_COLOR") == "" {
-		return "\x1b[7;" + core.Colors["highlight"] + "m" + cell + "\x1b[0m"
+		return "\x1b[7;" + core.ColorSGR("highlight") + "m" + cell + "\x1b[0m"
 	}
 	return "\x1b[7m" + cell + "\x1b[0m"
 }
@@ -294,9 +295,9 @@ func renderSelectionCell(u *core.UI, cell string) string {
 	return "\x1b[7m" + cell + "\x1b[0m"
 }
 
-// RenderMenuLines formatiert Menüeinträge mit max. MENU_ROWS (bzw. rows-10), umbrochener
+// renderMenuLines formatiert Menüeinträge mit max. MENU_ROWS (bzw. rows-10), umbrochener
 // Beschreibung für den ausgewählten Eintrag und Scrollbar in der letzten Spalte.
-func RenderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int, cols, rows int) []string {
+func renderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int, cols, rows int) []string {
 	if len(items) == 0 {
 		return nil
 	}
@@ -318,9 +319,9 @@ func RenderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int,
 	cleanDescs := make([]string, len(items))
 	labelWidth := 0
 	for idx, it := range items {
-		cleanLabels[idx] = core.SanitizeSingleLine(it.label)
-		cleanDescs[idx] = core.SanitizeSingleLine(it.description)
-		if w := core.Cells(cleanLabels[idx]); w > labelWidth {
+		cleanLabels[idx] = termtext.SanitizeSingleLine(it.label)
+		cleanDescs[idx] = termtext.SanitizeSingleLine(it.description)
+		if w := termtext.Cells(cleanLabels[idx]); w > labelWidth {
 			labelWidth = w
 		}
 	}
@@ -348,9 +349,9 @@ func RenderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int,
 	descWidth := max(availCols-2-labelWidth-2, 8)
 
 	buildItemLines := func(idx int, _ menuItem) []string {
-		lbl := Cut(cleanLabels[idx], labelWidth)
+		lbl := cut(cleanLabels[idx], labelWidth)
 		desc := cleanDescs[idx]
-		pad := strings.Repeat(" ", max(0, labelWidth-core.Cells(lbl)))
+		pad := strings.Repeat(" ", max(0, labelWidth-termtext.Cells(lbl)))
 		prefix := "  "
 		lblOut := lbl
 		if idx == selectedIdx {
@@ -358,12 +359,12 @@ func RenderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int,
 			lblOut = u.Paint(lbl, "highlight", true)
 		}
 		if idx == selectedIdx && desc != "" {
-			wrappedDesc := core.WrapText(desc, descWidth)
+			wrappedDesc := termtext.WrapText(desc, descWidth)
 			out := make([]string, len(wrappedDesc))
-			out[0] = Cut(prefix+lblOut+pad+"  "+wrappedDesc[0], availCols)
+			out[0] = cut(prefix+lblOut+pad+"  "+wrappedDesc[0], availCols)
 			contPrefix := strings.Repeat(" ", 2+labelWidth+2)
 			for wi := 1; wi < len(wrappedDesc); wi++ {
-				out[wi] = Cut(contPrefix+wrappedDesc[wi], availCols)
+				out[wi] = cut(contPrefix+wrappedDesc[wi], availCols)
 			}
 			return out
 		}
@@ -371,7 +372,7 @@ func RenderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int,
 		if desc != "" {
 			line += "  " + u.Paint(desc, "muted", false)
 		}
-		return []string{Cut(line, availCols)}
+		return []string{cut(line, availCols)}
 	}
 
 	// Stelle sicher, dass selectedIdx im sichtbaren Zeilenbudget liegt
@@ -425,7 +426,7 @@ func RenderMenuLines(u *core.UI, items []menuItem, selectedIdx int, scroll *int,
 	}
 
 	for r := range barH {
-		w := core.Cells(flat[r])
+		w := termtext.Cells(flat[r])
 		pad := strings.Repeat(" ", max(0, availCols-w))
 		barChar := u.Paint("│", "rule", false)
 		if r >= thumbStart && r < thumbStart+thumbLen {
@@ -445,32 +446,32 @@ func (i *InputExtension) RenderAllLines(box *Box, cols, rows int) []string {
 	// Slots Above, Notes und Live bewahren bewusst SGR-/Cut-Formatierung (z. B. Statusline/Progress);
 	// die Bereinigung nicht vertrauenswürdiger Inhalte liegt in der Verantwortung der jeweiligen Hook-Geber.
 	for _, l := range i.Above(box) {
-		lines = append(lines, Cut(l, cols))
+		lines = append(lines, cut(l, cols))
 	}
 	for _, l := range i.Notes() {
-		lines = append(lines, Cut(l, cols))
+		lines = append(lines, cut(l, cols))
 	}
 	i.mu.Lock()
 	live := append([]string(nil), i.Live...)
 	i.mu.Unlock()
 	for _, l := range live {
-		lines = append(lines, Cut(l, cols))
+		lines = append(lines, cut(l, cols))
 	}
 
 	_, note := box.Snapshot()
-	if cleanNote := core.SanitizeSingleLine(note); strings.TrimSpace(cleanNote) != "" {
-		lines = append(lines, Cut(u.Paint(cleanNote, "warning", false), cols))
+	if cleanNote := termtext.SanitizeSingleLine(note); strings.TrimSpace(cleanNote) != "" {
+		lines = append(lines, cut(u.Paint(cleanNote, "warning", false), cols))
 	}
 
 	lines = append(lines, i.renderBoxLines(box, cols, false)...)
 
 	items, _ := i.menuItemsForBox(box)
 	if len(items) > 0 {
-		menuLines := RenderMenuLines(u, items, box.menuIdx, &box.menuScroll, cols, rows)
+		menuLines := renderMenuLines(u, items, box.menuIdx, &box.menuScroll, cols, rows)
 		lines = append(lines, menuLines...)
 	} else {
 		for _, h := range i.Hints(box) {
-			lines = append(lines, Cut(u.Paint(core.SanitizeSingleLine(h), "muted", false), cols))
+			lines = append(lines, cut(u.Paint(termtext.SanitizeSingleLine(h), "muted", false), cols))
 		}
 	}
 	return lines

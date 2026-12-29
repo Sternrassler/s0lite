@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"maps"
 	"math"
@@ -70,7 +71,7 @@ func (c *Client) CheckAuthReady(ctx context.Context, provider Provider) AuthRead
 		return AuthReadiness{
 			Status:          AuthStatusExcluded,
 			Mode:            AuthModeNone,
-			Reason:          core.SanitizeTerminalText(err.Error()),
+			Reason:          termtext.SanitizeTerminalText(err.Error()),
 			AuthContextHash: BuildAuthContextHash(prov.Name, prov.EffectiveAPI(), prov.URL, AuthModeNone, "error", ""),
 		}
 	}
@@ -126,8 +127,8 @@ func ReadHTTPError(resp *http.Response) error {
 	return readHTTPError(resp)
 }
 
-// CheckBufferLimit prüft, ob bufferedBytes das zulässige Antwortpufferlimit überschreitet.
-func CheckBufferLimit(bufferedBytes int) error {
+// checkBufferLimit prüft, ob bufferedBytes das zulässige Antwortpufferlimit überschreitet.
+func checkBufferLimit(bufferedBytes int) error {
 	if maxResponseBufferBytes > 0 && bufferedBytes > maxResponseBufferBytes {
 		return fmt.Errorf("%w: Antwortpuffer überschreitet %d Bytes", ErrResponseTooLarge, maxResponseBufferBytes)
 	}
@@ -298,7 +299,7 @@ func buildChatPayload(req Request) map[string]any {
 	if req.Model != "" {
 		payload["model"] = req.Model
 	}
-	payload["messages"] = Plain(req.Messages)
+	payload["messages"] = llmPlain(req.Messages)
 	if len(req.Tools) > 0 {
 		payload["tools"] = req.Tools
 	} else {
@@ -552,7 +553,7 @@ func hasNonSpaceRune(s string) bool {
 // StreamSSE liest einen Server-Sent-Events-Stream mit dem auf dem Client konfigurierten
 // SSE-Idle-Timeout (Client.SSEIdleTimeout bzw. Config "llm.sse_idle_timeout_seconds").
 func (c *Client) StreamSSE(ctx context.Context, body io.Reader, onEvent func(event, data string) error) error {
-	return StreamSSEWithIdleTimeout(ctx, body, c.sseIdleTimeout(), onEvent)
+	return streamSSEWithIdleTimeout(ctx, body, c.sseIdleTimeout(), onEvent)
 }
 
 type sseIdleWatchdog struct {
@@ -687,9 +688,9 @@ func sseIdleTimeoutError(receivedEvent bool, idleTimeout time.Duration) error {
 	return fmt.Errorf("%w (%w): SSE-Stream-Idle-Timeout nach %s", ErrUnavailable, ErrLocalTimeout, idleTimeout)
 }
 
-// StreamSSEWithIdleTimeout liest einen Server-Sent-Events-Stream unter Einhaltung der Zeilen-,
+// streamSSEWithIdleTimeout liest einen Server-Sent-Events-Stream unter Einhaltung der Zeilen-,
 // Stream-Größen- und Idle-Timeout-Limits (idleTimeout <= 0 deaktiviert das Idle-Timeout).
-func StreamSSEWithIdleTimeout(ctx context.Context, body io.Reader, idleTimeout time.Duration, onEvent func(event, data string) error) error {
+func streamSSEWithIdleTimeout(ctx context.Context, body io.Reader, idleTimeout time.Duration, onEvent func(event, data string) error) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -749,7 +750,7 @@ func finalizeSSEReadError(ctx context.Context, readErr error, acc *sseEventAccum
 	return readErr
 }
 
-// ChatAPI implementiert die Standard-API "chat" (POST <url>/chat/completions mit SSE-Streaming).
+// chatAPI implementiert die Standard-API "chat" (POST <url>/chat/completions mit SSE-Streaming).
 
 // RunSSEStream führt StreamSSE mit DefaultClient-Fallback aus und klassifiziert
 // Transport-, Timeout- und Abbruchfehler einheitlich für alle Provider-Adapter.
@@ -762,12 +763,12 @@ func RunSSEStream(ctx context.Context, client *Client, body io.Reader, receivedT
 		return nil
 	}
 	hasToken := receivedToken != nil && *receivedToken
-	return ClassifyStreamError(ctx, err, hasToken)
+	return classifyStreamError(ctx, err, hasToken)
 }
 
-// ClassifyStreamError ordnet einen SSE-Stream-Fehler anhand von Kontextstatus und
+// classifyStreamError ordnet einen SSE-Stream-Fehler anhand von Kontextstatus und
 // Token-Fortschritt (vor vs. nach erstem Inhaltstoken) einheitlich ein.
-func ClassifyStreamError(ctx context.Context, err error, receivedToken bool) error {
+func classifyStreamError(ctx context.Context, err error, receivedToken bool) error {
 	if err == nil {
 		return nil
 	}

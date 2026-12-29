@@ -3,6 +3,7 @@ package extensions
 import (
 	"context"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"os"
 	"runtime"
 	"slices"
@@ -150,7 +151,7 @@ func filterNonEmptySections(sections []InfoSection) []InfoSection {
 	for _, sec := range sections {
 		lines := make([]string, 0, len(sec.Lines))
 		for _, line := range sec.Lines {
-			cleaned := core.SanitizeTerminalText(line)
+			cleaned := termtext.SanitizeTerminalText(line)
 			if strings.TrimSpace(cleaned) != "" {
 				lines = append(lines, cleaned)
 			}
@@ -159,7 +160,7 @@ func filterNonEmptySections(sections []InfoSection) []InfoSection {
 			continue
 		}
 		out = append(out, InfoSection{
-			Title: strings.TrimSpace(core.SanitizeTerminalText(sec.Title)),
+			Title: strings.TrimSpace(termtext.SanitizeTerminalText(sec.Title)),
 			Lines: lines,
 		})
 	}
@@ -317,15 +318,15 @@ func (i *InfoExtension) runInfoCommand(ctx context.Context, _ string) (int, erro
 		if idx > 0 {
 			ui.Write("\n", core.WriteOptions{})
 		}
-		title := core.SanitizeTerminalText(sec.Title)
+		title := termtext.SanitizeTerminalText(sec.Title)
 		if title != "" {
 			ui.Write(title+":\n", core.WriteOptions{Bold: true})
 			for _, line := range sec.Lines {
-				ui.Write("  "+core.SanitizeTerminalText(line)+"\n", core.WriteOptions{})
+				ui.Write("  "+termtext.SanitizeTerminalText(line)+"\n", core.WriteOptions{})
 			}
 		} else {
 			for _, line := range sec.Lines {
-				ui.Write(core.SanitizeTerminalText(line)+"\n", core.WriteOptions{})
+				ui.Write(termtext.SanitizeTerminalText(line)+"\n", core.WriteOptions{})
 			}
 		}
 	}
@@ -342,13 +343,5 @@ func (i *InfoExtension) infoCommand() core.Command {
 
 // Plugin liefert das gebündelte info-Plugin für die PluginRegistry.
 func (i *InfoExtension) Plugin() core.Plugin {
-	return core.Plugin{
-		Name: "info",
-		Meta: core.PluginMeta{
-			Description: "Diagnose-Befehl /info mit erweiterbarem Info-Hook",
-		},
-		InitWith: func(reg *core.PluginRegistrar) {
-			reg.RegisterCommand(i.infoCommand())
-		},
-	}
+	return newCommandPlugin("info", "Diagnose-Befehl /info mit erweiterbarem Info-Hook", i.infoCommand())
 }

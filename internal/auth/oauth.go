@@ -360,7 +360,7 @@ func (m *Manager) StartLoopbackLogin(ctx context.Context, cfg OAuthConfig, openB
 	if err != nil {
 		return TokenSet{}, err
 	}
-	state, err := GenerateRandomURLSafe(24)
+	state, err := generateRandomURLSafe(24)
 	if err != nil {
 		return TokenSet{}, err
 	}
@@ -573,9 +573,9 @@ func (m *Manager) exchangeTokenForm(ctx context.Context, tokenURL string, form u
 }
 
 func generatePKCE() (verifier string, challenge string, err error) {
-	verifier, err = GenerateRandomURLSafe(32)
+	verifier, err = generateRandomURLSafe(32)
 	if err != nil {
 		return "", "", err
 	}
-	return verifier, CodeChallengeS256(verifier), nil
+	return verifier, codeChallengeS256(verifier), nil
 }

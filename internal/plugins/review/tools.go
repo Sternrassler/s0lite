@@ -3,6 +3,7 @@ package review
 import (
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
 	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"github.com/Sternrassler/s0lite/internal/redact"
 	"path/filepath"
@@ -33,8 +34,8 @@ var (
 	ErrBudgetExceeded = errors.New("Review-Budget überschritten")
 )
 
-// IsAllowedReviewTool meldet, ob name eines der exakt drei zulässigen Read-only-Review-Tools ist.
-func IsAllowedReviewTool(name string) bool {
+// isAllowedReviewTool meldet, ob name eines der exakt drei zulässigen Read-only-Review-Tools ist.
+func isAllowedReviewTool(name string) bool {
 	switch strings.TrimSpace(name) {
 	case ToolReviewReadFile, ToolReviewListFiles, ToolReviewGrep:
 		return true
@@ -43,8 +44,8 @@ func IsAllowedReviewTool(name string) bool {
 	}
 }
 
-// ReviewToolDefs liefert exakt die drei Read-only-Tool-Definitionen für NativeTransport.
-func ReviewToolDefs() []llm.ToolDef {
+// reviewToolDefs liefert exakt die drei Read-only-Tool-Definitionen für NativeTransport.
+func reviewToolDefs() []llm.ToolDef {
 	return []llm.ToolDef{
 		{
 			Type: "function",
@@ -97,9 +98,9 @@ type ReadPolicy struct {
 	ExcludeGlobs []string
 }
 
-// ValidateSafeRepoPath prüft einen Repository-relativen Pfad strikt gegen Traversal,
+// validateSafeRepoPath prüft einen Repository-relativen Pfad strikt gegen Traversal,
 // absolute Pfade, NUL-Bytes sowie .git/** und .s0lite/** auf jeder Tiefe.
-func ValidateSafeRepoPath(raw string) (string, error) {
+func validateSafeRepoPath(raw string) (string, error) {
 	if raw == "" || strings.TrimSpace(raw) == "" {
 		return "", fmt.Errorf("%w: leerer Pfad", ErrPathNotAllowed)
 	}
@@ -153,7 +154,7 @@ func looksLikeGlob(pattern string) bool {
 // NewReadPolicy erzeugt die Lesepolicy aus expliziten allowedReads[] oder dem Standard
 // (alle im Manifest berührten Pfade inkl. OldPath + Config.AllowedReadGlobs).
 // Harte Sperren (.git/**, .s0lite/**, ExcludeGlobs, Traversal) gelten immer vorrangig.
-func NewReadPolicy(cfg Config, manifest []ManifestEntry, explicitAllowedReads []string) (ReadPolicy, error) {
+func NewReadPolicy(cfg cascade.Config, manifest []gitscope.ManifestEntry, explicitAllowedReads []string) (ReadPolicy, error) {
 	for idx, pat := range cfg.ExcludeGlobs {
 		if err := gitscope.ValidateGlob(pat); err != nil {
 			return ReadPolicy{}, fmt.Errorf("excludeGlobs[%d]: %w", idx, err)
@@ -184,7 +185,7 @@ func NewReadPolicy(cfg Config, manifest []ManifestEntry, explicitAllowedReads []
 				continue
 			}
 			// Ungültige/gesperrte Einträge werden niemals freigegeben; harte Sperre bleibt in CheckPath wirksam.
-			if norm, err := ValidateSafeRepoPath(trimmed); err == nil {
+			if norm, err := validateSafeRepoPath(trimmed); err == nil {
 				policy.AllowedExact[norm] = struct{}{}
 			}
 		}
@@ -193,12 +194,12 @@ func NewReadPolicy(cfg Config, manifest []ManifestEntry, explicitAllowedReads []
 
 	for _, entry := range manifest {
 		if entry.Path != "" {
-			if norm, err := ValidateSafeRepoPath(entry.Path); err == nil {
+			if norm, err := validateSafeRepoPath(entry.Path); err == nil {
 				policy.AllowedExact[norm] = struct{}{}
 			}
 		}
 		if entry.OldPath != "" {
-			if norm, err := ValidateSafeRepoPath(entry.OldPath); err == nil {
+			if norm, err := validateSafeRepoPath(entry.OldPath); err == nil {
 				policy.AllowedExact[norm] = struct{}{}
 			}
 		}
@@ -210,7 +211,7 @@ func NewReadPolicy(cfg Config, manifest []ManifestEntry, explicitAllowedReads []
 // CheckPath prüft fail-closed, ob relPath alle harten Sperren passiert und durch allowedReads[]
 // freigegeben ist.
 func (p ReadPolicy) CheckPath(relPath string) (string, error) {
-	norm, err := ValidateSafeRepoPath(relPath)
+	norm, err := validateSafeRepoPath(relPath)
 	if err != nil {
 		return "", err
 	}
@@ -241,31 +242,31 @@ type BudgetTracker struct {
 	deficitReasons []string
 }
 
-// NewBudgetTracker initialisiert einen BudgetTracker aus Config (Fallback auf Standard-Budgets).
-func NewBudgetTracker(cfg Config) *BudgetTracker {
+// newBudgetTracker initialisiert einen BudgetTracker aus Config (Fallback auf Standard-Budgets).
+func newBudgetTracker(cfg cascade.Config) *BudgetTracker {
 	maxSteps := cfg.MaxStepsPerReview
 	if maxSteps <= 0 {
-		maxSteps = DefaultMaxStepsPerReview
+		maxSteps = cascade.DefaultMaxStepsPerReview
 	}
 	maxToolCalls := cfg.MaxToolCallsTotal
 	if maxToolCalls <= 0 {
-		maxToolCalls = DefaultMaxToolCallsTotal
+		maxToolCalls = cascade.DefaultMaxToolCallsTotal
 	}
 	maxReadBytes := cfg.MaxReadBytesTotal
 	if maxReadBytes <= 0 {
-		maxReadBytes = DefaultMaxReadBytesTotal
+		maxReadBytes = cascade.DefaultMaxReadBytesTotal
 	}
 	maxFiles := cfg.MaxFilesScanned
 	if maxFiles <= 0 {
-		maxFiles = DefaultMaxFilesScanned
+		maxFiles = cascade.DefaultMaxFilesScanned
 	}
 	maxOut := cfg.MaxToolOutputBytes
 	if maxOut <= 0 {
-		maxOut = DefaultMaxToolOutputBytes
+		maxOut = cascade.DefaultMaxToolOutputBytes
 	}
 	maxDiff := cfg.MaxDiffBytes
 	if maxDiff <= 0 {
-		maxDiff = DefaultMaxDiffBytes
+		maxDiff = cascade.DefaultMaxDiffBytes
 	}
 	return &BudgetTracker{
 		maxSteps:           maxSteps,
@@ -378,32 +379,26 @@ func (b *BudgetTracker) Limits() BudgetLimits {
 	}
 }
 
-// RemainingSteps liefert die verbleibenden Review-Loop-Schritte.
-func (b *BudgetTracker) RemainingSteps() int {
+func (b *BudgetTracker) remainingLocked(calc func() int) int {
 	if b == nil {
 		return 0
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	rem := b.maxSteps - b.usage.Steps
-	if rem < 0 {
-		return 0
+	if rem := calc(); rem > 0 {
+		return rem
 	}
-	return rem
+	return 0
+}
+
+// RemainingSteps liefert die verbleibenden Review-Loop-Schritte.
+func (b *BudgetTracker) RemainingSteps() int {
+	return b.remainingLocked(func() int { return b.maxSteps - b.usage.Steps })
 }
 
 // RemainingToolCalls liefert die verbleibenden Tool-Aufrufe.
 func (b *BudgetTracker) RemainingToolCalls() int {
-	if b == nil {
-		return 0
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	rem := b.maxToolCalls - b.usage.ToolCalls
-	if rem < 0 {
-		return 0
-	}
-	return rem
+	return b.remainingLocked(func() int { return b.maxToolCalls - b.usage.ToolCalls })
 }
 
 // CheckReadBytes prüft vor dem Lesen, ob size Bytes in das verbleibende Lese-Budget passen.

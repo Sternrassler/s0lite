@@ -84,7 +84,7 @@ func listRunningTerminals(mgr *Manager, ui *core.UI) (int, error) {
 			bg = "*"
 		}
 		elapsed := core.FormatElapsed(now.Sub(s.StartedAt))
-		cmdFlat := flattenSingleLine(Clean(s.Command))
+		cmdFlat := flattenSingleLine(clean(s.Command))
 		prefix := fmt.Sprintf("%-3d %-3s %-9s ", s.Session, bg, elapsed)
 		if isScreen {
 			line := ui.Cut(ui.Paint(prefix, "muted", false)+Highlight(ui, cmdFlat), 0)
@@ -161,7 +161,7 @@ func onCompactSummary(mgr *Manager) core.AfterFunc {
 		b.WriteString("Running terminals:")
 		for _, s := range sessions {
 			elapsed := core.FormatElapsed(now.Sub(s.StartedAt))
-			cmdFlat := flattenSingleLine(Clean(s.Command))
+			cmdFlat := flattenSingleLine(clean(s.Command))
 			if s.Background {
 				fmt.Fprintf(&b, "\n- session %d (background, %s): %s", s.Session, elapsed, cmdFlat)
 			} else {

@@ -1,4 +1,4 @@
-package review
+package cascade
 
 import (
 	"context"
@@ -226,10 +226,10 @@ func (t *WriterTracker) RegisterHooks(hooks *core.HookRegistry) {
 	if t == nil || hooks == nil {
 		return
 	}
-	hooks.After(core.HookLLMComplete, 0, t.onLLMComplete)
+	hooks.After(core.HookLLMComplete, 0, t.OnLLMComplete)
 }
 
-func (t *WriterTracker) onLLMComplete(call *core.Call) error {
+func (t *WriterTracker) OnLLMComplete(call *core.Call) error {
 	if t == nil || call == nil {
 		return nil
 	}
@@ -254,7 +254,7 @@ func (t *WriterTracker) onLLMComplete(call *core.Call) error {
 
 	taskID := t.resolveTaskID(call)
 	failed := call.Err != nil
-	t.recordCall(taskID, provider, model, failed)
+	t.RecordCall(taskID, provider, model, failed)
 	return nil
 }
 
@@ -283,7 +283,7 @@ func (t *WriterTracker) resolveTaskID(call *core.Call) string {
 	return t.ActiveTaskID()
 }
 
-func (t *WriterTracker) recordCall(taskID, provider, model string, failed bool) {
+func (t *WriterTracker) RecordCall(taskID, provider, model string, failed bool) {
 	cleanTask := strings.TrimSpace(taskID)
 	if cleanTask == "" {
 		cleanTask = DefaultTaskID

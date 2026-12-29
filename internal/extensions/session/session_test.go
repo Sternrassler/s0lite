@@ -206,7 +206,7 @@ func TestSessionJSONLineIPCReceiveHookAskingFalseAndLocalFalse(t *testing.T) {
 		receiveHookCalls.Add(1)
 		if len(c.Args) > 0 {
 			if msg, ok := c.Args[0].(map[string]any); ok && msg["type"] == "acp.ping" {
-				c.SetResult(SessionResponse{OK: true, Output: "pong", Code: 0})
+				c.SetResult(sessionResponse{OK: true, Output: "pong", Code: 0})
 			}
 		}
 		return nil
@@ -256,7 +256,7 @@ func TestSessionJSONLineIPCReceiveHookAskingFalseAndLocalFalse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Antwort lesen fehlgeschlagen: %v", err)
 	}
-	var resp SessionResponse
+	var resp sessionResponse
 	if err := json.Unmarshal(line, &resp); err != nil {
 		t.Fatalf("JSON-Antwort ungültig: %v", err)
 	}
@@ -280,7 +280,7 @@ func TestSessionJSONLineIPCReceiveHookAskingFalseAndLocalFalse(t *testing.T) {
 	if readErr != nil {
 		t.Fatalf("Fehlerantwort bei Übergröße nicht erhalten: %v", readErr)
 	}
-	var overResp SessionResponse
+	var overResp sessionResponse
 	if err := json.Unmarshal(errLine, &overResp); err != nil || overResp.OK || overResp.Code == 0 {
 		t.Fatalf("Übergröße hätte Fehlerantwort liefern müssen, bekam %q (%v)", string(errLine), err)
 	}

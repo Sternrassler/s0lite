@@ -3,6 +3,7 @@ package review
 import (
 	"context"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
 	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"github.com/Sternrassler/s0lite/internal/plugins/review/shellguard"
 	"os"
@@ -93,30 +94,30 @@ func (e *Extension) checkRunningTerminalSessions(ctx context.Context, label stri
 // nutzbar, während ein nicht bestimmbarer Modus oder eine ungültige Konfiguration im Modus
 // enforce weiterhin fail-closed blockieren.
 func (e *Extension) resolveDeliveryGuardMode() (string, error) {
-	envNow := strings.TrimSpace(os.Getenv(EnvReviewMode))
+	envNow := strings.TrimSpace(os.Getenv(cascade.EnvReviewMode))
 	runtimeMode, hasRuntime := e.session.runtimeModeForEnv(envNow)
 	if hasRuntime {
-		if norm, valid := parseReviewMode(runtimeMode); valid {
+		if norm, valid := cascade.ParseReviewMode(runtimeMode); valid {
 			return norm, nil
 		}
 		return "", fmt.Errorf("review.mode (Laufzeit): ungültiger Modus %q (erlaubt: assist, enforce, off)", runtimeMode)
 	}
 
-	if envModeRaw, ok := os.LookupEnv(EnvReviewMode); ok && strings.TrimSpace(envModeRaw) != "" {
-		norm, valid := parseReviewMode(envModeRaw)
+	if envModeRaw, ok := os.LookupEnv(cascade.EnvReviewMode); ok && strings.TrimSpace(envModeRaw) != "" {
+		norm, valid := cascade.ParseReviewMode(envModeRaw)
 		if !valid {
-			return "", fmt.Errorf("%s: ungültiger Modus %q (erlaubt: assist, enforce, off)", EnvReviewMode, envModeRaw)
+			return "", fmt.Errorf("%s: ungültiger Modus %q (erlaubt: assist, enforce, off)", cascade.EnvReviewMode, envModeRaw)
 		}
 		return norm, nil
 	}
 
 	coreCfg := e.config()
 	if coreCfg == nil {
-		return DefaultMode, nil
+		return cascade.DefaultMode, nil
 	}
 	rawReview, exists := coreCfg.Get("review")
 	if !exists || rawReview == nil {
-		return DefaultMode, nil
+		return cascade.DefaultMode, nil
 	}
 	reviewMap, ok := rawReview.(map[string]any)
 	if !ok {
@@ -124,13 +125,13 @@ func (e *Extension) resolveDeliveryGuardMode() (string, error) {
 	}
 	rawMode, hasMode := reviewMap["mode"]
 	if !hasMode || rawMode == nil {
-		return DefaultMode, nil
+		return cascade.DefaultMode, nil
 	}
 	s, ok := rawMode.(string)
 	if !ok {
 		return "", fmt.Errorf("review.mode: Zeichenkette erwartet (bekam %T)", rawMode)
 	}
-	norm, valid := parseReviewMode(s)
+	norm, valid := cascade.ParseReviewMode(s)
 	if !valid {
 		return "", fmt.Errorf("review.mode: ungültiger Modus %q (erlaubt: assist, enforce, off)", s)
 	}
@@ -154,7 +155,7 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 		e.blockTerminalCall(call, fmt.Sprintf("Review-Konfiguration ungültig: %v", modeErr))
 		return nil
 	}
-	if mode != ModeEnforce {
+	if mode != cascade.ModeEnforce {
 		return nil
 	}
 
@@ -163,7 +164,7 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 		e.blockTerminalCall(call, fmt.Sprintf("Review-Konfiguration ungültig: %v", cfgErr))
 		return nil
 	}
-	if rc.Mode != ModeEnforce {
+	if rc.Mode != cascade.ModeEnforce {
 		return nil
 	}
 
@@ -264,7 +265,7 @@ func (e *Extension) resolveSessionCwd(ctx context.Context, session int, label st
 func (e *Extension) verifyDeliveryIntent(
 	ctx context.Context,
 	call *core.Call,
-	rc Config,
+	rc cascade.Config,
 	session int,
 	intent *shellguard.DeliveryIntent,
 ) {

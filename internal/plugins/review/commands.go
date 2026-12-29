@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
 	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"os"
 	"strings"
 
@@ -90,7 +92,7 @@ func formatStatusList(items []string) string {
 	}
 	cleaned := make([]string, len(items))
 	for i, item := range items {
-		cleaned[i] = core.SanitizeTerminalText(item)
+		cleaned[i] = termtext.SanitizeTerminalText(item)
 	}
 	return strings.Join(cleaned, ", ")
 }
@@ -108,14 +110,14 @@ func (e *Extension) runReviewStatus(ctx context.Context) (int, error) {
 	writerSnap := e.tracker().Snapshot(taskID)
 
 	candidates := e.resolveCandidatesWithFallback(rc, coreCfg, "")
-	sel := &CascadeSelector{
+	sel := &cascade.CascadeSelector{
 		Config:     rc,
 		CoreConfig: coreCfg,
 		Client:     e.client(),
 		Hooks:      e.hooks(),
 		Now:        e.now,
 	}
-	preflight, preErr := sel.PreflightCandidates(ctx, CascadeRequest{
+	preflight, preErr := sel.PreflightCandidates(ctx, cascade.CascadeRequest{
 		WriterVendors: writerSnap.WriterVendors,
 		WriterModels:  writerSnap.WriterModels,
 		Candidates:    candidates,
@@ -127,11 +129,11 @@ func (e *Extension) runReviewStatus(ctx context.Context) (int, error) {
 	hasVerify, verifyRep := snap.hasVerify, snap.lastVerify.report
 
 	u := e.ui()
-	u.Write(fmt.Sprintf("Review mode: %s (Herkunft: %s)\n", core.SanitizeTerminalText(rc.Mode), core.SanitizeTerminalText(modeSource)), core.WriteOptions{})
+	u.Write(fmt.Sprintf("Review mode: %s (Herkunft: %s)\n", termtext.SanitizeTerminalText(rc.Mode), termtext.SanitizeTerminalText(modeSource)), core.WriteOptions{})
 	u.Write(fmt.Sprintf("Record dir: %s (repoId: %s, taskId: %s)\n",
-		core.SanitizeTerminalText(rc.RecordDir),
-		core.SanitizeTerminalText(repoID),
-		core.SanitizeTerminalText(taskID),
+		termtext.SanitizeTerminalText(rc.RecordDir),
+		termtext.SanitizeTerminalText(repoID),
+		termtext.SanitizeTerminalText(taskID),
 	), core.WriteOptions{})
 	u.Write(fmt.Sprintf("Thresholds: stage1MaxFiles=%d, stage1MaxBundles=%d, candidateTimeout=%ds, totalTimeout=%ds, maxDiffBytes=%d, maxSteps=%d, maxToolCalls=%d, maxReadBytes=%d, maxFilesScanned=%d, maxToolOutputBytes=%d, rateLimitMaxAge=%ds\n",
 		rc.Stage1MaxFiles,
@@ -158,7 +160,7 @@ func (e *Extension) runReviewStatus(ctx context.Context) (int, error) {
 	case len(rc.Cascade) == 0:
 		u.Write("Cascade: (nicht konfiguriert)\n", core.WriteOptions{})
 	case preErr != nil:
-		u.Write(fmt.Sprintf("Cascade error: %s\n", core.SanitizeTerminalText(preErr.Error())), core.WriteOptions{Color: "warning"})
+		u.Write(fmt.Sprintf("Cascade error: %s\n", termtext.SanitizeTerminalText(preErr.Error())), core.WriteOptions{Color: "warning"})
 	default:
 		u.Write(fmt.Sprintf("Cascade (%s):\n", formatStatusList(rc.Cascade)), core.WriteOptions{})
 		for _, att := range preflight {
@@ -167,23 +169,23 @@ func (e *Extension) runReviewStatus(ctx context.Context) (int, error) {
 				modelDisp = "-"
 			}
 			u.Write(fmt.Sprintf("  - %s -> %s/%s [vendor=%s, active=%t, outcome=%s, auth=%s, rateLimit=%s]: %s\n",
-				core.SanitizeTerminalText(att.Candidate),
-				core.SanitizeTerminalText(att.Provider),
-				core.SanitizeTerminalText(modelDisp),
-				core.SanitizeTerminalText(att.Vendor),
+				termtext.SanitizeTerminalText(att.Candidate),
+				termtext.SanitizeTerminalText(att.Provider),
+				termtext.SanitizeTerminalText(modelDisp),
+				termtext.SanitizeTerminalText(att.Vendor),
 				att.Active,
-				core.SanitizeTerminalText(string(att.Outcome)),
-				core.SanitizeTerminalText(att.AuthStatus),
-				core.SanitizeTerminalText(string(att.RateLimitStatus)),
-				core.SanitizeTerminalText(att.Reason),
+				termtext.SanitizeTerminalText(string(att.Outcome)),
+				termtext.SanitizeTerminalText(att.AuthStatus),
+				termtext.SanitizeTerminalText(string(att.RateLimitStatus)),
+				termtext.SanitizeTerminalText(att.Reason),
 			), core.WriteOptions{})
 		}
 	}
 
 	if hasScope {
 		u.Write(fmt.Sprintf("Last scope: stage=%s (%s), files=%d, bundles=%d, missing=%s\n",
-			core.SanitizeTerminalText(scopeRep.StageName),
-			core.SanitizeTerminalText(scopeRep.SnapshotMode),
+			termtext.SanitizeTerminalText(scopeRep.StageName),
+			termtext.SanitizeTerminalText(scopeRep.SnapshotMode),
 			scopeRep.FileCount,
 			scopeRep.BundleCount,
 			formatStatusList(scopeRep.MissingEvidence),
@@ -194,12 +196,12 @@ func (e *Extension) runReviewStatus(ctx context.Context) (int, error) {
 
 	if hasRun {
 		u.Write(fmt.Sprintf("Last run: runId=%s, taskId=%s, stage=%s, verdict=%s, coverageDeficit=%t, dir=%s\n",
-			core.SanitizeTerminalText(runRep.RunID),
-			core.SanitizeTerminalText(runRep.TaskID),
-			core.SanitizeTerminalText(runRep.StageName),
-			core.SanitizeTerminalText(runRep.Verdict),
+			termtext.SanitizeTerminalText(runRep.RunID),
+			termtext.SanitizeTerminalText(runRep.TaskID),
+			termtext.SanitizeTerminalText(runRep.StageName),
+			termtext.SanitizeTerminalText(runRep.Verdict),
 			runRep.CoverageDeficit,
-			core.SanitizeTerminalText(runRep.RunDir),
+			termtext.SanitizeTerminalText(runRep.RunDir),
 		), core.WriteOptions{})
 	} else {
 		u.Write("Last run: (keiner)\n", core.WriteOptions{})
@@ -207,13 +209,13 @@ func (e *Extension) runReviewStatus(ctx context.Context) (int, error) {
 
 	if hasVerify {
 		u.Write(fmt.Sprintf("Last verify: runId=%s, taskId=%s, passed=%t, violations=%d\n",
-			core.SanitizeTerminalText(verifyRep.RunID),
-			core.SanitizeTerminalText(verifyRep.TaskID),
+			termtext.SanitizeTerminalText(verifyRep.RunID),
+			termtext.SanitizeTerminalText(verifyRep.TaskID),
 			verifyRep.Passed,
 			len(verifyRep.Violations),
 		), core.WriteOptions{})
 		for _, v := range verifyRep.Violations {
-			u.Write(fmt.Sprintf("  - violation: %s\n", core.SanitizeTerminalText(v)), core.WriteOptions{Color: "warning"})
+			u.Write(fmt.Sprintf("  - violation: %s\n", termtext.SanitizeTerminalText(v)), core.WriteOptions{Color: "warning"})
 		}
 	} else {
 		u.Write("Last verify: (keiner)\n", core.WriteOptions{})
@@ -290,7 +292,7 @@ func (e *Extension) runReviewProviderToggle(action, rawProvider string) (int, er
 		}
 	}
 
-	normProv := NormalizeProviderName(canonical)
+	normProv := cascade.NormalizeProviderName(canonical)
 	e.session.updateProviderFallback(normProv, persisted || savedInMemory, fallbackFlags)
 
 	if e.Tracker != nil {
@@ -302,12 +304,12 @@ func (e *Extension) runReviewProviderToggle(action, rawProvider string) (int, er
 	storageNote := ""
 	if !persisted {
 		if saveErr != nil {
-			storageNote = fmt.Sprintf(" (In-Memory-Fallback, nicht persistent nach Neustart: %s)", core.SanitizeTerminalText(saveErr.Error()))
+			storageNote = fmt.Sprintf(" (In-Memory-Fallback, nicht persistent nach Neustart: %s)", termtext.SanitizeTerminalText(saveErr.Error()))
 		} else {
 			storageNote = " (In-Memory-Fallback, nicht persistent nach Neustart: keine persistente Konfiguration geladen)"
 		}
 	}
-	e.ui().Write(fmt.Sprintf("Review provider %s: %s%s\n", core.SanitizeTerminalText(canonical), action, storageNote), core.WriteOptions{})
+	e.ui().Write(fmt.Sprintf("Review provider %s: %s%s\n", termtext.SanitizeTerminalText(canonical), action, storageNote), core.WriteOptions{})
 	return 0, nil
 }
 
@@ -315,13 +317,13 @@ func (e *Extension) runReviewCascade(args []string) (int, error) {
 	if len(args) == 0 {
 		return 1, errors.New("Verwendung: /review cascade <p1> [<p2> ...]")
 	}
-	cascade := make([]string, 0, len(args))
+	cascadeList := make([]string, 0, len(args))
 	for _, raw := range args {
 		item := strings.TrimSpace(raw)
 		if item == "" {
 			return 1, errors.New("review.cascade darf keine leeren Einträge enthalten")
 		}
-		cascade = append(cascade, item)
+		cascadeList = append(cascadeList, item)
 	}
 
 	cfg := e.persistentConfig()
@@ -331,7 +333,7 @@ func (e *Extension) runReviewCascade(args []string) (int, error) {
 
 	if err := cfg.Save(map[string]any{
 		"review": map[string]any{
-			"cascade": cascade,
+			"cascade": cascadeList,
 		},
 	}, true); err != nil {
 		return 1, fmt.Errorf("review.cascade konnte nicht gespeichert werden (keine In-Memory-Änderung übernommen): %w", err)
@@ -342,12 +344,12 @@ func (e *Extension) runReviewCascade(args []string) (int, error) {
 		_ = e.Tracker.ReloadConfig()
 	}
 	e.refresh()
-	e.ui().Write(fmt.Sprintf("Review cascade: %s\n", formatStatusList(cascade)), core.WriteOptions{})
+	e.ui().Write(fmt.Sprintf("Review cascade: %s\n", formatStatusList(cascadeList)), core.WriteOptions{})
 	return 0, nil
 }
 
 func (e *Extension) runReviewMode(rawMode string) (int, error) {
-	mode, ok := parseReviewMode(rawMode)
+	mode, ok := cascade.ParseReviewMode(rawMode)
 	if !ok {
 		return 1, fmt.Errorf("ungültiger Review-Modus %q (erlaubt: assist, enforce, off)", rawMode)
 	}
@@ -363,7 +365,7 @@ func (e *Extension) runReviewMode(rawMode string) (int, error) {
 		}
 	}
 
-	envModeRaw := strings.TrimSpace(os.Getenv(EnvReviewMode))
+	envModeRaw := strings.TrimSpace(os.Getenv(cascade.EnvReviewMode))
 	e.session.setRuntimeMode(mode, envModeRaw, cfg == nil || envModeRaw != "")
 
 	if e.Tracker != nil {
@@ -374,7 +376,7 @@ func (e *Extension) runReviewMode(rawMode string) (int, error) {
 	e.refresh()
 	modeNote := ""
 	if envModeRaw != "" {
-		modeNote = fmt.Sprintf(" (Laufzeit-Override für diese Sitzung; %s hat nach Neustart wieder Vorrang)", EnvReviewMode)
+		modeNote = fmt.Sprintf(" (Laufzeit-Override für diese Sitzung; %s hat nach Neustart wieder Vorrang)", cascade.EnvReviewMode)
 	} else if cfg == nil {
 		modeNote = " (Laufzeit-Override für diese Sitzung; keine persistente Konfiguration geladen)"
 	}
@@ -438,7 +440,7 @@ func (e *Extension) runReviewRun(ctx context.Context, args []string) (int, error
 		}
 	}
 
-	rep, err := e.executeRun(ctx, RunInput{
+	rep, err := e.executeRun(ctx, runInput{
 		Trigger: trigger,
 		BaseRef: baseRef,
 		HeadRef: headRef,
@@ -448,11 +450,11 @@ func (e *Extension) runReviewRun(ctx context.Context, args []string) (int, error
 	}
 
 	e.ui().Write(fmt.Sprintf("Review run %s: stage=%s verdict=%s coverageDeficit=%t dir=%s\n",
-		core.SanitizeTerminalText(rep.RunID),
-		core.SanitizeTerminalText(rep.StageName),
-		core.SanitizeTerminalText(rep.Verdict),
+		termtext.SanitizeTerminalText(rep.RunID),
+		termtext.SanitizeTerminalText(rep.StageName),
+		termtext.SanitizeTerminalText(rep.Verdict),
 		rep.CoverageDeficit,
-		core.SanitizeTerminalText(rep.RunDir),
+		termtext.SanitizeTerminalText(rep.RunDir),
 	), core.WriteOptions{})
 	return 0, nil
 }
@@ -464,10 +466,10 @@ func (e *Extension) runReviewApprove(ctx context.Context, args []string) (int, e
 	taskID := args[0]
 	runID := args[1]
 
-	if err := ValidatePathSegment("task-id", taskID); err != nil {
+	if err := cascade.ValidatePathSegment("task-id", taskID); err != nil {
 		return 1, err
 	}
-	if err := ValidatePathSegment("runId", runID); err != nil {
+	if err := cascade.ValidatePathSegment("runId", runID); err != nil {
 		return 1, err
 	}
 
@@ -488,7 +490,7 @@ func (e *Extension) runReviewApprove(ctx context.Context, args []string) (int, e
 		approvedBy = "user"
 	}
 
-	updated, err := AttachUserApproval(rc, repoRoot, repoID, taskID, runID, UserApproval{
+	updated, err := AttachUserApproval(rc, repoRoot, repoID, taskID, runID, cascade.UserApproval{
 		Approved:     true,
 		ApprovedBy:   approvedBy,
 		ApprovedAt:   e.now().UTC(),
@@ -501,12 +503,12 @@ func (e *Extension) runReviewApprove(ctx context.Context, args []string) (int, e
 
 	e.refresh()
 	e.ui().Write(fmt.Sprintf("Review approved: task=%s runId=%s stage=%s verdict=%s gaps=%d recordSha256=%s\n",
-		core.SanitizeTerminalText(updated.TaskID),
-		core.SanitizeTerminalText(updated.RunID),
-		core.SanitizeTerminalText(updated.Stage.String()),
-		core.SanitizeTerminalText(updated.Verdict),
+		termtext.SanitizeTerminalText(updated.TaskID),
+		termtext.SanitizeTerminalText(updated.RunID),
+		termtext.SanitizeTerminalText(updated.Stage.String()),
+		termtext.SanitizeTerminalText(updated.Verdict),
 		len(updated.Gaps),
-		core.SanitizeTerminalText(updated.RecordSHA256),
+		termtext.SanitizeTerminalText(updated.RecordSHA256),
 	), core.WriteOptions{})
 	return 0, nil
 }
@@ -517,7 +519,7 @@ func (e *Extension) runReviewVerify(ctx context.Context, args []string) (int, er
 	}
 	explicitTaskID := ""
 	if len(args) == 1 {
-		if err := ValidatePathSegment("task-id", args[0]); err != nil {
+		if err := cascade.ValidatePathSegment("task-id", args[0]); err != nil {
 			return 1, err
 		}
 		explicitTaskID = args[0]
@@ -528,14 +530,14 @@ func (e *Extension) runReviewVerify(ctx context.Context, args []string) (int, er
 		return 1, err
 	}
 	if !rep.Passed {
-		return 1, fmt.Errorf("Verify-Gate fehlgeschlagen: %s", core.SanitizeTerminalText(strings.Join(rep.Violations, "; ")))
+		return 1, fmt.Errorf("Verify-Gate fehlgeschlagen: %s", termtext.SanitizeTerminalText(strings.Join(rep.Violations, "; ")))
 	}
 
 	e.ui().Write(fmt.Sprintf("Review verify PASSED: task=%s runId=%s stage=%s head=%s\n",
-		core.SanitizeTerminalText(rep.TaskID),
-		core.SanitizeTerminalText(rep.RunID),
-		core.SanitizeTerminalText(rep.StageName),
-		core.SanitizeTerminalText(rep.CurrentHeadSHA),
+		termtext.SanitizeTerminalText(rep.TaskID),
+		termtext.SanitizeTerminalText(rep.RunID),
+		termtext.SanitizeTerminalText(rep.StageName),
+		termtext.SanitizeTerminalText(rep.CurrentHeadSHA),
 	), core.WriteOptions{Color: "success"})
 	return 0, nil
 }

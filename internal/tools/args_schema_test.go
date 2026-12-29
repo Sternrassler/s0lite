@@ -25,10 +25,10 @@ func TestObjectSchemaAndArgExtractors(t *testing.T) {
 		"force": true,
 		"meta":  map[string]any{"k": "v"},
 	}
-	if err := ValidateArgs(schema, validArgs); err != nil {
+	if err := validateArgs(schema, validArgs); err != nil {
 		t.Fatalf("ValidateArgs rejected valid args: %v", err)
 	}
-	if err := ValidateArgs(schema, map[string]any{"scope": "invalid"}); err == nil {
+	if err := validateArgs(schema, map[string]any{"scope": "invalid"}); err == nil {
 		t.Fatal("ValidateArgs accepted missing required query and invalid enum")
 	}
 

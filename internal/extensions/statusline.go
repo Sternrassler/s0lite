@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"maps"
 	"slices"
 	"strings"
@@ -33,12 +34,9 @@ type StatuslineExtension struct {
 
 // NewStatuslineExtension erzeugt eine konfigurierte StatuslineExtension.
 func NewStatuslineExtension(cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) *StatuslineExtension {
-	if hooks == nil {
-		hooks = core.NewHookRegistry()
-	}
 	return &StatuslineExtension{
 		Config: cfg,
-		Hooks:  hooks,
+		Hooks:  core.EnsureHooks(hooks),
 		UI:     core.ResolveUI(ui),
 	}
 }
@@ -213,7 +211,7 @@ func (s *StatuslineExtension) Items() []Item {
 }
 
 func paintStatusFirstChar(u *core.UI, text string) string {
-	clean := core.SanitizeTerminalText(strings.ReplaceAll(strings.ReplaceAll(text, "\r", ""), "\n", " "))
+	clean := termtext.SanitizeTerminalText(strings.ReplaceAll(strings.ReplaceAll(text, "\r", ""), "\n", " "))
 	if clean == "" {
 		return ""
 	}
@@ -246,11 +244,11 @@ func (s *StatuslineExtension) Pack(texts []string, width int) []string {
 	}
 	entries := make([]packedEntry, 0, len(texts))
 	for _, raw := range texts {
-		clean := core.SanitizeTerminalText(strings.ReplaceAll(strings.ReplaceAll(raw, "\r", ""), "\n", " "))
+		clean := termtext.SanitizeTerminalText(strings.ReplaceAll(strings.ReplaceAll(raw, "\r", ""), "\n", " "))
 		if strings.TrimSpace(clean) == "" {
 			continue
 		}
-		w := core.Cells(clean)
+		w := termtext.Cells(clean)
 		if w <= 0 {
 			continue
 		}

@@ -16,9 +16,9 @@ import (
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
-// MethodContext kapselt Kontext, Extension, Request-Felder und Notification-Helfer
+// methodContext kapselt Kontext, Extension, Request-Felder und Notification-Helfer
 // für eine ACP-Worker-Methode.
-type MethodContext struct {
+type methodContext struct {
 	Context   context.Context
 	Extension *Extension
 	Method    string
@@ -29,10 +29,10 @@ type MethodContext struct {
 	connWriter *lineWriter
 }
 
-// MethodHandler verarbeitet eine einzelne ACP-JSON-RPC-Methode im Worker.
-type MethodHandler func(ctx *MethodContext) (any, error)
+// methodHandler verarbeitet eine einzelne ACP-JSON-RPC-Methode im Worker.
+type methodHandler func(ctx *methodContext) (any, error)
 
-func lookupMethod(name string) MethodHandler {
+func lookupMethod(name string) methodHandler {
 	switch strings.TrimSpace(name) {
 	case "session/new", "session/resume":
 		return opened
@@ -71,7 +71,56 @@ func (e *Extension) setActiveNotify(lw *lineWriter) {
 	e.notifyMu.Unlock()
 }
 
-func (e *Extension) sendSessionUpdate(update map[string]any) {
+type acpConfigChoice struct {
+	Value string `json:"value"`
+	Name  string `json:"name"`
+}
+
+type acpConfigOption struct {
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	Category     string            `json:"category"`
+	Type         string            `json:"type"`
+	CurrentValue string            `json:"currentValue"`
+	Options      []acpConfigChoice `json:"options"`
+}
+
+type acpSessionResult struct {
+	SessionID     string            `json:"sessionId,omitempty"`
+	ConfigOptions []acpConfigOption `json:"configOptions"`
+}
+
+type acpStopResult struct {
+	StopReason string `json:"stopReason"`
+}
+
+type acpTextBlock struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type acpToolContentItem struct {
+	Type    string       `json:"type"`
+	Content acpTextBlock `json:"content"`
+}
+
+type acpSessionUpdate struct {
+	SessionUpdate string `json:"sessionUpdate"`
+	Content       any    `json:"content,omitempty"`
+	ToolCallID    string `json:"toolCallId,omitempty"`
+	Title         string `json:"title,omitempty"`
+	Kind          string `json:"kind,omitempty"`
+	Status        string `json:"status,omitempty"`
+	RawInput      any    `json:"rawInput,omitempty"`
+	RawOutput     string `json:"rawOutput,omitempty"`
+}
+
+type acpSessionUpdateParams struct {
+	SessionID string           `json:"sessionId"`
+	Update    acpSessionUpdate `json:"update"`
+}
+
+func (e *Extension) sendSessionUpdate(update acpSessionUpdate) {
 	if !e.workerActive.Load() || e.Store == nil {
 		return
 	}
@@ -84,9 +133,9 @@ func (e *Extension) sendSessionUpdate(update map[string]any) {
 	_ = lw.writeJSON(rpcNotification{
 		JSONRPC: "2.0",
 		Method:  "session/update",
-		Params: map[string]any{
-			"sessionId": e.Store.ID(),
-			"update":    update,
+		Params: acpSessionUpdateParams{
+			SessionID: e.Store.ID(),
+			Update:    update,
 		},
 	})
 }
@@ -130,7 +179,7 @@ func (e *Extension) activeProviderAndModel() (provName, modelID string) {
 	return core.ActiveProviderAndModel(e.config())
 }
 
-func (e *Extension) configOptions() []map[string]any {
+func (e *Extension) configOptions() []acpConfigOption {
 	cfg := e.config()
 	provName, modelID := e.activeProviderAndModel()
 	currentValue := ""
@@ -169,42 +218,42 @@ func (e *Extension) configOptions() []map[string]any {
 	}
 
 	slices.SortFunc(values, cmp.Compare)
-	options := make([]map[string]any, 0, len(values))
+	options := make([]acpConfigChoice, 0, len(values))
 	for _, val := range values {
-		options = append(options, map[string]any{
-			"value": val,
-			"name":  val,
+		options = append(options, acpConfigChoice{
+			Value: val,
+			Name:  val,
 		})
 	}
 
-	return []map[string]any{
+	return []acpConfigOption{
 		{
-			"id":           "model",
-			"name":         "Model",
-			"category":     "model",
-			"type":         "select",
-			"currentValue": currentValue,
-			"options":      options,
+			ID:           "model",
+			Name:         "Model",
+			Category:     "model",
+			Type:         "select",
+			CurrentValue: currentValue,
+			Options:      options,
 		},
 	}
 }
 
-func opened(mctx *MethodContext) (any, error) {
+func opened(mctx *methodContext) (any, error) {
 	ext := mctx.Extension
 	if ext == nil || ext.Store == nil {
-		return nil, &RPCError{Code: -32603, Message: "Worker-Store nicht initialisiert"}
+		return nil, &rpcError{Code: -32603, Message: "Worker-Store nicht initialisiert"}
 	}
-	return map[string]any{
-		"sessionId":     ext.Store.ID(),
-		"configOptions": ext.configOptions(),
+	return acpSessionResult{
+		SessionID:     ext.Store.ID(),
+		ConfigOptions: ext.configOptions(),
 	}, nil
 }
 
-func setOption(mctx *MethodContext) (any, error) {
+func setOption(mctx *methodContext) (any, error) {
 	ext := mctx.Extension
 	cfg := ext.config()
 	if cfg == nil {
-		return nil, &RPCError{Code: -32603, Message: "keine Konfiguration verfügbar"}
+		return nil, &rpcError{Code: -32603, Message: "keine Konfiguration verfügbar"}
 	}
 
 	var params struct {
@@ -215,7 +264,7 @@ func setOption(mctx *MethodContext) (any, error) {
 	}
 	if len(bytes.TrimSpace(mctx.Params)) > 0 {
 		if err := json.Unmarshal(mctx.Params, &params); err != nil {
-			return nil, &RPCError{Code: -32602, Message: fmt.Sprintf("ungültige Parameter: %v", err)}
+			return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("ungültige Parameter: %v", err)}
 		}
 	}
 
@@ -227,30 +276,30 @@ func setOption(mctx *MethodContext) (any, error) {
 		optID = strings.TrimSpace(params.ID)
 	}
 	if optID != "model" {
-		return nil, &RPCError{Code: -32602, Message: fmt.Sprintf("unbekannte Konfigurationsoption %q", optID)}
+		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("unbekannte Konfigurationsoption %q", optID)}
 	}
 
 	provInput, modelID, ok := strings.Cut(strings.TrimSpace(params.Value), "/")
 	provInput = strings.TrimSpace(provInput)
 	modelID = strings.TrimSpace(modelID)
 	if !ok || provInput == "" || modelID == "" {
-		return nil, &RPCError{Code: -32602, Message: "ungültiges Modellformat, erwartet <provider>/<model-id>"}
+		return nil, &rpcError{Code: -32602, Message: "ungültiges Modellformat, erwartet <provider>/<model-id>"}
 	}
 
 	canonicalProv, found := core.ResolveProviderKey(cfg, provInput)
 	if !found {
-		return nil, &RPCError{Code: -32602, Message: fmt.Sprintf("unbekannter Provider %q", provInput)}
+		return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("unbekannter Provider %q", provInput)}
 	}
 
 	if err := cfg.Save(map[string]any{
 		"provider": canonicalProv,
 		"model":    modelID,
 	}, true); err != nil {
-		return nil, &RPCError{Code: -32603, Message: err.Error()}
+		return nil, &rpcError{Code: -32603, Message: err.Error()}
 	}
 
-	return map[string]any{
-		"configOptions": ext.configOptions(),
+	return acpSessionResult{
+		ConfigOptions: ext.configOptions(),
 	}, nil
 }
 
@@ -326,19 +375,19 @@ func extractPromptBlocks(raw json.RawMessage) (string, error) {
 	return joined, nil
 }
 
-func prompt(mctx *MethodContext) (any, error) {
+func prompt(mctx *methodContext) (any, error) {
 	ext := mctx.Extension
 	if ext == nil || ext.Kernel == nil {
-		return nil, &RPCError{Code: -32603, Message: "Worker-Kernel nicht initialisiert"}
+		return nil, &rpcError{Code: -32603, Message: "Worker-Kernel nicht initialisiert"}
 	}
 
 	text, parseErr := extractPromptText(mctx.Params)
 	if parseErr != nil {
-		return nil, &RPCError{Code: -32602, Message: parseErr.Error()}
+		return nil, &rpcError{Code: -32602, Message: parseErr.Error()}
 	}
 
 	if !ext.promptMu.TryLock() {
-		return nil, &RPCError{Code: -32000, Message: "eine Prompt-Ausführung läuft bereits"}
+		return nil, &rpcError{Code: -32000, Message: "eine Prompt-Ausführung läuft bereits"}
 	}
 	defer ext.promptMu.Unlock()
 
@@ -378,20 +427,20 @@ func prompt(mctx *MethodContext) (any, error) {
 	ext.clearStepIDs()
 
 	if runErr == nil {
-		return map[string]any{"stopReason": "end_turn"}, nil
+		return acpStopResult{StopReason: "end_turn"}, nil
 	}
 	if core.IsTurnCanceled(runErr) || errors.Is(runErr, context.Canceled) {
-		return map[string]any{"stopReason": "cancelled"}, nil
+		return acpStopResult{StopReason: "cancelled"}, nil
 	}
-	return nil, &RPCError{Code: -32000, Message: runErr.Error()}
+	return nil, &rpcError{Code: -32000, Message: runErr.Error()}
 }
 
-func cancel(mctx *MethodContext) (any, error) {
+func cancel(mctx *methodContext) (any, error) {
 	ext := mctx.Extension
 	if ext != nil && ext.Kernel != nil {
 		ext.Kernel.CancelTurn()
 	}
-	return map[string]any{}, nil
+	return struct{}{}, nil
 }
 
 func (e *Extension) onChatChange(_ *core.Call) error {
@@ -417,12 +466,9 @@ func (e *Extension) onAgentStream(call *core.Call) error {
 	if chunk == "" {
 		return nil
 	}
-	e.sendSessionUpdate(map[string]any{
-		"sessionUpdate": "agent_message_chunk",
-		"content": map[string]any{
-			"type": "text",
-			"text": chunk,
-		},
+	e.sendSessionUpdate(acpSessionUpdate{
+		SessionUpdate: "agent_message_chunk",
+		Content:       acpTextBlock{Type: "text", Text: chunk},
 	})
 	return nil
 }
@@ -441,15 +487,15 @@ func (e *Extension) onToolsStart(call *core.Call) error {
 	if step.Tool == "terminal" {
 		kind = "execute"
 	}
-	update := map[string]any{
-		"sessionUpdate": "tool_call",
-		"toolCallId":    callID,
-		"title":         title,
-		"kind":          kind,
-		"status":        "in_progress",
+	update := acpSessionUpdate{
+		SessionUpdate: "tool_call",
+		ToolCallID:    callID,
+		Title:         title,
+		Kind:          kind,
+		Status:        "in_progress",
 	}
 	if len(rawInput) > 0 {
-		update["rawInput"] = rawInput
+		update.RawInput = rawInput
 	}
 	e.sendSessionUpdate(update)
 	return nil
@@ -468,22 +514,19 @@ func (e *Extension) onToolsFinish(call *core.Call) error {
 	if step.OK != nil && !*step.OK {
 		status = "failed"
 	}
-	update := map[string]any{
-		"sessionUpdate": "tool_call_update",
-		"toolCallId":    callID,
-		"status":        status,
+	update := acpSessionUpdate{
+		SessionUpdate: "tool_call_update",
+		ToolCallID:    callID,
+		Status:        status,
 	}
 	if step.Output != "" {
-		update["content"] = []map[string]any{
+		update.Content = []acpToolContentItem{
 			{
-				"type": "content",
-				"content": map[string]any{
-					"type": "text",
-					"text": step.Output,
-				},
+				Type:    "content",
+				Content: acpTextBlock{Type: "text", Text: step.Output},
 			},
 		}
-		update["rawOutput"] = step.Output
+		update.RawOutput = step.Output
 	}
 	e.sendSessionUpdate(update)
 	return nil
@@ -549,7 +592,7 @@ func (e *Extension) onSessionReceive(call *core.Call) error {
 	if reqCtx == nil {
 		reqCtx = context.Background()
 	}
-	mctx := &MethodContext{
+	mctx := &methodContext{
 		Context:    reqCtx,
 		Extension:  e,
 		Method:     msg.Method,
@@ -570,9 +613,9 @@ func (e *Extension) onSessionReceive(call *core.Call) error {
 		return nil
 	}
 	if runErr != nil {
-		var rpcErr *RPCError
+		var rpcErr *rpcError
 		if !errors.As(runErr, &rpcErr) || rpcErr == nil {
-			rpcErr = &RPCError{Code: -32000, Message: runErr.Error()}
+			rpcErr = &rpcError{Code: -32000, Message: runErr.Error()}
 		}
 		_ = lw.writeJSON(rpcResponse{
 			JSONRPC: "2.0",

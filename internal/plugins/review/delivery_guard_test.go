@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"github.com/Sternrassler/s0lite/internal/terminal"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
@@ -38,7 +40,9 @@ func invokeTerminalTool(t *testing.T, reg *tools.Registry, args map[string]any) 
 	})
 }
 
-func registerMockTerminalTool(reg *tools.Registry, called *atomic.Int32, lastArgs *map[string]any) {
+func registerMockTerminalTool(reg *tools.Registry, called *atomic.Int32) {
+	lastArgs := (*map[string]any)(nil)
+
 	reg.Register(tools.Tool{
 		Name:        "terminal",
 		Description: "mock terminal",
@@ -77,12 +81,14 @@ func registerStaticTerminalCwdHook(hooks *core.HookRegistry, cwdBySession map[in
 	})
 }
 
-func setupPassingCommitReview(t *testing.T, mode string) (*reviewPluginHarness, string, string) {
+func setupPassingCommitReview(t *testing.T) (*reviewPluginHarness, string) {
+	mode := cascade.ModeEnforce
+
 	t.Helper()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.ReadAll(r.Body)
-		writeSSETextResponse(w, `{"verdict":"erfuellt","summary":"Review bestanden","findings":[],"gaps":[]}`)
+		testutil.WriteSSEText(w, `{"verdict":"erfuellt","summary":"Review bestanden","findings":[],"gaps":[]}`)
 	}))
 	t.Cleanup(srv.Close)
 
@@ -134,7 +140,7 @@ func setupPassingCommitReview(t *testing.T, mode string) (*reviewPluginHarness, 
 	if code, verErr := h.cmds.Run(context.Background(), "/review verify"); verErr != nil || code != 0 {
 		t.Fatalf("/review verify fehlgeschlagen: (%d, %v)", code, verErr)
 	}
-	return h, baseSHA, headSHA
+	return h, headSHA
 }
 
 func TestDeliveryGuardModesAndPluginToggle(t *testing.T) {
@@ -145,7 +151,7 @@ func TestDeliveryGuardModesAndPluginToggle(t *testing.T) {
 	}, nil)
 
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 	// 1. Modus "assist": Delivery-Kommandos und input werden nicht blockiert.
@@ -168,7 +174,7 @@ func TestDeliveryGuardModesAndPluginToggle(t *testing.T) {
 	}
 
 	// 3. S0LITE_REVIEW_MODE=enforce aktiviert Guard fail-closed.
-	t.Setenv(EnvReviewMode, ModeEnforce)
+	t.Setenv(cascade.EnvReviewMode, cascade.ModeEnforce)
 	beforeCalls := termCalls.Load()
 	resEnforce := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push origin main"})
 	if resEnforce.OK == nil || *resEnforce.OK || termCalls.Load() != beforeCalls {
@@ -202,7 +208,7 @@ func TestDeliveryGuardModesAndPluginToggle(t *testing.T) {
 	}
 
 	// 6. Ungültige Review-Konfiguration blockiert strikt fail-closed.
-	t.Setenv(EnvReviewMode, "ungueltiger-modus")
+	t.Setenv(cascade.EnvReviewMode, "ungueltiger-modus")
 	resBadCfg := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "echo hi"})
 	if resBadCfg.OK == nil || *resBadCfg.OK || termCalls.Load() != beforeCalls {
 		t.Fatalf("Ungültige Review-Konfiguration muss fail-closed blockieren: %+v", resBadCfg)
@@ -220,7 +226,7 @@ func TestDeliveryGuardInputBlockadeAndWaitResetAllowed(t *testing.T) {
 	}, nil)
 
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 
 	for _, tc := range []struct {
 		name string
@@ -270,10 +276,10 @@ func TestDeliveryGuardInputBlockadeAndWaitResetAllowed(t *testing.T) {
 }
 
 func TestDeliveryGuardVerifySuccessFailureAndTargetRefs(t *testing.T) {
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 	curBranch := strings.TrimSpace(runTestGit(t, h.repoDir, "rev-parse", "--abbrev-ref", "HEAD"))
@@ -356,7 +362,7 @@ func TestDeliveryGuardVerifySuccessFailureAndTargetRefs(t *testing.T) {
 }
 
 func TestDeliveryGuardRepoSwitchViaCdAndGitCWithRealTerminal(t *testing.T) {
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 
 	// Echtes terminal-Plugin mit Manager registrieren.
 	mgr := terminal.NewManager(h.hooks, h.ui)
@@ -368,7 +374,7 @@ func TestDeliveryGuardRepoSwitchViaCdAndGitCWithRealTerminal(t *testing.T) {
 	}
 
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 
 	// Zweites Git-Repo ohne Review-Run anlegen.
 	repoB := setupTempGitRepo(t)
@@ -462,10 +468,10 @@ func TestDeliveryGuardRepoSwitchViaCdAndGitCWithRealTerminal(t *testing.T) {
 }
 
 func TestDeliveryGuardAmbiguousTargetsAndDynamicOrChainedConstructs(t *testing.T) {
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 	blockedCases := []struct {
@@ -538,7 +544,7 @@ func TestDeliveryGuardAmbiguousTargetsAndDynamicOrChainedConstructs(t *testing.T
 	noCwdHooks := core.NewHookRegistry()
 	noCwdTools := tools.NewRegistry(noCwdHooks)
 	var noCwdCalls atomic.Int32
-	registerMockTerminalTool(noCwdTools, &noCwdCalls, nil)
+	registerMockTerminalTool(noCwdTools, &noCwdCalls)
 	noCwdExt := NewExtension(h.cfg, noCwdHooks, nil, h.store, nil, h.client, noCwdTools, nil, h.ui)
 	noCwdExt.RegisterHooks(noCwdHooks)
 
@@ -554,7 +560,7 @@ func TestDeliveryGuardAmbiguousTargetsAndDynamicOrChainedConstructs(t *testing.T
 	nonGitHooks := core.NewHookRegistry()
 	nonGitTools := tools.NewRegistry(nonGitHooks)
 	var nonGitCalls atomic.Int32
-	registerMockTerminalTool(nonGitTools, &nonGitCalls, nil)
+	registerMockTerminalTool(nonGitTools, &nonGitCalls)
 	registerStaticTerminalCwdHook(nonGitHooks, map[int]string{0: t.TempDir()})
 	nonGitExt := NewExtension(h.cfg, nonGitHooks, nil, h.store, nil, h.client, nonGitTools, nil, h.ui)
 	nonGitExt.RegisterHooks(nonGitHooks)
@@ -577,7 +583,7 @@ func TestDeliveryGuardAllowsQuotedNonDeliveryCommands(t *testing.T) {
 	}, nil)
 
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	// Kein terminal.cwd Hook registriert -> beweist, dass Nicht-Delivery-Befehle ihn nicht benötigen.
 
 	allowed := []string{
@@ -608,7 +614,7 @@ func TestDeliveryGuardAllowsQuotedNonDeliveryCommands(t *testing.T) {
 func TestDeliveryGuardStage3RequiresUserApproval(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.ReadAll(r.Body)
-		writeSSETextResponse(w, `{"verdict":"erfuellt","summary":"Stage 3 OK","findings":[],"gaps":[],"signals":{"contradictionResolved":true,"providerIndependent":true,"coreAssumptionsVerified":true}}`)
+		testutil.WriteSSEText(w, `{"verdict":"erfuellt","summary":"Stage 3 OK","findings":[],"gaps":[],"signals":{"contradictionResolved":true,"providerIndependent":true,"coreAssumptionsVerified":true}}`)
 	}))
 	defer srv.Close()
 
@@ -644,7 +650,7 @@ func TestDeliveryGuardStage3RequiresUserApproval(t *testing.T) {
 	}, llm.Response{Provider: "openai", Model: "gpt-5.4"})
 
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 	baseSHA, err := gitscope.ResolveCommitSHA(context.Background(), h.repoDir, "HEAD")
@@ -692,7 +698,7 @@ func TestDeliveryGuardHardeningWrappersAndInvalidArgs(t *testing.T) {
 		},
 	}, nil)
 	var noRunCalls atomic.Int32
-	registerMockTerminalTool(hNoRun.toolsReg, &noRunCalls, nil)
+	registerMockTerminalTool(hNoRun.toolsReg, &noRunCalls)
 	registerStaticTerminalCwdHook(hNoRun.hooks, map[int]string{0: hNoRun.repoDir})
 
 	rawRes, invokeErr := hNoRun.hooks.Invoke("tools.invoke", func(_ *core.Call) (any, error) {
@@ -757,9 +763,9 @@ func TestDeliveryGuardHardeningWrappersAndInvalidArgs(t *testing.T) {
 
 	// 3. Nach bestandenem Verify werden die Wrapper korrekt entpackt und erlaubt,
 	//    während Inline-Alias/-Config-Umgehungen weiterhin strikt blockiert bleiben.
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 	allowedWrapped := []string{
@@ -844,7 +850,7 @@ func TestDeliveryGuardInvalidConfigModePrecedence(t *testing.T) {
 			},
 		}, nil)
 		var termCalls atomic.Int32
-		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerMockTerminalTool(h.toolsReg, &termCalls)
 		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 		for _, cmd := range []string{"echo hi", "git push origin main"} {
@@ -875,7 +881,7 @@ func TestDeliveryGuardInvalidConfigModePrecedence(t *testing.T) {
 					"review": tc.review,
 				}, nil)
 				var termCalls atomic.Int32
-				registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+				registerMockTerminalTool(h.toolsReg, &termCalls)
 				registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 				for _, cmd := range []string{"echo hi", "git push origin main"} {
@@ -897,7 +903,7 @@ func TestDeliveryGuardInvalidConfigModePrecedence(t *testing.T) {
 			},
 		}, nil)
 		var termCalls atomic.Int32
-		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerMockTerminalTool(h.toolsReg, &termCalls)
 		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 		// Ohne Override greift fail-closed Blockade im Modus enforce.
@@ -910,14 +916,14 @@ func TestDeliveryGuardInvalidConfigModePrecedence(t *testing.T) {
 		}
 
 		// S0LITE_REVIEW_MODE=off setzt den Modus eindeutig auf off und gibt terminal frei.
-		t.Setenv(EnvReviewMode, ModeOff)
+		t.Setenv(cascade.EnvReviewMode, cascade.ModeOff)
 		resEnvOff := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "echo hi"})
 		if resEnvOff.OK == nil || !*resEnvOff.OK || termCalls.Load() != 1 {
 			t.Fatalf("S0LITE_REVIEW_MODE=off muss terminal freigeben: %+v", resEnvOff)
 		}
 
 		// Bei S0LITE_REVIEW_MODE=enforce kann /review mode off per Laufzeitmodus freigeben.
-		t.Setenv(EnvReviewMode, ModeEnforce)
+		t.Setenv(cascade.EnvReviewMode, cascade.ModeEnforce)
 		resEnvEnforce := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "echo hi"})
 		if resEnvEnforce.OK == nil || *resEnvEnforce.OK || termCalls.Load() != 1 {
 			t.Fatalf("S0LITE_REVIEW_MODE=enforce mit ungültiger Config muss blockieren: %+v", resEnvEnforce)
@@ -944,7 +950,7 @@ func TestDeliveryGuardInvalidConfigModePrecedence(t *testing.T) {
 					"review": tc.review,
 				}, nil)
 				var termCalls atomic.Int32
-				registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+				registerMockTerminalTool(h.toolsReg, &termCalls)
 
 				res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "echo hi"})
 				if res.OK == nil || *res.OK || termCalls.Load() != 0 {
@@ -960,9 +966,9 @@ func TestDeliveryGuardInvalidConfigModePrecedence(t *testing.T) {
 
 func TestDeliveryGuardParallelAndBackgroundTOCTOU(t *testing.T) {
 	t.Run("paralleler Tool-Batch über tools.group blockiert Delivery fail-closed", func(t *testing.T) {
-		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+		h, _ := setupPassingCommitReview(t)
 		var termCalls atomic.Int32
-		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerMockTerminalTool(h.toolsReg, &termCalls)
 		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 		otherRepo := setupTempGitRepo(t)
@@ -1023,7 +1029,7 @@ func TestDeliveryGuardParallelAndBackgroundTOCTOU(t *testing.T) {
 	})
 
 	t.Run("laufender anderer tools.invoke-Aufruf blockiert parallele Delivery", func(t *testing.T) {
-		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+		h, _ := setupPassingCommitReview(t)
 		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 		startedCh := make(chan struct{})
@@ -1090,7 +1096,7 @@ func TestDeliveryGuardParallelAndBackgroundTOCTOU(t *testing.T) {
 	})
 
 	t.Run("paralleler terminal-Aufruf während laufender Delivery wird blockiert", func(t *testing.T) {
-		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+		h, _ := setupPassingCommitReview(t)
 		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 		delivStarted := make(chan struct{})
@@ -1158,7 +1164,7 @@ func TestDeliveryGuardParallelAndBackgroundTOCTOU(t *testing.T) {
 	})
 
 	t.Run("aktive Background-Terminal-Session blockiert Delivery bis zum Ende", func(t *testing.T) {
-		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+		h, _ := setupPassingCommitReview(t)
 
 		mgr := terminal.NewManager(h.hooks, h.ui)
 		mgr.SetDir(h.repoDir)
@@ -1173,7 +1179,7 @@ func TestDeliveryGuardParallelAndBackgroundTOCTOU(t *testing.T) {
 		}
 
 		var termCalls atomic.Int32
-		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerMockTerminalTool(h.toolsReg, &termCalls)
 
 		bgRes := mgr.Execute(context.Background(), terminal.Request{
 			Session:    1,

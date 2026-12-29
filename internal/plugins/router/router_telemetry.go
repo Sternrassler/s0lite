@@ -14,9 +14,9 @@ type TelemetrySnapshot struct {
 	MultiMatch uint64
 }
 
-// RoutingTelemetry erfasst datensparsam und thread-sicher die Anzahl gematchter,
+// routingTelemetry erfasst datensparsam und thread-sicher die Anzahl gematchter,
 // ungematchter und mehrdeutig gematchter Prompts einer Session.
-type RoutingTelemetry struct {
+type routingTelemetry struct {
 	mu         sync.Mutex
 	matched    uint64
 	unmatched  uint64
@@ -24,7 +24,7 @@ type RoutingTelemetry struct {
 }
 
 // Record aktualisiert die Session-Zähler anhand der Anzahl passender Regeln.
-func (t *RoutingTelemetry) Record(matchCount int) {
+func (t *routingTelemetry) Record(matchCount int) {
 	if t == nil {
 		return
 	}
@@ -41,7 +41,7 @@ func (t *RoutingTelemetry) Record(matchCount int) {
 }
 
 // Snapshot liefert einen konsistenten, thread-sicheren Snapshot aller Zähler.
-func (t *RoutingTelemetry) Snapshot() TelemetrySnapshot {
+func (t *routingTelemetry) Snapshot() TelemetrySnapshot {
 	if t == nil {
 		return TelemetrySnapshot{}
 	}
@@ -82,10 +82,10 @@ func ruleMatches(rule RuleSpec, prompt string) bool {
 	return true
 }
 
-// EvaluateRules wertet alle gültigen Regeln gegen prompt deterministisch mit derselben
+// evaluateRules wertet alle gültigen Regeln gegen prompt deterministisch mit derselben
 // Match-Semantik wie ruleMatches aus und liefert den 0-basierten Index der ersten
 // passenden Regel (-1 ohne Treffer) sowie die Gesamtanzahl aller passenden Regeln.
-func EvaluateRules(rules []RuleSpec, prompt string) (firstIdx int, matchCount int) {
+func evaluateRules(rules []RuleSpec, prompt string) (firstIdx int, matchCount int) {
 	firstIdx = -1
 	for i := range rules {
 		if !ruleMatches(rules[i], prompt) {

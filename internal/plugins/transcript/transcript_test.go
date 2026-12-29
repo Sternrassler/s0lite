@@ -174,8 +174,8 @@ func TestTranscriptInteractiveViewerLiveKeepBufferedOutputResizeAndRedraw(t *tes
 	t.Setenv("TERM", "xterm-256color")
 
 	pr, pw := io.Pipe()
-	defer pr.Close()
-	defer pw.Close()
+	defer func() { _ = pr.Close() }()
+	defer func() { _ = pw.Close() }()
 
 	var out, errOut syncBuf
 	ui := core.NewUI(pr, &out, &errOut, func() bool { return true })

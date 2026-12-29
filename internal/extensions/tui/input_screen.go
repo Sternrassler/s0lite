@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"strings"
 	"sync"
@@ -32,8 +33,8 @@ type screenSegment struct {
 	text   string
 }
 
-// NewScreen erzeugt einen Screen-Wrapper um out.
-func NewScreen(out io.Writer) *Screen {
+// newScreen erzeugt einen Screen-Wrapper um out.
+func newScreen(out io.Writer) *Screen {
 	if out == nil {
 		out = io.Discard
 	}
@@ -112,11 +113,11 @@ func (s *Screen) advanceWriteStateLocked(written []byte) {
 	str := string(written)
 	for i := 0; i < len(str); {
 		if str[i] == 0x1b {
-			i = scanEscape(str, i)
+			i, _, _ = termtext.SkipEscapeSequence(str, i)
 			continue
 		}
 		if str[i] == 0xc2 && i+1 < len(str) && str[i+1] >= 0x80 && str[i+1] <= 0x9f {
-			i = scanC1(str, i)
+			i = termtext.SkipC1Sequence(str, i)
 			continue
 		}
 		r, size := utf8.DecodeRuneInString(str[i:])

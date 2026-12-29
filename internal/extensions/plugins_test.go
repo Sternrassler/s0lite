@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"os"
 	"path/filepath"
@@ -20,7 +21,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
-func setupPluginsTestEnv(t *testing.T) (*core.Config, *core.HookRegistry, *core.CommandRegistry, *core.PluginRegistry, *core.Kernel, *agent.Agent, *core.UI, *SkillsExtension, *PluginsExtension, *bytes.Buffer, *bytes.Buffer) {
+func setupPluginsTestEnv(t *testing.T) (*core.Config, *core.HookRegistry, *core.CommandRegistry, *core.PluginRegistry, *core.Kernel, *SkillsExtension, *PluginsExtension, *bytes.Buffer, *bytes.Buffer) {
 	t.Helper()
 	base := t.TempDir()
 	userHome := filepath.Join(base, "user")
@@ -63,10 +64,12 @@ func setupPluginsTestEnv(t *testing.T) (*core.Config, *core.HookRegistry, *core.
 
 	plugins.RegisterBundled(skillsExt.Plugin())
 	plugins.RegisterBundled(pluginsExt.Plugin())
-	return cfg, hooks, cmds, plugins, kernel, ag, ui, skillsExt, pluginsExt, &stdout, &stderr
+	return cfg, hooks, cmds, plugins, kernel, skillsExt, pluginsExt, &stdout, &stderr
 }
 
-func writeDiskPluginManifest(t *testing.T, root, author, repo string, meta map[string]any) string {
+func writeDiskPluginManifest(t *testing.T, root string, repo string, meta map[string]any) string {
+	author := "acme"
+
 	t.Helper()
 	dir := filepath.Join(root, "plugins", author, repo)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -116,21 +119,21 @@ func TestSatisfiesSemVer(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		if got := Satisfies(tc.have, tc.wanted); got != tc.want {
+		if got := satisfies(tc.have, tc.wanted); got != tc.want {
 			t.Errorf("Satisfies(%q, %q) = %v, erwartet %v", tc.have, tc.wanted, got, tc.want)
 		}
 	}
 }
 
 func TestProblemsChecksHostAndDependencies(t *testing.T) {
-	cfg, _, _, plugins, kernel, _, _, _, pluginsExt, _, _ := setupPluginsTestEnv(t)
+	cfg, _, _, plugins, kernel, _, pluginsExt, _, _ := setupPluginsTestEnv(t)
 	pluginsExt.Version = "0.1.0"
 
 	globalRoot := core.Personal("/")
-	writeDiskPluginManifest(t, globalRoot, "acme", "dep_ok", map[string]any{"version": "1.2.0"})
-	writeDiskPluginManifest(t, globalRoot, "acme", "dep_off", map[string]any{"version": "1.0.0", "disabled": true})
-	writeDiskPluginManifest(t, globalRoot, "acme", "dep_old", map[string]any{"version": "0.5.0"})
-	mainDir := writeDiskPluginManifest(t, globalRoot, "acme", "app", map[string]any{
+	writeDiskPluginManifest(t, globalRoot, "dep_ok", map[string]any{"version": "1.2.0"})
+	writeDiskPluginManifest(t, globalRoot, "dep_off", map[string]any{"version": "1.0.0", "disabled": true})
+	writeDiskPluginManifest(t, globalRoot, "dep_old", map[string]any{"version": "0.5.0"})
+	mainDir := writeDiskPluginManifest(t, globalRoot, "app", map[string]any{
 		"version": "1.0.0",
 		"s0lite":  ">=0.2.0",
 		"a0lite":  ">=0.3.0",
@@ -176,13 +179,13 @@ func TestProblemsChecksHostAndDependencies(t *testing.T) {
 }
 
 func TestPluginsOnOffMinimalDiffPersistence(t *testing.T) {
-	cfg, _, cmds, plugins, kernel, _, _, _, _, _, _ := setupPluginsTestEnv(t)
+	cfg, _, cmds, plugins, kernel, _, _, _, _ := setupPluginsTestEnv(t)
 
 	parent := filepath.Dir(cfg.Cwd)
 	globalRoot := core.Personal("/")
-	writeDiskPluginManifest(t, globalRoot, "acme", "on_by_default", map[string]any{"version": "1.0.0"})
-	writeDiskPluginManifest(t, globalRoot, "acme", "off_by_default", map[string]any{"version": "1.0.0", "disabled": true})
-	writeDiskPluginManifest(t, globalRoot, "acme", "dot.name", map[string]any{"version": "1.0.0"})
+	writeDiskPluginManifest(t, globalRoot, "on_by_default", map[string]any{"version": "1.0.0"})
+	writeDiskPluginManifest(t, globalRoot, "off_by_default", map[string]any{"version": "1.0.0", "disabled": true})
+	writeDiskPluginManifest(t, globalRoot, "dot.name", map[string]any{"version": "1.0.0"})
 
 	// Übergeordneter Root schaltet on_by_default aus.
 	if err := os.MkdirAll(core.Personal(parent), 0o700); err != nil {
@@ -255,10 +258,10 @@ func TestPluginsOnOffMinimalDiffPersistence(t *testing.T) {
 }
 
 func TestPluginsListCutMissingAndSessionStartHint(t *testing.T) {
-	cfg, _, cmds, _, kernel, _, _, _, _, stdout, _ := setupPluginsTestEnv(t)
+	cfg, _, cmds, _, kernel, _, _, stdout, _ := setupPluginsTestEnv(t)
 
 	globalRoot := core.Personal("/")
-	writeDiskPluginManifest(t, globalRoot, "acme", "alpha", map[string]any{
+	writeDiskPluginManifest(t, globalRoot, "alpha", map[string]any{
 		"title":       "Alpha Title",
 		"version":     "1.2.3",
 		"description": strings.Repeat("LongDescription ", 10),
@@ -287,8 +290,8 @@ func TestPluginsListCutMissingAndSessionStartHint(t *testing.T) {
 		}
 	}
 	for line := range strings.SplitSeq(strings.TrimSuffix(out, "\n"), "\n") {
-		if core.Cells(line) > 65 {
-			t.Errorf("Zeile überschreitet ui.Cut-Breite 65 (%d): %q", core.Cells(line), line)
+		if termtext.Cells(line) > 65 {
+			t.Errorf("Zeile überschreitet ui.Cut-Breite 65 (%d): %q", termtext.Cells(line), line)
 		}
 	}
 
@@ -303,10 +306,10 @@ func TestPluginsListCutMissingAndSessionStartHint(t *testing.T) {
 }
 
 func TestPluginsTTYToggleDialogAndChangedSkillRediscovery(t *testing.T) {
-	cfg, hooks, cmds, plugins, kernel, ag, ui, skillsExt, _, _, _ := setupPluginsTestEnv(t)
+	cfg, hooks, cmds, plugins, kernel, skillsExt, _, _, _ := setupPluginsTestEnv(t)
 
 	globalRoot := core.Personal("/")
-	plugDir := writeDiskPluginManifest(t, globalRoot, "acme", "skillplug", map[string]any{
+	plugDir := writeDiskPluginManifest(t, globalRoot, "skillplug", map[string]any{
 		"version":     "1.0.0",
 		"description": "Provides test skill",
 		"disabled":    true,
@@ -328,8 +331,8 @@ func TestPluginsTTYToggleDialogAndChangedSkillRediscovery(t *testing.T) {
 
 	// Test 1: Real tui.InputExtension + Pipe -> Enter schaltet acme/skillplug sofort um, Esc schließt und löst Changed aus.
 	pr, pw := io.Pipe()
-	defer pr.Close()
-	defer pw.Close()
+	defer func() { _ = pr.Close() }()
+	defer func() { _ = pw.Close() }()
 	var ttyOut bytes.Buffer
 	ttyUI := core.NewUI(pr, &ttyOut, io.Discard, func() bool { return true })
 	ttyUI.IsStdinTTY = func() bool { return true }
@@ -361,13 +364,11 @@ func TestPluginsTTYToggleDialogAndChangedSkillRediscovery(t *testing.T) {
 	if !strings.Contains(skillsExt.Listing(), "plug-skill") {
 		t.Fatalf("Skill-Rediscovery nach Plugin-Toggle fehlgeschlagen: %q", skillsExt.Listing())
 	}
-	_ = ui
-	_ = ag
 	_ = plugins
 }
 
 func TestPluginsCheckScanTreeCycleAndNameValidation(t *testing.T) {
-	_, hooks, cmds, _, kernel, _, _, _, pluginsExt, stdout, _ := setupPluginsTestEnv(t)
+	_, hooks, cmds, _, kernel, _, pluginsExt, stdout, _ := setupPluginsTestEnv(t)
 
 	if err := kernel.Configure(nil); err != nil {
 		t.Fatal(err)
@@ -407,7 +408,7 @@ func TestPluginsCheckScanTreeCycleAndNameValidation(t *testing.T) {
 	if code, err := cmds.Run(context.Background(), "/plugins check Bad-Name"); err == nil || code == 0 {
 		t.Fatalf("/plugins check Bad-Name hätte fehlschlagen müssen: (%d, %v)", code, err)
 	}
-	if _, err := ParsePluginSource("acme/bad-repo"); err == nil {
+	if _, err := parsePluginSource("acme/bad-repo"); err == nil {
 		t.Fatal("Bindestrich in repo muss durch ^[a-z0-9_]+/[a-z0-9_]+$ abgewiesen werden")
 	}
 
@@ -435,7 +436,7 @@ func TestPluginsCheckScanTreeCycleAndNameValidation(t *testing.T) {
 }
 
 func TestPluginsInstallUpdateRemoveAndDiskAssets(t *testing.T) {
-	cfg, hooks, cmds, plugins, kernel, ag, _, skillsExt, pluginsExt, stdout, _ := setupPluginsTestEnv(t)
+	cfg, hooks, cmds, plugins, kernel, skillsExt, pluginsExt, stdout, _ := setupPluginsTestEnv(t)
 
 	// Lokalen Provider in User-Config setzen, um Override über Plugin-config.json zu testen.
 	if err := cfg.Save(map[string]any{
@@ -622,6 +623,5 @@ func TestPluginsInstallUpdateRemoveAndDiskAssets(t *testing.T) {
 			t.Fatalf("tips.txt nach remove hätte entfernt sein müssen: %s", dir)
 		}
 	}
-	_ = ag
 	_ = plugins
 }

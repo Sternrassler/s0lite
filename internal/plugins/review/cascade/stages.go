@@ -1,4 +1,4 @@
-package review
+package cascade
 
 import (
 	"errors"
@@ -71,8 +71,8 @@ type SelfCheck struct {
 	Timestamp time.Time `json:"timestamp"`
 }
 
-// ValidateSelfCheck prüft fail-closed, ob ein Stufe-1-Self-Check vollständig und erfolgreich ist.
-func ValidateSelfCheck(sc *SelfCheck) error {
+// validateSelfCheck prüft fail-closed, ob ein Stufe-1-Self-Check vollständig und erfolgreich ist.
+func validateSelfCheck(sc *SelfCheck) error {
 	if sc == nil {
 		return errors.New("Stufe 1 erfordert einen vollständigen selfCheck")
 	}
@@ -141,18 +141,18 @@ func (u *UserApproval) HasOverrideReason() bool {
 
 // StageInput bündelt alle Eingaben für den Stufen-Entscheidungsautomaten (Stufen 0–3).
 type StageInput struct {
-	Files                         []string        `json:"files,omitempty"`
-	Manifest                      []ManifestEntry `json:"manifest,omitempty"`
-	Bundles                       []Bundle        `json:"bundles,omitempty"`
-	BundleCount                   int             `json:"bundleCount,omitempty"`
-	Trigger                       string          `json:"trigger,omitempty"`
-	MultipleOptions               bool            `json:"multipleOptions,omitempty"`
-	OptionsCount                  int             `json:"optionsCount,omitempty"`
-	SelfCheck                     *SelfCheck      `json:"selfCheck,omitempty"`
-	UserApproval                  *UserApproval   `json:"userApproval,omitempty"`
-	Signals                       *ReviewSignals  `json:"signals,omitempty"`
-	AllowSameVendorDifferentModel bool            `json:"allowSameVendorDifferentModel,omitempty"`
-	SecondReviewerVerified        bool            `json:"secondReviewerVerified,omitempty"`
+	Files                         []string                 `json:"files,omitempty"`
+	Manifest                      []gitscope.ManifestEntry `json:"manifest,omitempty"`
+	Bundles                       []gitscope.Bundle        `json:"bundles,omitempty"`
+	BundleCount                   int                      `json:"bundleCount,omitempty"`
+	Trigger                       string                   `json:"trigger,omitempty"`
+	MultipleOptions               bool                     `json:"multipleOptions,omitempty"`
+	OptionsCount                  int                      `json:"optionsCount,omitempty"`
+	SelfCheck                     *SelfCheck               `json:"selfCheck,omitempty"`
+	UserApproval                  *UserApproval            `json:"userApproval,omitempty"`
+	Signals                       *ReviewSignals           `json:"signals,omitempty"`
+	AllowSameVendorDifferentModel bool                     `json:"allowSameVendorDifferentModel,omitempty"`
+	SecondReviewerVerified        bool                     `json:"secondReviewerVerified,omitempty"`
 }
 
 // StageDecision beschreibt das deterministische Ergebnis des Entscheidungsautomaten.
@@ -298,7 +298,7 @@ func applyStageObligations(dec *StageDecision, input StageInput) {
 	case Stage1:
 		dec.RequiresLLMReview = false
 		dec.RequiresSelfCheck = true
-		if err := ValidateSelfCheck(input.SelfCheck); err != nil {
+		if err := validateSelfCheck(input.SelfCheck); err != nil {
 			dec.SelfCheckValid = false
 			dec.Violations = append(dec.Violations, err.Error())
 		} else {
@@ -397,7 +397,7 @@ func resolveStage2EffectiveTrigger(rawTrigger string, planMatched, multipleOptio
 	return TriggerBoundedStandard
 }
 
-func collectStagePaths(files []string, manifest []ManifestEntry) []string {
+func collectStagePaths(files []string, manifest []gitscope.ManifestEntry) []string {
 	seen := make(map[string]struct{}, len(files)+len(manifest))
 	var out []string
 	addPath := func(raw string) {
@@ -420,7 +420,7 @@ func collectStagePaths(files []string, manifest []ManifestEntry) []string {
 	return out
 }
 
-func resolveStageBundleCount(paths []string, bundles []Bundle, explicitCount int) int {
+func resolveStageBundleCount(paths []string, bundles []gitscope.Bundle, explicitCount int) int {
 	if len(bundles) > 0 {
 		if explicitCount > len(bundles) {
 			return explicitCount
@@ -509,7 +509,7 @@ func AggregateVerdicts(verdicts ...string) (string, error) {
 	bestVerdict := VerdictGestoppt
 
 	for _, raw := range verdicts {
-		rank, norm, ok := verdictSeverityRank(raw)
+		rank, norm, ok := VerdictSeverityRank(raw)
 		if !ok {
 			return VerdictGestoppt, fmt.Errorf("unbekanntes Review-Urteil %q (erlaubt: gestoppt, offen, erfuellt)", raw)
 		}
@@ -521,7 +521,7 @@ func AggregateVerdicts(verdicts ...string) (string, error) {
 	return bestVerdict, nil
 }
 
-func verdictSeverityRank(raw string) (int, string, bool) {
+func VerdictSeverityRank(raw string) (int, string, bool) {
 	norm := strings.ToLower(strings.TrimSpace(raw))
 	switch norm {
 	case VerdictErfuellt:

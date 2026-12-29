@@ -367,7 +367,8 @@ func TestSteerFollowUpQueueRunsOnlyAfterCleanSuccess(t *testing.T) {
 			}
 
 			select {
-			case <-doneTurn:
+			case turnErr := <-doneTurn:
+				_ = turnErr
 			case <-time.After(2 * time.Second):
 				t.Fatalf("Turn (%s) endete nicht rechtzeitig", tc.mode)
 			}

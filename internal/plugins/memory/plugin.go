@@ -2,7 +2,6 @@ package memory
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,7 +30,7 @@ type Extension struct {
 // LoadConfig liest den memory-Abschnitt aus core.Config und löst write_policy
 // herkunftssicher auf (Repo-Config darf niemals auf "auto" hochstufen).
 func LoadConfig(cfg *core.Config, cwd string) Config {
-	out := DefaultConfig()
+	out := defaultConfig()
 	applyMemoryConfigOverlay(&out, cfg)
 
 	var globalRaw, repoRaw []byte
@@ -41,9 +40,9 @@ func LoadConfig(cfg *core.Config, cwd string) Config {
 	if strings.TrimSpace(cwd) != "" {
 		repoRaw, _ = os.ReadFile(filepath.Join(cwd, ".s0lite", "config.json"))
 	}
-	out.WritePolicy = ResolveWritePolicy(
-		ExtractWritePolicyFromJSON(globalRaw),
-		ExtractWritePolicyFromJSON(repoRaw),
+	out.WritePolicy = resolveWritePolicy(
+		extractWritePolicyFromJSON(globalRaw),
+		extractWritePolicyFromJSON(repoRaw),
 	)
 	return out
 }
@@ -56,7 +55,7 @@ func NewExtension(cfg Config, mcpExt mcpclient.ServerReserver, ui *core.UI, isol
 	return &Extension{
 		Config:  cfg,
 		Isolate: isolate,
-		Client:  NewClient(time.Duration(cfg.TimeoutSeconds) * time.Second),
+		Client:  newClient(time.Duration(cfg.TimeoutSeconds) * time.Second),
 		UI:      ui,
 		MCPExt:  mcpExt,
 	}
@@ -86,21 +85,21 @@ func (e *Extension) Start(ctx context.Context) error {
 	}
 	serverName := strings.TrimSpace(e.Config.Server)
 	if serverName == "" {
-		return fail(&Error{Code: ErrUnavailable, Message: "memory.server is empty"})
+		return fail(&memoryError{Code: ErrUnavailable, Message: "memory.server is empty"})
 	}
 	if e.MCPExt == nil {
-		return fail(&Error{Code: ErrUnavailable, Message: "mcp extension unavailable"})
+		return fail(&memoryError{Code: ErrUnavailable, Message: "mcp extension unavailable"})
 	}
 
 	scfg, ok, err := e.MCPExt.ResolveReservedServer(serverName)
 	if err != nil {
-		return fail(&Error{Code: ErrUnavailable, Message: fmt.Sprintf("resolve reserved server %q: %v", serverName, err)})
+		return fail(&memoryError{Code: ErrUnavailable, Message: fmt.Sprintf("resolve reserved server %q: %v", serverName, err)})
 	}
 	if !ok {
-		return fail(&Error{Code: ErrUnavailable, Message: fmt.Sprintf("memory server %q not found in mcp.json", serverName)})
+		return fail(&memoryError{Code: ErrUnavailable, Message: fmt.Sprintf("memory server %q not found in mcp.json", serverName)})
 	}
 	if scfg.ProjectLocal && !scfg.Trusted {
-		return fail(&Error{Code: ErrPermissionDenied, Message: fmt.Sprintf("project-local memory server %q requires /trust", serverName)})
+		return fail(&memoryError{Code: ErrPermissionDenied, Message: fmt.Sprintf("project-local memory server %q requires /trust", serverName)})
 	}
 
 	var transport mcpclient.Transport
@@ -110,16 +109,16 @@ func (e *Extension) Start(ctx context.Context) error {
 	case mcpclient.TransportHTTP:
 		transport, err = mcpclient.NewHTTPTransport(scfg.URL, scfg.Headers, nil, nil)
 	default:
-		return fail(&Error{Code: ErrUnavailable, Message: fmt.Sprintf("unsupported memory transport %q", scfg.Transport)})
+		return fail(&memoryError{Code: ErrUnavailable, Message: fmt.Sprintf("unsupported memory transport %q", scfg.Transport)})
 	}
 	if err != nil {
-		return fail(&Error{Code: ErrUnavailable, Message: fmt.Sprintf("start memory adapter %q: %v", serverName, err)})
+		return fail(&memoryError{Code: ErrUnavailable, Message: fmt.Sprintf("start memory adapter %q: %v", serverName, err)})
 	}
 
 	cli, err := mcpclient.NewClient(transport)
 	if err != nil {
 		_ = transport.Close()
-		return fail(&Error{Code: ErrUnavailable, Message: fmt.Sprintf("create memory mcp client: %v", err)})
+		return fail(&memoryError{Code: ErrUnavailable, Message: fmt.Sprintf("create memory mcp client: %v", err)})
 	}
 	if err := e.Client.Connect(ctx, cli); err != nil {
 		return fail(err)
@@ -139,38 +138,27 @@ func applyMemoryConfigOverlay(out *Config, cfg *core.Config) {
 	if out == nil || cfg == nil {
 		return
 	}
-	mv, ok := cfg.Get("memory")
-	if !ok || mv == nil {
+	prev := *out
+	ok, err := core.DecodeSection(cfg, out, "memory")
+	if !ok || err != nil {
 		return
 	}
-	raw, err := json.Marshal(mv)
-	if err != nil {
-		return
+	out.WritePolicy = prev.WritePolicy
+	out.Server = strings.TrimSpace(out.Server)
+	if out.TimeoutSeconds <= 0 {
+		out.TimeoutSeconds = prev.TimeoutSeconds
 	}
-	var mcfg Config
-	if err := json.Unmarshal(raw, &mcfg); err != nil {
-		return
+	out.Preload.Query = strings.TrimSpace(out.Preload.Query)
+	if out.Preload.Query == "" {
+		out.Preload.Query = prev.Preload.Query
 	}
-	out.Enabled = mcfg.Enabled
-	out.Server = strings.TrimSpace(mcfg.Server)
-	if mcfg.TimeoutSeconds > 0 {
-		out.TimeoutSeconds = mcfg.TimeoutSeconds
+	if out.Preload.Limit <= 0 {
+		out.Preload.Limit = prev.Preload.Limit
 	}
-	if mcfg.Preload.Enabled {
-		out.Preload.Enabled = true
+	if out.Preload.TokenBudget <= 0 {
+		out.Preload.TokenBudget = prev.Preload.TokenBudget
 	}
-	if q := strings.TrimSpace(mcfg.Preload.Query); q != "" {
-		out.Preload.Query = q
-	}
-	if mcfg.Preload.Limit > 0 {
-		out.Preload.Limit = mcfg.Preload.Limit
-	}
-	if mcfg.Preload.TokenBudget > 0 {
-		out.Preload.TokenBudget = mcfg.Preload.TokenBudget
-	}
-	out.PreCompactionHint = mcfg.PreCompactionHint
-	out.SessionSummary = mcfg.SessionSummary
-	if mcfg.ConsolidateReminderDays > 0 {
-		out.ConsolidateReminderDays = mcfg.ConsolidateReminderDays
+	if out.ConsolidateReminderDays <= 0 {
+		out.ConsolidateReminderDays = prev.ConsolidateReminderDays
 	}
 }

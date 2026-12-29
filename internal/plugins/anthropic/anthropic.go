@@ -33,8 +33,8 @@ const (
 	DefaultMaxTokens = 8192
 )
 
-// Preset liefert das vorkonfigurierte Anthropic-Provider-Preset.
-func Preset() llm.Provider {
+// preset liefert das vorkonfigurierte Anthropic-Provider-Preset.
+func preset() llm.Provider {
 	return llm.Provider{
 		Name:   PresetName,
 		Title:  "Anthropic API",
@@ -52,8 +52,8 @@ func Preset() llm.Provider {
 	}
 }
 
-// Adapter implementiert die Anthropic Messages API sowie Preset-, OAuth-, Auth- und Models-Hooks.
-type Adapter struct {
+// anthropicAdapter implementiert die Anthropic Messages API sowie Preset-, OAuth-, Auth- und Models-Hooks.
+type anthropicAdapter struct {
 	AuthURL    string
 	TokenURL   string
 	ClientID   string
@@ -70,20 +70,20 @@ type Adapter struct {
 	rateLimits     llm.RateLimitCache
 }
 
-// NewAdapter erzeugt einen neuen Anthropic-Provider-Adapter mit leerem max_tokens-Cache.
-func NewAdapter() *Adapter {
-	return &Adapter{
+// newAdapter erzeugt einen neuen Anthropic-Provider-Adapter mit leerem max_tokens-Cache.
+func newAdapter() *anthropicAdapter {
+	return &anthropicAdapter{
 		maxTokensCache: make(map[string]int),
 	}
 }
 
 // Plugin liefert das gebündelte Plugin s0lite/anthropic für die PluginRegistry.
 func Plugin() core.Plugin {
-	return NewAdapter().Plugin()
+	return newAdapter().Plugin()
 }
 
 // Plugin liefert das gebündelte core.Plugin für diesen Adapter.
-func (a *Adapter) Plugin() core.Plugin {
+func (a *anthropicAdapter) Plugin() core.Plugin {
 	return core.Plugin{
 		Name: PluginName,
 		Meta: core.PluginMeta{
@@ -103,18 +103,18 @@ func (a *Adapter) Plugin() core.Plugin {
 	}
 }
 
-func (a *Adapter) onConfigLoad(call *core.Call) error {
-	return llm.MergePresetOnConfigLoad(call, a.cfgCache.Remember, Preset())
+func (a *anthropicAdapter) onConfigLoad(call *core.Call) error {
+	return llm.MergePresetOnConfigLoad(call, a.cfgCache.Remember, preset())
 }
 
-func (a *Adapter) onLLMAuth(call *core.Call) error {
+func (a *anthropicAdapter) onLLMAuth(call *core.Call) error {
 	return llm.HandleAuthHook(
 		call,
 		func(prov llm.Provider, _ *http.Request) bool { return prov.EffectiveAPI() == "anthropic" },
 		func(ctx context.Context, req *http.Request, prov llm.Provider, resolvedKey string) error {
 			cfg := a.config()
 			toks := auth.ReadEnvTokens(cfg, tokenSpec)
-			if isSubscriptionAuthActive(prov, cfg, req, resolvedKey, toks) {
+			if auth.IsSubscriptionAuthActive(auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg), resolvedKey, req, toks, isAnthropicAPIURL, "x-api-key", "Authorization") {
 				if err := auth.ValidateOAuthTargetURL(req.URL, isAnthropicAPIURL, "Anthropic", "*.anthropic.com"); err != nil {
 					return err
 				}
@@ -138,7 +138,7 @@ func (a *Adapter) onLLMAuth(call *core.Call) error {
 	)
 }
 
-func (a *Adapter) onLLMAuthReady(call *core.Call) error {
+func (a *anthropicAdapter) onLLMAuthReady(call *core.Call) error {
 	return llm.HandleAuthReadyHook(
 		call,
 		func(prov llm.Provider) bool { return prov.EffectiveAPI() == "anthropic" },
@@ -148,7 +148,7 @@ func (a *Adapter) onLLMAuthReady(call *core.Call) error {
 	)
 }
 
-func (a *Adapter) onLLMModels(call *core.Call) error {
+func (a *anthropicAdapter) onLLMModels(call *core.Call) error {
 	return llm.HandleModelsHook(
 		call,
 		func(prov llm.Provider) bool { return prov.EffectiveAPI() == "anthropic" },
@@ -156,12 +156,12 @@ func (a *Adapter) onLLMModels(call *core.Call) error {
 	)
 }
 
-func (a *Adapter) onLLMAPI(call *core.Call) error {
+func (a *anthropicAdapter) onLLMAPI(call *core.Call) error {
 	return llm.HandleAPIHook(call, "anthropic", a.Complete)
 }
 
 // Models ruft GET /models?limit=1000 ab und liefert sortierte Modell-IDs.
-func (a *Adapter) Models(ctx context.Context, client *llm.Client, provider llm.Provider) ([]string, error) {
+func (a *anthropicAdapter) Models(ctx context.Context, client *llm.Client, provider llm.Provider) ([]string, error) {
 	if client == nil {
 		client = llm.DefaultClient
 	}
@@ -232,7 +232,7 @@ func positiveIntFromAny(v any) int {
 	return 0
 }
 
-func (a *Adapter) resolveMaxTokens(ctx context.Context, client *llm.Client, req llm.Request) int {
+func (a *anthropicAdapter) resolveMaxTokens(ctx context.Context, client *llm.Client, req llm.Request) int {
 	if req.Body != nil {
 		if n := positiveIntFromAny(req.Body["max_tokens"]); n > 0 {
 			return n
@@ -456,7 +456,7 @@ func buildAnthropicPayload(req llm.Request, maxTokens int, useSavedBlocks bool) 
 	return payload, usedSavedBlocks
 }
 
-func (a *Adapter) onRateLimits(call *core.Call) error {
+func (a *anthropicAdapter) onRateLimits(call *core.Call) error {
 	if a == nil {
 		return nil
 	}

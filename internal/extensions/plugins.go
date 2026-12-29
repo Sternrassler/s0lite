@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -55,8 +56,8 @@ func isSafeGitRef(ref string) bool {
 	return true
 }
 
-// ParsePluginSource parst und validiert eine Plugin-Quelle ([kind:]author/repo[@ref], Default github).
-func ParsePluginSource(raw string) (PluginSource, error) {
+// parsePluginSource parst und validiert eine Plugin-Quelle ([kind:]author/repo[@ref], Default github).
+func parsePluginSource(raw string) (PluginSource, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return PluginSource{}, errors.New("Plugin-Quelle darf nicht leer sein")
@@ -99,8 +100,8 @@ func ParsePluginSource(raw string) (PluginSource, error) {
 	}, nil
 }
 
-// InstallInfo beschreibt die Installationsmetadaten in .install.json.
-type InstallInfo struct {
+// installInfo beschreibt die Installationsmetadaten in .install.json.
+type installInfo struct {
 	Source   string `json:"source"`
 	Revision string `json:"revision"`
 }
@@ -180,10 +181,10 @@ func compareSemVer(a, b []int) int {
 	return 0
 }
 
-// Satisfies prüft, ob die vorhandene SemVer-Version have die Bedingung wanted erfüllt
+// satisfies prüft, ob die vorhandene SemVer-Version have die Bedingung wanted erfüllt
 // (>=, <=, ==, !=, >, <, kommasepariert, bare Version = >=, leer/* = beliebig,
 // nachgestellte Nullen werden ignoriert).
-func Satisfies(have, wanted string) bool {
+func satisfies(have, wanted string) bool {
 	w := strings.TrimSpace(wanted)
 	if w == "" || w == "*" {
 		return true
@@ -359,7 +360,7 @@ func (p *PluginsExtension) coreVersion() string {
 }
 
 func normalizeDependencyName(depKey string) string {
-	if parsed, err := ParsePluginSource(depKey); err == nil {
+	if parsed, err := parsePluginSource(depKey); err == nil {
 		return parsed.Name
 	}
 	trimmed := strings.TrimSpace(depKey)
@@ -378,10 +379,10 @@ func normalizeDependencyName(depKey string) string {
 func (p *PluginsExtension) checkHostVersions(meta core.PluginMeta) []string {
 	var probs []string
 	curVer := p.coreVersion()
-	if strings.TrimSpace(meta.S0lite) != "" && !Satisfies(curVer, meta.S0lite) {
+	if strings.TrimSpace(meta.S0lite) != "" && !satisfies(curVer, meta.S0lite) {
 		probs = append(probs, fmt.Sprintf("requires s0lite %s (have %s)", meta.S0lite, curVer))
 	}
-	if strings.TrimSpace(meta.A0lite) != "" && !Satisfies(curVer, meta.A0lite) {
+	if strings.TrimSpace(meta.A0lite) != "" && !satisfies(curVer, meta.A0lite) {
 		probs = append(probs, fmt.Sprintf("requires a0lite %s (have %s)", meta.A0lite, curVer))
 	}
 	return probs
@@ -421,7 +422,7 @@ func (p *PluginsExtension) Problems(plugin core.Plugin) []string {
 			probs = append(probs, fmt.Sprintf("dependency %s is off", depName))
 			continue
 		}
-		if strings.TrimSpace(wanted) != "" && !Satisfies(depPlug.Meta.Version, wanted) {
+		if strings.TrimSpace(wanted) != "" && !satisfies(depPlug.Meta.Version, wanted) {
 			have := depPlug.Meta.Version
 			if have == "" {
 				have = "unknown"
@@ -432,32 +433,9 @@ func (p *PluginsExtension) Problems(plugin core.Plugin) []string {
 	return probs
 }
 
-func configPluginEnabledValue(val any) (bool, bool) {
-	switch v := val.(type) {
-	case bool:
-		return v, true
-	case map[string]any:
-		if enabled, ok := v["enabled"].(bool); ok {
-			return enabled, true
-		}
-		if disabled, ok := v["disabled"].(bool); ok {
-			return !disabled, true
-		}
-	}
-	return false, false
-}
-
 func (p *PluginsExtension) missingConfiguredPlugins(found []core.Plugin) []string {
-	cfg := p.config()
-	if cfg == nil {
-		return nil
-	}
-	raw, ok := cfg.Get("plugins")
-	if !ok {
-		return nil
-	}
-	cfgMap, ok := raw.(map[string]any)
-	if !ok || len(cfgMap) == 0 {
+	configured := core.ConfiguredPluginNames(p.config())
+	if len(configured) == 0 {
 		return nil
 	}
 	foundSet := make(map[string]struct{}, len(found))
@@ -465,12 +443,11 @@ func (p *PluginsExtension) missingConfiguredPlugins(found []core.Plugin) []strin
 		foundSet[pl.Name] = struct{}{}
 	}
 	var missing []string
-	for name := range cfgMap {
+	for _, name := range configured {
 		if _, exists := foundSet[name]; !exists {
 			missing = append(missing, name)
 		}
 	}
-	slices.Sort(missing)
 	return missing
 }
 
@@ -505,7 +482,7 @@ func (p *PluginsExtension) onKernelStart(_ *core.Call) error {
 	found := p.plugins().Found(p.currentCwd())
 	missing := p.missingConfiguredPlugins(found)
 	for _, name := range missing {
-		ui.Write(fmt.Sprintf("Plugin %s: not installed\n", core.SanitizeTerminalText(name)), core.WriteOptions{Color: "warning"})
+		ui.Write(fmt.Sprintf("Plugin %s: not installed\n", termtext.SanitizeTerminalText(name)), core.WriteOptions{Color: "warning"})
 	}
 	return nil
 }
@@ -576,7 +553,7 @@ func (p *PluginsExtension) Changed(ctx context.Context, summary string) error {
 
 	ui := p.ui()
 	for _, w := range warnings {
-		ui.Write("  ! "+core.SanitizeTerminalText(w)+"\n", core.WriteOptions{Color: "warning"})
+		ui.Write("  ! "+termtext.SanitizeTerminalText(w)+"\n", core.WriteOptions{Color: "warning"})
 	}
 
 	noteText := summary
@@ -622,7 +599,7 @@ func (p *PluginsExtension) Scan(ctx context.Context, source string) ([]ScanNode,
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	rootSrc, err := ParsePluginSource(source)
+	rootSrc, err := parsePluginSource(source)
 	if err != nil {
 		return nil, err
 	}
@@ -657,7 +634,7 @@ func (p *PluginsExtension) Scan(ctx context.Context, source string) ([]ScanNode,
 			dup.Wanted = wanted
 			dup.Duplicate = true
 			dup.Problems = append([]string(nil), prev.Problems...)
-			if wanted != "" && prev.Err == nil && !Satisfies(prev.Meta.Version, wanted) {
+			if wanted != "" && prev.Err == nil && !satisfies(prev.Meta.Version, wanted) {
 				have := prev.Meta.Version
 				if have == "" {
 					have = "unknown"
@@ -700,7 +677,7 @@ func (p *PluginsExtension) Scan(ctx context.Context, source string) ([]ScanNode,
 
 		node.Meta = meta
 		node.Problems = append(node.Problems, p.checkHostVersions(meta)...)
-		if strings.TrimSpace(wanted) != "" && !Satisfies(meta.Version, wanted) {
+		if strings.TrimSpace(wanted) != "" && !satisfies(meta.Version, wanted) {
 			have := meta.Version
 			if have == "" {
 				have = "unknown"
@@ -725,7 +702,7 @@ func (p *PluginsExtension) Scan(ctx context.Context, source string) ([]ScanNode,
 
 		for _, depKey := range depKeys {
 			depWanted := meta.Dependencies[depKey]
-			depSrc, parseErr := ParsePluginSource(depKey)
+			depSrc, parseErr := parsePluginSource(depKey)
 			if parseErr != nil {
 				nodes = append(nodes, ScanNode{
 					Source:   PluginSource{Raw: depKey, Name: depKey},

@@ -3,7 +3,7 @@
 package terminal
 
 // WaitDone gibt einen Kanal zurück, der geschlossen wird, sobald der Kindprozess beendet wurde.
-func (p *PTY) WaitDone() <-chan struct{} {
+func (p *terminalPTY) WaitDone() <-chan struct{} {
 	if p == nil || p.waitDone == nil {
 		ch := make(chan struct{})
 		close(ch)

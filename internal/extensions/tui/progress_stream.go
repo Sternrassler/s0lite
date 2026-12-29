@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"strings"
 	"time"
@@ -190,7 +191,7 @@ func sanitizeLiveHookRow(s string) string {
 	b.Grow(len(s))
 	for i := 0; i < len(s); {
 		if s[i] == 0x1b {
-			end := scanEscape(s, i)
+			end, _, _ := termtext.SkipEscapeSequence(s, i)
 			seq := s[i:end]
 			if isSafeLiveSGR(seq) {
 				b.WriteString(seq)
@@ -199,7 +200,7 @@ func sanitizeLiveHookRow(s string) string {
 			continue
 		}
 		if s[i] == 0xc2 && i+1 < len(s) && s[i+1] >= 0x80 && s[i+1] <= 0x9f {
-			i = scanC1(s, i)
+			i = termtext.SkipC1Sequence(s, i)
 			continue
 		}
 		if s[i] == '\t' {

@@ -606,7 +606,7 @@ func (b *wtSnapshotBuilder) finalize() (*WorkingTreeSnapshot, error) {
 
 	manifest := buildWorkingTreeManifest(b.files, deleted, b.statusByPath, b.numstatByPath)
 	sortManifest(manifest)
-	bundles := DeriveBundles(manifest)
+	bundles := deriveBundles(manifest)
 	snapSHA := computeSnapshotSHA256(b.files, deleted)
 
 	return &WorkingTreeSnapshot{

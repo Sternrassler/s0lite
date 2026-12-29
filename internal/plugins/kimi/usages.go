@@ -69,7 +69,7 @@ func (f *flexFloat) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (a *Adapter) usageTTL() time.Duration {
+func (a *kimiAdapter) usageTTL() time.Duration {
 	if a != nil && a.UsageTTL > 0 {
 		return a.UsageTTL
 	}
@@ -80,21 +80,21 @@ func usageCacheKey(providerName, model string) string {
 	return strings.ToLower(strings.TrimSpace(providerName)) + "\x00" + strings.ToLower(strings.TrimSpace(model))
 }
 
-func (a *Adapter) resolveProvider(name string) llm.Provider {
+func (a *kimiAdapter) resolveProvider(name string) llm.Provider {
 	cfg := a.config()
 	if cfg != nil && strings.TrimSpace(name) != "" {
 		if prov, ok := llm.ProviderFromConfig(cfg, name); ok {
 			return prov
 		}
 	}
-	p := Preset()
+	p := preset()
 	if strings.TrimSpace(name) != "" {
 		p.Name = strings.TrimSpace(name)
 	}
 	return p
 }
 
-func (a *Adapter) hasExplicitAPIKey(prov llm.Provider, cfg *core.Config) bool {
+func (a *kimiAdapter) hasExplicitAPIKey(prov llm.Provider, cfg *core.Config) bool {
 	keyExpr := strings.TrimSpace(prov.EffectiveKey())
 	if keyExpr == "" {
 		return false
@@ -106,7 +106,7 @@ func (a *Adapter) hasExplicitAPIKey(prov llm.Provider, cfg *core.Config) bool {
 	return true
 }
 
-func (a *Adapter) resolveUsagesURL(prov llm.Provider) (*url.URL, bool) {
+func (a *kimiAdapter) resolveUsagesURL(prov llm.Provider) (*url.URL, bool) {
 	if a != nil && strings.TrimSpace(a.UsagesURL) != "" {
 		u, err := url.Parse(strings.TrimSpace(a.UsagesURL))
 		if err != nil || u == nil || u.Scheme == "" || u.Host == "" {
@@ -126,7 +126,7 @@ func (a *Adapter) resolveUsagesURL(prov llm.Provider) (*url.URL, bool) {
 	return u, true
 }
 
-func (a *Adapter) canFetchUsages(prov llm.Provider, cfg *core.Config) (*url.URL, bool) {
+func (a *kimiAdapter) canFetchUsages(prov llm.Provider, cfg *core.Config) (*url.URL, bool) {
 	u, ok := a.resolveUsagesURL(prov)
 	if !ok {
 		return nil, false
@@ -156,7 +156,7 @@ func (a *Adapter) canFetchUsages(prov llm.Provider, cfg *core.Config) (*url.URL,
 	return u, true
 }
 
-func (a *Adapter) usageAuthContext(prov llm.Provider, cfg *core.Config) (*url.URL, string, bool) {
+func (a *kimiAdapter) usageAuthContext(prov llm.Provider, cfg *core.Config) (*url.URL, string, bool) {
 	targetURL, ok := a.canFetchUsages(prov, cfg)
 	if !ok || targetURL == nil {
 		return nil, "", false
@@ -171,7 +171,7 @@ func (a *Adapter) usageAuthContext(prov llm.Provider, cfg *core.Config) (*url.UR
 	return targetURL, hex.EncodeToString(sum[:]), true
 }
 
-func (a *Adapter) invalidateUsageCache(providerName string) {
+func (a *kimiAdapter) invalidateUsageCache(providerName string) {
 	prefix := strings.ToLower(strings.TrimSpace(providerName)) + "\x00"
 	a.usageMu.Lock()
 	defer a.usageMu.Unlock()
@@ -182,7 +182,7 @@ func (a *Adapter) invalidateUsageCache(providerName string) {
 	}
 }
 
-func (a *Adapter) onLLMComplete(call *core.Call) error {
+func (a *kimiAdapter) onLLMComplete(call *core.Call) error {
 	if call == nil || call.Err != nil {
 		return nil
 	}
@@ -207,7 +207,7 @@ func (a *Adapter) onLLMComplete(call *core.Call) error {
 	return nil
 }
 
-func (a *Adapter) onRateLimits(call *core.Call) error {
+func (a *kimiAdapter) onRateLimits(call *core.Call) error {
 	if call == nil || len(call.Args) == 0 {
 		return nil
 	}
@@ -239,7 +239,7 @@ func (a *Adapter) onRateLimits(call *core.Call) error {
 	return nil
 }
 
-func (a *Adapter) cachedRateLimits(prov llm.Provider, model string, cfg *core.Config) *llm.RateLimits {
+func (a *kimiAdapter) cachedRateLimits(prov llm.Provider, model string, cfg *core.Config) *llm.RateLimits {
 	targetURL, fp, ok := a.usageAuthContext(prov, cfg)
 	if !ok {
 		a.invalidateUsageCache(prov.Name)
@@ -275,7 +275,7 @@ func (a *Adapter) cachedRateLimits(prov llm.Provider, model string, cfg *core.Co
 	return cp
 }
 
-func (a *Adapter) triggerUsageRefresh(prov llm.Provider, model string) {
+func (a *kimiAdapter) triggerUsageRefresh(prov llm.Provider, model string) {
 	cfg := a.config()
 	targetURL, fp, ok := a.usageAuthContext(prov, cfg)
 	if !ok {
@@ -363,7 +363,7 @@ func (a *Adapter) triggerUsageRefresh(prov llm.Provider, model string) {
 	}()
 }
 
-func (a *Adapter) usageHTTPClient(initialURL *url.URL) *http.Client {
+func (a *kimiAdapter) usageHTTPClient(initialURL *url.URL) *http.Client {
 	var customHTTP *http.Client
 	if a != nil {
 		customHTTP = a.HTTPClient
@@ -403,7 +403,7 @@ func (a *Adapter) usageHTTPClient(initialURL *url.URL) *http.Client {
 	return &cloned
 }
 
-func (a *Adapter) fetchUsages(ctx context.Context, cfg *core.Config, targetURL *url.URL, providerName, model string) (*llm.RateLimits, error) {
+func (a *kimiAdapter) fetchUsages(ctx context.Context, cfg *core.Config, targetURL *url.URL, providerName, model string) (*llm.RateLimits, error) {
 	if targetURL == nil {
 		return nil, nil
 	}

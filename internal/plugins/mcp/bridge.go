@@ -35,8 +35,8 @@ type BridgeServer struct {
 	token   string
 }
 
-// NewBridgeServer erstellt einen BridgeServer für den gegebenen MCP-Manager.
-func NewBridgeServer(mgr *mcpclient.Manager) *BridgeServer {
+// newBridgeServer erstellt einen BridgeServer für den gegebenen MCP-Manager.
+func newBridgeServer(mgr *mcpclient.Manager) *BridgeServer {
 	return &BridgeServer{Manager: mgr}
 }
 

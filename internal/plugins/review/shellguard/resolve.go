@@ -23,7 +23,7 @@ func HasRelativeCd(intent *DeliveryIntent) bool {
 	return false
 }
 
-func ApplyPhysicalDirChanges(baseCwd string, changes []DirChange, label string) (string, string) {
+func applyPhysicalDirChanges(baseCwd string, changes []DirChange, label string) (string, string) {
 	cwd := baseCwd
 	for _, dc := range changes {
 		nextDir, dirErr := resolvePhysicalDirStep(cwd, dc.Path)
@@ -40,7 +40,7 @@ func ResolvePendingDeliveryIntent(ctx context.Context, effectiveCwd string, inte
 		return resolvePendingAliasChain(ctx, effectiveCwd, intent.PendingAliases)
 	}
 
-	cwd, dirErr := ApplyPhysicalDirChanges(effectiveCwd, intent.DirChanges, intent.CommandLabel)
+	cwd, dirErr := applyPhysicalDirChanges(effectiveCwd, intent.DirChanges, intent.CommandLabel)
 	if dirErr != "" {
 		return nil, "", false, dirErr
 	}
@@ -54,7 +54,7 @@ func ResolvePendingDeliveryIntent(ctx context.Context, effectiveCwd string, inte
 	if !isDeliv {
 		return nil, "", false, ""
 	}
-	finalCwd, extraErr := ApplyPhysicalDirChanges(cwd, extraDirs, resolved.CommandLabel)
+	finalCwd, extraErr := applyPhysicalDirChanges(cwd, extraDirs, resolved.CommandLabel)
 	if extraErr != "" {
 		return nil, "", false, extraErr
 	}
@@ -68,7 +68,7 @@ func resolvePendingAliasChain(ctx context.Context, effectiveCwd string, aliases 
 		if pa.DirErr != "" {
 			return nil, "", false, pa.DirErr
 		}
-		aliasCwd, dirErr := ApplyPhysicalDirChanges(effectiveCwd, pa.DirChanges, "git "+pa.Subcommand)
+		aliasCwd, dirErr := applyPhysicalDirChanges(effectiveCwd, pa.DirChanges, "git "+pa.Subcommand)
 		if dirErr != "" {
 			return nil, "", false, dirErr
 		}
@@ -100,7 +100,7 @@ func resolvePendingAliasChain(ctx context.Context, effectiveCwd string, aliases 
 		if resolvedDelivery != nil {
 			return nil, "", false, "mehrere verkettete Delivery-Kommandos sind im Modus enforce blockiert"
 		}
-		finalCwd, extraErr := ApplyPhysicalDirChanges(aliasCwd, extraDirs, resolved.CommandLabel)
+		finalCwd, extraErr := applyPhysicalDirChanges(aliasCwd, extraDirs, resolved.CommandLabel)
 		if extraErr != "" {
 			return nil, "", false, extraErr
 		}

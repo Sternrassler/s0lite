@@ -12,9 +12,9 @@ import (
 	"unicode/utf8"
 )
 
-// ValidateArgs prüft args deterministisch gegen ein JSON-Schema-Subset ohne stille Typ-Koerzierung.
+// validateArgs prüft args deterministisch gegen ein JSON-Schema-Subset ohne stille Typ-Koerzierung.
 // Bei schema == nil oder leerem Schema liefert ValidateArgs nil.
-func ValidateArgs(schema map[string]any, args map[string]any) error {
+func validateArgs(schema map[string]any, args map[string]any) error {
 	if len(schema) == 0 {
 		return nil
 	}

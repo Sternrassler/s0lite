@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"os"
 	"path"
 	"path/filepath"
@@ -123,8 +124,8 @@ type routerConfigCache struct {
 	parsed parsedRouterSection
 }
 
-// Decision protokolliert die letzte aktive Routing-Entscheidung oder Empfehlung.
-type Decision struct {
+// routerDecision protokolliert die letzte aktive Routing-Entscheidung oder Empfehlung.
+type routerDecision struct {
 	Tier      string
 	Source    string
 	Reason    string
@@ -153,15 +154,15 @@ type Extension struct {
 	activeReason         string
 	hintTier             string
 	hintReason           string
-	lastDecision         Decision
+	lastDecision         routerDecision
 	hasRuntimeMode       bool
 	runtimeMode          string
 	runtimeModeEnvSnap   string
 	hasRuntimeStatusline bool
 	runtimeStatusline    bool
 	cfgCache             routerConfigCache
-	cacheTel             CacheTelemetry
-	routingTel           RoutingTelemetry
+	cacheTel             cacheTelemetry
+	routingTel           routingTelemetry
 }
 
 // NewExtension erzeugt eine konfigurierte Router-Extension.
@@ -325,31 +326,14 @@ func parseRouterSection(rawRouter any, exists bool) parsedRouterSection {
 		}
 	}
 
-	if rawRules, ok := routerMap["rules"]; ok && rawRules != nil {
-		rulesSlice, isSlice := rawRules.([]any)
-		if !isSlice {
-			parsed.errors = append(parsed.errors, fmt.Sprintf("router.rules: Array erwartet (bekam %T)", rawRules))
-		} else {
-			parsed.rules = parseRulesSlice(rulesSlice, &parsed.errors)
-		}
+	if items, ok := extractRouterArraySection(routerMap, "rules", &parsed.errors); ok {
+		parsed.rules = parseRulesSlice(items, &parsed.errors)
 	}
-
-	if rawGuards, ok := routerMap["guards"]; ok && rawGuards != nil {
-		guardsSlice, isSlice := rawGuards.([]any)
-		if !isSlice {
-			parsed.errors = append(parsed.errors, fmt.Sprintf("router.guards: Array erwartet (bekam %T)", rawGuards))
-		} else {
-			parsed.guards = parseGuardsSlice(guardsSlice, &parsed.errors)
-		}
+	if items, ok := extractRouterArraySection(routerMap, "guards", &parsed.errors); ok {
+		parsed.guards = parseGuardsSlice(items, &parsed.errors)
 	}
-
-	if rawTests, ok := routerMap["tests"]; ok && rawTests != nil {
-		testsSlice, isSlice := rawTests.([]any)
-		if !isSlice {
-			parsed.errors = append(parsed.errors, fmt.Sprintf("router.tests: Array erwartet (bekam %T)", rawTests))
-		} else {
-			parsed.tests = parseTestsSlice(testsSlice, &parsed.errors)
-		}
+	if items, ok := extractRouterArraySection(routerMap, "tests", &parsed.errors); ok {
+		parsed.tests = parseTestsSlice(items, &parsed.errors)
 	}
 
 	return parsed
@@ -422,7 +406,7 @@ func (e *Extension) LoadConfig() RouterConfig {
 		Tests:      slices.Clone(parsed.tests),
 		TierOrder:  parsed.tierOrder,
 		Errors:     slices.Clone(parsed.errors),
-		Warnings:   ValidateRuleReachability(parsed.rules),
+		Warnings:   validateRuleReachability(parsed.rules),
 	}
 
 	if hasRTSL {
@@ -497,8 +481,8 @@ func (e *Extension) LoadConfig() RouterConfig {
 			out.Errors = append(out.Errors, fmt.Sprintf(
 				"router.tests[%d].expectTier: Tier %q für Provider %q nicht definiert",
 				testConfigIndex(*test, idx),
-				core.SanitizeSingleLineTrimmed(test.ExpectTier),
-				core.SanitizeSingleLineTrimmed(emptyDash(baseProv)),
+				termtext.SanitizeSingleLineTrimmed(test.ExpectTier),
+				termtext.SanitizeSingleLineTrimmed(emptyDash(baseProv)),
 			))
 			test.invalid = true
 		}
@@ -691,24 +675,8 @@ func parseRulesSlice(raw []any, errs *[]string) []RuleSpec {
 				rule.invalid = true
 			}
 		}
-		if v, exists := m["minLen"]; exists && v != nil {
-			n, ok := core.ParseIntValue(v)
-			if !ok || n < 0 {
-				*errs = append(*errs, fmt.Sprintf("router.rules[%d].minLen: nicht-negative Ganzzahl erwartet", idx))
-				rule.invalid = true
-			} else {
-				rule.MinLen = n
-			}
-		}
-		if v, exists := m["maxLen"]; exists && v != nil {
-			n, ok := core.ParseIntValue(v)
-			if !ok || n < 0 {
-				*errs = append(*errs, fmt.Sprintf("router.rules[%d].maxLen: nicht-negative Ganzzahl erwartet", idx))
-				rule.invalid = true
-			} else {
-				rule.MaxLen = n
-			}
-		}
+		parseRuleLenBound(m, "minLen", idx, &rule.MinLen, &rule.invalid, errs)
+		parseRuleLenBound(m, "maxLen", idx, &rule.MaxLen, &rule.invalid, errs)
 		if rule.MinLen > 0 && rule.MaxLen > 0 && rule.MinLen > rule.MaxLen {
 			*errs = append(*errs, fmt.Sprintf("router.rules[%d]: minLen (%d) > maxLen (%d)", idx, rule.MinLen, rule.MaxLen))
 			rule.invalid = true
@@ -732,4 +700,31 @@ func validateGlobSyntax(pattern string) error {
 	}
 	_, err := path.Match(cleaned, "a")
 	return err
+}
+
+func extractRouterArraySection(routerMap map[string]any, field string, errs *[]string) ([]any, bool) {
+	raw, ok := routerMap[field]
+	if !ok || raw == nil {
+		return nil, false
+	}
+	items, isSlice := raw.([]any)
+	if !isSlice {
+		*errs = append(*errs, fmt.Sprintf("router.%s: Array erwartet (bekam %T)", field, raw))
+		return nil, false
+	}
+	return items, true
+}
+
+func parseRuleLenBound(m map[string]any, field string, idx int, dst *int, invalid *bool, errs *[]string) {
+	v, exists := m[field]
+	if !exists || v == nil {
+		return
+	}
+	n, ok := core.ParseIntValue(v)
+	if !ok || n < 0 {
+		*errs = append(*errs, fmt.Sprintf("router.rules[%d].%s: nicht-negative Ganzzahl erwartet", idx, field))
+		*invalid = true
+		return
+	}
+	*dst = n
 }

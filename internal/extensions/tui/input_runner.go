@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"reflect"
 	"slices"
@@ -487,7 +488,7 @@ func (i *InputExtension) install() {
 	u.WrapWriters(func(stdout, stderr io.Writer) (io.Writer, io.Writer) {
 		origStdout = stdout
 		origStderr = stderr
-		scr = NewScreen(stdout)
+		scr = newScreen(stdout)
 		scr.onRedraw = i.Refresh
 		scr.onLayout = i.layoutForScreen
 		var newStderr io.Writer
@@ -635,10 +636,10 @@ func (i *InputExtension) onChatChoose(call *core.Call) error {
 		if lbl == "" {
 			lbl = c.Cwd
 		}
-		lbl = core.SanitizeTerminalText(strings.ReplaceAll(lbl, "\n", " "))
+		lbl = termtext.SanitizeTerminalText(strings.ReplaceAll(lbl, "\n", " "))
 		choices[idx] = Choice{
 			Value:       c.ID,
-			Label:       core.SanitizeSingleLine(c.ID),
+			Label:       termtext.SanitizeSingleLine(c.ID),
 			Description: chat.Age(now.Sub(c.Updated)) + "  " + lbl,
 		}
 	}

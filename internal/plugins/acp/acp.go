@@ -23,14 +23,14 @@ const (
 	ProtocolVersion = 1
 )
 
-// RPCError beschreibt einen JSON-RPC-2.0-Fehler.
-type RPCError struct {
+// rpcError beschreibt einen JSON-RPC-2.0-Fehler.
+type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
 	Data    any    `json:"data,omitempty"`
 }
 
-func (e *RPCError) Error() string {
+func (e *rpcError) Error() string {
 	if e == nil {
 		return ""
 	}
@@ -53,7 +53,7 @@ type rpcResponse struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id"`
 	Result  any             `json:"result,omitempty"`
-	Error   *RPCError       `json:"error,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
 }
 
 type rpcNotification struct {

@@ -177,34 +177,34 @@ func replaceGenericSecretKV(text string) (string, int) {
 			valStart   int
 			unquoted   bool
 		)
-		switch {
-		case m[4] >= 0 && m[5] >= 0:
-			openQuote = `"`
-			valStart = m[4]
-			val = text[m[4]:m[5]]
-			if m[6] >= 0 && m[7] >= 0 {
-				closeQuote = text[m[6]:m[7]]
+		matchedQuote := false
+		for _, q := range []struct {
+			quote string
+			base  int
+		}{
+			{`"`, 4},
+			{"'", 8},
+			{"`", 12},
+		} {
+			if m[q.base] >= 0 && m[q.base+1] >= 0 {
+				openQuote = q.quote
+				valStart = m[q.base]
+				val = text[m[q.base]:m[q.base+1]]
+				if m[q.base+2] >= 0 && m[q.base+3] >= 0 {
+					closeQuote = text[m[q.base+2]:m[q.base+3]]
+				}
+				matchedQuote = true
+				break
 			}
-		case m[8] >= 0 && m[9] >= 0:
-			openQuote = "'"
-			valStart = m[8]
-			val = text[m[8]:m[9]]
-			if m[10] >= 0 && m[11] >= 0 {
-				closeQuote = text[m[10]:m[11]]
+		}
+		if !matchedQuote {
+			if m[16] >= 0 && m[17] >= 0 {
+				unquoted = true
+				valStart = m[16]
+				val = text[m[16]:m[17]]
+			} else {
+				continue
 			}
-		case m[12] >= 0 && m[13] >= 0:
-			openQuote = "`"
-			valStart = m[12]
-			val = text[m[12]:m[13]]
-			if m[14] >= 0 && m[15] >= 0 {
-				closeQuote = text[m[14]:m[15]]
-			}
-		case m[16] >= 0 && m[17] >= 0:
-			unquoted = true
-			valStart = m[16]
-			val = text[m[16]:m[17]]
-		default:
-			continue
 		}
 
 		suffix := closeQuote

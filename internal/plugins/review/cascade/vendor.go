@@ -1,4 +1,4 @@
-package review
+package cascade
 
 import "strings"
 
@@ -30,9 +30,9 @@ type VendorResolution struct {
 	Source          string `json:"source"`
 }
 
-// IsAggregator meldet, ob provider ein Multi-Vendor-Aggregator ist, bei dem
+// isAggregator meldet, ob provider ein Multi-Vendor-Aggregator ist, bei dem
 // Provider-Overrides und Provider-Defaults nicht greifen dürfen.
-func IsAggregator(provider string) bool {
+func isAggregator(provider string) bool {
 	switch NormalizeProviderName(provider) {
 	case "openrouter", "a0", "vercel", "custom":
 		return true
@@ -55,10 +55,10 @@ func NormalizeVendor(vendor string) string {
 	return norm
 }
 
-// NormalizeModelID entfernt führende Provider-/Namespace-Präfixe (z. B.
+// normalizeModelID entfernt führende Provider-/Namespace-Präfixe (z. B.
 // "gemini-oauth/gemini-4-neon" -> "gemini-4-neon") sowie optionale ":variant"-Suffixe
 // für die Vendor-Zuordnung, ohne die für API-Calls genutzte Modell-ID zu verändern.
-func NormalizeModelID(model string) string {
+func normalizeModelID(model string) string {
 	trimmed := strings.ToLower(strings.TrimSpace(model))
 	if trimmed == "" {
 		return ""
@@ -72,9 +72,9 @@ func NormalizeModelID(model string) string {
 	return trimmed
 }
 
-// BuiltinVendorForModel ordnet eine normalisierte Modell-ID den eingebauten Vendoren zu.
-func BuiltinVendorForModel(normalizedModel string) (string, bool) {
-	m := NormalizeModelID(normalizedModel)
+// builtinVendorForModel ordnet eine normalisierte Modell-ID den eingebauten Vendoren zu.
+func builtinVendorForModel(normalizedModel string) (string, bool) {
+	m := normalizeModelID(normalizedModel)
 	if m == "" {
 		return "", false
 	}
@@ -100,8 +100,8 @@ func BuiltinVendorForModel(normalizedModel string) (string, bool) {
 	}
 }
 
-// BuiltinVendorForProvider liefert den eingebauten Standard-Vendor eines Providers.
-func BuiltinVendorForProvider(provider string) (string, bool) {
+// builtinVendorForProvider liefert den eingebauten Standard-Vendor eines Providers.
+func builtinVendorForProvider(provider string) (string, bool) {
 	switch NormalizeProviderName(provider) {
 	case "codex", "openai", "azure":
 		return VendorOpenAI, true
@@ -130,8 +130,8 @@ func ResolveVendor(cfg Config, provider, model string) VendorResolution {
 	rawProv := strings.TrimSpace(provider)
 	normProv := NormalizeProviderName(rawProv)
 	rawModel := strings.TrimSpace(model)
-	normModel := NormalizeModelID(rawModel)
-	isAgg := IsAggregator(normProv)
+	normModel := normalizeModelID(rawModel)
+	isAgg := isAggregator(normProv)
 
 	res := VendorResolution{
 		Vendor:          VendorUnknown,
@@ -158,7 +158,7 @@ func ResolveVendor(cfg Config, provider, model string) VendorResolution {
 
 	// Stufe 2: Aggregatoren (ausschließlich über normalisierte Modell-ID, sonst "unknown").
 	if isAgg {
-		if v, ok := BuiltinVendorForModel(normModel); ok {
+		if v, ok := builtinVendorForModel(normModel); ok {
 			res.Vendor = v
 			res.Stage = 2
 			res.Source = "aggregator_model_id"
@@ -171,7 +171,7 @@ func ResolveVendor(cfg Config, provider, model string) VendorResolution {
 	}
 
 	// Stufe 3: Eingebaute Modell-ID-Zuordnung (gewinnt vor Provider-Defaults).
-	if v, ok := BuiltinVendorForModel(normModel); ok {
+	if v, ok := builtinVendorForModel(normModel); ok {
 		res.Vendor = v
 		res.Stage = 3
 		res.Source = "builtin_model_id"
@@ -179,7 +179,7 @@ func ResolveVendor(cfg Config, provider, model string) VendorResolution {
 	}
 
 	// Stufe 4: Eingebaute Provider-Defaults.
-	if v, ok := BuiltinVendorForProvider(normProv); ok {
+	if v, ok := builtinVendorForProvider(normProv); ok {
 		res.Vendor = v
 		res.Stage = 4
 		res.Source = "provider_default"

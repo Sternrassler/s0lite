@@ -19,7 +19,7 @@ linters:
     - unused
   settings:
     dupl:
-      threshold: 60
+      threshold: 50
     gocognit:
       min-complexity: 58
     nestif:
@@ -41,12 +41,6 @@ linters:
       - path: _test\.go$
         linters:
           - dupl
-          - errcheck
           - gocognit
           - nestif
           - noctx
-          - unparam
-      - path: ^internal/extensions/(commands|trust)\.go$
-        text: "lines are duplicate of `internal/extensions/(commands|trust)\\.go:"
-        linters:
-          - dupl

@@ -1,4 +1,4 @@
-package review
+package cascade
 
 import (
 	"errors"
@@ -9,7 +9,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
-func parseReviewMode(raw string) (string, bool) {
+func ParseReviewMode(raw string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case ModeAssist:
 		return ModeAssist, true
@@ -22,7 +22,7 @@ func parseReviewMode(raw string) (string, bool) {
 	}
 }
 
-func parseRecordDir(raw string) (string, bool) {
+func ParseRecordDir(raw string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case RecordDirHome:
 		return RecordDirHome, true

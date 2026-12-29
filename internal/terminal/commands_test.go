@@ -94,13 +94,13 @@ func TestTerminalsCommandPlainScreenAndKill(t *testing.T) {
 		t.Fatalf("/terminals (screen) = (%d, %v)", code, err)
 	}
 	screenOut := stdout.String()
-	if !strings.Contains(screenOut, "\x1b["+core.Colors["blue"]+"m") {
+	if !strings.Contains(screenOut, "\x1b["+core.ColorSGR("blue")+"m") {
 		t.Fatalf("Screen-Ausgabe sollte blaues Kommando-Highlighting enthalten: %q", screenOut)
 	}
-	if !strings.Contains(screenOut, "\x1b["+core.Colors["purple"]+"m") {
+	if !strings.Contains(screenOut, "\x1b["+core.ColorSGR("purple")+"m") {
 		t.Fatalf("Screen-Ausgabe sollte purple Option-Highlighting enthalten: %q", screenOut)
 	}
-	if !strings.Contains(screenOut, "\x1b["+core.Colors["green"]+"m") {
+	if !strings.Contains(screenOut, "\x1b["+core.ColorSGR("green")+"m") {
 		t.Fatalf("Screen-Ausgabe sollte grünes String-Highlighting enthalten: %q", screenOut)
 	}
 	if !strings.Contains(screenOut, "…") {

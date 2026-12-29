@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"os"
 	"reflect"
@@ -9,12 +10,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 )
 
 // Colors definiert die 15 Catppuccin-Mocha-SGR-Farbcodes.
 
-var Colors = map[string]string{
+var colors = map[string]string{
 	"primary":   "39",
 	"highlight": "38;2;180;190;254",
 	"muted":     "2",
@@ -32,207 +32,19 @@ var Colors = map[string]string{
 	"bar":       "48;5;243",
 }
 
-// stripControlSequences entfernt Terminal-Steuersequenzen (CSI, OSC, DCS, PM, SOS,
-// verschachtelte/unvollständige APC, 2-Byte-/nF-ESC-Sequenzen, 8-Bit-C1-Steuerzeichen
-// in UTF-8 sowie C0-Steuerzeichen außer \n und \t und DEL), um Escape-Injection und
-// Layout-Verfälschungen in der Terminal-Ausgabe zu verhindern.
-func needsControlSequenceStrip(s string, allowCR bool) bool {
-	for i := range len(s) {
-		b := s[i]
-		if (b < 0x20 && b != '\n' && b != '\t' && (!allowCR || b != '\r')) || b == 0x7f || b == 0xc2 {
-			return true
-		}
-	}
-	return false
+// ColorSGR liefert den SGR-Farbcode eines benannten Farbtons (oder "" bei unbekanntem Namen).
+func ColorSGR(name string) string {
+	return colors[name]
 }
 
-func isSafeSGRSequence(seq string) bool {
-	if len(seq) < 3 || seq[0] != 0x1b || seq[1] != '[' || seq[len(seq)-1] != 'm' {
-		return false
-	}
-	for i := 2; i < len(seq)-1; i++ {
-		ch := seq[i]
-		if (ch < '0' || ch > '9') && ch != ';' {
-			return false
-		}
-	}
-	return true
-}
-
-func stripControlSequences(s string) string {
-	return stripControlSequencesWithOptions(s, false)
-}
-
-func stripControlSequencesWithOptions(s string, allowSGRAndCR bool) string {
-	if !needsControlSequenceStrip(s, allowSGRAndCR) {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		if s[i] == 0x1b {
-			if i+1 >= len(s) {
-				break
-			}
-			next := s[i+1]
-			switch next {
-			case '[':
-				// CSI: ESC [ <params 0x30-0x3f>* <intermediates 0x20-0x2f>* <final 0x40-0x7e>
-				end := SkipCSIPayload(s, i+2)
-				if allowSGRAndCR && isSafeSGRSequence(s[i:end]) {
-					b.WriteString(s[i:end])
-				}
-				i = end
-				continue
-			case ']':
-				// OSC: ESC ] ... (BEL | ST | 8-Bit ST)
-				i = SkipStringTerminated(s, i+2, true)
-				continue
-			case '_':
-				// APC inkl. verschachtelter/unvollständiger Sequenzen: ESC _ ... ST
-				i = SkipNestedAPC(s, i+2)
-				continue
-			case 'P', 'X', '^':
-				// DCS, SOS, PM: ESC <ch> ... (ST | 8-Bit ST)
-				i = SkipStringTerminated(s, i+2, false)
-				continue
-			default:
-				// nF- oder 2-Byte-ESC-Sequenz (inkl. verwaistem ST ESC \): ESC (0x20-0x2f)* (0x30-0x7e)
-				j := i + 1
-				for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2f {
-					j++
-				}
-				if j < len(s) && s[j] >= 0x30 && s[j] <= 0x7e {
-					i = j + 1
-				} else {
-					i += 2
-				}
-				continue
-			}
-		}
-		// 8-Bit C1-Steuerzeichen in UTF-8: U+0080..U+009F -> 0xC2 0x80..0x9F
-		if s[i] == 0xc2 && i+1 < len(s) && s[i+1] >= 0x80 && s[i+1] <= 0x9f {
-			switch s[i+1] {
-			case 0x9b:
-				i = SkipCSIPayload(s, i+2)
-			case 0x9d:
-				i = SkipStringTerminated(s, i+2, true)
-			case 0x9f:
-				i = SkipNestedAPC(s, i+2)
-			case 0x90, 0x98, 0x9e:
-				i = SkipStringTerminated(s, i+2, false)
-			default:
-				i += 2
-			}
-			continue
-		}
-		if (s[i] < 0x20 && s[i] != '\n' && s[i] != '\t' && (!allowSGRAndCR || s[i] != '\r')) || s[i] == 0x7f {
-			i++
-			continue
-		}
-		b.WriteByte(s[i])
-		i++
-	}
-	return b.String()
-}
-
-func SkipNestedAPC(s string, start int) int {
-	depth := 1
-	for i := start; i < len(s); {
-		if s[i] == 0x1b && i+1 < len(s) {
-			switch s[i+1] {
-			case '_':
-				depth++
-				i += 2
-				continue
-			case '\\':
-				depth--
-				i += 2
-				if depth == 0 {
-					return i
-				}
-				continue
-			}
-		}
-		if s[i] == 0xc2 && i+1 < len(s) {
-			switch s[i+1] {
-			case 0x9f:
-				depth++
-				i += 2
-				continue
-			case 0x9c:
-				depth--
-				i += 2
-				if depth == 0 {
-					return i
-				}
-				continue
-			}
-		}
-		i++
-	}
-	return len(s)
-}
-
-func SkipCSIPayload(s string, start int) int {
-	i := start
-	for i < len(s) && s[i] >= 0x30 && s[i] <= 0x3f {
-		i++
-	}
-	for i < len(s) && s[i] >= 0x20 && s[i] <= 0x2f {
-		i++
-	}
-	if i < len(s) && s[i] >= 0x40 && s[i] <= 0x7e {
-		return i + 1
-	}
-	return i
-}
-
-func SkipStringTerminated(s string, start int, allowBEL bool) int {
-	for i := start; i < len(s); i++ {
-		if allowBEL && s[i] == 0x07 {
-			return i + 1
-		}
-		if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
-			return i + 2
-		}
-		if s[i] == 0xc2 && i+1 < len(s) && s[i+1] == 0x9c {
-			return i + 2
-		}
-	}
-	return len(s)
-}
-
-func sanitizeTerminalText(s string) string {
-	return stripControlSequences(s)
-}
-
-// SanitizeTerminalText entfernt Terminal-Steuersequenzen (CSI, OSC, DCS, PM, SOS,
-// APC, ESC-Sequenzen, C1- sowie unsichere C0-Steuerzeichen außer \n und \t).
-func SanitizeTerminalText(s string) string {
-	return sanitizeTerminalText(s)
-}
-
-// SanitizeSingleLine entfernt Terminal-Steuersequenzen und ersetzt Zeilenumbrüche
-// sowie Tabs durch Leerzeichen, sodass der Text sicher einzeilig darstellbar bleibt.
-func SanitizeSingleLine(s string) string {
-	cleaned := SanitizeTerminalText(s)
-	cleaned = strings.ReplaceAll(cleaned, "\n", " ")
-	cleaned = strings.ReplaceAll(cleaned, "\t", " ")
-	return cleaned
-}
-
-// SanitizeSingleLineTrimmed bereinigt s einzeilig via SanitizeSingleLine und entfernt Rand-Leerzeichen.
-func SanitizeSingleLineTrimmed(s string) string {
-	return strings.TrimSpace(SanitizeSingleLine(s))
-}
-
-func sanitizeRawTerminalText(s string) string {
-	return stripControlSequencesWithOptions(s, true)
+// InfoSection beschreibt einen benannten Abschnitt der Diagnoseausgabe (z. B. /info).
+type InfoSection struct {
+	Title string
+	Lines []string
 }
 
 func sanitizeMark(mark string) string {
-	cleaned := sanitizeTerminalText(mark)
+	cleaned := termtext.SanitizeTerminalText(mark)
 	var b strings.Builder
 	b.Grow(len(cleaned))
 	for i := range len(cleaned) {
@@ -447,7 +259,7 @@ func (u *UI) StdoutFile() (*os.File, bool) {
 	u.mu.Lock()
 	w := u.Stdout
 	u.mu.Unlock()
-	return UnwrapWriterFile(w)
+	return unwrapWriterFile(w)
 }
 
 // Writers liefert die aktuellen Ausgabe-Streams (Stdout, Stderr) threadsicher.
@@ -700,7 +512,7 @@ func (u *UI) Paint(text, color string, bold bool) string {
 		codes = append(codes, "1")
 	}
 	if color != "" {
-		if sgr, ok := Colors[color]; ok {
+		if sgr, ok := colors[color]; ok {
 			codes = append(codes, sgr)
 		}
 	}
@@ -710,130 +522,7 @@ func (u *UI) Paint(text, color string, bold bool) string {
 	return "\x1b[" + strings.Join(codes, ";") + "m" + text + "\x1b[0m"
 }
 
-func skipEscapeSequence(s string, start int) (end int, isSGR bool, isResetSGR bool) {
-	if start+1 >= len(s) {
-		return len(s), false, false
-	}
-	switch s[start+1] {
-	case '[':
-		end = SkipCSIPayload(s, start+2)
-		if end > start+2 && s[end-1] == 'm' {
-			seq := s[start:end]
-			return end, true, seq == "\x1b[0m" || seq == "\x1b[m"
-		}
-		return end, false, false
-	case ']':
-		return SkipStringTerminated(s, start+2, true), false, false
-	case '_':
-		return SkipNestedAPC(s, start+2), false, false
-	case 'P', 'X', '^':
-		return SkipStringTerminated(s, start+2, false), false, false
-	default:
-		j := start + 1
-		for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2f {
-			j++
-		}
-		if j < len(s) && s[j] >= 0x30 && s[j] <= 0x7e {
-			return j + 1, false, false
-		}
-		return start + 2, false, false
-	}
-}
-
-// RuneDisplayWidth liefert die Terminal-Spaltenbreite eines Runes (0, 1 oder 2).
-func RuneDisplayWidth(r rune) int {
-	return runeDisplayWidth(r)
-}
-
-func runeDisplayWidth(r rune) int {
-	if r < 0x20 || (r >= 0x7f && r < 0xa0) {
-		return 0
-	}
-	if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r) {
-		return 0
-	}
-	if (r >= 0x1160 && r <= 0x11ff) || (r >= 0xd7b0 && r <= 0xd7ff) {
-		return 0
-	}
-	if isWideRune(r) {
-		return 2
-	}
-	return 1
-}
-
-var wideRuneTable = &unicode.RangeTable{
-	R16: []unicode.Range16{
-		{Lo: 0x1100, Hi: 0x115f, Stride: 1},
-		{Lo: 0x231a, Hi: 0x231b, Stride: 1},
-		{Lo: 0x2329, Hi: 0x232a, Stride: 1},
-		{Lo: 0x23e9, Hi: 0x23ec, Stride: 1},
-		{Lo: 0x23f0, Hi: 0x23f0, Stride: 1},
-		{Lo: 0x23f3, Hi: 0x23f3, Stride: 1},
-		{Lo: 0x25fd, Hi: 0x25fe, Stride: 1},
-		{Lo: 0x2614, Hi: 0x2615, Stride: 1},
-		{Lo: 0x2648, Hi: 0x2653, Stride: 1},
-		{Lo: 0x267f, Hi: 0x267f, Stride: 1},
-		{Lo: 0x2693, Hi: 0x2693, Stride: 1},
-		{Lo: 0x26a1, Hi: 0x26a1, Stride: 1},
-		{Lo: 0x26aa, Hi: 0x26ab, Stride: 1},
-		{Lo: 0x26bd, Hi: 0x26be, Stride: 1},
-		{Lo: 0x26c4, Hi: 0x26c5, Stride: 1},
-		{Lo: 0x26ce, Hi: 0x26ce, Stride: 1},
-		{Lo: 0x26d4, Hi: 0x26d4, Stride: 1},
-		{Lo: 0x26ea, Hi: 0x26ea, Stride: 1},
-		{Lo: 0x26f2, Hi: 0x26f3, Stride: 1},
-		{Lo: 0x26f5, Hi: 0x26f5, Stride: 1},
-		{Lo: 0x26fa, Hi: 0x26fa, Stride: 1},
-		{Lo: 0x26fd, Hi: 0x26fd, Stride: 1},
-		{Lo: 0x2705, Hi: 0x2705, Stride: 1},
-		{Lo: 0x270a, Hi: 0x270b, Stride: 1},
-		{Lo: 0x2728, Hi: 0x2728, Stride: 1},
-		{Lo: 0x274c, Hi: 0x274c, Stride: 1},
-		{Lo: 0x274e, Hi: 0x274e, Stride: 1},
-		{Lo: 0x2753, Hi: 0x2755, Stride: 1},
-		{Lo: 0x2757, Hi: 0x2757, Stride: 1},
-		{Lo: 0x2795, Hi: 0x2797, Stride: 1},
-		{Lo: 0x27b0, Hi: 0x27b0, Stride: 1},
-		{Lo: 0x27bf, Hi: 0x27bf, Stride: 1},
-		{Lo: 0x2b1b, Hi: 0x2b1c, Stride: 1},
-		{Lo: 0x2b50, Hi: 0x2b50, Stride: 1},
-		{Lo: 0x2b55, Hi: 0x2b55, Stride: 1},
-		{Lo: 0x2e80, Hi: 0x303e, Stride: 1},
-		{Lo: 0x3040, Hi: 0xa4cf, Stride: 1},
-		{Lo: 0xa960, Hi: 0xa97c, Stride: 1},
-		{Lo: 0xac00, Hi: 0xd7a3, Stride: 1},
-		{Lo: 0xf900, Hi: 0xfaff, Stride: 1},
-		{Lo: 0xfe10, Hi: 0xfe19, Stride: 1},
-		{Lo: 0xfe30, Hi: 0xfe6f, Stride: 1},
-		{Lo: 0xff00, Hi: 0xff60, Stride: 1},
-		{Lo: 0xffe0, Hi: 0xffe6, Stride: 1},
-	},
-	R32: []unicode.Range32{
-		{Lo: 0x16fe0, Hi: 0x16fe4, Stride: 1},
-		{Lo: 0x17000, Hi: 0x187f7, Stride: 1},
-		{Lo: 0x18800, Hi: 0x18cd5, Stride: 1},
-		{Lo: 0x18d00, Hi: 0x18d08, Stride: 1},
-		{Lo: 0x1aff0, Hi: 0x1aff3, Stride: 1},
-		{Lo: 0x1aff5, Hi: 0x1affb, Stride: 1},
-		{Lo: 0x1affd, Hi: 0x1affe, Stride: 1},
-		{Lo: 0x1b000, Hi: 0x1b122, Stride: 1},
-		{Lo: 0x1b132, Hi: 0x1b167, Stride: 1},
-		{Lo: 0x1b170, Hi: 0x1b2fb, Stride: 1},
-		{Lo: 0x1f004, Hi: 0x1f004, Stride: 1},
-		{Lo: 0x1f0cf, Hi: 0x1f0cf, Stride: 1},
-		{Lo: 0x1f18e, Hi: 0x1f18e, Stride: 1},
-		{Lo: 0x1f191, Hi: 0x1f19a, Stride: 1},
-		{Lo: 0x1f200, Hi: 0x1f251, Stride: 1},
-		{Lo: 0x1f300, Hi: 0x1f64f, Stride: 1},
-		{Lo: 0x1f680, Hi: 0x1f6ff, Stride: 1},
-		{Lo: 0x1f7e0, Hi: 0x1f7eb, Stride: 1},
-		{Lo: 0x1f900, Hi: 0x1f9ff, Stride: 1},
-		{Lo: 0x1fa70, Hi: 0x1faff, Stride: 1},
-		{Lo: 0x20000, Hi: 0x2fffd, Stride: 1},
-		{Lo: 0x30000, Hi: 0x3fffd, Stride: 1},
-	},
-}
-
-func isWideRune(r rune) bool {
-	return unicode.Is(wideRuneTable, r)
+// Wrap bricht text an Wortgrenzen (Leerzeichen) auf höchstens width sichtbare Spalten um.
+func (u *UI) Wrap(text string, width int) []string {
+	return termtext.WrapText(text, width)
 }

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"path"
 	"path/filepath"
 	"slices"
@@ -349,18 +350,18 @@ func (e *Extension) onToolsInvoke(call *core.Call) error {
 
 		if core.Asking(call.Context, e.hooks(), e.ui()) {
 			box := core.NewBox()
-			box.Label = fmt.Sprintf("Router Guard (%s)", core.SanitizeSingleLineTrimmed(tool.Name))
-			box.Note = core.SanitizeTerminalText(detail)
+			box.Label = fmt.Sprintf("Router Guard (%s)", termtext.SanitizeSingleLineTrimmed(tool.Name))
+			box.Note = termtext.SanitizeTerminalText(detail)
 			box.Choices = []core.Choice{
 				{
 					Value:       "allow",
 					Label:       "allow",
-					Description: core.SanitizeSingleLineTrimmed(fmt.Sprintf("Tool %s trotz Tier %s einmalig ausführen", tool.Name, curLabel)),
+					Description: termtext.SanitizeSingleLineTrimmed(fmt.Sprintf("Tool %s trotz Tier %s einmalig ausführen", tool.Name, curLabel)),
 				},
 				{
 					Value:       "block",
 					Label:       "block",
-					Description: core.SanitizeSingleLineTrimmed(fmt.Sprintf("Ausführung blockieren (erfordert %s)", minLabel)),
+					Description: termtext.SanitizeSingleLineTrimmed(fmt.Sprintf("Ausführung blockieren (erfordert %s)", minLabel)),
 				},
 			}
 			chosen, cancelled, err := core.RunDialog(call.Context, e.hooks(), e.ui(), box)

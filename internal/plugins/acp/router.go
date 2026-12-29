@@ -60,9 +60,9 @@ func (w *workerProc) closeStdin() {
 	})
 }
 
-// Router vermittelt ACP JSON-RPC-2.0-Nachrichten zwischen Client und isolierten
+// acpRouter vermittelt ACP JSON-RPC-2.0-Nachrichten zwischen Client und isolierten
 // Session-Worker-Prozessen über deren Session-Sockets.
-type Router struct {
+type acpRouter struct {
 	Config         *core.Config
 	UI             *core.UI
 	ExecutableFunc func() (string, error)
@@ -74,12 +74,12 @@ type Router struct {
 	errMu     sync.Mutex
 }
 
-// NewRouter erzeugt einen konfigurierten ACP-Router.
-func NewRouter(cfg *core.Config, ui *core.UI) *Router {
+// newRouter erzeugt einen konfigurierten ACP-Router.
+func newRouter(cfg *core.Config, ui *core.UI) *acpRouter {
 	if ui == nil {
 		ui = core.DefaultUI
 	}
-	return &Router{
+	return &acpRouter{
 		Config:         cfg,
 		UI:             ui,
 		StartupTimeout: defaultWorkerStartTimeout,
@@ -87,28 +87,28 @@ func NewRouter(cfg *core.Config, ui *core.UI) *Router {
 	}
 }
 
-func (r *Router) ui() *core.UI {
+func (r *acpRouter) ui() *core.UI {
 	if r == nil {
 		return core.DefaultUI
 	}
 	return core.ResolveUI(r.UI)
 }
 
-func (r *Router) startupTimeout() time.Duration {
+func (r *acpRouter) startupTimeout() time.Duration {
 	if r != nil && r.StartupTimeout > 0 {
 		return r.StartupTimeout
 	}
 	return defaultWorkerStartTimeout
 }
 
-func (r *Router) executable() (string, error) {
+func (r *acpRouter) executable() (string, error) {
 	if r != nil && r.ExecutableFunc != nil {
 		return r.ExecutableFunc()
 	}
 	return os.Executable()
 }
 
-func (r *Router) stderrSyncWriter() io.Writer {
+func (r *acpRouter) stderrSyncWriter() io.Writer {
 	_, errOut := r.ui().Writers()
 	if errOut == nil {
 		errOut = os.Stderr
@@ -116,13 +116,13 @@ func (r *Router) stderrSyncWriter() io.Writer {
 	return &syncWriter{mu: &r.errMu, w: errOut}
 }
 
-// BuildWorkerEnv erstellt die Prozessumgebung für Worker aus StartedEnv ohne S0LITE_SESSION.
-func BuildWorkerEnv(cfg *core.Config) []string {
+// buildWorkerEnv erstellt die Prozessumgebung für Worker aus StartedEnv ohne S0LITE_SESSION.
+func buildWorkerEnv(cfg *core.Config) []string {
 	var src map[string]string
 	if cfg != nil && len(cfg.StartedEnv) > 0 {
 		src = cfg.StartedEnv
 	} else {
-		src = core.StartedEnv
+		src = core.StartedEnvSnapshot()
 	}
 	keys := make([]string, 0, len(src))
 	for k := range src {
@@ -139,7 +139,7 @@ func BuildWorkerEnv(cfg *core.Config) []string {
 	return env
 }
 
-func (r *Router) resolveWorkerCwd(requested string) (string, error) {
+func (r *acpRouter) resolveWorkerCwd(requested string) (string, error) {
 	cwd := strings.TrimSpace(requested)
 	if cwd == "" && r.Config != nil && strings.TrimSpace(r.Config.Cwd) != "" {
 		cwd = strings.TrimSpace(r.Config.Cwd)
@@ -165,21 +165,21 @@ func (r *Router) resolveWorkerCwd(requested string) (string, error) {
 	return filepath.Clean(abs), nil
 }
 
-func (r *Router) hasWorker(sessionID string) bool {
+func (r *acpRouter) hasWorker(sessionID string) bool {
 	r.workersMu.Lock()
 	defer r.workersMu.Unlock()
 	_, ok := r.workers[sessionID]
 	return ok
 }
 
-func (r *Router) getWorker(sessionID string) (*workerProc, bool) {
+func (r *acpRouter) getWorker(sessionID string) (*workerProc, bool) {
 	r.workersMu.Lock()
 	defer r.workersMu.Unlock()
 	w, ok := r.workers[sessionID]
 	return w, ok
 }
 
-func (r *Router) removeWorker(sessionID string, w *workerProc) {
+func (r *acpRouter) removeWorker(sessionID string, w *workerProc) {
 	r.workersMu.Lock()
 	if cur, ok := r.workers[sessionID]; ok && cur == w {
 		delete(r.workers, sessionID)
@@ -187,7 +187,7 @@ func (r *Router) removeWorker(sessionID string, w *workerProc) {
 	r.workersMu.Unlock()
 }
 
-func (r *Router) spawnWorker(ctx context.Context, cwd, resumeID string) (*workerProc, error) {
+func (r *acpRouter) spawnWorker(ctx context.Context, cwd, resumeID string) (*workerProc, error) {
 	workDir, err := r.resolveWorkerCwd(cwd)
 	if err != nil {
 		return nil, err
@@ -205,7 +205,7 @@ func (r *Router) spawnWorker(ctx context.Context, cwd, resumeID string) (*worker
 
 	cmd := exec.CommandContext(context.Background(), exe, args...)
 	cmd.Dir = workDir
-	cmd.Env = BuildWorkerEnv(r.Config)
+	cmd.Env = buildWorkerEnv(r.Config)
 
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
@@ -285,7 +285,7 @@ func (r *Router) spawnWorker(ctx context.Context, cwd, resumeID string) (*worker
 	return wp, nil
 }
 
-func (r *Router) closeAllWorkers() {
+func (r *acpRouter) closeAllWorkers() {
 	r.workersMu.Lock()
 	procs := append([]*workerProc(nil), r.allProcs...)
 	r.workers = make(map[string]*workerProc)
@@ -310,7 +310,7 @@ func sendRPCError(lw *lineWriter, id json.RawMessage, code int, message string) 
 	_ = lw.writeJSON(rpcResponse{
 		JSONRPC: "2.0",
 		ID:      idCopy,
-		Error: &RPCError{
+		Error: &rpcError{
 			Code:    code,
 			Message: message,
 		},
@@ -405,7 +405,7 @@ func forwardOverSocket(ctx context.Context, sessionID string, rawLine []byte, ms
 			var probe struct {
 				JSONRPC string          `json:"jsonrpc"`
 				ID      json.RawMessage `json:"id"`
-				Error   *RPCError       `json:"error"`
+				Error   *rpcError       `json:"error"`
 			}
 			if jErr := json.Unmarshal(trimmed, &probe); jErr == nil && probe.JSONRPC != "" {
 				_ = lw.writeRawLine(trimmed)
@@ -441,7 +441,7 @@ func forwardOverSocket(ctx context.Context, sessionID string, rawLine []byte, ms
 	return nil
 }
 
-func (r *Router) handleSessionOpen(ctx context.Context, rawLine []byte, msg rpcMessage, lw *lineWriter) {
+func (r *acpRouter) handleSessionOpen(ctx context.Context, rawLine []byte, msg rpcMessage, lw *lineWriter) {
 	var params struct {
 		Cwd       string `json:"cwd"`
 		SessionID string `json:"sessionId"`
@@ -490,7 +490,7 @@ func (r *Router) handleSessionOpen(ctx context.Context, rawLine []byte, msg rpcM
 	}
 }
 
-func (r *Router) handleSessionMessage(ctx context.Context, rawLine []byte, msg rpcMessage, lw *lineWriter) {
+func (r *acpRouter) handleSessionMessage(ctx context.Context, rawLine []byte, msg rpcMessage, lw *lineWriter) {
 	sessionID := extractSessionIDFromParams(msg.Params)
 	if !core.IsValidSessionChatID(sessionID) {
 		if msg.hasID() {
@@ -514,7 +514,7 @@ func (r *Router) handleSessionMessage(ctx context.Context, rawLine []byte, msg r
 // Run liest JSON-RPC-2.0-Zeilen vom Client-stdin bis EOF, routet an Worker und
 // schließt bei Client-EOF laufende Starts/Requests ab, bevor Worker-stdin geschlossen
 // und auf alle Worker-Prozesse gewartet wird.
-func (r *Router) Run(ctx context.Context, protoOut io.Writer) error {
+func (r *acpRouter) Run(ctx context.Context, protoOut io.Writer) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -584,7 +584,7 @@ func (e *Extension) runRouter(ctx context.Context) (int, error) {
 	protoOut, restoreFD := core.IsolateProtocolStdout(u)
 	defer restoreFD()
 
-	router := NewRouter(e.config(), u)
+	router := newRouter(e.config(), u)
 	router.ExecutableFunc = e.ExecutableFunc
 	if err := router.Run(ctx, protoOut); err != nil && !errors.Is(err, context.Canceled) {
 		return 1, err

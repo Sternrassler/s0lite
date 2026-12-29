@@ -2,6 +2,7 @@ package extensions
 
 import (
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -126,7 +127,7 @@ func (h *HeaderExtension) Hierarchy(full bool) []string {
 
 	out := make([]string, 0, len(roots))
 	for _, r := range roots {
-		label := core.SanitizeTerminalText(ShortenHome(r))
+		label := termtext.SanitizeTerminalText(ShortenHome(r))
 		if isSamePath(r, closest) {
 			label += " (read-write)"
 		} else {
@@ -160,13 +161,13 @@ func (h *HeaderExtension) onKernelStart(_ *core.Call) error {
 	ui := h.ui()
 	cwd := h.currentCwd()
 
-	ui.Write(fmt.Sprintf("s0lite %s\n", core.SanitizeTerminalText(core.Version)), core.WriteOptions{Bold: true})
-	ui.Write(fmt.Sprintf("CWD: %s\n", core.SanitizeTerminalText(ShortenHome(cwd))), core.WriteOptions{Color: "muted"})
+	ui.Write(fmt.Sprintf("s0lite %s\n", termtext.SanitizeTerminalText(core.Version)), core.WriteOptions{Bold: true})
+	ui.Write(fmt.Sprintf("CWD: %s\n", termtext.SanitizeTerminalText(ShortenHome(cwd))), core.WriteOptions{Color: "muted"})
 
 	if untrusted := untrustedProjectDirs(cwd); len(untrusted) > 0 {
 		shortDirs := make([]string, len(untrusted))
 		for i, dir := range untrusted {
-			shortDirs[i] = core.SanitizeTerminalText(ShortenHome(dir))
+			shortDirs[i] = termtext.SanitizeTerminalText(ShortenHome(dir))
 		}
 		ui.Write(fmt.Sprintf("▲ Untrusted: %s — run /trust\n", strings.Join(shortDirs, ", ")), core.WriteOptions{Color: "warning"})
 	}
@@ -175,7 +176,7 @@ func (h *HeaderExtension) onKernelStart(_ *core.Call) error {
 	if len(configs) > 0 {
 		ui.Write("Configs:\n", core.WriteOptions{Color: "muted"})
 		for _, line := range configs {
-			safeLine := core.SanitizeTerminalText(line)
+			safeLine := termtext.SanitizeTerminalText(line)
 			if strings.HasSuffix(safeLine, " (read-write)") {
 				ui.Write("  "+safeLine+"\n", core.WriteOptions{Color: "highlight", Bold: true})
 			} else {
@@ -192,7 +193,7 @@ func (h *HeaderExtension) onKernelStart(_ *core.Call) error {
 	if len(ctxFiles) > 0 {
 		ui.Write("Context:\n", core.WriteOptions{Color: "muted"})
 		for _, ctxFile := range slices.Backward(ctxFiles) {
-			ui.Write("  "+core.SanitizeTerminalText(ShortenHome(ctxFile))+"\n", core.WriteOptions{Color: "muted"})
+			ui.Write("  "+termtext.SanitizeTerminalText(ShortenHome(ctxFile))+"\n", core.WriteOptions{Color: "muted"})
 		}
 	}
 
@@ -204,13 +205,5 @@ func (h *HeaderExtension) onKernelStart(_ *core.Call) error {
 
 // Plugin liefert das gebündelte header-Plugin für die PluginRegistry.
 func (h *HeaderExtension) Plugin() core.Plugin {
-	return core.Plugin{
-		Name: "header",
-		Meta: core.PluginMeta{
-			Description: "Session-Header nach kernel.start und Config-Root-Hierarchie",
-		},
-		InitWith: func(reg *core.PluginRegistrar) {
-			reg.After(core.HookKernelStart, 0, h.onKernelStart)
-		},
-	}
+	return newAfterHookPlugin("header", "Session-Header nach kernel.start und Config-Root-Hierarchie", core.HookKernelStart, h.onKernelStart)
 }

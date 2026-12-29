@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"net/http"
 	"strings"
 	"time"
@@ -16,7 +18,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
-func (e *Extension) setActiveReviewer(reviewer, model string, stage Stage) {
+func (e *Extension) setActiveReviewer(reviewer, model string, stage cascade.Stage) {
 	reviewer = strings.TrimSpace(reviewer)
 	model = strings.TrimSpace(model)
 	var label string
@@ -131,7 +133,7 @@ func (e *Extension) statuslineText() string {
 	if err != nil {
 		return "rev:!"
 	}
-	if rc.Mode == ModeOff {
+	if rc.Mode == cascade.ModeOff {
 		return "rev:off"
 	}
 
@@ -141,7 +143,7 @@ func (e *Extension) statuslineText() string {
 	hasVerify, verifySt := snap.hasVerify, snap.lastVerify
 
 	if !hasScope && !hasRun && !hasVerify {
-		if rc.Mode == ModeEnforce {
+		if rc.Mode == cascade.ModeEnforce {
 			return "rev:enforce"
 		}
 		return "rev:assist"
@@ -157,17 +159,17 @@ func (e *Extension) statuslineText() string {
 
 	case hasRun && (!hasScope || runSt.seq >= scopeSt.seq):
 		s := int(runSt.report.Stage)
-		if runSt.report.CoverageDeficit || runSt.report.Verdict == VerdictGestoppt {
+		if runSt.report.CoverageDeficit || runSt.report.Verdict == cascade.VerdictGestoppt {
 			return fmt.Sprintf("rev:S%d!", s)
 		}
-		if runSt.report.Stage == Stage0 && runSt.report.Verdict == VerdictErfuellt && len(runSt.report.Gaps) == 0 {
+		if runSt.report.Stage == cascade.Stage0 && runSt.report.Verdict == cascade.VerdictErfuellt && len(runSt.report.Gaps) == 0 {
 			return "rev:S0✓"
 		}
 		return fmt.Sprintf("rev:S%d?", s)
 
 	default:
 		s := int(scopeSt.report.Stage)
-		if scopeSt.report.Stage == Stage0 {
+		if scopeSt.report.Stage == cascade.Stage0 {
 			if len(scopeSt.report.Violations) > 0 || len(scopeSt.report.MissingEvidence) > 0 {
 				return "rev:S0!"
 			}
@@ -181,12 +183,12 @@ func (e *Extension) onStatuslineItems(call *core.Call) error {
 	if !e.isPluginActive() {
 		return nil
 	}
-	text := core.SanitizeTerminalText(e.statuslineText())
+	text := termtext.SanitizeTerminalText(e.statuslineText())
 	core.AppendStatusItem(call, core.StatusItem{
 		Title: "review",
 		Text:  text,
 	})
-	if active := core.SanitizeTerminalText(e.session.activeReviewerText()); active != "" {
+	if active := termtext.SanitizeTerminalText(e.session.activeReviewerText()); active != "" {
 		core.AppendStatusItem(call, core.StatusItem{
 			Title: "reviewer",
 			Text:  active,
@@ -204,7 +206,7 @@ func (e *Extension) onAgentSections(call *core.Call) error {
 		return nil
 	}
 	rc, _, err := e.effectiveConfig()
-	if err != nil || rc.Mode == ModeOff {
+	if err != nil || rc.Mode == cascade.ModeOff {
 		return nil
 	}
 
@@ -301,7 +303,7 @@ func (e *Extension) onLLMComplete(call *core.Call) error {
 	if e.Tracker == nil {
 		return nil
 	}
-	return e.Tracker.onLLMComplete(call)
+	return e.Tracker.OnLLMComplete(call)
 }
 
 func (e *Extension) onCoreConfigLoad(call *core.Call) error {
@@ -439,7 +441,7 @@ func (e *Extension) Register(hooks *core.HookRegistry, cmds *core.CommandRegistr
 // Plugin liefert das gebündelte Plugin s0lite/review für die PluginRegistry.
 func (e *Extension) Plugin() core.Plugin {
 	return core.Plugin{
-		Name: PluginName,
+		Name: cascade.PluginName,
 		Meta: core.PluginMeta{
 			Title:       "Review",
 			Description: "Unabhängiges Code-Review-Gate (/review, Stufen 0–3, Kaskade, Evidenzprüfung)",

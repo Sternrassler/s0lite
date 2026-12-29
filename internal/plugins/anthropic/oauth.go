@@ -57,35 +57,35 @@ var tokenSpec = auth.EnvTokenSpec{
 	ExpiresAtKey:  EnvExpiresAt,
 }
 
-func (a *Adapter) config() *core.Config {
+func (a *anthropicAdapter) config() *core.Config {
 	if a == nil {
 		return (*auth.ConfigCache)(nil).Resolve(nil)
 	}
 	return a.cfgCache.Resolve(a.Config)
 }
 
-func (a *Adapter) effectiveLoginTimeout() time.Duration {
+func (a *anthropicAdapter) effectiveLoginTimeout() time.Duration {
 	if a != nil && a.loginTimeout > 0 {
 		return a.loginTimeout
 	}
 	return LoginTimeout
 }
 
-func (a *Adapter) authURL() string {
+func (a *anthropicAdapter) authURL() string {
 	if a != nil && strings.TrimSpace(a.AuthURL) != "" {
 		return strings.TrimSpace(a.AuthURL)
 	}
 	return DefaultAuthURL
 }
 
-func (a *Adapter) tokenURL() string {
+func (a *anthropicAdapter) tokenURL() string {
 	if a != nil && strings.TrimSpace(a.TokenURL) != "" {
 		return strings.TrimSpace(a.TokenURL)
 	}
 	return DefaultTokenURL
 }
 
-func (a *Adapter) clientID(cfg *core.Config) string {
+func (a *anthropicAdapter) clientID(cfg *core.Config) string {
 	var explicit string
 	if a != nil {
 		explicit = a.ClientID
@@ -93,7 +93,7 @@ func (a *Adapter) clientID(cfg *core.Config) string {
 	return auth.ResolveClientID(explicit, EnvClientID, DefaultClientID, cfg)
 }
 
-func (a *Adapter) scopes(cfg *core.Config) []string {
+func (a *anthropicAdapter) scopes(cfg *core.Config) []string {
 	var override []string
 	if a != nil {
 		override = a.Scopes
@@ -105,24 +105,13 @@ func isAnthropicAPIURL(u *url.URL) bool {
 	return auth.IsHTTPSHost(u, "anthropic.com")
 }
 
-func isSubscriptionAuthActive(prov llm.Provider, cfg *core.Config, req *http.Request, resolvedKey string, toks auth.EnvTokens) bool {
-	return auth.IsSubscriptionAuthActive(
-		auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg),
-		resolvedKey,
-		req,
-		toks,
-		isAnthropicAPIURL,
-		"x-api-key", "Authorization",
-	)
-}
-
-func (a *Adapter) isOAuthMode(prov llm.Provider, cfg *core.Config, targetURL *url.URL, toks auth.EnvTokens) bool {
-	_, resolvedKey := llm.ResolveProviderKey(cfg, prov)
+func (a *anthropicAdapter) isOAuthMode(prov llm.Provider, cfg *core.Config, targetURL *url.URL, toks auth.EnvTokens) bool {
+	_, resolvedKey := llm.ResolveProviderAPIKey(cfg, prov)
 	_, _, hasHdr := llm.ResolveProviderAuthHeader(cfg, prov.Headers, "x-api-key", "authorization")
 	return auth.IsOAuthMode(auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg), resolvedKey != "", hasHdr, targetURL, toks, isAnthropicAPIURL)
 }
 
-func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthReadiness {
+func (a *anthropicAdapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthReadiness {
 	prov.Normalize()
 	toks := auth.ReadEnvTokens(cfg, tokenSpec)
 	parsedURL, _ := url.Parse(strings.TrimSpace(prov.URL))
@@ -133,7 +122,7 @@ func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthRe
 	return llm.EvaluateAPIKeyReadiness(cfg, prov, "x-api-key", "authorization")
 }
 
-func (a *Adapter) exchangeJSONToken(ctx context.Context, payload map[string]any) (auth.TokenResponse, error) {
+func (a *anthropicAdapter) exchangeJSONToken(ctx context.Context, payload map[string]any) (auth.TokenResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -171,7 +160,7 @@ func (a *Adapter) exchangeJSONToken(ctx context.Context, payload map[string]any)
 	return parsed, nil
 }
 
-func (a *Adapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refreshToken string) (auth.TokenResponse, error) {
+func (a *anthropicAdapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refreshToken string) (auth.TokenResponse, error) {
 	clientID := a.clientID(cfg)
 	if clientID == "" {
 		return auth.TokenResponse{}, fmt.Errorf("keine Anthropic-OAuth-Client-ID konfiguriert – bitte %s in .env oder der Umgebung setzen", EnvClientID)
@@ -183,7 +172,7 @@ func (a *Adapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refr
 	})
 }
 
-func (a *Adapter) exchangeAuthCode(ctx context.Context, cfg *core.Config, code, state, redirectURI, codeVerifier string) (auth.TokenResponse, error) {
+func (a *anthropicAdapter) exchangeAuthCode(ctx context.Context, cfg *core.Config, code, state, redirectURI, codeVerifier string) (auth.TokenResponse, error) {
 	clientID := a.clientID(cfg)
 	if clientID == "" {
 		return auth.TokenResponse{}, fmt.Errorf("keine Anthropic-OAuth-Client-ID konfiguriert – bitte %s in .env oder der Umgebung setzen", EnvClientID)
@@ -198,7 +187,7 @@ func (a *Adapter) exchangeAuthCode(ctx context.Context, cfg *core.Config, code, 
 	})
 }
 
-func (a *Adapter) ensureFreshToken(ctx context.Context, cfg *core.Config) (string, error) {
+func (a *anthropicAdapter) ensureFreshToken(ctx context.Context, cfg *core.Config) (string, error) {
 	return auth.EnsureFreshEnvToken(ctx, cfg, &a.authMu, auth.RefreshTokenSpec{
 		TokenSpec:     tokenSpec,
 		Now:           a.Now,

@@ -3,6 +3,8 @@ package review
 import (
 	"encoding/json"
 	"errors"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,14 +16,14 @@ func TestGenerateRunIDFormatUniquenessAndValidation(t *testing.T) {
 	now := time.Date(2026, 12, 18, 6, 30, 15, 0, time.UTC)
 	seen := make(map[string]struct{}, 64)
 	for i := range 64 {
-		id, err := GenerateRunID(now)
+		id, err := generateRunID(now)
 		if err != nil {
 			t.Fatalf("GenerateRunID[%d] fehlgeschlagen: %v", i, err)
 		}
 		if !strings.HasPrefix(id, "20261218T063015Z-") {
 			t.Fatalf("unerwartetes Zeitstempelpräfix in %q", id)
 		}
-		if err := ValidatePathSegment("runId", id); err != nil {
+		if err := cascade.ValidatePathSegment("runId", id); err != nil {
 			t.Fatalf("ValidatePathSegment(%q) fehlgeschlagen: %v", id, err)
 		}
 		if _, dup := seen[id]; dup {
@@ -39,9 +41,9 @@ func TestPublishRunHomeAndRepoAtomicAndDigestVerification(t *testing.T) {
 		t.Fatalf("MkdirAll: %v", err)
 	}
 
-	for _, dirKind := range []string{RecordDirHome, RecordDirRepo} {
+	for _, dirKind := range []string{cascade.RecordDirHome, cascade.RecordDirRepo} {
 		t.Run("recordDir-"+dirKind, func(t *testing.T) {
-			cfg := DefaultConfig()
+			cfg := cascade.DefaultConfig()
 			cfg.RecordDir = dirKind
 
 			res, err := PublishRun(PublishRunInput{
@@ -51,12 +53,12 @@ func TestPublishRunHomeAndRepoAtomicAndDigestVerification(t *testing.T) {
 					RepoID:       "repo-46",
 					TaskID:       "issue-46",
 					Round:        2,
-					SnapshotMode: SnapshotModeCommit,
+					SnapshotMode: gitscope.SnapshotModeCommit,
 					BaseSHA:      strings.Repeat("a", 40),
 					HeadSHA:      strings.Repeat("b", 40),
 					ReviewedHead: strings.Repeat("b", 40),
-					Stage:        Stage2,
-					Verdict:      VerdictErfuellt,
+					Stage:        cascade.Stage2,
+					Verdict:      cascade.VerdictErfuellt,
 					Objective:    "Prüfe Diff mit sk-proj-SecretValue1234567890ab",
 					Reviewers: []ReviewerResult{
 						{
@@ -64,7 +66,7 @@ func TestPublishRunHomeAndRepoAtomicAndDigestVerification(t *testing.T) {
 							Transport:  TransportNative,
 							Provider:   "anthropic",
 							Model:      "claude-sonnet-4",
-							Verdict:    VerdictErfuellt,
+							Verdict:    cascade.VerdictErfuellt,
 							Summary:    "Alles sauber",
 						},
 					},
@@ -122,7 +124,7 @@ func TestPublishRunHomeAndRepoAtomicAndDigestVerification(t *testing.T) {
 			if err := json.Unmarshal(recDisk, &reloaded); err != nil {
 				t.Fatalf("record.json parsen: %v", err)
 			}
-			if err := VerifyRecordDigest(&reloaded); err != nil {
+			if err := verifyRecordDigest(&reloaded); err != nil {
 				t.Fatalf("VerifyRecordDigest fehlgeschlagen: %v", err)
 			}
 			if reloaded.DiffPatchSHA256 != sha256HexBytes(diffDisk) {
@@ -150,8 +152,8 @@ func TestPublishRunCollisionAbortsFailLoudWithoutModifyingExistingOrLeavingTemp(
 	base := t.TempDir()
 	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
 
-	cfg := DefaultConfig()
-	cfg.RecordDir = RecordDirHome
+	cfg := cascade.DefaultConfig()
+	cfg.RecordDir = cascade.RecordDirHome
 	fixedRunID := "20261218T071500Z-deadbeefcafebabe"
 
 	first, err := PublishRun(PublishRunInput{
@@ -161,9 +163,9 @@ func TestPublishRunCollisionAbortsFailLoudWithoutModifyingExistingOrLeavingTemp(
 			RepoID:       "repo-col",
 			TaskID:       "task-col",
 			Round:        1,
-			SnapshotMode: SnapshotModeCommit,
-			Stage:        Stage2,
-			Verdict:      VerdictOffen,
+			SnapshotMode: gitscope.SnapshotModeCommit,
+			Stage:        cascade.Stage2,
+			Verdict:      cascade.VerdictOffen,
 		},
 		DiffPatch:      "first diff\n",
 		ReviewMarkdown: "first report\n",
@@ -184,9 +186,9 @@ func TestPublishRunCollisionAbortsFailLoudWithoutModifyingExistingOrLeavingTemp(
 			RepoID:       "repo-col",
 			TaskID:       "task-col",
 			Round:        1,
-			SnapshotMode: SnapshotModeCommit,
-			Stage:        Stage2,
-			Verdict:      VerdictErfuellt,
+			SnapshotMode: gitscope.SnapshotModeCommit,
+			Stage:        cascade.Stage2,
+			Verdict:      cascade.VerdictErfuellt,
 		},
 		DiffPatch:      "second diff\n",
 		ReviewMarkdown: "second report\n",
@@ -220,9 +222,9 @@ func TestPublishRunCollisionAbortsFailLoudWithoutModifyingExistingOrLeavingTemp(
 			RepoID:       "repo-col",
 			TaskID:       "task-col",
 			Round:        1,
-			SnapshotMode: SnapshotModeCommit,
-			Stage:        Stage2,
-			Verdict:      VerdictErfuellt,
+			SnapshotMode: gitscope.SnapshotModeCommit,
+			Stage:        cascade.Stage2,
+			Verdict:      cascade.VerdictErfuellt,
 		},
 		DiffPatch: "diff\n",
 	})
@@ -246,8 +248,8 @@ func TestAttachUserApprovalPreservesCanonicalRecordDigest(t *testing.T) {
 	base := t.TempDir()
 	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
 
-	cfg := DefaultConfig()
-	cfg.RecordDir = RecordDirHome
+	cfg := cascade.DefaultConfig()
+	cfg.RecordDir = cascade.RecordDirHome
 
 	pub, err := PublishRun(PublishRunInput{
 		Config: cfg,
@@ -255,9 +257,9 @@ func TestAttachUserApprovalPreservesCanonicalRecordDigest(t *testing.T) {
 			RepoID:       "repo-ua",
 			TaskID:       "task-ua",
 			Round:        1,
-			SnapshotMode: SnapshotModeCommit,
-			Stage:        Stage3,
-			Verdict:      VerdictErfuellt,
+			SnapshotMode: gitscope.SnapshotModeCommit,
+			Stage:        cascade.Stage3,
+			Verdict:      cascade.VerdictErfuellt,
 		},
 		DiffPatch:      "diff --git a/a.go b/a.go\n",
 		ReviewMarkdown: "# Review\n",
@@ -267,7 +269,7 @@ func TestAttachUserApprovalPreservesCanonicalRecordDigest(t *testing.T) {
 	}
 
 	// Falsche recordSha256 wird fail-closed abgelehnt.
-	if _, err := AttachUserApproval(cfg, "", "repo-ua", "task-ua", pub.Record.RunID, UserApproval{
+	if _, err := AttachUserApproval(cfg, "", "repo-ua", "task-ua", pub.Record.RunID, cascade.UserApproval{
 		Approved:     true,
 		ApprovedBy:   "alice",
 		ApprovedAt:   time.Now().UTC(),
@@ -278,7 +280,7 @@ func TestAttachUserApprovalPreservesCanonicalRecordDigest(t *testing.T) {
 	}
 
 	// Gültige Bindung an runId + recordSha256 erhält den kanonischen Digest.
-	updated, err := AttachUserApproval(cfg, "", "repo-ua", "task-ua", pub.Record.RunID, UserApproval{
+	updated, err := AttachUserApproval(cfg, "", "repo-ua", "task-ua", pub.Record.RunID, cascade.UserApproval{
 		Approved:       true,
 		ApprovedBy:     "alice",
 		ApprovedAt:     time.Date(2026, 12, 18, 7, 30, 0, 0, time.UTC),
@@ -292,10 +294,10 @@ func TestAttachUserApprovalPreservesCanonicalRecordDigest(t *testing.T) {
 	if updated.RecordSHA256 != pub.Record.RecordSHA256 {
 		t.Fatalf("recordSha256 hat sich durch userApproval verändert: %s != %s", updated.RecordSHA256, pub.Record.RecordSHA256)
 	}
-	if err := VerifyRecordDigest(updated); err != nil {
+	if err := verifyRecordDigest(updated); err != nil {
 		t.Fatalf("VerifyRecordDigest nach AttachUserApproval fehlgeschlagen: %v", err)
 	}
-	if err := ValidateUserApprovalBinding(updated.UserApproval, updated.RunID, updated.RecordSHA256); err != nil {
+	if err := validateUserApprovalBinding(updated.UserApproval, updated.RunID, updated.RecordSHA256); err != nil {
 		t.Fatalf("ValidateUserApprovalBinding fehlgeschlagen: %v", err)
 	}
 }

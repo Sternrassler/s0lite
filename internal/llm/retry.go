@@ -105,7 +105,7 @@ func (c *Client) Patient(ctx context.Context, fn func(context.Context) (Response
 }
 
 func (c *Client) computePatientWait(attempt int, localTimeout bool, localTimeouts int, httpErr *HTTPError, maxDuration, elapsed time.Duration) (time.Duration, time.Duration) {
-	wait := WaitForAttempt(attempt, elapsed)
+	wait := waitForAttempt(attempt, elapsed)
 	if localTimeout {
 		if localTimeouts <= 1 {
 			wait = 0

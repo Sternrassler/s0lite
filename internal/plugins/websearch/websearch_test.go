@@ -73,7 +73,7 @@ func TestSearchSuccessAndDeduplicatesSources(t *testing.T) {
 	if len(res.Sources) != 2 {
 		t.Fatalf("Sources len = %d, want 2", len(res.Sources))
 	}
-	formatted := FormatResult(res)
+	formatted := formatResult(res)
 	if !strings.Contains(formatted, "[1] Go 1.26 Release Notes — https://go.dev/doc/go1.26") {
 		t.Fatalf("unexpected formatted output:\n%s", formatted)
 	}

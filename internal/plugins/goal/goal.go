@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"math"
 	"strconv"
 	"strings"
@@ -359,7 +360,7 @@ func (e *Extension) pauseGoalWithReason(reason string) {
 	e.round = 0
 	e.stalled = 0
 	e.mu.Unlock()
-	e.ui().Write(fmt.Sprintf("Ziel pausiert: %s\n", core.SanitizeTerminalText(reason)), core.WriteOptions{Color: "warning"})
+	e.ui().Write(fmt.Sprintf("Ziel pausiert: %s\n", termtext.SanitizeTerminalText(reason)), core.WriteOptions{Color: "warning"})
 }
 
 func (e *Extension) onBeforeTurn(_ *core.Call) error {
@@ -427,7 +428,7 @@ func (e *Extension) onAfterTurn(call *core.Call) error {
 	}
 
 	if reason := e.deferReason(); reason != "" {
-		e.ui().Write(fmt.Sprintf("Ziel zurückgestellt: %s\n", core.SanitizeTerminalText(reason)), core.WriteOptions{Color: "muted"})
+		e.ui().Write(fmt.Sprintf("Ziel zurückgestellt: %s\n", termtext.SanitizeTerminalText(reason)), core.WriteOptions{Color: "muted"})
 		return nil
 	}
 
@@ -574,7 +575,7 @@ func (e *Extension) launchGoalRoundForGen(nextRound int, goalText string, gen ui
 			return
 		}
 		if reason := e.deferReason(); reason != "" {
-			e.ui().Write(fmt.Sprintf("Ziel zurückgestellt: %s\n", core.SanitizeTerminalText(reason)), core.WriteOptions{Color: "muted"})
+			e.ui().Write(fmt.Sprintf("Ziel zurückgestellt: %s\n", termtext.SanitizeTerminalText(reason)), core.WriteOptions{Color: "muted"})
 			return
 		}
 

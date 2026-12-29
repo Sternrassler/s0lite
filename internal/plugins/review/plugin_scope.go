@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
 	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"os"
 	"path/filepath"
@@ -20,15 +21,15 @@ type discoveredRun struct {
 	modTime   time.Time
 }
 
-func listRunsForTask(cfg Config, repoRoot, repoID, taskID string) ([]discoveredRun, error) {
+func listRunsForTask(cfg cascade.Config, repoRoot, repoID, taskID string) ([]discoveredRun, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	if err := ValidatePathSegment("task-id", taskID); err != nil {
+	if err := cascade.ValidatePathSegment("task-id", taskID); err != nil {
 		return nil, err
 	}
-	if cfg.RecordDir == RecordDirHome || repoID != "" {
-		if err := ValidatePathSegment("repo-id", repoID); err != nil {
+	if cfg.RecordDir == cascade.RecordDirHome || repoID != "" {
+		if err := cascade.ValidatePathSegment("repo-id", repoID); err != nil {
 			return nil, err
 		}
 	}
@@ -58,7 +59,7 @@ func listRunsForTask(cfg Config, repoRoot, repoID, taskID string) ([]discoveredR
 		if strings.HasPrefix(name, ".") {
 			continue
 		}
-		if ValidatePathSegment("runId", name) != nil {
+		if cascade.ValidatePathSegment("runId", name) != nil {
 			continue
 		}
 		runDir := filepath.Join(runsDir, name)
@@ -104,7 +105,7 @@ func listRunsForTask(cfg Config, repoRoot, repoID, taskID string) ([]discoveredR
 	return out, nil
 }
 
-func findLatestRunID(cfg Config, repoRoot, repoID, taskID string) (string, error) {
+func findLatestRunID(cfg cascade.Config, repoRoot, repoID, taskID string) (string, error) {
 	runs, err := listRunsForTask(cfg, repoRoot, repoID, taskID)
 	if err != nil {
 		return "", err
@@ -115,7 +116,7 @@ func findLatestRunID(cfg Config, repoRoot, repoID, taskID string) (string, error
 	return runs[len(runs)-1].runID, nil
 }
 
-func findNextRound(cfg Config, repoRoot, repoID, taskID string) int {
+func findNextRound(cfg cascade.Config, repoRoot, repoID, taskID string) int {
 	runs, err := listRunsForTask(cfg, repoRoot, repoID, taskID)
 	if err != nil || len(runs) == 0 {
 		return 1
@@ -132,7 +133,7 @@ func findNextRound(cfg Config, repoRoot, repoID, taskID string) int {
 	return maxRound + 1
 }
 
-func buildWorkingTreePatch(ctx context.Context, repoRoot string, snap *WorkingTreeSnapshot) (string, error) {
+func buildWorkingTreePatch(ctx context.Context, repoRoot string, snap *gitscope.WorkingTreeSnapshot) (string, error) {
 	if snap == nil || len(snap.Manifest) == 0 {
 		return "", nil
 	}
@@ -186,7 +187,7 @@ func buildWorkingTreePatch(ctx context.Context, repoRoot string, snap *WorkingTr
 	return buf.String(), nil
 }
 
-func writeNewFileDiff(buf *strings.Builder, sf SnapshotFile) {
+func writeNewFileDiff(buf *strings.Builder, sf gitscope.SnapshotFile) {
 	modeStr := "100644"
 	if sf.Mode&0o111 != 0 {
 		modeStr = "100755"
@@ -219,15 +220,15 @@ func writeNewFileDiff(buf *strings.Builder, sf SnapshotFile) {
 	}
 }
 
-func requiredSignalsForDecision(dec StageDecision) []string {
+func requiredSignalsForDecision(dec cascade.StageDecision) []string {
 	switch dec.Stage {
-	case Stage0:
+	case cascade.Stage0:
 		return nil
-	case Stage1:
+	case cascade.Stage1:
 		return []string{"selfCheck"}
-	case Stage2:
+	case cascade.Stage2:
 		return []string{"llmReview"}
-	case Stage3:
+	case cascade.Stage3:
 		req := []string{
 			"llmReview",
 			"userApproval",
@@ -244,28 +245,28 @@ func requiredSignalsForDecision(dec StageDecision) []string {
 	}
 }
 
-func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeReport, error) {
+func (e *Extension) evaluateScope(ctx context.Context, input scopeInput) (scopeReport, error) {
 	if !e.isPluginActive() {
-		return ScopeReport{}, errors.New("Plugin s0lite/review ist deaktiviert")
+		return scopeReport{}, errors.New("Plugin s0lite/review ist deaktiviert")
 	}
 	rc, modeSource, err := e.effectiveConfig()
 	if err != nil {
-		return ScopeReport{}, err
+		return scopeReport{}, err
 	}
-	if rc.Mode == ModeOff {
-		return ScopeReport{}, errors.New("Review ist deaktiviert (mode=off)")
+	if rc.Mode == cascade.ModeOff {
+		return scopeReport{}, errors.New("Review ist deaktiviert (mode=off)")
 	}
 
 	repoRoot := e.resolveRepoRoot(ctx)
 	repoID := e.resolveRepoID(repoRoot)
 	taskID, err := e.resolveTaskID(ctx, input.TaskID)
 	if err != nil {
-		return ScopeReport{}, err
+		return scopeReport{}, err
 	}
 
 	covState, err := collectScopeCoverageState(ctx, repoRoot, rc, input)
 	if err != nil {
-		return ScopeReport{}, err
+		return scopeReport{}, err
 	}
 	snapshotMode := covState.snapshotMode
 	baseRef := covState.baseRef
@@ -280,7 +281,7 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 
 	existingSelfChk, existingApproval, existingSignals, secondVerified, hasValidRun := loadExistingScopeRunState(rc, repoRoot, repoID, taskID, snapshotMode, headSHA, snapSHA, input.SelfCheck)
 
-	stageDec, err := EvaluateStage(rc, StageInput{
+	stageDec, err := cascade.EvaluateStage(rc, cascade.StageInput{
 		Manifest:               manifest,
 		Bundles:                bundles,
 		Trigger:                input.Trigger,
@@ -292,7 +293,7 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 		SecondReviewerVerified: secondVerified,
 	})
 	if err != nil {
-		return ScopeReport{}, err
+		return scopeReport{}, err
 	}
 
 	files := make([]string, 0, len(manifest))
@@ -318,7 +319,7 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 		scopeWarnings = append(scopeWarnings, fmt.Sprintf("Scope umfasst mehr als 8 Dateien (%d) – Review in kleinere Commit-Schritte aufteilen.", len(manifest)))
 	}
 
-	rep := ScopeReport{
+	rep := scopeReport{
 		SuggestedRange:         suggestedRange,
 		DiffBytes:              diffBytes,
 		ScopeWarnings:          scopeWarnings,
@@ -360,10 +361,10 @@ func (e *Extension) evaluateScope(ctx context.Context, input ScopeInput) (ScopeR
 	return rep, nil
 }
 
-func loadExistingScopeRunState(rc Config, repoRoot, repoID, taskID, snapshotMode, headSHA, snapSHA string, inputSelfCheck *SelfCheck) (*SelfCheck, *UserApproval, *ReviewSignals, bool, bool) {
+func loadExistingScopeRunState(rc cascade.Config, repoRoot, repoID, taskID, snapshotMode, headSHA, snapSHA string, inputSelfCheck *cascade.SelfCheck) (*cascade.SelfCheck, *cascade.UserApproval, *cascade.ReviewSignals, bool, bool) {
 	var (
-		existingApproval *UserApproval
-		existingSignals  *ReviewSignals
+		existingApproval *cascade.UserApproval
+		existingSignals  *cascade.ReviewSignals
 		existingSelfChk  = inputSelfCheck
 		hasValidRun      bool
 		secondVerified   bool
@@ -376,8 +377,8 @@ func loadExistingScopeRunState(rc Config, repoRoot, repoID, taskID, snapshotMode
 	if recErr != nil || prevRec == nil {
 		return existingSelfChk, existingApproval, existingSignals, secondVerified, hasValidRun
 	}
-	sameScope := (snapshotMode == SnapshotModeCommit && prevRec.SnapshotMode == SnapshotModeCommit && prevRec.EffectiveReviewedHead() == headSHA) ||
-		(snapshotMode == SnapshotModeWorkingTree && prevRec.SnapshotMode == SnapshotModeWorkingTree && prevRec.SnapshotSHA256 == snapSHA)
+	sameScope := (snapshotMode == gitscope.SnapshotModeCommit && prevRec.SnapshotMode == gitscope.SnapshotModeCommit && prevRec.EffectiveReviewedHead() == headSHA) ||
+		(snapshotMode == gitscope.SnapshotModeWorkingTree && prevRec.SnapshotMode == gitscope.SnapshotModeWorkingTree && prevRec.SnapshotSHA256 == snapSHA)
 	if !sameScope {
 		return existingSelfChk, existingApproval, existingSignals, secondVerified, hasValidRun
 	}
@@ -387,16 +388,16 @@ func loadExistingScopeRunState(rc Config, repoRoot, repoID, taskID, snapshotMode
 	existingSignals = prevRec.Signals
 	secondVerified = prevRec.SecondReviewerVerified
 	if prevRec.UserApproval != nil && prevRec.UserApproval.Approved &&
-		ValidateUserApprovalBinding(prevRec.UserApproval, prevRec.RunID, prevRec.RecordSHA256) == nil {
+		validateUserApprovalBinding(prevRec.UserApproval, prevRec.RunID, prevRec.RecordSHA256) == nil {
 		existingApproval = prevRec.UserApproval
 	}
-	if prevRec.Verdict == VerdictErfuellt && !prevRec.CoverageDeficit && len(prevRec.Reviewers) > 0 {
+	if prevRec.Verdict == cascade.VerdictErfuellt && !prevRec.CoverageDeficit && len(prevRec.Reviewers) > 0 {
 		hasValidRun = true
 	}
 	return existingSelfChk, existingApproval, existingSignals, secondVerified, hasValidRun
 }
 
-func collectScopeMissing(stageDec StageDecision, hasValidRun bool, snapshotMode string) []string {
+func collectScopeMissing(stageDec cascade.StageDecision, hasValidRun bool, snapshotMode string) []string {
 	var missing []string
 	addMissing := func(item string) {
 		if item != "" && !slices.Contains(missing, item) {
@@ -404,18 +405,18 @@ func collectScopeMissing(stageDec StageDecision, hasValidRun bool, snapshotMode 
 		}
 	}
 	switch stageDec.Stage {
-	case Stage1:
+	case cascade.Stage1:
 		if !stageDec.SelfCheckValid {
 			addMissing("selfCheck")
 		}
-	case Stage2:
+	case cascade.Stage2:
 		if !hasValidRun {
 			addMissing("llmReview")
 		}
-		if snapshotMode == SnapshotModeWorkingTree {
+		if snapshotMode == gitscope.SnapshotModeWorkingTree {
 			addMissing("commitSnapshot")
 		}
-	case Stage3:
+	case cascade.Stage3:
 		if !hasValidRun {
 			addMissing("llmReview")
 		}
@@ -434,7 +435,7 @@ func collectScopeMissing(stageDec StageDecision, hasValidRun bool, snapshotMode 
 		if stageDec.SecondReviewerRequired && !stageDec.SecondReviewerVerified {
 			addMissing("secondReviewer")
 		}
-		if snapshotMode == SnapshotModeWorkingTree {
+		if snapshotMode == gitscope.SnapshotModeWorkingTree {
 			addMissing("commitSnapshot")
 		}
 	}
@@ -449,13 +450,13 @@ type scopeCoverageState struct {
 	baseSHA      string
 	headSHA      string
 	snapSHA      string
-	manifest     []ManifestEntry
-	bundles      []Bundle
+	manifest     []gitscope.ManifestEntry
+	bundles      []gitscope.Bundle
 	diffBytes    int
 	diffSizeErr  error
 }
 
-func collectScopeCoverageState(ctx context.Context, repoRoot string, rc Config, input ScopeInput) (scopeCoverageState, error) {
+func collectScopeCoverageState(ctx context.Context, repoRoot string, rc cascade.Config, input scopeInput) (scopeCoverageState, error) {
 	if strings.TrimSpace(input.BaseRef) != "" {
 		baseRef := strings.TrimSpace(input.BaseRef)
 		headRef := strings.TrimSpace(input.HeadRef)
@@ -467,7 +468,7 @@ func collectScopeCoverageState(ctx context.Context, repoRoot string, rc Config, 
 			return scopeCoverageState{}, err
 		}
 		return scopeCoverageState{
-			snapshotMode: SnapshotModeCommit,
+			snapshotMode: gitscope.SnapshotModeCommit,
 			baseRef:      cov.BaseRef,
 			headRef:      cov.HeadRef,
 			baseSHA:      cov.BaseSHA,
@@ -483,7 +484,7 @@ func collectScopeCoverageState(ctx context.Context, repoRoot string, rc Config, 
 		return scopeCoverageState{}, err
 	}
 	state := scopeCoverageState{
-		snapshotMode: SnapshotModeWorkingTree,
+		snapshotMode: gitscope.SnapshotModeWorkingTree,
 		headSHA:      snap.HeadSHA,
 		snapSHA:      snap.SnapshotSHA256,
 		manifest:     snap.Manifest,

@@ -434,7 +434,7 @@ func CollectCommitCoverage(ctx context.Context, repoDir, baseRef, headRef string
 		}
 	}
 
-	bundles := DeriveBundles(manifest)
+	bundles := deriveBundles(manifest)
 
 	patch := string(patchRaw)
 	patchSum := sha256.Sum256(patchRaw)
@@ -620,8 +620,8 @@ func TopLevelBundle(relPath string) string {
 	return "."
 }
 
-// DeriveBundles gruppiert Manifesteinträge deterministisch nach Top-Level-Verzeichnissen.
-func DeriveBundles(entries []ManifestEntry) []Bundle {
+// deriveBundles gruppiert Manifesteinträge deterministisch nach Top-Level-Verzeichnissen.
+func deriveBundles(entries []ManifestEntry) []Bundle {
 	if len(entries) == 0 {
 		return nil
 	}

@@ -32,12 +32,12 @@ func TestColorsPalette(t *testing.T) {
 		"userbg":    "48;2;52;57;70",
 		"bar":       "48;5;243",
 	}
-	if len(Colors) != len(want) {
-		t.Fatalf("Colors Anzahl = %d, erwartet %d", len(Colors), len(want))
+	if len(colors) != len(want) {
+		t.Fatalf("Colors Anzahl = %d, erwartet %d", len(colors), len(want))
 	}
 	for k, v := range want {
-		if Colors[k] != v {
-			t.Fatalf("Colors[%q] = %q, erwartet %q", k, Colors[k], v)
+		if ColorSGR(k) != v {
+			t.Fatalf("ColorSGR(%q) = %q, erwartet %q", k, ColorSGR(k), v)
 		}
 	}
 }
@@ -216,8 +216,8 @@ func TestUIReadPipeWithoutReadAheadAndCancel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("os.Pipe fehlgeschlagen: %v", err)
 	}
-	defer r.Close()
-	defer w.Close()
+	defer func() { _ = r.Close() }()
+	defer func() { _ = w.Close() }()
 
 	if _, err := io.WriteString(w, "erste zeile\nzweite zeile\n"); err != nil {
 		t.Fatal(err)
@@ -252,8 +252,8 @@ func TestUIReadPipeWithoutReadAheadAndCancel(t *testing.T) {
 
 func TestUIReadFallbackCancelPreservesSubsequentInput(t *testing.T) {
 	pr, pw := io.Pipe()
-	defer pr.Close()
-	defer pw.Close()
+	defer func() { _ = pr.Close() }()
+	defer func() { _ = pw.Close() }()
 
 	ui := NewUI(pr, io.Discard, io.Discard, func() bool { return false })
 
@@ -354,8 +354,8 @@ func TestUIReadNonComparableReadersAfterCancel(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			pr1, pw1 := io.Pipe()
-			defer pr1.Close()
-			defer pw1.Close()
+			defer func() { _ = pr1.Close() }()
+			defer func() { _ = pw1.Close() }()
 
 			ui := NewUI(tc.makeReader(pr1), io.Discard, io.Discard, func() bool { return false })
 
@@ -397,8 +397,8 @@ func TestUIReadNonComparableReadersAfterCancel(t *testing.T) {
 			}
 
 			pr2, pw2 := io.Pipe()
-			defer pr2.Close()
-			defer pw2.Close()
+			defer func() { _ = pr2.Close() }()
+			defer func() { _ = pw2.Close() }()
 			ui.Stdin = tc.makeReader(pr2)
 
 			writeErr := make(chan error, 1)
@@ -435,8 +435,8 @@ func (c *countingReader) Read(p []byte) (int, error) {
 
 func TestUIReadSliceReaderReboxedDoesNotSpawnSecondWorker(t *testing.T) {
 	pr, pw := io.Pipe()
-	defer pr.Close()
-	defer pw.Close()
+	defer func() { _ = pr.Close() }()
+	defer func() { _ = pw.Close() }()
 
 	cr := &countingReader{r: pr}
 	sr := sliceReader{cr}
@@ -571,12 +571,12 @@ func (m mapReader) Read(p []byte) (int, error) {
 
 func TestSameRawReaderNoPanicOnDynamicUncomparableInterfaces(t *testing.T) {
 	pr1, pw1 := io.Pipe()
-	defer pr1.Close()
-	defer pw1.Close()
+	defer func() { _ = pr1.Close() }()
+	defer func() { _ = pw1.Close() }()
 
 	pr2, pw2 := io.Pipe()
-	defer pr2.Close()
-	defer pw2.Close()
+	defer func() { _ = pr2.Close() }()
+	defer func() { _ = pw2.Close() }()
 
 	// Struct mit Interface-Feld und nicht vergleichbarem dynamischem Inhalt darf nicht paniken.
 	if sameRawReader(interfaceWrapReader{r: readerFunc(pr1.Read)}, interfaceWrapReader{r: readerFunc(pr2.Read)}) {
@@ -690,7 +690,7 @@ func TestUICutPreservesANSIAndHandlesWidth(t *testing.T) {
 
 	colored := ui.Paint("git", "blue", false) + " " + ui.Paint("status --long", "muted", false)
 	gotColored := ui.Cut(colored, 10)
-	wantColored := "\x1b[" + Colors["blue"] + "mgit\x1b[0m \x1b[" + Colors["muted"] + "mstatu…\x1b[0m"
+	wantColored := "\x1b[" + ColorSGR("blue") + "mgit\x1b[0m \x1b[" + ColorSGR("muted") + "mstatu…\x1b[0m"
 	if gotColored != wantColored {
 		t.Fatalf("Cut mit ANSI = %q, erwartet %q", gotColored, wantColored)
 	}
@@ -826,7 +826,7 @@ func TestUIMarkedSizeStdinTTYAndReadFuncTakeover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tmpFile.Close()
+	defer func() { _ = tmpFile.Close() }()
 	ui.Stdout = testUnwrapWriter{w: tmpFile}
 	if f, ok := ui.StdoutFile(); !ok || f != tmpFile {
 		t.Fatalf("StdoutFile über Unwrap = (%v, %v), erwartet (%v, true)", f, ok, tmpFile)

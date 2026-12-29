@@ -261,7 +261,7 @@ func (a *chatStreamAccumulator) buildResponse() (Response, error) {
 	}, nil
 }
 
-func ChatAPI(ctx context.Context, client *Client, req Request) (Response, error) {
+func chatAPI(ctx context.Context, client *Client, req Request) (Response, error) {
 	if client == nil {
 		client = DefaultClient
 	}
@@ -338,8 +338,7 @@ func (c *Client) applyCurrentHook(ctx context.Context, req Request) (Request, er
 	if err != nil {
 		return req, err
 	}
-	switch cur := res.(type) {
-	case Current:
+	applyCurrent := func(cur Current) {
 		if req.Provider.URL == "" && cur.Provider.URL != "" {
 			req.Provider = cur.Provider
 		} else if req.Provider.Name == "" && cur.Provider.Name != "" {
@@ -355,23 +354,13 @@ func (c *Client) applyCurrentHook(ctx context.Context, req Request) (Request, er
 				req.Body = core.DeepMerge(cloneAnyValue(cur.Body).(map[string]any), req.Body)
 			}
 		}
+	}
+	switch cur := res.(type) {
+	case Current:
+		applyCurrent(cur)
 	case *Current:
 		if cur != nil {
-			if req.Provider.URL == "" && cur.Provider.URL != "" {
-				req.Provider = cur.Provider
-			} else if req.Provider.Name == "" && cur.Provider.Name != "" {
-				req.Provider = cur.Provider
-			}
-			if req.Model == "" && cur.Model != "" {
-				req.Model = cur.Model
-			}
-			if len(cur.Body) > 0 {
-				if len(req.Body) == 0 {
-					req.Body = cloneAnyValue(cur.Body).(map[string]any)
-				} else {
-					req.Body = core.DeepMerge(cloneAnyValue(cur.Body).(map[string]any), req.Body)
-				}
-			}
+			applyCurrent(*cur)
 		}
 	}
 	return req, nil
@@ -393,14 +382,14 @@ func (c *Client) invokeAPI(ctx context.Context, apiFn APIFunc, req Request) (Res
 
 func (c *Client) invokeToolText(ctx context.Context, apiFn APIFunc, req Request) (Response, error) {
 	textReq := req
-	textReq.Messages = WriteWithConfig(c.config(), req.Messages, req.Tools)
+	textReq.Messages = writeWithConfig(c.config(), req.Messages, req.Tools)
 	textReq.Tools = nil
 
-	var streamFilter *StreamFilter
+	var streamFilter *llmStreamFilter
 	origOnText := req.OnText
 	origOnCall := req.OnCall
 	if origOnText != nil || origOnCall != nil {
-		streamFilter = VisibleStream(origOnText, origOnCall)
+		streamFilter = visibleStream(origOnText, origOnCall)
 		textReq.OnText = streamFilter.Write
 		textReq.OnCall = nil
 	}
@@ -416,7 +405,7 @@ func (c *Client) invokeToolText(ctx context.Context, apiFn APIFunc, req Request)
 		calls = streamFilter.Calls()
 	}
 
-	visible, parsedCalls := Read(resp.Message.Text())
+	visible, parsedCalls := read(resp.Message.Text())
 	resp.Message.Content = visible
 	if len(calls) == 0 && len(parsedCalls) > 0 {
 		calls = parsedCalls

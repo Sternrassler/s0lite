@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"net/http"
 	"net/url"
@@ -28,7 +29,7 @@ func truncateDisplayWidth(s string, maxCols int) string {
 	}
 	totalWidth := 0
 	for _, r := range s {
-		if w := core.RuneDisplayWidth(r); w > 0 {
+		if w := termtext.RuneDisplayWidth(r); w > 0 {
 			totalWidth += w
 		}
 	}
@@ -43,7 +44,7 @@ func truncateDisplayWidth(s string, maxCols int) string {
 	out.Grow(len(s))
 	used := 0
 	for _, r := range s {
-		w := max(core.RuneDisplayWidth(r), 0)
+		w := max(termtext.RuneDisplayWidth(r), 0)
 		if w > 0 && used+w > limit {
 			break
 		}
@@ -58,7 +59,7 @@ func truncateDisplayWidth(s string, maxCols int) string {
 }
 
 func sanitizeNote(raw string) string {
-	collapsed := strings.Join(strings.Fields(core.SanitizeSingleLine(raw)), " ")
+	collapsed := strings.Join(strings.Fields(termtext.SanitizeSingleLine(raw)), " ")
 	return truncateDisplayWidth(collapsed, maxNoteCols)
 }
 

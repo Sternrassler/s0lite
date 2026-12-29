@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
 	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"os"
 	"regexp"
@@ -16,21 +17,21 @@ import (
 )
 
 type ReviewToolExecutorConfig struct {
-	Config       Config
+	Config       cascade.Config
 	Policy       ReadPolicy
 	Budget       *BudgetTracker
 	SnapshotMode string
 	RepoDir      string
 	BaseSHA      string
 	HeadSHA      string
-	Snapshot     *WorkingTreeSnapshot
+	Snapshot     *gitscope.WorkingTreeSnapshot
 }
 
 // ReviewToolExecutor führt ausschließlich die drei Read-only-Tools gegen den fixierten
 // Quellstand (Commit BASE/HEAD oder eingefrorenes WorkingTreeSnapshot) unter strikter
 // Durchsetzung von allowedReads[], harten Ausschlüssen und allen Budgets aus.
 type ReviewToolExecutor struct {
-	cfg           Config
+	cfg           cascade.Config
 	seenReads     map[string]struct{}
 	policy        ReadPolicy
 	budget        *BudgetTracker
@@ -38,8 +39,8 @@ type ReviewToolExecutor struct {
 	repoDir       string
 	baseSHA       string
 	headSHA       string
-	snapshot      *WorkingTreeSnapshot
-	snapshotIndex map[string]SnapshotFile
+	snapshot      *gitscope.WorkingTreeSnapshot
+	snapshotIndex map[string]gitscope.SnapshotFile
 
 	mu             sync.Mutex
 	extraCfgLoaded bool
@@ -52,10 +53,10 @@ func NewReviewToolExecutor(cfg ReviewToolExecutorConfig) (*ReviewToolExecutor, e
 		return nil, err
 	}
 	mode := strings.TrimSpace(cfg.SnapshotMode)
-	if mode != SnapshotModeCommit && mode != SnapshotModeWorkingTree {
+	if mode != gitscope.SnapshotModeCommit && mode != gitscope.SnapshotModeWorkingTree {
 		return nil, fmt.Errorf("ungültiger snapshotMode %q (erlaubt: commit, working-tree)", cfg.SnapshotMode)
 	}
-	if mode == SnapshotModeCommit {
+	if mode == gitscope.SnapshotModeCommit {
 		if strings.TrimSpace(cfg.RepoDir) == "" {
 			return nil, errors.New("Commit-Modus erfordert RepoDir")
 		}
@@ -66,12 +67,12 @@ func NewReviewToolExecutor(cfg ReviewToolExecutorConfig) (*ReviewToolExecutor, e
 			return nil, fmt.Errorf("Commit-Modus erfordert gültige HeadSHA (bekam %q)", cfg.HeadSHA)
 		}
 	}
-	var snapIdx map[string]SnapshotFile
-	if mode == SnapshotModeWorkingTree {
+	var snapIdx map[string]gitscope.SnapshotFile
+	if mode == gitscope.SnapshotModeWorkingTree {
 		if cfg.Snapshot == nil {
 			return nil, errors.New("Arbeitsbaum-Modus erfordert einen eingefrorenen WorkingTreeSnapshot")
 		}
-		snapIdx = make(map[string]SnapshotFile, len(cfg.Snapshot.Files))
+		snapIdx = make(map[string]gitscope.SnapshotFile, len(cfg.Snapshot.Files))
 		for _, f := range cfg.Snapshot.Files {
 			snapIdx[f.Path] = f
 		}
@@ -79,7 +80,7 @@ func NewReviewToolExecutor(cfg ReviewToolExecutorConfig) (*ReviewToolExecutor, e
 
 	budget := cfg.Budget
 	if budget == nil {
-		budget = NewBudgetTracker(cfg.Config)
+		budget = newBudgetTracker(cfg.Config)
 	}
 	repoDir := strings.TrimSpace(cfg.RepoDir)
 	if repoDir == "" && cfg.Snapshot != nil {
@@ -159,7 +160,7 @@ func (e *ReviewToolExecutor) Execute(ctx context.Context, toolName, rawArgs stri
 		ctx = context.Background()
 	}
 	name := strings.TrimSpace(toolName)
-	if !IsAllowedReviewTool(name) {
+	if !isAllowedReviewTool(name) {
 		return "", fmt.Errorf("%w: %q", ErrDisallowedTool, name)
 	}
 	if err := e.budget.ConsumeToolCall(); err != nil {
@@ -223,7 +224,7 @@ func (e *ReviewToolExecutor) execReadFile(ctx context.Context, rawArgs string) (
 
 	var data []byte
 	switch e.mode {
-	case SnapshotModeCommit:
+	case gitscope.SnapshotModeCommit:
 		targetSHA, err := e.resolveCommitRefSHA(args.Ref)
 		if err != nil {
 			return "", err
@@ -232,7 +233,7 @@ func (e *ReviewToolExecutor) execReadFile(ctx context.Context, rawArgs string) (
 		if err != nil {
 			return "", err
 		}
-	case SnapshotModeWorkingTree:
+	case gitscope.SnapshotModeWorkingTree:
 		if err := e.validateWorkingTreeRef(args.Ref); err != nil {
 			return "", err
 		}
@@ -382,7 +383,7 @@ func (e *ReviewToolExecutor) execListFiles(ctx context.Context, rawArgs string) 
 	}
 	prefix := ""
 	if strings.TrimSpace(args.Prefix) != "" {
-		normPref, err := ValidateSafeRepoPath(args.Prefix)
+		normPref, err := validateSafeRepoPath(args.Prefix)
 		if err != nil {
 			return "", err
 		}
@@ -413,7 +414,7 @@ func (e *ReviewToolExecutor) listAllowedCandidatePaths(ctx context.Context, ref,
 	var rawPaths []string
 
 	switch e.mode {
-	case SnapshotModeCommit:
+	case gitscope.SnapshotModeCommit:
 		targetSHA, err := e.resolveCommitRefSHA(ref)
 		if err != nil {
 			return nil, err
@@ -445,7 +446,7 @@ func (e *ReviewToolExecutor) listAllowedCandidatePaths(ctx context.Context, ref,
 			}
 			rawPaths = append(rawPaths, norm)
 		}
-	case SnapshotModeWorkingTree:
+	case gitscope.SnapshotModeWorkingTree:
 		if err := e.validateWorkingTreeRef(ref); err != nil {
 			return nil, err
 		}
@@ -532,7 +533,7 @@ func (e *ReviewToolExecutor) execGrep(ctx context.Context, rawArgs string) (stri
 	}
 
 	var targetCommitSHA string
-	if e.mode == SnapshotModeCommit {
+	if e.mode == gitscope.SnapshotModeCommit {
 		targetCommitSHA, err = e.resolveCommitRefSHA(args.Ref)
 		if err != nil {
 			return "", err
@@ -554,7 +555,7 @@ func (e *ReviewToolExecutor) execGrep(ctx context.Context, rawArgs string) (stri
 			break
 		}
 		var data []byte
-		if e.mode == SnapshotModeCommit {
+		if e.mode == gitscope.SnapshotModeCommit {
 			data, err = e.readCommitBlob(ctx, targetCommitSHA, p)
 		} else {
 			data, err = e.readSnapshotBlob(ctx, p)

@@ -107,7 +107,7 @@ func TestValidateRuleReachability(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := ValidateRuleReachability(tc.rules)
+			got := validateRuleReachability(tc.rules)
 			if len(got) != tc.wantLen {
 				t.Fatalf("erwartete %d Warnung(en), bekam %d: %#v", tc.wantLen, len(got), got)
 			}
@@ -118,7 +118,7 @@ func TestValidateRuleReachability(t *testing.T) {
 				}
 			}
 			// Determinismus: wiederholter Aufruf liefert identisches Ergebnis.
-			got2 := ValidateRuleReachability(tc.rules)
+			got2 := validateRuleReachability(tc.rules)
 			if !slices.Equal(got, got2) {
 				t.Fatalf("ValidateRuleReachability nicht deterministisch: %#v != %#v", got, got2)
 			}

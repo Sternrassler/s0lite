@@ -26,7 +26,7 @@ Base directory is `$S0LITE_HOME` (default: `~/.s0lite`).
 
 ## 2. Environment Variables & `.env` Security
 
-`.env` files are loaded along the same trusted root hierarchy and populate missing variables without overwriting variables already set at process start (`StartedEnv`).
+`.env` files are loaded along the same trusted root hierarchy and populate missing variables without overwriting variables already set at process start (`core.StartedEnvSnapshot()`).
 
 - **Blocked variables:** Security-sensitive names (`HOME`, `S0LITE*`, `LD_*`, `DYLD_*`, and in project `.env` also `PATH`, `SHELL`, proxy, certificate, and Git/runtime variables) are ignored when loaded from `.env`.
 - **PTY isolation:** Variables injected via `.env` or `SetEnv` are stripped before spawning shell child processes (`SpawnPTY`) via `core.SanitizedChildEnv` so provider secrets do not leak into shell tools.

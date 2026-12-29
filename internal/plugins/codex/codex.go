@@ -26,8 +26,8 @@ const (
 	DefaultURL = "https://chatgpt.com/backend-api/codex"
 )
 
-// Preset liefert das vorkonfigurierte OpenAI-Codex-Provider-Preset.
-func Preset() llm.Provider {
+// preset liefert das vorkonfigurierte OpenAI-Codex-Provider-Preset.
+func preset() llm.Provider {
 	return llm.Provider{
 		Name:   PresetName,
 		Title:  "OpenAI Codex",
@@ -41,9 +41,9 @@ func Preset() llm.Provider {
 	}
 }
 
-// Adapter implementiert das OpenAI Codex Plugin (Preset, Device-Code-Login,
+// codexAdapter implementiert das OpenAI Codex Plugin (Preset, Device-Code-Login,
 // Token-Refresh, Fetch-Header, Models und Responses-API).
-type Adapter struct {
+type codexAdapter struct {
 	AuthBaseURL string
 	ClientID    string
 	HTTPClient  *http.Client
@@ -57,18 +57,18 @@ type Adapter struct {
 	rateLimits llm.RateLimitCache
 }
 
-// NewAdapter erzeugt einen neuen Codex-Provider-Adapter.
-func NewAdapter() *Adapter {
-	return &Adapter{}
+// newAdapter erzeugt einen neuen Codex-Provider-Adapter.
+func newAdapter() *codexAdapter {
+	return &codexAdapter{}
 }
 
 // Plugin liefert das gebündelte Plugin s0lite/codex für die PluginRegistry.
 func Plugin() core.Plugin {
-	return NewAdapter().Plugin()
+	return newAdapter().Plugin()
 }
 
 // Plugin liefert das gebündelte core.Plugin für diesen Adapter.
-func (a *Adapter) Plugin() core.Plugin {
+func (a *codexAdapter) Plugin() core.Plugin {
 	return core.Plugin{
 		Name: PluginName,
 		Meta: core.PluginMeta{
@@ -87,11 +87,11 @@ func (a *Adapter) Plugin() core.Plugin {
 	}
 }
 
-func (a *Adapter) onConfigLoad(call *core.Call) error {
-	return llm.MergePresetOnConfigLoad(call, a.cfgCache.Remember, Preset())
+func (a *codexAdapter) onConfigLoad(call *core.Call) error {
+	return llm.MergePresetOnConfigLoad(call, a.cfgCache.Remember, preset())
 }
 
-func (a *Adapter) onLLMFetch(call *core.Call) error {
+func (a *codexAdapter) onLLMFetch(call *core.Call) error {
 	if call == nil || len(call.Args) < 2 {
 		return nil
 	}
@@ -130,7 +130,7 @@ func (a *Adapter) onLLMFetch(call *core.Call) error {
 
 	if accessToken != "" {
 		req.Header.Set("Authorization", "Bearer "+accessToken)
-		if _, accountID := ParseJWTClaims(accessToken); accountID != "" {
+		if _, accountID := parseJWTClaims(accessToken); accountID != "" {
 			req.Header.Set("ChatGPT-Account-ID", accountID)
 		}
 	}
@@ -138,7 +138,7 @@ func (a *Adapter) onLLMFetch(call *core.Call) error {
 	return nil
 }
 
-func (a *Adapter) onLLMAuthReady(call *core.Call) error {
+func (a *codexAdapter) onLLMAuthReady(call *core.Call) error {
 	return llm.HandleAuthReadyHook(
 		call,
 		func(prov llm.Provider) bool { return prov.EffectiveAPI() == "codex" },
@@ -148,7 +148,7 @@ func (a *Adapter) onLLMAuthReady(call *core.Call) error {
 	)
 }
 
-func (a *Adapter) onLLMModels(call *core.Call) error {
+func (a *codexAdapter) onLLMModels(call *core.Call) error {
 	return llm.HandleModelsHook(
 		call,
 		func(prov llm.Provider) bool { return prov.EffectiveAPI() == "codex" },
@@ -156,12 +156,12 @@ func (a *Adapter) onLLMModels(call *core.Call) error {
 	)
 }
 
-func (a *Adapter) onLLMAPI(call *core.Call) error {
+func (a *codexAdapter) onLLMAPI(call *core.Call) error {
 	return llm.HandleAPIHook(call, "codex", a.Complete)
 }
 
 // Models ruft GET /models?client_version=<Version> ab und extrahiert die Modell-Slugs.
-func (a *Adapter) Models(ctx context.Context, client *llm.Client, provider llm.Provider) ([]string, error) {
+func (a *codexAdapter) Models(ctx context.Context, client *llm.Client, provider llm.Provider) ([]string, error) {
 	if client == nil {
 		client = llm.DefaultClient
 	}
@@ -392,7 +392,7 @@ func buildCodexToolDefs(tools []llm.ToolDef) []map[string]any {
 	return toolsOut
 }
 
-func (a *Adapter) onRateLimits(call *core.Call) error {
+func (a *codexAdapter) onRateLimits(call *core.Call) error {
 	if a == nil {
 		return nil
 	}

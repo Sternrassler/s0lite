@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"github.com/Sternrassler/s0lite/internal/redact"
 	"net/http"
 	"os"
@@ -212,7 +214,7 @@ func TestSanitizeAndScanCoversStructuredInputsAndPreviousRecordPrompt(t *testing
 		t.Fatalf("success_criteria nicht bereinigt: %v", sanCrit)
 	}
 
-	parsed, err := ParseReviewerOutput(fmt.Sprintf(`{"verdict":"offen","summary":"Leaked %s","gaps":["Entferne %s"]}`, secretResp, secretObj))
+	parsed, err := parseReviewerOutput(fmt.Sprintf(`{"verdict":"offen","summary":"Leaked %s","gaps":["Entferne %s"]}`, secretResp, secretObj))
 	if err != nil {
 		t.Fatalf("ParseReviewerOutput unerwarteter Fehler: %v", err)
 	}
@@ -225,13 +227,13 @@ func TestSanitizeAndScanCoversStructuredInputsAndPreviousRecordPrompt(t *testing
 		RepoID:          "repo-1",
 		TaskID:          "task-1",
 		Round:           1,
-		Stage:           Stage2,
-		Verdict:         VerdictOffen,
+		Stage:           cascade.Stage2,
+		Verdict:         cascade.VerdictOffen,
 		Objective:       "Key " + secretPrev,
 		SuccessCriteria: []string{"No " + secretCrit},
 		Gaps:            []string{"Gap " + secretObj},
 	}
-	promptText, _, err := FormatPreviousRecordForPrompt(prev)
+	promptText, _, err := formatPreviousRecordForPrompt(prev)
 	if err != nil {
 		t.Fatalf("FormatPreviousRecordForPrompt fehlgeschlagen: %v", err)
 	}
@@ -246,8 +248,8 @@ func TestLoadPreviousRecordValidationAndTamperChecks(t *testing.T) {
 	base := t.TempDir()
 	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
 
-	cfg := DefaultConfig()
-	cfg.RecordDir = RecordDirHome
+	cfg := cascade.DefaultConfig()
+	cfg.RecordDir = cascade.RecordDirHome
 
 	pub, err := PublishRun(PublishRunInput{
 		Config: cfg,
@@ -256,9 +258,9 @@ func TestLoadPreviousRecordValidationAndTamperChecks(t *testing.T) {
 			RepoID:          "repo-alpha",
 			TaskID:          "task-46",
 			Round:           1,
-			SnapshotMode:    SnapshotModeCommit,
-			Stage:           Stage2,
-			Verdict:         VerdictOffen,
+			SnapshotMode:    gitscope.SnapshotModeCommit,
+			Stage:           cascade.Stage2,
+			Verdict:         cascade.VerdictOffen,
 			Objective:       "Prüfe Auth-Layer",
 			SuccessCriteria: []string{"Keine Leaks"},
 			Gaps:            []string{"Tests ergänzen"},
@@ -326,7 +328,7 @@ func TestLoadPreviousRecordValidationAndTamperChecks(t *testing.T) {
 	tamperedRunID := "20261218T061001Z-aaaaaaaaaaaaaaaa"
 	tampered := pub.Record.Clone()
 	tampered.RunID = tamperedRunID
-	tampered.Verdict = VerdictErfuellt
+	tampered.Verdict = cascade.VerdictErfuellt
 	tamperedBytes, err := json.Marshal(tampered)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
@@ -350,7 +352,7 @@ func TestLoadPreviousRecordValidationAndTamperChecks(t *testing.T) {
 	hugeRec := pub.Record.Clone()
 	hugeRec.RunID = hugeRunID
 	hugeRec.Objective = strings.Repeat("x", MaxPreviousRecordBytes+1024)
-	hugeRec.RecordSHA256, err = ComputeRecordSHA256(&hugeRec)
+	hugeRec.RecordSHA256, err = computeRecordSHA256(&hugeRec)
 	if err != nil {
 		t.Fatalf("ComputeRecordSHA256: %v", err)
 	}
@@ -441,7 +443,7 @@ func TestSanitizeHTTPErrorReturnsStructuredCodesWithoutRawBody(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := SanitizeHTTPError(tc.err)
+			got := sanitizeHTTPError(tc.err)
 			if got != tc.want {
 				t.Fatalf("SanitizeHTTPError(%s) = %q, erwartet %q", tc.name, got, tc.want)
 			}

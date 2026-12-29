@@ -12,9 +12,9 @@ import (
 )
 
 func TestDeliveryGuardGitAliasesAndPushConfig(t *testing.T) {
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 	// 1. Konfigurierte Git-Aliase auflösen (inkl. Rekursion) bzw. Shell-/Zyklus-Aliase blockieren.
@@ -124,9 +124,9 @@ func TestDeliveryGuardGitAliasesAndPushConfig(t *testing.T) {
 }
 
 func TestDeliveryGuardPersistentShellStateAndConfigMutations(t *testing.T) {
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 	blockedStateCmds := []struct {
@@ -207,9 +207,9 @@ func TestDeliveryGuardPersistentShellStateAndConfigMutations(t *testing.T) {
 }
 
 func TestDeliveryGuardGhTargetAndRepoEnforcement(t *testing.T) {
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 	blockedGhCases := []struct {
@@ -258,9 +258,9 @@ func TestDeliveryGuardGhTargetAndRepoEnforcement(t *testing.T) {
 }
 
 func TestDeliveryGuardUnknownGitSubcommandsAndDashedForms(t *testing.T) {
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 	// Externes git-customhelper sowie manipuliertes git-status außerhalb von git --exec-path prüfen.
@@ -358,9 +358,9 @@ func TestDeliveryGuardUnknownGitSubcommandsAndDashedForms(t *testing.T) {
 }
 
 func TestDeliveryGuardHomeAndXdgConfigProtection(t *testing.T) {
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 	evilHome := t.TempDir()
@@ -440,9 +440,9 @@ func TestDeliveryGuardHomeAndXdgConfigProtection(t *testing.T) {
 }
 
 func TestDeliveryGuardUnknownGlobalGitFlagsAndInlineConfig(t *testing.T) {
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 	runTestGit(t, h.repoDir, "config", "alias.sneaky", "--shallow-file status push")
@@ -537,7 +537,7 @@ func TestDeliveryGuardUnknownGlobalGitFlagsAndInlineConfig(t *testing.T) {
 
 func TestDeliveryGuardCdSymlinkAndCDPATHProtection(t *testing.T) {
 	t.Setenv("CDPATH", "")
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 	repoB := setupTempGitRepo(t)
 
 	subInA := filepath.Join(h.repoDir, "sub")
@@ -554,7 +554,7 @@ func TestDeliveryGuardCdSymlinkAndCDPATHProtection(t *testing.T) {
 	}
 
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{
 		0: subInA,
 		1: h.repoDir,
@@ -606,7 +606,7 @@ func TestDeliveryGuardCdSymlinkAndCDPATHProtection(t *testing.T) {
 		if err := os.Symlink(subInB, linkInA); err != nil {
 			t.Fatal(err)
 		}
-		defer os.Remove(linkInA)
+		defer func() { _ = os.Remove(linkInA) }()
 
 		for _, cmd := range []string{
 			"cd -P sym-to-b-sub/.. && git push",
@@ -664,7 +664,7 @@ func TestDeliveryGuardCdSymlinkAndCDPATHProtection(t *testing.T) {
 		if err := os.MkdirAll(tildeDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		defer os.RemoveAll(tildeDir)
+		defer func() { _ = os.RemoveAll(tildeDir) }()
 
 		for _, tc := range []struct {
 			name string
@@ -709,9 +709,9 @@ func TestDeliveryGuardCdSymlinkAndCDPATHProtection(t *testing.T) {
 }
 
 func TestDeliveryGuardGhApiAndPublishingActions(t *testing.T) {
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 	blockedCases := []struct {
@@ -783,9 +783,9 @@ func TestDeliveryGuardGhApiAndPublishingActions(t *testing.T) {
 }
 
 func TestDeliveryGuardGitCommandConfigAndBuiltinsHardening(t *testing.T) {
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 	blockedCases := []struct {
@@ -883,9 +883,9 @@ func TestDeliveryGuardGitCommandConfigAndBuiltinsHardening(t *testing.T) {
 }
 
 func TestDeliveryGuardExtendedExecutorsAndBenignAliasChaining(t *testing.T) {
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 	runTestGit(t, h.repoDir, "config", "alias.co", "checkout")

@@ -11,7 +11,7 @@ import (
 	"github.com/Sternrassler/s0lite/assets"
 )
 
-func ParseEnv(content string) map[string]string {
+func parseEnv(content string) map[string]string {
 	out := make(map[string]string)
 	lines := strings.SplitSeq(content, "\n")
 	for rawLine := range lines {
@@ -145,7 +145,7 @@ func (c *Config) Env() map[string]string {
 			continue
 		}
 		fromProject := !isPersonalRoot(safeRoot, home)
-		for k, v := range ParseEnv(string(raw)) {
+		for k, v := range parseEnv(string(raw)) {
 			if isBlockedEnvKey(k, fromProject) {
 				continue
 			}
@@ -154,7 +154,7 @@ func (c *Config) Env() map[string]string {
 	}
 	if c.LocalDir != "" {
 		if raw, err := os.ReadFile(filepath.Join(c.LocalDir, ".env")); err == nil {
-			for k, v := range ParseEnv(string(raw)) {
+			for k, v := range parseEnv(string(raw)) {
 				if isBlockedEnvKey(k, false) {
 					continue
 				}

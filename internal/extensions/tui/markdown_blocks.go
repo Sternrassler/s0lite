@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"strings"
 
 	"github.com/Sternrassler/s0lite/internal/core"
@@ -187,7 +188,7 @@ func wrapCodeLine(line string, width int) []string {
 	var cur strings.Builder
 	curW := 0
 	for _, r := range expanded {
-		rw := max(core.RuneDisplayWidth(r), 0)
+		rw := max(termtext.RuneDisplayWidth(r), 0)
 		if curW+rw > width && curW > 0 {
 			out = append(out, cur.String())
 			cur.Reset()
@@ -201,7 +202,7 @@ func wrapCodeLine(line string, width int) []string {
 }
 
 func padCell(s string, width int) string {
-	w := core.Cells(s)
+	w := termtext.Cells(s)
 	if w >= width {
 		return s
 	}
@@ -252,7 +253,7 @@ func prepareStyledTable(u *core.UI, header []string, rows [][]string, ncols int)
 	colW := make([]int, ncols)
 	for c := range ncols {
 		hdrStyled[c] = renderInlineStyled(u, hdrClean[c], "highlight", true, false)
-		colW[c] = max(1, core.Cells(hdrStyled[c]))
+		colW[c] = max(1, termtext.Cells(hdrStyled[c]))
 	}
 
 	bodyStyled := make([][]string, len(rows))
@@ -261,7 +262,7 @@ func prepareStyledTable(u *core.UI, header []string, rows [][]string, ncols int)
 		styledRow := make([]string, ncols)
 		for c := range ncols {
 			styledRow[c] = renderInlineStyled(u, norm[c], "", false, false)
-			if cw := core.Cells(styledRow[c]); cw > colW[c] {
+			if cw := termtext.Cells(styledRow[c]); cw > colW[c] {
 				colW[c] = cw
 			}
 		}
@@ -319,7 +320,7 @@ func emitWrappedTableRow(cells []string, widths []int) []string {
 	wrappedCols := make([][]string, ncols)
 	maxLines := 1
 	for c := range ncols {
-		wLines := core.WrapText(cells[c], widths[c])
+		wLines := termtext.WrapText(cells[c], widths[c])
 		if len(wLines) == 0 {
 			wLines = []string{""}
 		}
@@ -376,22 +377,22 @@ func renderStackedTableCell(u *core.UI, header, val string, width int) []string 
 	if val != "" {
 		line += " " + val
 	}
-	if core.Cells(line) <= width {
+	if termtext.Cells(line) <= width {
 		return []string{line}
 	}
-	lblW := core.Cells(lbl)
+	lblW := termtext.Cells(lbl)
 	if lblW+3 <= width {
-		wrappedVal := core.WrapText(val, max(1, width-lblW-1))
+		wrappedVal := termtext.WrapText(val, max(1, width-lblW-1))
 		if len(wrappedVal) > 0 {
 			lines := []string{lbl + " " + wrappedVal[0]}
 			pad := strings.Repeat(" ", min(2, max(0, width-1)))
 			for _, cont := range wrappedVal[1:] {
-				lines = append(lines, core.WrapText(pad+cont, width)...)
+				lines = append(lines, termtext.WrapText(pad+cont, width)...)
 			}
 			return lines
 		}
 	}
-	return core.WrapText(line, width)
+	return termtext.WrapText(line, width)
 }
 
 func startsBlockSpecial(lines []string, idx int) bool {
@@ -426,7 +427,7 @@ func renderMarkdownBlocks(u *core.UI, text string, width int) string {
 	}
 	normalized := strings.ReplaceAll(text, "\r\n", "\n")
 	normalized = strings.ReplaceAll(normalized, "\r", "\n")
-	clean := core.SanitizeTerminalText(normalized)
+	clean := termtext.SanitizeTerminalText(normalized)
 	if clean == "" {
 		return ""
 	}
@@ -478,7 +479,7 @@ func renderMarkdownBlocks(u *core.UI, text string, width int) string {
 		// 4. Überschrift
 		if hText, ok := parseHeading(line); ok {
 			styled := renderInlineStyled(u, hText, "highlight", true, false)
-			outLines = append(outLines, core.WrapText(styled, width)...)
+			outLines = append(outLines, termtext.WrapText(styled, width)...)
 			idx++
 			continue
 		}
@@ -506,7 +507,7 @@ func renderMarkdownBlocks(u *core.UI, text string, width int) string {
 			idx++
 		}
 		if len(para) > 0 {
-			wrapped := core.WrapText(renderInlineTop(u, strings.Join(para, " ")), width)
+			wrapped := termtext.WrapText(renderInlineTop(u, strings.Join(para, " ")), width)
 			outLines = append(outLines, wrapped...)
 		} else {
 			idx++
@@ -532,12 +533,12 @@ func renderMarkdownListItem(u *core.UI, lines []string, idx, indentCols int, mar
 	}
 	indentCols = min(indentCols, max(0, width/3))
 	markerStyled := u.Paint(marker, "highlight", false) + " "
-	markerW := core.Cells(markerStyled)
+	markerW := termtext.Cells(markerStyled)
 	if indentCols+markerW >= width {
 		indentCols = 0
 	}
 	textW := max(1, width-indentCols-markerW)
-	wrapped := core.WrapText(renderInlineTop(u, strings.Join(parts, " ")), textW)
+	wrapped := termtext.WrapText(renderInlineTop(u, strings.Join(parts, " ")), textW)
 	indentStr := strings.Repeat(" ", indentCols)
 	contStr := strings.Repeat(" ", indentCols+markerW)
 	out := make([]string, 0, len(wrapped))
@@ -556,7 +557,7 @@ func renderFencedCodeBlock(u *core.UI, lines []string, idx int, fChar byte, fLen
 	if width > 2 {
 		barPrefix += " "
 	}
-	codeW := max(1, width-core.Cells(barPrefix))
+	codeW := max(1, width-termtext.Cells(barPrefix))
 	var out []string
 	for idx < len(lines) {
 		if isFenceClose(lines[idx], fChar, fLen) {
@@ -608,7 +609,7 @@ func renderMarkdownBlockquote(u *core.UI, lines []string, idx, width int) ([]str
 	if width > 2 {
 		bar += " "
 	}
-	innerW := max(1, width-core.Cells(bar))
+	innerW := max(1, width-termtext.Cells(bar))
 	var out []string
 	for _, qp := range qParas {
 		if qp == "" {
@@ -616,7 +617,7 @@ func renderMarkdownBlockquote(u *core.UI, lines []string, idx, width int) ([]str
 			continue
 		}
 		styled := renderInlineStyled(u, qp, "muted", false, true)
-		for _, wrapped := range core.WrapText(styled, innerW) {
+		for _, wrapped := range termtext.WrapText(styled, innerW) {
 			out = append(out, bar+wrapped)
 		}
 	}
