@@ -165,7 +165,7 @@ func TestKimiUsagesRedirectGuardAndPerModelCache(t *testing.T) {
 	prodAdapter := newAdapter()
 	cfgProd, _, _, _ := setupKimiTestPlugin(t, prodAdapter)
 	prodAdapter.HTTPClient = &http.Client{
-		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		Transport: testutil.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
 			if r.URL.Scheme == "http" {
 				sawHTTP.Store(true)
 			}
@@ -277,14 +277,11 @@ func TestKimiUsagesCacheInvalidatedOnAuthLogoutAndTTLExpiry(t *testing.T) {
 
 	oauthProv := llm.Provider{Name: "kimi", Extras: map[string]any{"auth": "oauth"}}
 	_, _ = hooks.Invoke("llm.rate_limits", nil, oauthProv, "kimi-k2")
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	testutil.WaitFor(t, 2*time.Second, "initialer Kimi-Rate-Limits-Cache (25%)", func() bool {
 		r, _ := hooks.Invoke("llm.rate_limits", nil, oauthProv, "kimi-k2")
-		if rl, ok := r.(*llm.RateLimits); ok && rl != nil && rl.FiveHour != nil && rl.FiveHour.UsedPercent == 25 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		rl, ok := r.(*llm.RateLimits)
+		return ok && rl != nil && rl.FiveHour != nil && rl.FiveHour.UsedPercent == 25
+	})
 
 	// 1. Wechsel auf API-Key-Auth -> alter OAuth-Cache darf NICHT mehr geliefert werden.
 	apiKeyProv := llm.Provider{Name: "kimi", Extras: map[string]any{"auth": "api-key"}}
@@ -296,14 +293,11 @@ func TestKimiUsagesCacheInvalidatedOnAuthLogoutAndTTLExpiry(t *testing.T) {
 	}
 
 	// Warten auf erneuten Fetch (77%).
-	deadline = time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	testutil.WaitFor(t, 2*time.Second, "erneuter Kimi-Rate-Limits-Fetch (77%)", func() bool {
 		r, _ := hooks.Invoke("llm.rate_limits", nil, oauthProv, "kimi-k2")
-		if rl, ok := r.(*llm.RateLimits); ok && rl != nil && rl.FiveHour != nil && rl.FiveHour.UsedPercent == 77 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		rl, ok := r.(*llm.RateLimits)
+		return ok && rl != nil && rl.FiveHour != nil && rl.FiveHour.UsedPercent == 77
+	})
 
 	// 2. TTL-Ablauf (noch eingeloggt) -> stale-while-revalidate liefert bekannten Wert, bis Hintergrund-Refresh fertig ist.
 	mu.Lock()
@@ -383,13 +377,9 @@ func TestKimiStatuslineLimitsClearedOnAPIKeySwitchAndLogout(t *testing.T) {
 
 	// 1. OAuth-Fetch füllt Statusline-Item "limits".
 	_ = findLimits()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if got := findLimits(); got == "⏱ 5h:25%" {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.WaitFor(t, 2*time.Second, "Statusline-Limit 25%", func() bool {
+		return findLimits() == "⏱ 5h:25%"
+	})
 	if got := findLimits(); got != "⏱ 5h:25%" {
 		t.Fatalf("Erwartetes Statusline-Limit '⏱ 5h:25%%', bekam %q", got)
 	}
@@ -419,13 +409,9 @@ func TestKimiStatuslineLimitsClearedOnAPIKeySwitchAndLogout(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = findLimits()
-	deadline = time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if got := findLimits(); got == "⏱ 5h:55%" {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.WaitFor(t, 2*time.Second, "Statusline-Limit 55%", func() bool {
+		return findLimits() == "⏱ 5h:55%"
+	})
 	if got := findLimits(); got != "⏱ 5h:55%" {
 		t.Fatalf("Erwartetes Statusline-Limit '⏱ 5h:55%%', bekam %q", got)
 	}
@@ -475,10 +461,9 @@ func TestKimiUsagesFailureBackoffPreventsRequestStorm(t *testing.T) {
 	curNow = curNow.Add(2 * time.Minute)
 	mu.Unlock()
 	_, _ = hooks.Invoke("llm.rate_limits", nil, oauthProv, "kimi-k2")
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && hits.Load() < 2 {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.WaitFor(t, 2*time.Second, "zweiter Versuch nach Backoff", func() bool {
+		return hits.Load() >= 2
+	})
 	if hits.Load() != 2 {
 		t.Fatalf("Nach Ablauf des Backoffs muss genau 1 weiterer Versuch erfolgen, bekam %d", hits.Load())
 	}
@@ -504,7 +489,7 @@ func TestKimiCheckAuthReadyScenarios(t *testing.T) {
 	cfg, hooks, _, _ := setupKimiTestPlugin(t, adapter)
 
 	failHTTP := &http.Client{
-		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		Transport: testutil.RoundTripFunc(func(_ *http.Request) (*http.Response, error) {
 			t.Fatal("CheckAuthReady darf keinen Netzwerkaufruf auslösen")
 			return nil, nil
 		}),
@@ -689,18 +674,17 @@ func TestKimiRateLimitEvidenceObservedAtImmutableOnCacheHit(t *testing.T) {
 	}
 
 	var first *llm.RateLimits
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	testutil.WaitFor(t, 2*time.Second, "erster RateLimitEvidence-Cache-Treffer", func() bool {
 		r, err := hooks.Invoke("llm.rate_limits", nil, oauthProv, "kimi-k2")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if rl, ok := r.(*llm.RateLimits); ok && rl != nil {
 			first = rl
-			break
+			return true
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return false
+	})
 	if first == nil || first.Evidence == nil {
 		t.Fatalf("Erster Cache-Treffer muss RateLimitEvidence enthalten: %+v", first)
 	}

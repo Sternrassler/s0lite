@@ -103,11 +103,8 @@ func (e *Extension) buildReviewerInvoker(
 		if excludeReviewerID != "" && strings.EqualFold(cand.Name, excludeReviewerID) {
 			return cascade.CascadeInvokeResult{}, errors.New("Zweitreviewer darf nicht mit Erstreviewer identisch sein")
 		}
-		if until, ok := e.checkRateLimitCooldown(cand.Name, e.now()); ok {
-			return cascade.CascadeInvokeResult{}, &llm.HTTPError{
-				StatusCode: http.StatusTooManyRequests,
-				Body:       "lokaler Rate-Limit-Cooldown bis " + until.UTC().Format(time.RFC3339),
-			}
+		if err := e.rateLimitCooldownError(cand.Name); err != nil {
+			return cascade.CascadeInvokeResult{}, err
 		}
 		e.setActiveReviewer(cand.Name, cand.Model, stageDec.Stage)
 		defer e.setActiveReviewer("", "", 0)
@@ -131,7 +128,7 @@ func (e *Extension) buildReviewerInvoker(
 			WorkingTreePatch:    snap.wtPatch,
 		})
 		if runErr != nil {
-			e.recordRateLimitCooldown(cand.Name, runErr, e.now())
+			e.recordRateLimitCooldown(cand.Name, runErr, core.Now(e.Now).UTC())
 			return cascade.CascadeInvokeResult{}, runErr
 		}
 		return cascade.CascadeInvokeResult{
@@ -158,8 +155,8 @@ func (e *Extension) executeLLMReviewStage(
 	sel := &cascade.CascadeSelector{
 		Config:     rc,
 		CoreConfig: coreCfg,
-		Hooks:      e.hooks(),
-		Now:        e.now,
+		Hooks:      e.Hooks,
+		Now:        e.Now,
 	}
 	transport := NewNativeTransport(e.client())
 	cascadeRes, selErr := sel.SelectAndRun(ctx, cascade.CascadeRequest{
@@ -454,7 +451,7 @@ func (e *Extension) executeRun(ctx context.Context, input runInput) (RunReport, 
 		BudgetUsage:                   budgetUsage,
 	}
 
-	if hooks := e.hooks(); hooks != nil {
+	if hooks := e.Hooks; hooks != nil {
 		for _, rev := range reviewers {
 			if rev.Usage.PromptTokens > 0 || rev.Usage.CompletionTokens > 0 || rev.Usage.TotalTokens > 0 || rev.Usage.CachedTokens > 0 || rev.Usage.CacheWriteTokens > 0 || rev.Usage.CacheWriteLongTokens > 0 || rev.Usage.ReportedCostUSD != nil {
 				_, _ = hooks.InvokeContext(ctx, core.HookReviewUsage, nil, rev.Provider, rev.Model, rev.Usage)
@@ -467,7 +464,7 @@ func (e *Extension) executeRun(ctx context.Context, input runInput) (RunReport, 
 		RepoRoot:  repoRoot,
 		Record:    rec,
 		DiffPatch: publishPatch,
-		Now:       e.now().UTC(),
+		Now:       core.Now(e.Now).UTC().UTC(),
 	})
 	if err != nil {
 		return RunReport{}, err
@@ -626,4 +623,15 @@ func (e *Extension) executeVerify(ctx context.Context, explicitTaskID, explicitR
 	e.session.recordVerify(rep)
 	e.refresh()
 	return rep, vErr
+}
+
+func (e *Extension) rateLimitCooldownError(name string) error {
+	until, ok := e.checkRateLimitCooldown(name, core.Now(e.Now).UTC())
+	if !ok {
+		return nil
+	}
+	return &llm.HTTPError{
+		StatusCode: http.StatusTooManyRequests,
+		Body:       "lokaler Rate-Limit-Cooldown bis " + until.UTC().Format(time.RFC3339),
+	}
 }

@@ -131,9 +131,7 @@ func NewProgressExtension(
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &ProgressExtension{
 		Config:       cfg,
 		Hooks:        hooks,
@@ -148,34 +146,6 @@ func NewProgressExtension(
 	}
 }
 
-func (p *ProgressExtension) hooks() *core.HookRegistry {
-	if p != nil && p.Hooks != nil {
-		return p.Hooks
-	}
-	return nil
-}
-
-func (p *ProgressExtension) ui() *core.UI {
-	if p == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(p.UI)
-}
-
-func (p *ProgressExtension) config() *core.Config {
-	if p == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(p.Config, nil)
-}
-
-func (p *ProgressExtension) now() time.Time {
-	if p != nil && p.Now != nil {
-		return p.Now()
-	}
-	return time.Now()
-}
-
 func (p *ProgressExtension) tickInterval() time.Duration {
 	if p != nil && p.TickInterval > 0 {
 		return p.TickInterval
@@ -185,7 +155,7 @@ func (p *ProgressExtension) tickInterval() time.Duration {
 
 // Verbosity liefert die konfigurierte Verbosity-Stufe ("minimal", "compact", "default", "preview").
 func (p *ProgressExtension) Verbosity() string {
-	cfg := p.config()
+	cfg := core.ResolveConfig(p.Config, nil)
 	if cfg != nil {
 		if v, ok := cfg.Get("verbosity"); ok {
 			if s, ok := v.(string); ok {
@@ -201,7 +171,7 @@ func (p *ProgressExtension) Verbosity() string {
 
 // Shine versieht text mit einem wandernden Glanz-Effekt in bold "highlight".
 func (p *ProgressExtension) Shine(text string, tick int) string {
-	u := p.ui()
+	u := core.ResolveUI(p.UI)
 	if text == "" || !uiColorsEnabled(u) {
 		return text
 	}
@@ -226,7 +196,7 @@ func (p *ProgressExtension) Shine(text string, tick int) string {
 
 // GlowHex rendert das Step-Symbol "⬢" für laufende Steps in "blue" mit 1.6s-Herzschlag-Glow.
 func (p *ProgressExtension) GlowHex(elapsed time.Duration) string {
-	u := p.ui()
+	u := core.ResolveUI(p.UI)
 	if !uiColorsEnabled(u) {
 		return "⬢"
 	}
@@ -242,7 +212,7 @@ func (p *ProgressExtension) GlowHex(elapsed time.Duration) string {
 }
 
 func (p *ProgressExtension) stepHex(running bool, elapsed time.Duration, ok *bool) string {
-	u := p.ui()
+	u := core.ResolveUI(p.UI)
 	if running {
 		return p.GlowHex(elapsed)
 	}
@@ -269,15 +239,15 @@ func (p *ProgressExtension) GroupBracket(index, count int) string {
 	default:
 		sym = "│"
 	}
-	return "\b" + p.ui().Paint(sym, "muted", false)
+	return "\b" + core.ResolveUI(p.UI).Paint(sym, "muted", false)
 }
 
 func (p *ProgressExtension) tintStepTitle(step *tools.Step) string {
-	u := p.ui()
+	u := core.ResolveUI(p.UI)
 	if step == nil {
 		return ""
 	}
-	res, err := p.hooks().Invoke(core.HookProgressTint, func(_ *core.Call) (any, error) {
+	res, err := p.Hooks.Invoke(core.HookProgressTint, func(_ *core.Call) (any, error) {
 		clean := termtext.SanitizeTerminalText(strings.ReplaceAll(step.Title, "\n", " "))
 		if step.Tool == "terminal" {
 			return terminal.Highlight(u, clean), nil
@@ -296,7 +266,7 @@ func (p *ProgressExtension) tintStepTitle(step *tools.Step) string {
 // Row formatiert eine einzelne Step-Zeile mit "⬢", "progress.tint", UI.Cut,
 // optionaler Gruppenklammer und Laufzeit ab SLOW = 10s.
 func (p *ProgressExtension) Row(step *tools.Step, running bool, elapsed time.Duration, groupBracket string, width int) string {
-	u := p.ui()
+	u := core.ResolveUI(p.UI)
 	if width <= 0 {
 		width = u.Columns()
 	}
@@ -401,7 +371,7 @@ func (p *ProgressExtension) resolveModelNameLocked() string {
 	if p.modelName != "" {
 		return p.modelName
 	}
-	if cfg := p.config(); cfg != nil {
+	if cfg := core.ResolveConfig(p.Config, nil); cfg != nil {
 		_, mod := core.ActiveProviderAndModel(cfg)
 		if mod != "" {
 			return mod
@@ -413,7 +383,7 @@ func (p *ProgressExtension) resolveModelNameLocked() string {
 // Line formatiert die laufende Turn-Statuszeile mit Shine-Effekt, Modellname,
 // Laufzeit, Requests ('↻') und Tokens ('↓'/'↑' via core.Number).
 func (p *ProgressExtension) Line(now time.Time) string {
-	u := p.ui()
+	u := core.ResolveUI(p.UI)
 	p.mu.Lock()
 	label := p.activeStatusLabelLocked(now)
 	tick := p.tickCount
@@ -446,7 +416,7 @@ func (p *ProgressExtension) Line(now time.Time) string {
 // FinishLine formatiert die abschließende Turn-Statuszeile mit HH:MM und Ausgang
 // ('✔ Done', '■ Interrupted', '▲ Failed' oder '‖ Paused').
 func (p *ProgressExtension) FinishLine(now time.Time, err error) string {
-	u := p.ui()
+	u := core.ResolveUI(p.UI)
 	p.mu.Lock()
 	model := llm.ShortModelName(p.resolveModelNameLocked())
 	start := p.turnStart
@@ -491,7 +461,7 @@ func (p *ProgressExtension) FinishLine(now time.Time, err error) string {
 }
 
 func (p *ProgressExtension) compactLineLocked(now time.Time, width int) string {
-	u := p.ui()
+	u := core.ResolveUI(p.UI)
 	if p.compactStartIdx >= len(p.steps) {
 		return ""
 	}

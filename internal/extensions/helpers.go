@@ -15,9 +15,7 @@ func defaultExtensionDeps(hooks *core.HookRegistry, cmds *core.CommandRegistry, 
 	if cmds == nil {
 		cmds = core.NewCommandRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return hooks, cmds, ui
 }
 

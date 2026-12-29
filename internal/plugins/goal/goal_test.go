@@ -543,13 +543,10 @@ func TestGoalAutoStartRespectsLimitAndActiveTurn(t *testing.T) {
 		t.Fatalf("/goal set Fehler (%d, %v)", code, err)
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if g, ok := ext.Goal(); ok && g.State == StatePaused {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.WaitFor(t, 2*time.Second, "Goal-Status paused", func() bool {
+		g, ok := ext.Goal()
+		return ok && g.State == StatePaused
+	})
 	if got := turns.Load(); got != 1 {
 		t.Fatalf("Anzahl Runden bei goal.limit=1 = %d, erwartet 1", got)
 	}
@@ -600,13 +597,9 @@ func TestGoalAutoStartRespectsLimitAndActiveTurn(t *testing.T) {
 	close(oldRelease)
 	<-oldDone
 
-	deadline = time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if turns.Load() >= 2 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testutil.WaitFor(t, 2*time.Second, "zweiter Turn gestartet", func() bool {
+		return turns.Load() >= 2
+	})
 	if orderViolation.Load() {
 		t.Fatal("Neues Ziel startete während kernel.Busy() oder vor Freigabe")
 	}

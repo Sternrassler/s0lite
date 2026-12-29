@@ -139,41 +139,11 @@ func (s *FileTokenStore) Save(ctx context.Context, providerID string, tokens Tok
 		return err
 	}
 	return core.Locked(path+".lock", func() error {
-		dir := filepath.Dir(path)
-		if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
-			return mkErr
-		}
 		data, marshalErr := json.MarshalIndent(tokens, "", "  ")
 		if marshalErr != nil {
 			return marshalErr
 		}
-		tmp, tmpErr := os.CreateTemp(dir, ".token-*.tmp")
-		if tmpErr != nil {
-			return tmpErr
-		}
-		tmpName := tmp.Name()
-		cleanup := true
-		defer func() {
-			if cleanup {
-				_ = os.Remove(tmpName)
-			}
-		}()
-		if chmodErr := tmp.Chmod(0o600); chmodErr != nil {
-			_ = tmp.Close()
-			return chmodErr
-		}
-		if _, writeErr := tmp.Write(append(data, '\n')); writeErr != nil {
-			_ = tmp.Close()
-			return writeErr
-		}
-		if closeErr := tmp.Close(); closeErr != nil {
-			return closeErr
-		}
-		if renameErr := os.Rename(tmpName, path); renameErr != nil {
-			return renameErr
-		}
-		cleanup = false
-		return nil
+		return core.AtomicWriteFileFixedMode(path, append(data, '\n'), 0o600)
 	})
 }
 
@@ -262,13 +232,6 @@ func (m *Manager) providerLock(providerID string) *sync.Mutex {
 	return l
 }
 
-func (m *Manager) now() time.Time {
-	if m != nil && m.Now != nil {
-		return m.Now()
-	}
-	return time.Now()
-}
-
 func (m *Manager) httpClient() *http.Client {
 	if m != nil && m.HTTPClient != nil {
 		return m.HTTPClient
@@ -296,7 +259,7 @@ func (m *Manager) GetToken(ctx context.Context, cfg OAuthConfig) (TokenSet, erro
 	if !ok {
 		return TokenSet{}, ErrNotAuthenticated
 	}
-	if tokens.Valid(m.now()) {
+	if tokens.Valid(core.Now(m.Now)) {
 		return tokens, nil
 	}
 	if strings.TrimSpace(tokens.RefreshToken) == "" {
@@ -556,7 +519,7 @@ func (m *Manager) exchangeTokenForm(ctx context.Context, tokenURL string, form u
 
 	var expiresAt time.Time
 	if payload.ExpiresIn > 0 {
-		expiresAt = m.now().Add(time.Duration(payload.ExpiresIn) * time.Second)
+		expiresAt = core.Now(m.Now).Add(time.Duration(payload.ExpiresIn) * time.Second)
 	}
 	var scopes []string
 	if strings.TrimSpace(payload.Scope) != "" {

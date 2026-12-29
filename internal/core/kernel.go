@@ -117,6 +117,17 @@ func EnsureHooks(hooks *HookRegistry) *HookRegistry {
 	return NewHookRegistry()
 }
 
+// ResolvePlugins liefert plugins, sonst kernel.Plugins, sonst nil.
+func ResolvePlugins(plugins *PluginRegistry, kernel *Kernel) *PluginRegistry {
+	if plugins != nil {
+		return plugins
+	}
+	if kernel != nil && kernel.Plugins != nil {
+		return kernel.Plugins
+	}
+	return nil
+}
+
 // ResolveCommands liefert cmds, sonst kernel.Commands, sonst nil.
 func ResolveCommands(cmds *CommandRegistry, kernel *Kernel) *CommandRegistry {
 	if cmds != nil {

@@ -88,9 +88,7 @@ func NewStore(cfg *core.Config, hooks *core.HookRegistry, cmds *core.CommandRegi
 	if cmds == nil {
 		cmds = core.NewCommandRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	s := &Store{
 		Config:   cfg,
 		Hooks:    hooks,
@@ -193,34 +191,6 @@ func isValidChatID(id string) bool {
 	return true
 }
 
-func (s *Store) now() time.Time {
-	if s != nil && s.Now != nil {
-		return s.Now()
-	}
-	return time.Now()
-}
-
-func (s *Store) hooks() *core.HookRegistry {
-	if s != nil && s.Hooks != nil {
-		return s.Hooks
-	}
-	return nil
-}
-
-func (s *Store) commands() *core.CommandRegistry {
-	if s != nil && s.Commands != nil {
-		return s.Commands
-	}
-	return nil
-}
-
-func (s *Store) ui() *core.UI {
-	if s == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(s.UI)
-}
-
 func (s *Store) currentCwdLocked() string {
 	if s.Config != nil && strings.TrimSpace(s.Config.Cwd) != "" {
 		return s.Config.Cwd
@@ -249,7 +219,7 @@ func (s *Store) resetLocked(id string, isolated bool) {
 	s.lifecycleGen++
 	s.meta = map[string]any{
 		"id":      id,
-		"created": s.now().UTC().Format(time.RFC3339Nano),
+		"created": core.Now(s.Now).UTC().Format(time.RFC3339Nano),
 		"cwd":     s.currentCwdLocked(),
 	}
 }

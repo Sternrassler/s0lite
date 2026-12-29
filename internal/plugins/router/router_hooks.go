@@ -182,35 +182,8 @@ func tiersForProvider(rc RouterConfig, providerName string) (map[string]TierSpec
 	if len(rc.Tiers) == 0 {
 		return nil, ""
 	}
-	trimmed := strings.TrimSpace(providerName)
-	if trimmed != "" {
-		if m, ok := rc.Tiers[trimmed]; ok && len(m) > 0 {
-			return m, trimmed
-		}
-		keys := make([]string, 0, len(rc.Tiers))
-		for k := range rc.Tiers {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		for _, k := range keys {
-			if k == "*" {
-				continue
-			}
-			if strings.EqualFold(k, trimmed) && len(rc.Tiers[k]) > 0 {
-				return rc.Tiers[k], k
-			}
-		}
-		normWant := normalizeKey(trimmed)
-		if normWant != "" {
-			for _, k := range keys {
-				if k == "*" {
-					continue
-				}
-				if normalizeKey(k) == normWant && len(rc.Tiers[k]) > 0 {
-					return rc.Tiers[k], k
-				}
-			}
-		}
+	if m, key := matchProviderTiers(rc.Tiers, strings.TrimSpace(providerName)); m != nil {
+		return m, key
 	}
 	if m, ok := rc.Tiers["*"]; ok && len(m) > 0 {
 		return m, "*"
@@ -854,4 +827,35 @@ func (e *Extension) runSwitchModelTier(_ context.Context, args map[string]any) (
 			tier.Name, targetProv.Name, targetModel, targetReasoning, reason),
 		OK: new(true),
 	}, nil
+}
+
+func matchProviderTiers(tiers map[string]map[string]TierSpec, trimmed string) (map[string]TierSpec, string) {
+	if trimmed == "" {
+		return nil, ""
+	}
+	if m, ok := tiers[trimmed]; ok && len(m) > 0 {
+		return m, trimmed
+	}
+	keys := make([]string, 0, len(tiers))
+	for k := range tiers {
+		if k != "*" {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		if strings.EqualFold(k, trimmed) && len(tiers[k]) > 0 {
+			return tiers[k], k
+		}
+	}
+	normWant := normalizeKey(trimmed)
+	if normWant == "" {
+		return nil, ""
+	}
+	for _, k := range keys {
+		if normalizeKey(k) == normWant && len(tiers[k]) > 0 {
+			return tiers[k], k
+		}
+	}
+	return nil, ""
 }

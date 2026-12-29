@@ -351,7 +351,7 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 	}
 	initBoxSelection(box)
 
-	u := i.ui()
+	u := core.ResolveUI(i.UI)
 	scr := i.Screen()
 	if box.Session {
 		scr.DiscardTrace()
@@ -439,7 +439,7 @@ func (i *InputExtension) Run(ctx context.Context, box *Box) (string, error) {
 // Read übernimmt UI.Read im TTY-Modus als interaktive Session-Box
 // und fällt bei Non-TTY-Stdin oder Non-TTY-Stdout automatisch auf den Plain-Line-Reader zurück.
 func (i *InputExtension) Read(ctx context.Context) (string, error) {
-	u := i.ui()
+	u := core.ResolveUI(i.UI)
 	if u == nil {
 		return "", io.EOF
 	}
@@ -463,7 +463,7 @@ func (i *InputExtension) install() {
 	if i == nil {
 		return
 	}
-	u := i.ui()
+	u := core.ResolveUI(i.UI)
 	if u == nil {
 		return
 	}
@@ -534,7 +534,7 @@ func (i *InputExtension) uninstall() {
 		scr.DiscardTrace()
 		scr.Clear()
 	}
-	u := i.ui()
+	u := core.ResolveUI(i.UI)
 	if u != nil {
 		u.SetInputActiveFunc(nil)
 		if wasInstalled {

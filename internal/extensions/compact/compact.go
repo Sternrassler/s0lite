@@ -71,9 +71,7 @@ func NewCompactExtension(
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &CompactExtension{
 		Config:  cfg,
 		Hooks:   hooks,
@@ -84,27 +82,6 @@ func NewCompactExtension(
 		Context: ctxExt,
 		Skills:  skillsExt,
 	}
-}
-
-func (c *CompactExtension) hooks() *core.HookRegistry {
-	if c != nil && c.Hooks != nil {
-		return c.Hooks
-	}
-	return nil
-}
-
-func (c *CompactExtension) ui() *core.UI {
-	if c == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(c.UI)
-}
-
-func (c *CompactExtension) config() *core.Config {
-	if c == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(c.Config, nil)
 }
 
 func (c *CompactExtension) client() *llm.Client {
@@ -120,29 +97,29 @@ func (c *CompactExtension) client() *llm.Client {
 func (c *CompactExtension) contextExt() *extensions.ContextExtension {
 	if c != nil && c.Context != nil {
 		if c.Context.Config == nil {
-			return extensions.NewContextExtension(c.config(), c.Context.Hooks)
+			return extensions.NewContextExtension(core.ResolveConfig(c.Config, nil), c.Context.Hooks)
 		}
 		return c.Context
 	}
-	return extensions.NewContextExtension(c.config(), c.hooks())
+	return extensions.NewContextExtension(core.ResolveConfig(c.Config, nil), c.Hooks)
 }
 
 func (c *CompactExtension) skillsExt() *extensions.SkillsExtension {
 	if c != nil && c.Skills != nil {
 		if c.Skills.Config == nil {
-			return c.Skills.CloneWithConfig(c.config())
+			return c.Skills.CloneWithConfig(core.ResolveConfig(c.Config, nil))
 		}
 		return c.Skills
 	}
-	return extensions.NewSkillsExtension(c.config(), c.hooks(), nil)
+	return extensions.NewSkillsExtension(core.ResolveConfig(c.Config, nil), c.Hooks, nil)
 }
 
 func (c *CompactExtension) currentCwd() string {
-	return extensions.ResolveExtensionCwd(c.config(), nil)
+	return extensions.ResolveExtensionCwd(core.ResolveConfig(c.Config, nil), nil)
 }
 
 func (c *CompactExtension) loadPrompt(name, fallback string) string {
-	if cfg := c.config(); cfg != nil {
+	if cfg := core.ResolveConfig(c.Config, nil); cfg != nil {
 		if content, err := cfg.Prompt(name); err == nil && strings.TrimSpace(content) != "" {
 			return content
 		}
@@ -197,7 +174,7 @@ func (c *CompactExtension) Limits() (compact, limit int) {
 	compact = DefaultContextCompact
 	limit = DefaultContextLimit
 
-	cfg := c.config()
+	cfg := core.ResolveConfig(c.Config, nil)
 	if cfg == nil {
 		return compact, limit
 	}
@@ -309,7 +286,7 @@ func (c *CompactExtension) Estimate(messages []llm.Message) int {
 	if c == nil {
 		return base
 	}
-	hooks := c.hooks()
+	hooks := c.Hooks
 	if hooks == nil {
 		return base
 	}

@@ -88,9 +88,8 @@ func ReadEnvTokens(cfg *core.Config, spec EnvTokenSpec) EnvTokens {
 // SaveEnvTokens persistiert nicht-leere OAuth-Tokens in cfg (oder core.DefaultConfig()).
 func SaveEnvTokens(cfg *core.Config, spec EnvTokenSpec, accessToken, refreshToken string, expiresAt time.Time) error {
 	if cfg == nil {
-		var err error
-		cfg, err = core.DefaultConfig()
-		if err != nil || cfg == nil {
+		cfg = core.ResolveConfig(nil, nil)
+		if cfg == nil {
 			label := strings.TrimSpace(spec.ProviderLabel)
 			if label == "" {
 				label = "OAuth"
@@ -433,8 +432,7 @@ func (c *ConfigCache) Resolve(explicit *core.Config) *core.Config {
 			return cfg
 		}
 	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(nil, nil)
 }
 
 // ResolveWithFallback liefert explicit, sonst fallback, sonst Resolve(nil).
@@ -480,9 +478,8 @@ func SleepContext(ctx context.Context, d time.Duration, custom func(context.Cont
 // SaveProviderAuthMode persistiert providers.<presetName>.extras.auth in der globalen Konfiguration.
 func SaveProviderAuthMode(cfg *core.Config, presetName, mode, label string) error {
 	if cfg == nil {
-		var err error
-		cfg, err = core.DefaultConfig()
-		if err != nil || cfg == nil {
+		cfg = core.ResolveConfig(nil, nil)
+		if cfg == nil {
 			return errors.New("keine Konfiguration zum Speichern des " + label + "-Auth-Modus verfügbar")
 		}
 	}
@@ -594,9 +591,7 @@ func WrapChooseProvider(
 	if len(call.Args) > 3 {
 		ui, _ = call.Args[3].(*core.UI)
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 
 	if !core.Asking(origCtx, hooks, ui) {
 		return next()

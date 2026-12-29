@@ -80,7 +80,7 @@ func splitStableMarkdown(buf string) (stable, pending string) {
 }
 
 func (p *ProgressExtension) stdoutScreen() *Screen {
-	u := p.ui()
+	u := core.ResolveUI(p.UI)
 	if u == nil {
 		return nil
 	}
@@ -130,7 +130,7 @@ func (p *ProgressExtension) writeScrollbackTextAndCount(text string, markMD bool
 	if text == "" {
 		return 0
 	}
-	u := p.ui()
+	u := core.ResolveUI(p.UI)
 	if markMD && u.TTY() {
 		cols := u.Columns()
 		if cols <= 0 {
@@ -158,7 +158,7 @@ func (p *ProgressExtension) writeScrollbackLine(rawLine string) {
 	if rawLine == "" {
 		return
 	}
-	u := p.ui()
+	u := core.ResolveUI(p.UI)
 	if u.TTY() {
 		u.Write(collapseBackspaceForScrollback(rawLine)+"\n", core.WriteOptions{Raw: true})
 	}
@@ -219,11 +219,11 @@ func sanitizeLiveHookRow(s string) string {
 }
 
 func (p *ProgressExtension) updateLive(pendingMD string) {
-	if p.Input == nil || !p.ui().TTY() {
+	if p.Input == nil || !core.ResolveUI(p.UI).TTY() {
 		return
 	}
-	now := p.now()
-	u := p.ui()
+	now := core.Now(p.Now)
+	u := core.ResolveUI(p.UI)
 	width := u.Columns()
 	if width <= 0 {
 		width = 80
@@ -236,7 +236,7 @@ func (p *ProgressExtension) updateLive(pendingMD string) {
 	mdRenderer := p.mdRenderer
 	if active {
 		if pendingMD != "" && mdRenderer == nil {
-			mdRenderer = NewMarkdownExtension(p.hooks(), u)
+			mdRenderer = NewMarkdownExtension(p.Hooks, u)
 			p.mdRenderer = mdRenderer
 		}
 		for _, st := range p.steps[p.compactStartIdx:] {
@@ -285,7 +285,7 @@ func (p *ProgressExtension) updateLive(pendingMD string) {
 	}
 
 	var extraRows []string
-	res, err := p.hooks().Invoke(core.HookProgressRows, func(_ *core.Call) (any, error) {
+	res, err := p.Hooks.Invoke(core.HookProgressRows, func(_ *core.Call) (any, error) {
 		return &extraRows, nil
 	}, &extraRows, now, width)
 	if err == nil {
@@ -317,7 +317,7 @@ func (p *ProgressExtension) FlushStream() {
 		return
 	}
 	p.tickCount++
-	tty := p.ui().TTY()
+	tty := core.ResolveUI(p.UI).TTY()
 	var stable, pending string
 	if tty && p.streamBuf.Len() > 0 {
 		stable, pending = splitStableMarkdown(p.streamBuf.String())
@@ -342,7 +342,7 @@ func (p *ProgressExtension) FlushStream() {
 }
 
 func (p *ProgressExtension) startTickerLocked() {
-	if !p.ui().TTY() || p.tickCancel != nil {
+	if !core.ResolveUI(p.UI).TTY() || p.tickCancel != nil {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -383,7 +383,7 @@ func (p *ProgressExtension) stopTicker() {
 }
 
 func (p *ProgressExtension) shouldBegin(job string) bool {
-	res, err := p.hooks().Invoke(core.HookProgressBegin, func(_ *core.Call) (any, error) {
+	res, err := p.Hooks.Invoke(core.HookProgressBegin, func(_ *core.Call) (any, error) {
 		return true, nil
 	}, job)
 	if err != nil {
@@ -430,7 +430,7 @@ func (p *ProgressExtension) onWorkBegin(call *core.Call) error {
 	p.mu.Lock()
 	p.skipped = !allowed
 	p.turnActive = true
-	p.turnStart = p.now()
+	p.turnStart = core.Now(p.Now)
 	p.turnState = "working"
 	p.clearLLMWaitLocked()
 	p.paused = false
@@ -454,7 +454,7 @@ func (p *ProgressExtension) onWorkBegin(call *core.Call) error {
 	}
 	p.mu.Unlock()
 
-	if allowed && p.ui().TTY() {
+	if allowed && core.ResolveUI(p.UI).TTY() {
 		p.updateLive("")
 	}
 	committed = true
@@ -527,9 +527,9 @@ func (p *ProgressExtension) onWorkEnd(call *core.Call) error {
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
 
-	now := p.now()
-	tty := p.ui().TTY()
-	width := p.ui().Columns()
+	now := core.Now(p.Now)
+	tty := core.ResolveUI(p.UI).TTY()
+	width := core.ResolveUI(p.UI).Columns()
 	if width <= 0 {
 		width = 80
 	}
@@ -596,7 +596,7 @@ func (p *ProgressExtension) onWorkEnd(call *core.Call) error {
 	if tty {
 		p.flushWorkEndTTY(streamLost, flushedLines, compactToWrite, unfinishedSnaps, width, remainingStream, shouldWriteFinish, now, turnErr)
 	} else if needPipeNL {
-		p.ui().Write("\n", core.WriteOptions{})
+		core.ResolveUI(p.UI).Write("\n", core.WriteOptions{})
 	}
 
 	p.mu.Lock()
@@ -623,7 +623,7 @@ func (p *ProgressExtension) flushWorkEndTTY(
 		// EraseLines nutzt relative Cursor-Bewegung (\x1b[NA); Zeilen, die bei sehr
 		// langen Teilantworten bereits aus dem sichtbaren Terminal-Viewport gescrollt
 		// sind, können bauartbedingt nicht rückwirkend gelöscht werden.
-		p.ui().EraseLines(flushedLines)
+		core.ResolveUI(p.UI).EraseLines(flushedLines)
 	}
 	if compactToWrite != "" {
 		p.writeScrollbackLine(compactToWrite)
@@ -632,7 +632,7 @@ func (p *ProgressExtension) flushWorkEndTTY(
 		bracket := p.GroupBracket(us.groupIdx, us.groupSize)
 		p.writeScrollbackLine(p.Row(us.step, false, us.duration, bracket, width))
 		if us.verbosity == "preview" && us.output != "" {
-			for _, pl := range formatStepPreviewLines(p.ui(), us.output, us.groupIdx, us.groupSize, width) {
+			for _, pl := range formatStepPreviewLines(core.ResolveUI(p.UI), us.output, us.groupIdx, us.groupSize, width) {
 				p.writeScrollbackLine(pl)
 			}
 		}

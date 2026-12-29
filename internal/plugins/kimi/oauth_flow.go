@@ -121,8 +121,8 @@ func (a *kimiAdapter) requestDeviceCodeWithBase(ctx context.Context, cfg *core.C
 		deviceCode: deviceCode,
 		userCode:   userCode,
 		verifyURL:  verifyURL,
-		interval:   parseDurationSeconds(parsed.Interval, defaultPollInterval),
-		expiresIn:  parseDurationSeconds(parsed.ExpiresIn, DeviceCodeTTL),
+		interval:   auth.ParseDurationSeconds(parsed.Interval, defaultPollInterval),
+		expiresIn:  auth.ParseDurationSeconds(parsed.ExpiresIn, DeviceCodeTTL),
 	}, nil
 }
 
@@ -230,25 +230,8 @@ func (a *kimiAdapter) handleChooseProvider(ctx context.Context, call *core.Call,
 		DialogNote:    "Authentifizierungsmethode für Kimi wählen",
 		APIKeyDesc:    "Kimi API-Key ($KIMI_API_KEY)",
 		OAuthChoices: []auth.OAuthModeChoice{
-			{
-				Value:       authModeOAuth,
-				Label:       "Kimi-Subscription-OAuth (kimi.com)",
-				Description: "Kimi Subscription (OAuth Device-Code Login via auth.kimi.com)",
-				Aliases:     []string{"kimi-subscription-oauth", "subscription"},
-				Current:     func(curMode string) bool { return curMode == authModeOAuth && a.authBaseURL() != DefaultAuthBaseURLAI },
-				OnSelect: func(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
-					return a.handleDeviceLogin(ctx, call, cfg, hooks, ui, DefaultAuthBaseURL)
-				},
-			},
-			{
-				Value:       authModeOAuthAI,
-				Label:       "Kimi-Subscription-OAuth (kimi.ai)",
-				Description: "Kimi Code (OAuth Device-Code Login via auth.kimi.ai)",
-				Current:     func(curMode string) bool { return curMode == authModeOAuth && a.authBaseURL() == DefaultAuthBaseURLAI },
-				OnSelect: func(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
-					return a.handleDeviceLogin(ctx, call, cfg, hooks, ui, DefaultAuthBaseURLAI)
-				},
-			},
+			a.oauthModeChoice(authModeOAuth, "Kimi-Subscription-OAuth (kimi.com)", "Kimi Subscription (OAuth Device-Code Login via auth.kimi.com)", []string{"kimi-subscription-oauth", "subscription"}, DefaultAuthBaseURL, false),
+			a.oauthModeChoice(authModeOAuthAI, "Kimi-Subscription-OAuth (kimi.ai)", "Kimi Code (OAuth Device-Code Login via auth.kimi.ai)", nil, DefaultAuthBaseURLAI, true),
 		},
 		DefaultKeyEnv:    "KIMI_API_KEY",
 		TokenSpec:        tokenSpec,
@@ -365,4 +348,19 @@ func (a *kimiAdapter) handleDeviceLogin(ctx context.Context, call *core.Call, cf
 		return errors.New("Kimi-OAuth-Login fehlgeschlagen: Zeitüberschreitung beim Warten auf die Geräte-Anmeldung")
 	}
 	return nil
+}
+
+func (a *kimiAdapter) oauthModeChoice(value, label, desc string, aliases []string, baseURL string, wantAI bool) auth.OAuthModeChoice {
+	return auth.OAuthModeChoice{
+		Value:       value,
+		Label:       label,
+		Description: desc,
+		Aliases:     aliases,
+		Current: func(curMode string) bool {
+			return curMode == authModeOAuth && (a.authBaseURL() == DefaultAuthBaseURLAI) == wantAI
+		},
+		OnSelect: func(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
+			return a.handleDeviceLogin(ctx, call, cfg, hooks, ui, baseURL)
+		},
+	}
 }

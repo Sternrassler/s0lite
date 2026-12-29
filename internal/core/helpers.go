@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -266,4 +267,31 @@ func TruncateRunes(s string, maxRunes int) string {
 		return "…"
 	}
 	return string(runes[:maxRunes-1]) + "…"
+}
+
+// PositiveIntFromAny extrahiert einen positiven Integer aus dynamischen JSON-/Config-Werten.
+func PositiveIntFromAny(v any) int {
+	switch val := v.(type) {
+	case int:
+		if val > 0 {
+			return val
+		}
+	case int64:
+		if val > 0 && val <= math.MaxInt {
+			return int(val)
+		}
+	case float64:
+		if val > 0 && val <= math.MaxInt {
+			return int(val)
+		}
+	case json.Number:
+		if n, err := val.Int64(); err == nil && n > 0 && n <= math.MaxInt {
+			return int(n)
+		}
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(val)); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
 }

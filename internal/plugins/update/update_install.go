@@ -382,7 +382,7 @@ func (e *Extension) onInputNotes(call *core.Call) error {
 	thisVer := sanitizeSingleLineVersion(e.currentVersion())
 	newVer := sanitizeSingleLineVersion(rel.Version)
 	line := fmt.Sprintf("▲ Update available: v%s -> v%s, run /update (F8 dismiss)", thisVer, newVer)
-	painted := e.ui().Paint(line, "warning", false)
+	painted := core.ResolveUI(e.UI).Paint(line, "warning", false)
 
 	if len(call.Args) > 0 {
 		if dst, ok := call.Args[0].(*[]string); ok && dst != nil {
@@ -523,7 +523,7 @@ func (e *Extension) installRelease(ctx context.Context, rel Release) error {
 	e.refresh()
 
 	cleanNew := sanitizeSingleLineVersion(rel.Version)
-	e.ui().Write(fmt.Sprintf("Aktualisiert auf s0lite v%s\n", cleanNew), core.WriteOptions{Color: "success"})
+	core.ResolveUI(e.UI).Write(fmt.Sprintf("Aktualisiert auf s0lite v%s\n", cleanNew), core.WriteOptions{Color: "success"})
 
 	var reloadErr error
 	if e.ReloadFunc != nil {
@@ -541,8 +541,8 @@ func (e *Extension) installRelease(ctx context.Context, rel Release) error {
 		}
 		reloadErr = core.ReloadProcess(
 			ctx,
-			e.config(),
-			e.hooks(),
+			core.ResolveConfig(e.Config, e.Kernel),
+			e.Hooks,
 			session,
 			hasMessages,
 			notes,
@@ -552,14 +552,14 @@ func (e *Extension) installRelease(ctx context.Context, rel Release) error {
 		)
 	}
 	if reloadErr != nil {
-		e.ui().Write("Binary wurde ersetzt; automatischer Neustart fehlgeschlagen — bitte s0lite manuell neu starten.\n", core.WriteOptions{Color: "warning"})
+		core.ResolveUI(e.UI).Write("Binary wurde ersetzt; automatischer Neustart fehlgeschlagen — bitte s0lite manuell neu starten.\n", core.WriteOptions{Color: "warning"})
 		return fmt.Errorf("Binary ersetzt (v%s), aber Neustart fehlgeschlagen (bitte s0lite manuell neu starten): %w", cleanNew, reloadErr)
 	}
 	return nil
 }
 
 func (e *Extension) setMode(mode string) (int, error) {
-	cfg := e.config()
+	cfg := core.ResolveConfig(e.Config, e.Kernel)
 	if cfg == nil {
 		return 1, errors.New("keine Konfiguration verfügbar")
 	}
@@ -569,7 +569,7 @@ func (e *Extension) setMode(mode string) (int, error) {
 	if mode == ModeOff {
 		e.refresh()
 	}
-	ui := e.ui()
+	ui := core.ResolveUI(e.UI)
 	ui.Write(fmt.Sprintf("Update-Prüfung: %s\n", mode), core.WriteOptions{})
 	if e.Kind() == "" {
 		ui.Write("Hinweis: Im lokalen Dev-Checkout bleibt die automatische Prüfung deaktiviert (off).\n", core.WriteOptions{Color: "muted"})
@@ -578,7 +578,7 @@ func (e *Extension) setMode(mode string) (int, error) {
 }
 
 func (e *Extension) runUpdateCommand(ctx context.Context, args string) (int, error) {
-	if h := e.hooks(); h != nil {
+	if h := e.Hooks; h != nil {
 		_, _ = h.Invoke(core.HookStatsRecord, nil, "plugin", PluginName, true, 0)
 	}
 	if ctx == nil {
@@ -608,8 +608,8 @@ func (e *Extension) runUpdateCommand(ctx context.Context, args string) (int, err
 		return 1, errors.New("Verwendung: /update [check|-y|on|off]")
 	}
 
-	ui := e.ui()
-	if cfg := e.config(); cfg != nil {
+	ui := core.ResolveUI(e.UI)
+	if cfg := core.ResolveConfig(e.Config, e.Kernel); cfg != nil {
 		if rawVal, ok := cfg.Get("update"); ok && rawVal != nil {
 			if _, valid := parseUpdateModeValue(rawVal); !valid {
 				rawText := sanitizeSingleLineText(fmt.Sprint(rawVal), 64)
@@ -662,7 +662,7 @@ func (e *Extension) runUpdateCommand(ctx context.Context, args string) (int, err
 			{Value: "Update", Label: "Update", Description: fmt.Sprintf("v%s installieren und neu starten", cleanNew)},
 			{Value: "Not now", Label: "Not now", Description: "Aktuelle Version behalten", Current: true},
 		}
-		chosen, cancelled, dlgErr := core.RunDialog(ctx, e.hooks(), ui, box)
+		chosen, cancelled, dlgErr := core.RunDialog(ctx, e.Hooks, ui, box)
 		if dlgErr != nil {
 			return 1, dlgErr
 		}

@@ -61,7 +61,7 @@ func (s *SessionExtension) handleConn(conn net.Conn) {
 	}
 
 	reqCtx := core.WithAskingSuppressed(core.WithRemoteSession(context.Background()))
-	res, hookErr := s.hooks().InvokeContext(reqCtx, core.HookSessionReceive, func(callCtx context.Context, _ *core.Call) (any, error) {
+	res, hookErr := s.Hooks.InvokeContext(reqCtx, core.HookSessionReceive, func(callCtx context.Context, _ *core.Call) (any, error) {
 		return s.handleReceiveDefault(callCtx, raw), nil
 	}, raw, conn)
 
@@ -149,13 +149,13 @@ func (s *SessionExtension) handleReceiveDefault(ctx context.Context, raw map[str
 	cmdCtx := core.WithAskingSuppressed(core.WithRemoteSession(ctx))
 
 	var outBuf, errBuf bytes.Buffer
-	u := s.ui()
+	u := core.ResolveUI(s.UI)
 	if u != nil {
 		prevOut, prevErr := u.SwapWriters(&outBuf, &errBuf)
 		defer u.SwapWriters(prevOut, prevErr)
 	}
 
-	cmds := s.commands()
+	cmds := core.ResolveCommands(s.Commands, s.Kernel)
 	var code int
 	var runErr error
 	if len(argv) > 0 {
@@ -267,7 +267,7 @@ func ForwardSessionCommand(ctx context.Context, sessionID string, argv []string,
 
 // Forward leitet argv per JSON-Line-IPC an sessionID weiter und schreibt Output über UI.
 func (s *SessionExtension) Forward(ctx context.Context, sessionID string, argv []string) (int, error) {
-	return ForwardSessionCommand(ctx, sessionID, argv, s.ui())
+	return ForwardSessionCommand(ctx, sessionID, argv, core.ResolveUI(s.UI))
 }
 
 // ActiveSessions liefert alle aktuell erreichbaren laufenden Session-IDs sortiert zurück
@@ -535,7 +535,7 @@ func (s *SessionExtension) runSessionsCommand(_ context.Context, _ string) (int,
 	if err != nil {
 		return 1, err
 	}
-	u := s.ui()
+	u := core.ResolveUI(s.UI)
 	if len(ids) == 0 {
 		u.Write("Keine laufenden Sessions\n", core.WriteOptions{Color: "muted"})
 		return 0, nil

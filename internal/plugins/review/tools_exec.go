@@ -571,17 +571,10 @@ func (e *ReviewToolExecutor) execGrep(ctx context.Context, rawArgs string) (stri
 			}
 			continue
 		}
-		if gitscope.IsBinaryContent(data) {
-			continue
-		}
-		lines := strings.Split(string(data), "\n")
-		for idx, line := range lines {
-			if re.MatchString(line) {
-				matches = append(matches, fmt.Sprintf("%s:%d:%s", p, idx+1, line))
-				if len(matches) >= maxMatches {
-					return strings.Join(matches, "\n"), nil
-				}
-			}
+		var hitLimit bool
+		matches, hitLimit = appendGrepBlobMatches(matches, p, data, re, maxMatches)
+		if hitLimit {
+			return strings.Join(matches, "\n"), nil
 		}
 	}
 
@@ -589,6 +582,21 @@ func (e *ReviewToolExecutor) execGrep(ctx context.Context, rawArgs string) (stri
 		matches = append(matches, "[truncated: budget exceeded]")
 	}
 	return strings.Join(matches, "\n"), nil
+}
+
+func appendGrepBlobMatches(matches []string, path string, data []byte, re *regexp.Regexp, maxMatches int) ([]string, bool) {
+	if gitscope.IsBinaryContent(data) {
+		return matches, false
+	}
+	for idx, line := range strings.Split(string(data), "\n") {
+		if re.MatchString(line) {
+			matches = append(matches, fmt.Sprintf("%s:%d:%s", path, idx+1, line))
+			if len(matches) >= maxMatches {
+				return matches, true
+			}
+		}
+	}
+	return matches, false
 }
 
 func sliceLines(text string, startLine, endLine int) string {

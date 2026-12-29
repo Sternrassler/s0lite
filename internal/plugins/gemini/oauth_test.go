@@ -23,16 +23,9 @@ import (
 	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/extensions"
-	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
 	"github.com/Sternrassler/s0lite/internal/testutil"
 )
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
-	return f(r)
-}
 
 func setupGeminiOAuthTestPlugin(t *testing.T, adapter *geminiAdapter) (*core.Config, *core.HookRegistry, *core.CommandRegistry) {
 	t.Helper()
@@ -472,7 +465,7 @@ func TestGeminiOAuthBearerVsAPIKeyHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	googleHTTP := &http.Client{
-		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		Transport: testutil.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
 			cloned := r.Clone(r.Context())
 			cloned.URL.Scheme = srvURL.Scheme
 			cloned.URL.Host = srvURL.Host
@@ -524,21 +517,6 @@ func TestGeminiOAuthBearerVsAPIKeyHeaders(t *testing.T) {
 		if snapshot[i].auth != "" || snapshot[i].googKey != "" {
 			t.Fatalf("#%d Fremdhost darf keinen Google-OAuth-Token erhalten: %+v", i+1, snapshot[i])
 		}
-	}
-}
-
-func testGeminiDialogInfo(t *testing.T, arg any) (label string, choices []core.Choice, note string, ok bool) {
-	t.Helper()
-	switch b := arg.(type) {
-	case *core.Box:
-		ch, n := b.Snapshot()
-		return b.DialogLabel(), ch, n, true
-	case *tui.Box:
-		ch, n := b.Snapshot()
-		return b.DialogLabel(), ch, n, true
-	default:
-		t.Errorf("unerwarteter Dialog-Typ %T", arg)
-		return "", nil, "", false
 	}
 }
 
@@ -602,7 +580,7 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 	var seenNote string
 	var cbErr atomic.Value
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		label, _, note, ok := testGeminiDialogInfo(t, c.Args[0])
+		label, _, note, _, ok := testutil.ExtractDialogInfo(t, c.Args[0])
 		if !ok {
 			return core.ErrDialogCancelled
 		}
@@ -687,7 +665,7 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 	hooks.Clear("input.run")
 	var sawKeepChoice atomic.Bool
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		label, choices, _, ok := testGeminiDialogInfo(t, c.Args[0])
+		label, choices, _, _, ok := testutil.ExtractDialogInfo(t, c.Args[0])
 		if !ok {
 			return core.ErrDialogCancelled
 		}
@@ -715,7 +693,7 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 	}
 	hooks.Clear("input.run")
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		label, choices, _, ok := testGeminiDialogInfo(t, c.Args[0])
+		label, choices, _, _, ok := testutil.ExtractDialogInfo(t, c.Args[0])
 		if !ok {
 			return core.ErrDialogCancelled
 		}
@@ -742,7 +720,7 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 	// 6. Esc direkt im keep/new-Dialog bricht ebenfalls ohne Provider-Wechsel ab.
 	hooks.Clear("input.run")
 	hooks.Before("input.run", 0, func(c *core.Call) error {
-		label, _, _, ok := testGeminiDialogInfo(t, c.Args[0])
+		label, _, _, _, ok := testutil.ExtractDialogInfo(t, c.Args[0])
 		if !ok {
 			return core.ErrDialogCancelled
 		}
@@ -1050,7 +1028,7 @@ func TestGeminiCheckAuthReadyOAuthAndPrecedenceScenarios(t *testing.T) {
 	cfg, hooks, _ := setupGeminiOAuthTestPlugin(t, adapter)
 
 	failHTTP := &http.Client{
-		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		Transport: testutil.RoundTripFunc(func(_ *http.Request) (*http.Response, error) {
 			t.Fatal("CheckAuthReady darf keinen Netzwerkaufruf auslösen")
 			return nil, nil
 		}),

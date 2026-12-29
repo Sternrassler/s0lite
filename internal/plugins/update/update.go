@@ -296,9 +296,7 @@ func NewExtension(
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &Extension{
 		Config:         cfg,
 		Hooks:          hooks,
@@ -309,27 +307,6 @@ func NewExtension(
 		UI:             ui,
 		ReleaseBaseURL: DefaultReleaseBaseURL,
 	}
-}
-
-func (e *Extension) hooks() *core.HookRegistry {
-	if e != nil && e.Hooks != nil {
-		return e.Hooks
-	}
-	return nil
-}
-
-func (e *Extension) ui() *core.UI {
-	if e == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(e.UI)
-}
-
-func (e *Extension) config() *core.Config {
-	if e == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(e.Config, e.Kernel)
 }
 
 func (e *Extension) httpClient() *http.Client {
@@ -419,7 +396,7 @@ func (e *Extension) asking(ctx context.Context) bool {
 	if core.IsRemoteSession(ctx) {
 		return false
 	}
-	return core.Asking(ctx, e.hooks(), e.ui())
+	return core.Asking(ctx, e.Hooks, core.ResolveUI(e.UI))
 }
 
 func isUnderDir(path, dir string) bool {
@@ -556,7 +533,7 @@ func (e *Extension) Mode() string {
 	if e.Kind() == "" {
 		return ModeOff
 	}
-	cfg := e.config()
+	cfg := core.ResolveConfig(e.Config, e.Kernel)
 	if cfg == nil {
 		return ModeOn
 	}

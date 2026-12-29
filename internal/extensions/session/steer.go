@@ -78,9 +78,7 @@ func NewSteerExtension(
 	if cmds == nil {
 		cmds = core.NewCommandRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	var plugins *core.PluginRegistry
 	if kernel != nil {
 		plugins = kernel.Plugins
@@ -97,27 +95,6 @@ func NewSteerExtension(
 		Session:  session,
 		UI:       ui,
 	}
-}
-
-func (s *SteerExtension) hooks() *core.HookRegistry {
-	if s != nil && s.Hooks != nil {
-		return s.Hooks
-	}
-	return nil
-}
-
-func (s *SteerExtension) ui() *core.UI {
-	if s == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(s.UI)
-}
-
-func (s *SteerExtension) config() *core.Config {
-	if s == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(s.Config, nil)
 }
 
 func (s *SteerExtension) isPluginActive() bool {
@@ -411,7 +388,7 @@ func (s *SteerExtension) reportBackgroundTurnErr(ctx context.Context, err error)
 	if errors.Is(err, context.Canceled) || core.IsTurnCanceled(err) || errors.Is(err, core.ErrPaused) {
 		return
 	}
-	s.ui().Fail(err)
+	core.ResolveUI(s.UI).Fail(err)
 }
 
 func (s *SteerExtension) launchTurn(text string) {
@@ -434,7 +411,7 @@ func (s *SteerExtension) launchContinue() {
 }
 
 func (s *SteerExtension) loadSteerPromptTemplate() string {
-	if cfg := s.config(); cfg != nil {
+	if cfg := core.ResolveConfig(s.Config, nil); cfg != nil {
 		if content, err := cfg.Prompt("steer"); err == nil && strings.TrimSpace(content) != "" {
 			return content
 		}
@@ -450,7 +427,7 @@ func (s *SteerExtension) loadSteerPromptTemplate() string {
 
 func (s *SteerExtension) formatSteerMessage(ctx context.Context, message string) string {
 	processed := message
-	if hooks := s.hooks(); hooks != nil {
+	if hooks := s.Hooks; hooks != nil {
 		if res, err := hooks.InvokeContext(ctx, core.HookAgentContent, func(_ context.Context, _ *core.Call) (any, error) {
 			return message, nil
 		}, message); err == nil {

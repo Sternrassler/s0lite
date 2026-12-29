@@ -178,9 +178,7 @@ func NewExtension(
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	if cfg == nil && kernel != nil && kernel.Config != nil {
 		cfg = kernel.Config
 	}
@@ -197,20 +195,6 @@ func NewExtension(
 		UI:           ui,
 		activeSource: "base",
 	}
-}
-
-func (e *Extension) hooks() *core.HookRegistry {
-	if e != nil && e.Hooks != nil {
-		return e.Hooks
-	}
-	return nil
-}
-
-func (e *Extension) ui() *core.UI {
-	if e == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(e.UI)
 }
 
 func (e *Extension) persistentConfig() *core.Config {
@@ -658,23 +642,7 @@ func parseRulesSlice(raw []any, errs *[]string) []RuleSpec {
 			*errs = append(*errs, fmt.Sprintf("router.rules[%d].tier: darf nicht leer sein", idx))
 			rule.invalid = true
 		}
-		if v, exists := m["match"]; exists && v != nil {
-			if s, ok := v.(string); ok {
-				rule.Match = s
-				if s != "" {
-					re, err := regexp.Compile(s)
-					if err != nil {
-						*errs = append(*errs, fmt.Sprintf("router.rules[%d].match: ungültige Regex %q: %v", idx, s, err))
-						rule.invalid = true
-					} else {
-						rule.regex = re
-					}
-				}
-			} else {
-				*errs = append(*errs, fmt.Sprintf("router.rules[%d].match: Zeichenkette erwartet", idx))
-				rule.invalid = true
-			}
-		}
+		parseRuleMatchField(m, idx, &rule, errs)
 		parseRuleLenBound(m, "minLen", idx, &rule.MinLen, &rule.invalid, errs)
 		parseRuleLenBound(m, "maxLen", idx, &rule.MaxLen, &rule.invalid, errs)
 		if rule.MinLen > 0 && rule.MaxLen > 0 && rule.MinLen > rule.MaxLen {
@@ -727,4 +695,28 @@ func parseRuleLenBound(m map[string]any, field string, idx int, dst *int, invali
 		return
 	}
 	*dst = n
+}
+
+func parseRuleMatchField(m map[string]any, idx int, rule *RuleSpec, errs *[]string) {
+	v, exists := m["match"]
+	if !exists || v == nil {
+		return
+	}
+	s, ok := v.(string)
+	if !ok {
+		*errs = append(*errs, fmt.Sprintf("router.rules[%d].match: Zeichenkette erwartet", idx))
+		rule.invalid = true
+		return
+	}
+	rule.Match = s
+	if s == "" {
+		return
+	}
+	re, err := regexp.Compile(s)
+	if err != nil {
+		*errs = append(*errs, fmt.Sprintf("router.rules[%d].match: ungültige Regex %q: %v", idx, s, err))
+		rule.invalid = true
+		return
+	}
+	rule.regex = re
 }

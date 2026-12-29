@@ -146,9 +146,7 @@ func NewExtension(
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &Extension{
 		Config: cfg,
 		Hooks:  hooks,
@@ -157,13 +155,6 @@ func NewExtension(
 		Input:  inp,
 		UI:     ui,
 	}
-}
-
-func (e *Extension) config() *core.Config {
-	if e == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(e.Config, e.Kernel)
 }
 
 func (e *Extension) newTimer(d time.Duration) (<-chan time.Time, func() bool) {
@@ -402,7 +393,7 @@ func (e *Extension) LoadConfig() (Config, error) {
 		PollMs:      DefaultPollMs,
 	}
 
-	cfg := e.config()
+	cfg := core.ResolveConfig(e.Config, e.Kernel)
 	if cfg != nil {
 		if rawVoice, ok := cfg.Get("voice"); ok && rawVoice != nil {
 			if _, isMap := rawVoice.(map[string]any); !isMap {
@@ -431,24 +422,10 @@ func (e *Extension) LoadConfig() (Config, error) {
 		return out, nil
 	}
 
-	if envURL := strings.TrimSpace(os.Getenv("S0LITE_VOICE_URL")); envURL != "" {
-		validURL, err := validateVoiceURL(envURL)
-		if err != nil {
-			return out, err
-		}
-		out.URL = validURL
-	} else if cfg != nil {
-		if val, ok := cfg.Get("voice", "url"); ok && val != nil {
-			s, err := parseNonEmptyString(val, "url")
-			if err != nil {
-				return out, err
-			}
-			validURL, err := validateVoiceURL(s)
-			if err != nil {
-				return out, err
-			}
-			out.URL = validURL
-		}
+	if resolvedURL, ok, err := resolveConfiguredVoiceURL(cfg); err != nil {
+		return out, err
+	} else if ok {
+		out.URL = resolvedURL
 	}
 
 	if err := applyVoiceStringOption(cfg, "S0LITE_VOICE_LANGUAGE", "language", &out.Language); err != nil {
@@ -471,4 +448,24 @@ func (e *Extension) LoadConfig() (Config, error) {
 	}
 
 	return out, nil
+}
+
+func resolveConfiguredVoiceURL(cfg *core.Config) (string, bool, error) {
+	if envURL := strings.TrimSpace(os.Getenv("S0LITE_VOICE_URL")); envURL != "" {
+		u, err := validateVoiceURL(envURL)
+		return u, err == nil, err
+	}
+	if cfg == nil {
+		return "", false, nil
+	}
+	val, ok := cfg.Get("voice", "url")
+	if !ok || val == nil {
+		return "", false, nil
+	}
+	s, err := parseNonEmptyString(val, "url")
+	if err != nil {
+		return "", false, err
+	}
+	u, err := validateVoiceURL(s)
+	return u, err == nil, err
 }

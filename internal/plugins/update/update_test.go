@@ -767,19 +767,9 @@ func TestBackgroundCheckNotesSanitizationAndF8Passthrough(t *testing.T) {
 	}
 
 	wantNote := "▲ Update available: v0.1.0 -> v0.2.0-rc1, run /update (F8 dismiss)"
-	deadline := time.Now().Add(3 * time.Second)
-	foundNote := false
-	for time.Now().Before(deadline) {
-		notes := inpExt.Notes()
-		if slices.Contains(notes, wantNote) {
-			foundNote = true
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !foundNote {
-		t.Fatalf("Update-Hinweis nicht in input.notes erschienen; notes=%#v", inpExt.Notes())
-	}
+	testutil.WaitFor(t, 3*time.Second, "Update-Hinweis in input.notes", func() bool {
+		return slices.Contains(inpExt.Notes(), wantNote)
+	})
 
 	// Zweiter kernel.start darf keine erneute Hintergrundprüfung starten.
 	if err := kernel.Start(context.Background()); err != nil {

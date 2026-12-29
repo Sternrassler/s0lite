@@ -67,7 +67,7 @@ func ResolveExtensionCwd(cfg *core.Config, kernel *core.Kernel) string {
 	if wd, err := os.Getwd(); err == nil && strings.TrimSpace(wd) != "" {
 		return core.AbsClean(wd)
 	}
-	if def, err := core.DefaultConfig(); err == nil && def != nil && strings.TrimSpace(def.Cwd) != "" {
+	if def := core.ResolveConfig(nil, nil); def != nil && strings.TrimSpace(def.Cwd) != "" {
 		return core.AbsClean(def.Cwd)
 	}
 	return core.AbsClean(".")
@@ -211,7 +211,7 @@ func isTrustChoice(res any) bool {
 }
 
 func (t *TrustExtension) PromptChooseDialog(ctx context.Context, dirs []string) (string, error) {
-	ui := t.ui()
+	ui := core.ResolveUI(t.UI)
 	safeDirs := make([]string, len(dirs))
 	for i, dir := range dirs {
 		safeDirs[i] = termtext.SanitizeTerminalText(dir)
@@ -223,7 +223,7 @@ func (t *TrustExtension) PromptChooseDialog(ctx context.Context, dirs []string) 
 		{Value: "skip", Label: "skip", Description: "Skip – run /trust to trust later", Current: true},
 		{Value: "trust", Label: "trust", Description: "Trust project folders and reload"},
 	}
-	chosen, cancelled, err := tui.RunHookDialog(ctx, t.hooks(), ui, box)
+	chosen, cancelled, err := tui.RunHookDialog(ctx, t.Hooks, ui, box)
 	if err != nil {
 		return "", err
 	}
@@ -235,7 +235,7 @@ func (t *TrustExtension) PromptChooseDialog(ctx context.Context, dirs []string) 
 }
 
 func (t *TrustExtension) promptChooseStdin(ctx context.Context, dirs []string) (string, error) {
-	ui := t.ui()
+	ui := core.ResolveUI(t.UI)
 	ui.Write("Untrusted project folders:\n", core.WriteOptions{Color: "warning"})
 	for _, dir := range dirs {
 		ui.Write("  "+termtext.SanitizeTerminalText(dir)+"\n", core.WriteOptions{})
@@ -276,7 +276,7 @@ func (t *TrustExtension) restartWithOriginalArgs(argv []string) error {
 		origArgs = append([]string(nil), argv...)
 	}
 	execArgv := append([]string{exe}, origArgs...)
-	envv := core.StartedEnvSlice(t.config())
+	envv := core.StartedEnvSlice(core.ResolveConfig(t.Config, t.Kernel))
 
 	execFn := syscall.Exec
 	if t.ExecFunc != nil {
@@ -318,7 +318,7 @@ func (t *TrustExtension) onKernelRun(call *core.Call) error {
 		return nil
 	}
 
-	ui := t.ui()
+	ui := core.ResolveUI(t.UI)
 	interactive := ui != nil && ui.IsTTY != nil && ui.IsTTY()
 	if !interactive {
 		safeDirs := make([]string, len(unasked))
@@ -338,11 +338,11 @@ func (t *TrustExtension) onKernelRun(call *core.Call) error {
 		return nil
 	}
 
-	res, chooseErr := t.hooks().InvokeContext(ctx, core.HookTrustChoose, func(callCtx context.Context, _ *core.Call) (any, error) {
+	res, chooseErr := t.Hooks.InvokeContext(ctx, core.HookTrustChoose, func(callCtx context.Context, _ *core.Call) (any, error) {
 		if t.ChooseFunc != nil {
 			return t.ChooseFunc(callCtx, unasked)
 		}
-		if core.Asking(callCtx, t.hooks(), ui) {
+		if core.Asking(callCtx, t.Hooks, ui) {
 			return t.PromptChooseDialog(callCtx, unasked)
 		}
 		return t.promptChooseStdin(callCtx, unasked)
@@ -371,10 +371,10 @@ func (t *TrustExtension) onKernelRun(call *core.Call) error {
 func (t *TrustExtension) runTrustCommand(ctx context.Context, args string) (int, error) {
 	fields := core.CommandFieldArgs(ctx, args)
 	_, fromArgv := core.CommandArgsFromContext(ctx)
-	ui := t.ui()
+	ui := core.ResolveUI(t.UI)
 	trusted := true
 	switch {
-	case len(fields) == 0 && !fromArgv && core.Asking(ctx, t.hooks(), ui):
+	case len(fields) == 0 && !fromArgv && core.Asking(ctx, t.Hooks, ui):
 		box := tui.NewBox()
 		box.Label = "Trust project folders"
 		box.Choices = []tui.Choice{
@@ -382,7 +382,7 @@ func (t *TrustExtension) runTrustCommand(ctx context.Context, args string) (int,
 			{Value: "trust", Label: "trust", Description: "Trust project folders ab CWD"},
 			{Value: "off", Label: "off", Description: "Take the trust back"},
 		}
-		chosen, cancelled, err := tui.RunHookDialog(ctx, t.hooks(), ui, box)
+		chosen, cancelled, err := tui.RunHookDialog(ctx, t.Hooks, ui, box)
 		if err != nil {
 			return 1, err
 		}
@@ -436,7 +436,7 @@ func (t *TrustExtension) runTrustCommand(ctx context.Context, args string) (int,
 	if t.ExecFunc != nil {
 		return t.reloadProcess(ctx, t.ExecFunc)
 	}
-	if cmds := t.commands(); cmds != nil {
+	if cmds := core.ResolveCommands(t.Commands, t.Kernel); cmds != nil {
 		if _, ok := cmds.Find("reload"); ok {
 			return cmds.Run(ctx, "/reload")
 		}

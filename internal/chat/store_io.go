@@ -55,64 +55,73 @@ func (s *Store) Cleanup(days int) (int, error) {
 		if id == activeID || !isValidChatID(id) {
 			continue
 		}
-		dir := filepath.Join(base, id)
-		var preLockModTime time.Time
-		if info, statErr := os.Stat(dir); statErr == nil {
-			preLockModTime = info.ModTime()
+		removed, cleanErrs := s.cleanupSingleOldChat(base, id, days)
+		errs = append(errs, cleanErrs...)
+		if removed {
+			deleted++
 		}
-		lockF, ok, lockErr := tryAcquireExclusiveLock(dir)
-		if lockErr != nil {
-			if !preLockModTime.IsZero() {
-				if chtErr := os.Chtimes(dir, preLockModTime, preLockModTime); chtErr != nil {
-					errs = append(errs, chtErr)
-				}
-			}
-			errs = append(errs, lockErr)
-			continue
-		}
-		if !ok {
-			if !preLockModTime.IsZero() {
-				if chtErr := os.Chtimes(dir, preLockModTime, preLockModTime); chtErr != nil {
-					errs = append(errs, chtErr)
-				}
-			}
-			continue
-		}
-		if !isChatStillOld(id, dir, s.now().AddDate(0, 0, -days), preLockModTime) {
-			if lockF != nil {
-				_ = syscall.Flock(int(lockF.Fd()), syscall.LOCK_UN)
-				_ = lockF.Close()
-			}
-			continue
-		}
-		trashDir := filepath.Join(base, fmt.Sprintf(".deleting-%x", time.Now().UnixNano()))
-		err := os.Rename(dir, trashDir)
-		switch {
-		case err == nil:
-			err = os.RemoveAll(trashDir)
-		case errors.Is(err, os.ErrNotExist):
-			err = nil
-		case !preLockModTime.IsZero():
-			if chtErr := os.Chtimes(dir, preLockModTime, preLockModTime); chtErr != nil {
-				errs = append(errs, chtErr)
-			}
-		}
-		if lockF != nil {
-			_ = syscall.Flock(int(lockF.Fd()), syscall.LOCK_UN)
-			_ = lockF.Close()
-		}
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		deleted++
 	}
 
 	return deleted, errors.Join(errs...)
 }
 
+func restoreDirModTime(dir string, modTime time.Time) error {
+	if modTime.IsZero() {
+		return nil
+	}
+	return os.Chtimes(dir, modTime, modTime)
+}
+
+func (s *Store) cleanupSingleOldChat(base, id string, days int) (bool, []error) {
+	dir := filepath.Join(base, id)
+	var preLockModTime time.Time
+	if info, statErr := os.Stat(dir); statErr == nil {
+		preLockModTime = info.ModTime()
+	}
+	lockF, ok, lockErr := tryAcquireExclusiveLock(dir)
+	if lockErr != nil {
+		var errs []error
+		if chtErr := restoreDirModTime(dir, preLockModTime); chtErr != nil {
+			errs = append(errs, chtErr)
+		}
+		return false, append(errs, lockErr)
+	}
+	if !ok {
+		if chtErr := restoreDirModTime(dir, preLockModTime); chtErr != nil {
+			return false, []error{chtErr}
+		}
+		return false, nil
+	}
+	defer func() {
+		if lockF != nil {
+			_ = syscall.Flock(int(lockF.Fd()), syscall.LOCK_UN)
+			_ = lockF.Close()
+		}
+	}()
+	if !isChatStillOld(id, dir, core.Now(s.Now).AddDate(0, 0, -days), preLockModTime) {
+		return false, nil
+	}
+	var errs []error
+	trashDir := filepath.Join(base, fmt.Sprintf(".deleting-%x", time.Now().UnixNano()))
+	err := os.Rename(dir, trashDir)
+	switch {
+	case err == nil:
+		err = os.RemoveAll(trashDir)
+	case errors.Is(err, os.ErrNotExist):
+		err = nil
+	default:
+		if chtErr := restoreDirModTime(dir, preLockModTime); chtErr != nil {
+			errs = append(errs, chtErr)
+		}
+	}
+	if err != nil {
+		return false, append(errs, err)
+	}
+	return true, errs
+}
+
 func (s *Store) chooseChat(ctx context.Context, chats []ChatSummary) (string, bool, error) {
-	hooks := s.hooks()
+	hooks := s.Hooks
 	if hooks != nil {
 		var aborted bool
 		res, err := hooks.InvokeContext(ctx, core.HookChatChoose, func(callCtx context.Context, _ *core.Call) (any, error) {
@@ -148,7 +157,7 @@ func (s *Store) runRedrawCommand(_ context.Context, _ string) (int, error) {
 }
 
 func (s *Store) runResumeCommand(ctx context.Context, args string) (int, error) {
-	ui := s.ui()
+	ui := core.ResolveUI(s.UI)
 	var fields []string
 	var fromArgv bool
 	if raw, ok := core.CommandArgsFromContext(ctx); ok {
@@ -175,7 +184,7 @@ func (s *Store) runResumeCommand(ctx context.Context, args string) (int, error) 
 		return 0, nil
 	}
 
-	cmds := s.commands()
+	cmds := s.Commands
 	if fromArgv {
 		return cmds.RunArgv(ctx, fields[1:])
 	}
@@ -201,7 +210,7 @@ func (s *Store) onCleanupHook(call *core.Call) error {
 	if err != nil {
 		return err
 	}
-	s.ui().Write(fmt.Sprintf("Chats deleted: %d\n", deleted), core.WriteOptions{})
+	core.ResolveUI(s.UI).Write(fmt.Sprintf("Chats deleted: %d\n", deleted), core.WriteOptions{})
 	if call != nil && call.Extras != nil {
 		call.Extras["chats_deleted"] = deleted
 	}
@@ -554,7 +563,7 @@ func (s *Store) listOrChooseChat(ctx context.Context, ui *core.UI) (int, error) 
 		return 0, nil
 	}
 
-	now := s.now()
+	now := core.Now(s.Now)
 	maxLabelWidth := max(ui.Columns()-26, 20)
 	ui.Write(fmt.Sprintf("%-12s %-12s %s\n", "ID", "Alter", "Titel"), core.WriteOptions{Color: "muted"})
 	for _, c := range chats {

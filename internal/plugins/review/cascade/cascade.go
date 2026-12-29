@@ -330,79 +330,85 @@ func ResolveCascadeCandidates(cfg Config, coreCfg *core.Config, trigger string) 
 		if entry == "" {
 			continue
 		}
-
-		var (
-			provName  string
-			model     string
-			reasoning string
-			body      map[string]any
-		)
-
-		if entrySpec, ok := findModelTriggerSpec(cfg.Models, entry); ok {
-			provName = strings.TrimSpace(entrySpec.Provider)
-			model = strings.TrimSpace(entrySpec.Model)
-			reasoning = strings.TrimSpace(entrySpec.Reasoning)
-			if entrySpec.Body != nil {
-				body = llm.CloneAnyValue(entrySpec.Body).(map[string]any)
-			}
-			if provName == "" {
-				provName = entry
-			}
-		} else if coreCfg != nil {
-			if _, exists := coreCfg.Provider(entry); exists {
-				provName = entry
-			}
-		}
-
-		if provName == "" {
-			if slash := strings.IndexByte(entry, '/'); slash > 0 {
-				provName = strings.TrimSpace(entry[:slash])
-				model = strings.TrimSpace(entry[slash+1:])
-			} else {
-				provName = entry
-			}
-		}
-
-		prov := resolveCascadeProvider(coreCfg, provName)
-		if model == "" && hasTrigSpec && (trigSpec.Provider == "" || strings.EqualFold(trigSpec.Provider, provName)) {
-			model = strings.TrimSpace(trigSpec.Model)
-		}
-		if model == "" && coreCfg != nil {
-			if rawModel, ok := coreCfg.Get("providers", provName, "model"); ok {
-				if s, ok := rawModel.(string); ok {
-					model = strings.TrimSpace(s)
-				}
-			}
-		}
-		if hasTrigSpec && (trigSpec.Provider == "" || strings.EqualFold(trigSpec.Provider, provName)) {
-			if reasoning == "" {
-				reasoning = strings.TrimSpace(trigSpec.Reasoning)
-			}
-			if body == nil && trigSpec.Body != nil {
-				body = llm.CloneAnyValue(trigSpec.Body).(map[string]any)
-			}
-		}
-
-		inactive := false
-		if prov.Extras != nil {
-			if disabled, ok := prov.Extras["review_disabled"].(bool); ok && disabled {
-				inactive = true
-			}
-			if suspended, ok := prov.Extras["review_suspended"].(bool); ok && suspended {
-				inactive = true
-			}
-		}
-
-		out = append(out, CascadeCandidate{
-			Name:      entry,
-			Provider:  prov,
-			Model:     model,
-			Reasoning: reasoning,
-			Body:      body,
-			Inactive:  inactive,
-		})
+		out = append(out, resolveSingleCascadeCandidate(cfg, coreCfg, entry, trigSpec, hasTrigSpec))
 	}
 	return out
+}
+
+func resolveSingleCascadeCandidate(cfg Config, coreCfg *core.Config, entry string, trigSpec ModelTriggerConfig, hasTrigSpec bool) CascadeCandidate {
+	var (
+		provName  string
+		model     string
+		reasoning string
+		body      map[string]any
+	)
+	if entrySpec, ok := findModelTriggerSpec(cfg.Models, entry); ok {
+		provName = strings.TrimSpace(entrySpec.Provider)
+		model = strings.TrimSpace(entrySpec.Model)
+		reasoning = strings.TrimSpace(entrySpec.Reasoning)
+		if entrySpec.Body != nil {
+			body = llm.CloneAnyValue(entrySpec.Body).(map[string]any)
+		}
+		if provName == "" {
+			provName = entry
+		}
+	} else if coreCfg != nil {
+		if _, exists := coreCfg.Provider(entry); exists {
+			provName = entry
+		}
+	}
+
+	if provName == "" {
+		if before, after, ok := strings.Cut(entry, "/"); ok && before != "" {
+			provName = strings.TrimSpace(before)
+			model = strings.TrimSpace(after)
+		} else {
+			provName = entry
+		}
+	}
+
+	prov := resolveCascadeProvider(coreCfg, provName)
+	trigMatches := hasTrigSpec && (trigSpec.Provider == "" || strings.EqualFold(trigSpec.Provider, provName))
+	if model == "" && trigMatches {
+		model = strings.TrimSpace(trigSpec.Model)
+	}
+	if model == "" && coreCfg != nil {
+		if rawModel, ok := coreCfg.Get("providers", provName, "model"); ok {
+			if s, ok := rawModel.(string); ok {
+				model = strings.TrimSpace(s)
+			}
+		}
+	}
+	if trigMatches {
+		if reasoning == "" {
+			reasoning = strings.TrimSpace(trigSpec.Reasoning)
+		}
+		if body == nil && trigSpec.Body != nil {
+			body = llm.CloneAnyValue(trigSpec.Body).(map[string]any)
+		}
+	}
+
+	return CascadeCandidate{
+		Name:      entry,
+		Provider:  prov,
+		Model:     model,
+		Reasoning: reasoning,
+		Body:      body,
+		Inactive:  isCascadeProviderInactive(prov),
+	}
+}
+
+func isCascadeProviderInactive(prov llm.Provider) bool {
+	if prov.Extras == nil {
+		return false
+	}
+	if disabled, ok := prov.Extras["review_disabled"].(bool); ok && disabled {
+		return true
+	}
+	if suspended, ok := prov.Extras["review_suspended"].(bool); ok && suspended {
+		return true
+	}
+	return false
 }
 
 func findModelTriggerSpec(models map[string]ModelTriggerConfig, key string) (ModelTriggerConfig, bool) {
@@ -508,13 +514,6 @@ type CascadeSelector struct {
 	Invoke          CascadeInvokeFunc
 }
 
-func (s *CascadeSelector) now() time.Time {
-	if s != nil && s.Now != nil {
-		return s.Now()
-	}
-	return time.Now().UTC()
-}
-
 func (s *CascadeSelector) withTimeout(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 	if s != nil && s.WithTimeout != nil {
 		return s.WithTimeout(parent, d)
@@ -585,7 +584,7 @@ func (s *CascadeSelector) assessRateLimits(
 		SharedEndpoints:   cand.SharedEndpoints,
 	}
 
-	now := s.now()
+	now := core.Now(s.Now).UTC()
 	var (
 		hookRL    *llm.RateLimits
 		evidences []*llm.RateLimitEvidence

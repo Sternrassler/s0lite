@@ -64,27 +64,6 @@ func NewUsageExtension(cfg *core.Config, hooks *core.HookRegistry, store *chat.S
 	return ext
 }
 
-func (u *UsageExtension) hooks() *core.HookRegistry {
-	if u != nil && u.Hooks != nil {
-		return u.Hooks
-	}
-	return nil
-}
-
-func (u *UsageExtension) config() *core.Config {
-	if u == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(u.Config, nil)
-}
-
-func (u *UsageExtension) now() time.Time {
-	if u != nil && u.Now != nil {
-		return u.Now()
-	}
-	return time.Now()
-}
-
 // SyncConfig lädt die eingebettete Preistabelle inklusive eventueller
 // Konfigurations-Overrides unter "pricing".
 func (u *UsageExtension) SyncConfig() {
@@ -95,7 +74,7 @@ func (u *UsageExtension) SyncConfig() {
 	if err != nil {
 		return
 	}
-	if cfg := u.config(); cfg != nil {
+	if cfg := core.ResolveConfig(u.Config, nil); cfg != nil {
 		if rawPricing, ok := cfg.Get("pricing"); ok && rawPricing != nil {
 			if merged, mergeErr := usage.ApplyConfigOverrides(base, rawPricing); mergeErr == nil && merged != nil {
 				base = merged
@@ -191,7 +170,7 @@ func extractUsageResponse(call *core.Call) (resp llm.Response, ok bool, skipRate
 }
 
 func (u *UsageExtension) activeSelection() (providerName, modelID string) {
-	cfg := u.config()
+	cfg := core.ResolveConfig(u.Config, nil)
 	if cfg == nil {
 		return "", ""
 	}
@@ -275,7 +254,7 @@ func (u *UsageExtension) onLLMComplete(call *core.Call) error {
 	)
 	if hasUsage {
 		tbl := u.ensurePriceTable()
-		now := u.now()
+		now := core.Now(u.Now)
 		onDate, _ := usage.NewDate(now.Year(), int(now.Month()), now.Day())
 		uncached := max(resp.Usage.PromptTokens-resp.Usage.CachedTokens-resp.Usage.CacheWriteTokens-resp.Usage.CacheWriteLongTokens, 0)
 		costRes, costErr = usage.ComputeCost(usage.TokenUsage{
@@ -490,24 +469,7 @@ func formatRateLimitsItem(rl *llm.RateLimits) string {
 func (u *UsageExtension) currentRateLimits() *llm.RateLimits {
 	activeProv, activeModel := u.activeSelection()
 	if activeProv != "" {
-		provArg := llm.Provider{Name: activeProv}
-		if cfg := u.config(); cfg != nil {
-			if p, ok := llm.ProviderFromConfig(cfg, activeProv); ok {
-				provArg = p
-			}
-		}
-		handled := false
-		if res, err := u.hooks().Invoke(core.HookLLMRateLimits, nil, provArg, activeModel, &handled); err == nil {
-			if rl, ok := res.(*llm.RateLimits); ok && rl != nil && limitsMatchSelection(rl, activeProv, activeModel) {
-				u.mu.Lock()
-				u.limits = rl.Clone()
-				u.mu.Unlock()
-			} else if handled {
-				u.mu.Lock()
-				u.limits = nil
-				u.mu.Unlock()
-			}
-		}
+		u.refreshProviderRateLimits(activeProv, activeModel)
 	}
 
 	u.mu.Lock()
@@ -577,7 +539,7 @@ func (u *UsageExtension) onReviewUsage(call *core.Call) error {
 		return nil
 	}
 	tbl := u.ensurePriceTable()
-	now := u.now()
+	now := core.Now(u.Now)
 	onDate, _ := usage.NewDate(now.Year(), int(now.Month()), now.Day())
 	uncached := max(tok.PromptTokens-tok.CachedTokens-tok.CacheWriteTokens-tok.CacheWriteLongTokens, 0)
 	costRes, costErr := usage.ComputeCost(usage.TokenUsage{
@@ -600,4 +562,27 @@ func (u *UsageExtension) onReviewUsage(call *core.Call) error {
 	}
 	u.mu.Unlock()
 	return nil
+}
+
+func (u *UsageExtension) refreshProviderRateLimits(activeProv, activeModel string) {
+	provArg := llm.Provider{Name: activeProv}
+	if cfg := core.ResolveConfig(u.Config, nil); cfg != nil {
+		if p, ok := llm.ProviderFromConfig(cfg, activeProv); ok {
+			provArg = p
+		}
+	}
+	handled := false
+	res, err := u.Hooks.Invoke(core.HookLLMRateLimits, nil, provArg, activeModel, &handled)
+	if err != nil {
+		return
+	}
+	if rl, ok := res.(*llm.RateLimits); ok && rl != nil && limitsMatchSelection(rl, activeProv, activeModel) {
+		u.mu.Lock()
+		u.limits = rl.Clone()
+		u.mu.Unlock()
+	} else if handled {
+		u.mu.Lock()
+		u.limits = nil
+		u.mu.Unlock()
+	}
 }

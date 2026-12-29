@@ -57,7 +57,7 @@ func (i *InputExtension) historyDown(box *Box) bool {
 }
 
 func (i *InputExtension) invokeKeyHook(ctx context.Context, box *Box, key KeyEvent) bool {
-	hooks := i.hooks()
+	hooks := i.Hooks
 	if hooks == nil {
 		return false
 	}
@@ -72,7 +72,7 @@ func (i *InputExtension) invokeKeyHook(ctx context.Context, box *Box, key KeyEve
 }
 
 func (i *InputExtension) invokePasteHook(ctx context.Context, text string) (string, error) {
-	res, err := i.hooks().InvokeContext(ctx, core.HookInputPaste, func(_ context.Context, _ *core.Call) (any, error) {
+	res, err := i.Hooks.InvokeContext(ctx, core.HookInputPaste, func(_ context.Context, _ *core.Call) (any, error) {
 		return text, nil
 	}, text)
 	if err != nil {

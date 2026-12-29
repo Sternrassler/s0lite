@@ -15,29 +15,32 @@ import (
 )
 
 func TestColorsPalette(t *testing.T) {
-	want := map[string]string{
-		"primary":   "39",
-		"highlight": "38;2;180;190;254",
-		"muted":     "2",
-		"success":   "38;2;166;227;161",
-		"error":     "38;2;243;139;168",
-		"warning":   "33",
-		"red":       "38;2;243;139;168",
-		"orange":    "38;2;250;179;135",
-		"yellow":    "38;2;249;226;175",
-		"green":     "38;2;166;227;161",
-		"blue":      "38;2;137;180;250",
-		"purple":    "38;2;203;166;247",
-		"rule":      "38;2;88;91;112",
-		"userbg":    "48;2;52;57;70",
-		"bar":       "48;5;243",
+	cases := []struct {
+		name string
+		sgr  string
+	}{
+		{"primary", "39"},
+		{"highlight", "38;2;180;190;254"},
+		{"muted", "2"},
+		{"success", "38;2;166;227;161"},
+		{"error", "38;2;243;139;168"},
+		{"warning", "33"},
+		{"red", "38;2;243;139;168"},
+		{"orange", "38;2;250;179;135"},
+		{"yellow", "38;2;249;226;175"},
+		{"green", "38;2;166;227;161"},
+		{"blue", "38;2;137;180;250"},
+		{"purple", "38;2;203;166;247"},
+		{"rule", "38;2;88;91;112"},
+		{"userbg", "48;2;52;57;70"},
+		{"bar", "48;5;243"},
 	}
-	if len(colors) != len(want) {
-		t.Fatalf("Colors Anzahl = %d, erwartet %d", len(colors), len(want))
+	if len(colors) != len(cases) {
+		t.Fatalf("Colors Anzahl = %d, erwartet %d", len(colors), len(cases))
 	}
-	for k, v := range want {
-		if ColorSGR(k) != v {
-			t.Fatalf("ColorSGR(%q) = %q, erwartet %q", k, ColorSGR(k), v)
+	for _, tc := range cases {
+		if got := ColorSGR(tc.name); got != tc.sgr {
+			t.Fatalf("ColorSGR(%q) = %q, erwartet %q", tc.name, got, tc.sgr)
 		}
 	}
 }

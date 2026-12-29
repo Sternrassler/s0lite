@@ -67,7 +67,7 @@ func (e *Extension) checkRunningTerminalSessions(ctx context.Context, label stri
 		}
 		return ""
 	}
-	res, err := e.hooks().InvokeContext(ctx, core.HookTerminalRunning, nil)
+	res, err := e.Hooks.InvokeContext(ctx, core.HookTerminalRunning, nil)
 	if err != nil {
 		return fmt.Sprintf("%s: Zustand laufender Terminal-Sessions nicht ermittelbar: %v", label, err)
 	}
@@ -242,7 +242,7 @@ func (e *Extension) resolveSessionCwd(ctx context.Context, session int, label st
 		}
 		cwdStr = got
 	} else {
-		cwdRes, cwdErr := e.hooks().InvokeContext(ctx, core.HookTerminalCwd, nil, session)
+		cwdRes, cwdErr := e.Hooks.InvokeContext(ctx, core.HookTerminalCwd, nil, session)
 		if cwdErr != nil {
 			return "", fmt.Sprintf("%s: Shell-Arbeitsverzeichnis für Session %d nicht ermittelbar: %v", label, session, cwdErr)
 		}

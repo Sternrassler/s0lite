@@ -24,7 +24,7 @@ func (c *CompactExtension) SummaryContext(ctx context.Context, text string) (str
 	}
 	tmpl := strings.TrimRight(c.loadPrompt("compaction-summary", defaultCompactionSummaryPrompt), "\r\n")
 	rendered := strings.ReplaceAll(tmpl, "{summary}", strings.TrimSpace(text))
-	hooks := c.hooks()
+	hooks := c.Hooks
 	if hooks == nil {
 		return rendered, nil
 	}
@@ -120,36 +120,10 @@ func (c *CompactExtension) Compact(ctx context.Context, instructions string) err
 			return errors.New("Compaction lieferte keine Zusammenfassung")
 		}
 
-		hasSystem := slices.ContainsFunc(origMsgs, func(m llm.Message) bool {
-			return m.Role == llm.RoleSystem
-		})
-
-		newMsgs := make([]llm.Message, 0, 2)
-		var checksums map[string]string
-		if hasSystem {
-			sysText, cs, err := c.Agent.BuildSystemPrompt(ctx)
-			if err != nil {
-				return err
-			}
-			checksums = cs
-			newMsgs = append(newMsgs, llm.Message{
-				Role:    llm.RoleSystem,
-				Content: sysText,
-			})
-		}
-
-		summaryMsg, err := c.SummaryContext(ctx, summaryRaw)
+		newMsgs, checksums, hasSystem, anchorInitialTask, err := c.buildCompactedMessages(ctx, origMsgs, summaryRaw)
 		if err != nil {
 			return err
 		}
-		anchorBlock, anchorInitialTask := c.buildCompactionAnchor(ctx, origMsgs)
-		if anchorBlock != "" {
-			summaryMsg = escapeAnchorTags(summaryMsg) + "\n\n" + anchorBlock
-		}
-		newMsgs = append(newMsgs, llm.Message{
-			Role:    llm.RoleUser,
-			Content: summaryMsg,
-		})
 
 		if err := c.Agent.Restart(ctx, newMsgs); err != nil {
 			return err
@@ -162,17 +136,49 @@ func (c *CompactExtension) Compact(ctx context.Context, instructions string) err
 			_ = c.Store.Update("sections", checksums)
 		}
 		c.resetUsage()
-		if hooks := c.hooks(); hooks != nil {
+		if hooks := c.Hooks; hooks != nil {
 			_, _ = hooks.InvokeContext(ctx, core.HookCompactionFinish, nil, c.Store)
 		}
 
 		afterTokens := c.Size()
-		c.ui().Write(
+		core.ResolveUI(c.UI).Write(
 			fmt.Sprintf("Context compacted %s to %s tokens\n", core.Number(beforeTokens), core.Number(afterTokens)),
 			core.WriteOptions{Color: "muted"},
 		)
 		return nil
 	})
+}
+
+func (c *CompactExtension) buildCompactedMessages(ctx context.Context, origMsgs []llm.Message, summaryRaw string) ([]llm.Message, map[string]string, bool, string, error) {
+	hasSystem := slices.ContainsFunc(origMsgs, func(m llm.Message) bool {
+		return m.Role == llm.RoleSystem
+	})
+	newMsgs := make([]llm.Message, 0, 2)
+	var checksums map[string]string
+	if hasSystem {
+		sysText, cs, err := c.Agent.BuildSystemPrompt(ctx)
+		if err != nil {
+			return nil, nil, false, "", err
+		}
+		checksums = cs
+		newMsgs = append(newMsgs, llm.Message{
+			Role:    llm.RoleSystem,
+			Content: sysText,
+		})
+	}
+	summaryMsg, err := c.SummaryContext(ctx, summaryRaw)
+	if err != nil {
+		return nil, nil, false, "", err
+	}
+	anchorBlock, anchorInitialTask := c.buildCompactionAnchor(ctx, origMsgs)
+	if anchorBlock != "" {
+		summaryMsg = escapeAnchorTags(summaryMsg) + "\n\n" + anchorBlock
+	}
+	newMsgs = append(newMsgs, llm.Message{
+		Role:    llm.RoleUser,
+		Content: summaryMsg,
+	})
+	return newMsgs, checksums, hasSystem, anchorInitialTask, nil
 }
 
 func injectAgentMoreMessage(call *core.Call, msg string) {
@@ -223,7 +229,7 @@ func injectAgentMoreMessage(call *core.Call, msg string) {
 // ToolWarnThreshold liest context.tool_warn_threshold gemäß Defaulting-Vertrag:
 // fehlender Schlüssel liefert DefaultToolWarnThreshold; explizites 0 deaktiviert die Bremse.
 func (c *CompactExtension) ToolWarnThreshold() int {
-	cfg := c.config()
+	cfg := core.ResolveConfig(c.Config, nil)
 	if cfg == nil {
 		return DefaultToolWarnThreshold
 	}
@@ -471,7 +477,7 @@ func (c *CompactExtension) Breakdown(ctx context.Context) []ContextBreakdownItem
 }
 
 func (c *CompactExtension) collectReportLines(ctx context.Context) ([]string, error) {
-	hooks := c.hooks()
+	hooks := c.Hooks
 	if hooks == nil {
 		return nil, nil
 	}
@@ -497,7 +503,7 @@ func (c *CompactExtension) collectReportLines(ctx context.Context) ([]string, er
 
 func (c *CompactExtension) runCompactCommand(ctx context.Context, args string) (int, error) {
 	if c != nil && c.Agent != nil && c.Store != nil && len(c.Store.Messages()) == 0 {
-		c.ui().Write("Nothing to compact\n", core.WriteOptions{Color: "muted"})
+		core.ResolveUI(c.UI).Write("Nothing to compact\n", core.WriteOptions{Color: "muted"})
 		return 0, nil
 	}
 	var instructions string
@@ -516,46 +522,11 @@ func (c *CompactExtension) runContextCommand(ctx context.Context, args string) (
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	ui := c.ui()
+	ui := core.ResolveUI(c.UI)
 	fields := core.CommandFieldArgs(ctx, args)
 
 	if len(fields) == 2 {
-		compactVal, err := parseTokenLimit(fields[0])
-		if err != nil {
-			return 1, err
-		}
-		limitVal, err := parseTokenLimit(fields[1])
-		if err != nil {
-			return 1, err
-		}
-		if compactVal >= limitVal {
-			return 1, fmt.Errorf("compact (%s) muss kleiner als limit (%s) sein", fields[0], fields[1])
-		}
-
-		cfg := c.config()
-		if cfg == nil {
-			return 1, errors.New("keine Konfiguration verfügbar")
-		}
-		if err := cfg.Save(map[string]any{
-			"context": map[string]any{
-				"compact": compactVal,
-				"limit":   limitVal,
-			},
-		}, true); err != nil {
-			return 1, err
-		}
-
-		compactStr := core.Number(compactVal)
-		limitStr := core.Number(limitVal)
-		ui.Write(fmt.Sprintf("Context limits: compacts at %s · limit %s\n", compactStr, limitStr), core.WriteOptions{})
-
-		noteText := fmt.Sprintf("compacts at %s, limit %s", compactStr, limitStr)
-		if c.Agent != nil {
-			_ = c.Agent.Note(ctx, "context", noteText)
-		} else if hooks := c.hooks(); hooks != nil {
-			_, _ = hooks.InvokeContext(ctx, core.HookAgentNote, nil, "context", noteText)
-		}
-		return 0, nil
+		return c.applyContextLimits(ctx, ui, fields[0], fields[1])
 	}
 
 	if len(fields) != 0 {
@@ -573,7 +544,7 @@ func (c *CompactExtension) runContextCommand(ctx context.Context, args string) (
 	hdr.WriteString(fmt.Sprintf(" · tool-warn %d", c.ToolWarnThreshold()))
 	if ctxExt := c.contextExt(); ctxExt != nil {
 		cwd := ""
-		if cfg := c.config(); cfg != nil {
+		if cfg := core.ResolveConfig(c.Config, nil); cfg != nil {
 			cwd = cfg.Cwd
 		}
 		for _, p := range ctxExt.Files(cwd) {
@@ -665,4 +636,40 @@ func (c *CompactExtension) Plugin() core.Plugin {
 			reg.RegisterCommand(c.contextCommand())
 		},
 	}
+}
+
+func (c *CompactExtension) applyContextLimits(ctx context.Context, ui *core.UI, rawCompact, rawLimit string) (int, error) {
+	compactVal, err := parseTokenLimit(rawCompact)
+	if err != nil {
+		return 1, err
+	}
+	limitVal, err := parseTokenLimit(rawLimit)
+	if err != nil {
+		return 1, err
+	}
+	if compactVal >= limitVal {
+		return 1, fmt.Errorf("compact (%s) muss kleiner als limit (%s) sein", rawCompact, rawLimit)
+	}
+	cfg := core.ResolveConfig(c.Config, nil)
+	if cfg == nil {
+		return 1, errors.New("keine Konfiguration verfügbar")
+	}
+	if err := cfg.Save(map[string]any{
+		"context": map[string]any{
+			"compact": compactVal,
+			"limit":   limitVal,
+		},
+	}, true); err != nil {
+		return 1, err
+	}
+	compactStr := core.Number(compactVal)
+	limitStr := core.Number(limitVal)
+	ui.Write(fmt.Sprintf("Context limits: compacts at %s · limit %s\n", compactStr, limitStr), core.WriteOptions{})
+	noteText := fmt.Sprintf("compacts at %s, limit %s", compactStr, limitStr)
+	if c.Agent != nil {
+		_ = c.Agent.Note(ctx, "context", noteText)
+	} else if c.Hooks != nil {
+		_, _ = c.Hooks.InvokeContext(ctx, core.HookAgentNote, nil, "context", noteText)
+	}
+	return 0, nil
 }

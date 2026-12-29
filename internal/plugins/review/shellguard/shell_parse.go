@@ -776,26 +776,11 @@ func stripLeadingShellKeywords(words []shellWord, sepAfter string, hasArith bool
 		case "coproc":
 			sawCompound = true
 			sawCoproc = true
-			if len(words) > 1 {
-				next := words[1]
-				if next.isDynamic() {
-					return nil, sawCompound, sawCoproc, "dynamischer coproc-Aufruf ist im Modus enforce blockiert"
-				}
-				if !isCoprocCompoundStart(next) {
-					if next.isEnvAssign && isProtectedShellEnvVar(next.envName) {
-						return nil, sawCompound, sawCoproc, fmt.Sprintf("Änderung der geschützten Variable %s über coproc ist im Modus enforce blockiert", next.envName)
-					}
-					if name := extractShellVarName(next.value); isProtectedShellEnvVar(name) {
-						return nil, sawCompound, sawCoproc, fmt.Sprintf("Änderung der geschützten Variable %s über coproc ist im Modus enforce blockiert", name)
-					}
-					if (len(words) > 2 && isCoprocCompoundStart(words[2])) ||
-						(len(words) == 2 && (sepAfter == "(" || hasArith)) {
-						words = words[2:]
-						continue
-					}
-				}
+			nextWords, blockReason := consumeCoprocKeyword(words, sepAfter, hasArith)
+			if blockReason != "" {
+				return nil, sawCompound, sawCoproc, blockReason
 			}
-			words = words[1:]
+			words = nextWords
 		case "if", "then", "elif", "else", "fi", "do", "done", "while", "until", "case", "esac", "!", "{", "}":
 			words = words[1:]
 		default:
@@ -812,4 +797,27 @@ func isShellExecutorName(name string) bool {
 	default:
 		return false
 	}
+}
+
+func consumeCoprocKeyword(words []shellWord, sepAfter string, hasArith bool) ([]shellWord, string) {
+	if len(words) <= 1 {
+		return words[1:], ""
+	}
+	next := words[1]
+	if next.isDynamic() {
+		return nil, "dynamischer coproc-Aufruf ist im Modus enforce blockiert"
+	}
+	if isCoprocCompoundStart(next) {
+		return words[1:], ""
+	}
+	if next.isEnvAssign && isProtectedShellEnvVar(next.envName) {
+		return nil, fmt.Sprintf("Änderung der geschützten Variable %s über coproc ist im Modus enforce blockiert", next.envName)
+	}
+	if name := extractShellVarName(next.value); isProtectedShellEnvVar(name) {
+		return nil, fmt.Sprintf("Änderung der geschützten Variable %s über coproc ist im Modus enforce blockiert", name)
+	}
+	if (len(words) > 2 && isCoprocCompoundStart(words[2])) || (len(words) == 2 && (sepAfter == "(" || hasArith)) {
+		return words[2:], ""
+	}
+	return words[1:], ""
 }

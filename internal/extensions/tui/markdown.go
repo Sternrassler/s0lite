@@ -31,20 +31,11 @@ func NewMarkdownExtension(hooks *core.HookRegistry, ui *core.UI) *MarkdownExtens
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &MarkdownExtension{
 		Hooks: hooks,
 		UI:    ui,
 	}
-}
-
-func (m *MarkdownExtension) ui() *core.UI {
-	if m == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(m.UI)
 }
 
 // ClearCache invalidiert den Breiten- und Render-Cache (z. B. bei "core.ui.clear").
@@ -72,7 +63,7 @@ func (m *MarkdownExtension) onInputLayout(call *core.Call) error {
 		width, _ = call.Args[2].(int)
 	}
 	if width <= 0 {
-		width = m.ui().Columns()
+		width = core.ResolveUI(m.UI).Columns()
 	}
 	call.SetResult(m.Render(text, width))
 	return nil
@@ -99,7 +90,7 @@ func (m *MarkdownExtension) Plugin() core.Plugin {
 
 // Render rendert einen vollständigen Markdown-Text auf die angegebene Terminal-Breite.
 func (m *MarkdownExtension) Render(text string, width int) string {
-	u := m.ui()
+	u := core.ResolveUI(m.UI)
 	if width <= 0 {
 		width = u.Columns()
 	}
@@ -138,9 +129,7 @@ func (m *MarkdownExtension) Render(text string, width int) string {
 }
 
 func uiColorsEnabled(u *core.UI) bool {
-	if u == nil {
-		u = core.DefaultUI
-	}
+	u = core.ResolveUI(u)
 	return u.Paint("x", "primary", false) != "x"
 }
 

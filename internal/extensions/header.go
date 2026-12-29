@@ -33,9 +33,7 @@ func NewHeaderExtension(
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &HeaderExtension{
 		Config:  cfg,
 		Hooks:   hooks,
@@ -44,27 +42,6 @@ func NewHeaderExtension(
 		Context: ctxExt,
 		Skills:  skillsExt,
 	}
-}
-
-func (h *HeaderExtension) hooks() *core.HookRegistry {
-	if h != nil && h.Hooks != nil {
-		return h.Hooks
-	}
-	return nil
-}
-
-func (h *HeaderExtension) ui() *core.UI {
-	if h == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(h.UI)
-}
-
-func (h *HeaderExtension) config() *core.Config {
-	if h == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(h.Config, nil)
 }
 
 func (h *HeaderExtension) currentCwd() string {
@@ -93,7 +70,7 @@ func cwdHasOwnRoot(cwd string) bool {
 // Hierarchy liefert die Liste aller Config-Roots (mit ~-Kürzung für Home) und
 // Kennzeichnung "(read)" bzw. "(read-write)" für cfg.Closest().
 func (h *HeaderExtension) Hierarchy(full bool) []string {
-	cfg := h.config()
+	cfg := core.ResolveConfig(h.Config, nil)
 	cwd := h.currentCwd()
 
 	closest := core.AbsClean(core.Personal("/"))
@@ -142,23 +119,23 @@ func (h *HeaderExtension) contextExtension() *ContextExtension {
 	if h != nil && h.Context != nil {
 		if h.Context.Config == nil {
 			cp := *h.Context
-			cp.Config = h.config()
+			cp.Config = core.ResolveConfig(h.Config, nil)
 			return &cp
 		}
 		return h.Context
 	}
-	return NewContextExtension(h.config(), h.hooks())
+	return NewContextExtension(core.ResolveConfig(h.Config, nil), h.Hooks)
 }
 
 func (h *HeaderExtension) skillsExtension() *SkillsExtension {
 	if h != nil && h.Skills != nil {
 		return h.Skills
 	}
-	return NewSkillsExtension(h.config(), h.hooks(), h.Plugins)
+	return NewSkillsExtension(core.ResolveConfig(h.Config, nil), h.Hooks, h.Plugins)
 }
 
 func (h *HeaderExtension) onKernelStart(_ *core.Call) error {
-	ui := h.ui()
+	ui := core.ResolveUI(h.UI)
 	cwd := h.currentCwd()
 
 	ui.Write(fmt.Sprintf("s0lite %s\n", termtext.SanitizeTerminalText(core.Version)), core.WriteOptions{Bold: true})

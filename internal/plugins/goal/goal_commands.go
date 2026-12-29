@@ -26,7 +26,7 @@ func (e *Extension) StatusItem() string {
 		suffix = " [" + g.State + "]"
 	}
 	avail := max(maxStatusWidth-termtext.Cells(prefix)-termtext.Cells(suffix), 1)
-	short := e.ui().Cut(clean, avail)
+	short := core.ResolveUI(e.UI).Cut(clean, avail)
 	return prefix + short + suffix
 }
 
@@ -84,7 +84,7 @@ func (e *Extension) updateStateCommandLocked(newState, msg string) (int, error) 
 		e.goalGen++
 	}
 	e.mu.Unlock()
-	e.ui().Write(msg+"\n", core.WriteOptions{})
+	core.ResolveUI(e.UI).Write(msg+"\n", core.WriteOptions{})
 	return 0, nil
 }
 
@@ -99,7 +99,7 @@ func (e *Extension) runGoalCommand(ctx context.Context, args string) (int, error
 	if e == nil || e.Store == nil {
 		return 1, errors.New("kein aktiver Chat-Store verfügbar")
 	}
-	ui := e.ui()
+	ui := core.ResolveUI(e.UI)
 	fields, rawText := parseCommandArgs(ctx, args)
 
 	if len(fields) == 0 {
@@ -169,22 +169,7 @@ func (e *Extension) runGoalCommand(ctx context.Context, args string) (int, error
 
 	if len(fields) == 2 && strings.ToLower(fields[0]) == "limit" {
 		if n, err := strconv.Atoi(fields[1]); err == nil {
-			if n <= 0 {
-				return 1, fmt.Errorf("ungültiges Rundenlimit %q (erwartet ganze Zahl > 0)", fields[1])
-			}
-			cfg := e.config()
-			if cfg == nil {
-				return 1, errors.New("keine Konfiguration verfügbar")
-			}
-			if err := cfg.Save(map[string]any{
-				"goal": map[string]any{
-					"limit": n,
-				},
-			}, true); err != nil {
-				return 1, err
-			}
-			ui.Write(fmt.Sprintf("Rundenlimit gesetzt: %d\n", n), core.WriteOptions{})
-			return 0, nil
+			return e.applyGoalLimit(ui, fields[1], n)
 		}
 	}
 
@@ -250,4 +235,23 @@ func (e *Extension) Plugin() core.Plugin {
 			reg.RegisterCommand(e.goalCommand())
 		},
 	}
+}
+
+func (e *Extension) applyGoalLimit(ui *core.UI, raw string, n int) (int, error) {
+	if n <= 0 {
+		return 1, fmt.Errorf("ungültiges Rundenlimit %q (erwartet ganze Zahl > 0)", raw)
+	}
+	cfg := core.ResolveConfig(e.Config, nil)
+	if cfg == nil {
+		return 1, errors.New("keine Konfiguration verfügbar")
+	}
+	if err := cfg.Save(map[string]any{
+		"goal": map[string]any{
+			"limit": n,
+		},
+	}, true); err != nil {
+		return 1, err
+	}
+	ui.Write(fmt.Sprintf("Rundenlimit gesetzt: %d\n", n), core.WriteOptions{})
+	return 0, nil
 }

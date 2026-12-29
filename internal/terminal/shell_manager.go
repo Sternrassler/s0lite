@@ -38,9 +38,7 @@ func NewManager(hooks *core.HookRegistry, ui *core.UI) *Manager {
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &Manager{
 		hooks:          hooks,
 		ui:             ui,
@@ -97,28 +95,8 @@ func (m *Manager) SessionCwd(session int) (string, bool) {
 	dir := strings.TrimSpace(m.dir)
 	m.mu.Unlock()
 
-	if sh != nil {
-		sh.mu.Lock()
-		pty := sh.pty
-		exited := sh.exited
-		retired := sh.retired
-		killed := sh.killed
-		sh.mu.Unlock()
-
-		if pty != nil && !exited && !retired && !killed {
-			if pty.PID <= 0 {
-				return "", false
-			}
-			cwd, err := readProcCwdLink(fmt.Sprintf("/proc/%d/cwd", pty.PID))
-			if err != nil {
-				return "", false
-			}
-			cwd = strings.TrimSpace(cwd)
-			if cwd == "" || strings.HasSuffix(cwd, " (deleted)") {
-				return "", false
-			}
-			return filepath.Clean(cwd), true
-		}
+	if cwd, active, ok := liveShellProcCwd(sh); active {
+		return cwd, ok
 	}
 
 	if dir != "" {
@@ -535,4 +513,29 @@ func (sh *shell) handleRunningRequestLocked(ctx context.Context, req Request, ti
 	sh.drainNotifyLocked()
 	sh.mu.Unlock()
 	return sh.waitForCommand(ctx, times.Wait, req.Background, times.Grace)
+}
+
+func liveShellProcCwd(sh *shell) (cwd string, active bool, ok bool) {
+	if sh == nil {
+		return "", false, false
+	}
+	sh.mu.Lock()
+	pty := sh.pty
+	live := pty != nil && !sh.exited && !sh.retired && !sh.killed
+	sh.mu.Unlock()
+	if !live {
+		return "", false, false
+	}
+	if pty.PID <= 0 {
+		return "", true, false
+	}
+	raw, err := readProcCwdLink(fmt.Sprintf("/proc/%d/cwd", pty.PID))
+	if err != nil {
+		return "", true, false
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.HasSuffix(raw, " (deleted)") {
+		return "", true, false
+	}
+	return filepath.Clean(raw), true, true
 }

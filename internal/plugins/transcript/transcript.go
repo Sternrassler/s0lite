@@ -54,9 +54,7 @@ func NewExtension(
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &Extension{
 		Config: cfg,
 		Hooks:  hooks,
@@ -65,20 +63,6 @@ func NewExtension(
 		UI:     ui,
 		Now:    time.Now,
 	}
-}
-
-func (e *Extension) hooks() *core.HookRegistry {
-	if e != nil && e.Hooks != nil {
-		return e.Hooks
-	}
-	return nil
-}
-
-func (e *Extension) ui() *core.UI {
-	if e == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(e.UI)
 }
 
 func (e *Extension) stampMessages(msgs []llm.Message) []llm.Message {
@@ -156,7 +140,7 @@ func (e *Extension) onAfterKeep(call *core.Call) error {
 		b.WriteString(sec)
 	}
 	if b.Len() > 0 {
-		e.ui().Write(b.String(), core.WriteOptions{Raw: true})
+		core.ResolveUI(e.UI).Write(b.String(), core.WriteOptions{Raw: true})
 	}
 	return nil
 }
@@ -274,7 +258,7 @@ func (e *Extension) formatMessage(msg llm.Message) string {
 	if msg.Role == llm.RoleSystem {
 		return ""
 	}
-	u := e.ui()
+	u := core.ResolveUI(e.UI)
 	ts, _ := msg.Extras[TimeExtraKey].(string)
 	var b strings.Builder
 
@@ -355,10 +339,10 @@ func (e *Extension) canAsk(ctx context.Context) bool {
 	if core.IsRemoteSession(ctx) {
 		return false
 	}
-	u := e.ui()
+	u := core.ResolveUI(e.UI)
 	if e.Input != nil {
 		if ctx != nil {
-			res, err := e.hooks().InvokeContext(ctx, core.HookInputAsking, func(_ context.Context, _ *core.Call) (any, error) {
+			res, err := e.Hooks.InvokeContext(ctx, core.HookInputAsking, func(_ context.Context, _ *core.Call) (any, error) {
 				return e.Input.Asking(), nil
 			}, u)
 			if err == nil {
@@ -369,7 +353,7 @@ func (e *Extension) canAsk(ctx context.Context) bool {
 		}
 		return e.Input.Asking()
 	}
-	res, err := e.hooks().InvokeContext(ctx, core.HookInputAsking, func(_ context.Context, _ *core.Call) (any, error) {
+	res, err := e.Hooks.InvokeContext(ctx, core.HookInputAsking, func(_ context.Context, _ *core.Call) (any, error) {
 		return u.TTY() && u.StdinIsTTY(), nil
 	}, u)
 	if err == nil {
@@ -388,9 +372,9 @@ func (e *Extension) runViewerDialog(ctx context.Context, box *core.DialogBox) er
 		}
 		return err
 	}
-	_, err := e.hooks().InvokeContext(ctx, core.HookInputRun, func(_ context.Context, _ *core.Call) (any, error) {
+	_, err := e.Hooks.InvokeContext(ctx, core.HookInputRun, func(_ context.Context, _ *core.Call) (any, error) {
 		return "", core.ErrDialogCancelled
-	}, box, e.ui())
+	}, box, core.ResolveUI(e.UI))
 	if errors.Is(err, core.ErrDialogCancelled) || errors.Is(err, io.EOF) {
 		return nil
 	}
@@ -401,7 +385,7 @@ func (e *Extension) runTranscriptCommand(ctx context.Context, _ string) (int, er
 	if e == nil || e.Store == nil {
 		return 1, errors.New("kein aktiver Chat-Store verfügbar")
 	}
-	u := e.ui()
+	u := core.ResolveUI(e.UI)
 
 	if core.IsRemoteSession(ctx) || !e.canAsk(ctx) {
 		text := e.Text()

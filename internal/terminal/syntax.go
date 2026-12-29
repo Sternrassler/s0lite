@@ -64,9 +64,7 @@ func isOperatorStart(s string, i int) (op string, nextExpectCmd bool, ok bool) {
 // Highlight färbt eine Shell-Step-Zeile per UI.Paint:
 // blue für Kommandos nach Start/|/;/&&/(, purple für Optionen, green für Strings, muted für Rest.
 func Highlight(ui *core.UI, cmd string) string {
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	if cmd == "" {
 		return ""
 	}

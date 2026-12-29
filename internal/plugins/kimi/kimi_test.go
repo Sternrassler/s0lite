@@ -30,12 +30,6 @@ import (
 	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
-	return f(r)
-}
-
 func newKimiTestClient(t *testing.T, cfg *core.Config, hooks *core.HookRegistry, srv *httptest.Server) *llm.Client {
 	t.Helper()
 	srvURL, err := url.Parse(srv.URL)
@@ -43,7 +37,7 @@ func newKimiTestClient(t *testing.T, cfg *core.Config, hooks *core.HookRegistry,
 		t.Fatal(err)
 	}
 	httpClient := &http.Client{
-		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		Transport: testutil.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
 			cloned := r.Clone(r.Context())
 			cloned.URL.Scheme = srvURL.Scheme
 			cloned.URL.Host = srvURL.Host

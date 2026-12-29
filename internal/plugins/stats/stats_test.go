@@ -1,6 +1,7 @@
 package stats
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -74,5 +75,24 @@ func TestStoreRecordRollupAndQuery(t *testing.T) {
 	}
 	if len(rows) != 0 {
 		t.Fatalf("expected empty rows after reset, got %+v", rows)
+	}
+}
+
+func TestStoreQueryPropagatesRollupSaveError(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "counters.json")
+	s := NewStore(path)
+	s.now = func() time.Time { return time.Date(2025, 12, 15, 12, 0, 0, 0, time.UTC) }
+	if err := s.Record("tool", "terminal", true, 10*time.Millisecond); err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	s.now = func() time.Time { return time.Date(2026, 1, 5, 12, 0, 0, 0, time.UTC) }
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatalf("Chmod: %v", err)
+	}
+	defer func() { _ = os.Chmod(dir, 0o700) }()
+
+	if _, _, err := s.Query("", ""); err == nil {
+		t.Fatal("expected Query to propagate rollup save error when directory is read-only")
 	}
 }

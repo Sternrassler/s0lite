@@ -206,8 +206,12 @@ func (a *Agent) maxSteps() int {
 			return n
 		}
 	}
+	return a.configuredAgentLimit("maxSteps", DefaultMaxSteps)
+}
+
+func (a *Agent) configuredAgentLimit(key string, fallback int) int {
 	if cfg := a.config(); cfg != nil {
-		if raw, ok := cfg.Get("agent", "maxSteps"); ok && raw != nil {
+		if raw, ok := cfg.Get("agent", key); ok && raw != nil {
 			if n, valid := parseAgentLimit(raw); valid {
 				if n <= 0 {
 					return 0
@@ -216,7 +220,7 @@ func (a *Agent) maxSteps() int {
 			}
 		}
 	}
-	return DefaultMaxSteps
+	return fallback
 }
 
 func (a *Agent) maxParallelTools() int {

@@ -33,13 +33,6 @@ func NewBranchExtension(cfg *core.Config, hooks *core.HookRegistry) *BranchExten
 	}
 }
 
-func (b *BranchExtension) config() *core.Config {
-	if b == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(b.Config, nil)
-}
-
 func resolveTrustedWorkDir(dir string) string {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
@@ -55,7 +48,7 @@ func (b *BranchExtension) currentDir() string {
 	if wd, err := os.Getwd(); err == nil && strings.TrimSpace(wd) != "" {
 		return resolveTrustedWorkDir(wd)
 	}
-	if cfg := b.config(); cfg != nil && strings.TrimSpace(cfg.Cwd) != "" {
+	if cfg := core.ResolveConfig(b.Config, nil); cfg != nil && strings.TrimSpace(cfg.Cwd) != "" {
 		return resolveTrustedWorkDir(cfg.Cwd)
 	}
 	return ""

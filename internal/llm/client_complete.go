@@ -316,7 +316,7 @@ func (c *Client) usesTextTools(req Request) bool {
 	if !req.Isolated && c != nil && c.WithoutTools(req.Provider) {
 		return true
 	}
-	if cfg := c.config(); cfg != nil {
+	if cfg := core.ResolveConfig(c.Config, nil); cfg != nil {
 		if val, ok := cfg.Get("tools"); ok {
 			if s, ok := val.(string); ok && strings.EqualFold(strings.TrimSpace(s), "text") {
 				return true
@@ -332,7 +332,7 @@ func (c *Client) applyCurrentHook(ctx context.Context, req Request) (Request, er
 		Model:    req.Model,
 		Body:     req.Body,
 	}
-	res, err := c.hooks().InvokeContext(ctx, core.HookLLMCurrent, func(_ context.Context, _ *core.Call) (any, error) {
+	res, err := c.Hooks.InvokeContext(ctx, core.HookLLMCurrent, func(_ context.Context, _ *core.Call) (any, error) {
 		return initial, nil
 	}, initial)
 	if err != nil {
@@ -373,7 +373,7 @@ func (c *Client) invokeAPI(ctx context.Context, apiFn APIFunc, req Request) (Res
 		})
 	}
 	return c.Patient(ctx, func(callCtx context.Context) (Response, error) {
-		if _, err := c.hooks().InvokeContext(callCtx, core.HookLLMCalling, nil, req); err != nil {
+		if _, err := c.Hooks.InvokeContext(callCtx, core.HookLLMCalling, nil, req); err != nil {
 			return Response{}, err
 		}
 		return apiFn(callCtx, c, req)
@@ -382,7 +382,7 @@ func (c *Client) invokeAPI(ctx context.Context, apiFn APIFunc, req Request) (Res
 
 func (c *Client) invokeToolText(ctx context.Context, apiFn APIFunc, req Request) (Response, error) {
 	textReq := req
-	textReq.Messages = writeWithConfig(c.config(), req.Messages, req.Tools)
+	textReq.Messages = writeWithConfig(core.ResolveConfig(c.Config, nil), req.Messages, req.Tools)
 	textReq.Tools = nil
 
 	var streamFilter *llmStreamFilter
@@ -460,7 +460,7 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 	prepared.Provider.Normalize()
 
 	apiName := prepared.Provider.EffectiveAPI()
-	apiRes, err := c.hooks().InvokeContext(ctx, core.HookLLMAPI, func(_ context.Context, _ *core.Call) (any, error) {
+	apiRes, err := c.Hooks.InvokeContext(ctx, core.HookLLMAPI, func(_ context.Context, _ *core.Call) (any, error) {
 		fn, ok := c.apiFunc(apiName)
 		if !ok {
 			return nil, fmt.Errorf("unbekannte Provider-API %q", apiName)
@@ -509,7 +509,7 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 		return resp, nil
 	}
 	completeErr := err
-	hookRes, hookErr := c.hooks().InvokeContext(ctx, core.HookLLMComplete, func(_ context.Context, _ *core.Call) (any, error) {
+	hookRes, hookErr := c.Hooks.InvokeContext(ctx, core.HookLLMComplete, func(_ context.Context, _ *core.Call) (any, error) {
 		if completeErr != nil {
 			return Response{}, completeErr
 		}

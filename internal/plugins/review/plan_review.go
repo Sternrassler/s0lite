@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
@@ -577,8 +576,8 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 		Config:     rc,
 		CoreConfig: coreCfg,
 		Client:     e.client(),
-		Hooks:      e.hooks(),
-		Now:        e.now,
+		Hooks:      e.Hooks,
+		Now:        e.Now,
 	}
 	var (
 		bestPartial       *planReviewReport
@@ -592,11 +591,8 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 		AllowSameVendorDifferentModel: allowSameVendor,
 		Candidates:                    candidates,
 		Invoke: func(candCtx context.Context, cand cascade.CascadeCandidate) (cascade.CascadeInvokeResult, error) {
-			if until, ok := e.checkRateLimitCooldown(cand.Name, e.now()); ok {
-				return cascade.CascadeInvokeResult{}, &llm.HTTPError{
-					StatusCode: http.StatusTooManyRequests,
-					Body:       "lokaler Rate-Limit-Cooldown bis " + until.UTC().Format(time.RFC3339),
-				}
+			if err := e.rateLimitCooldownError(cand.Name); err != nil {
+				return cascade.CascadeInvokeResult{}, err
 			}
 			rep, runErr := runPlanReview(candCtx, e.client(), planReviewRequest{
 				RepoRoot:     repoRoot,
@@ -608,18 +604,18 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 				Reasoning:    cand.Reasoning,
 				Body:         cand.Body,
 				Lenses:       lenses,
-				Hooks:        e.hooks(),
+				Hooks:        e.Hooks,
 				snapshot:     snap,
 			})
 			if runErr != nil {
-				e.recordRateLimitCooldown(cand.Name, runErr, e.now())
+				e.recordRateLimitCooldown(cand.Name, runErr, core.Now(e.Now).UTC())
 				return cascade.CascadeInvokeResult{}, runErr
 			}
 			if rlErr := firstRateLimitLensError(rep.Results); rlErr != nil {
-				e.recordRateLimitCooldown(cand.Name, rlErr, e.now())
+				e.recordRateLimitCooldown(cand.Name, rlErr, core.Now(e.Now).UTC())
 			}
 			if allErr := firstAllFailedLensError(rep.Results); allErr != nil {
-				e.recordRateLimitCooldown(cand.Name, allErr, e.now())
+				e.recordRateLimitCooldown(cand.Name, allErr, core.Now(e.Now).UTC())
 				return cascade.CascadeInvokeResult{}, allErr
 			}
 			rep.Reviewer = cand.Name

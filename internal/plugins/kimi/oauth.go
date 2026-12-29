@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -147,30 +146,4 @@ func (a *kimiAdapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.Au
 		return llm.EvaluateProviderEnvOAuthReadiness(prov, toks.AccessToken, toks.RefreshToken, expTime, hasExp, core.Now(a.Now), RefreshSkew, auth.ValidateOAuthTargetURL(parsedURL, isKimiAPIURL, "Kimi", "*.kimi.com, *.moonshot.ai oder *.moonshot.cn"))
 	}
 	return llm.EvaluateAPIKeyReadiness(cfg, prov, "authorization")
-}
-
-func parseDurationSeconds(v any, fallback time.Duration) time.Duration {
-	switch val := v.(type) {
-	case float64:
-		if val > 0 {
-			return time.Duration(val) * time.Second
-		}
-	case int:
-		if val > 0 {
-			return time.Duration(val) * time.Second
-		}
-	case int64:
-		if val > 0 {
-			return time.Duration(val) * time.Second
-		}
-	case json.Number:
-		if n, err := val.Int64(); err == nil && n > 0 {
-			return time.Duration(n) * time.Second
-		}
-	case string:
-		if n, err := strconv.Atoi(strings.TrimSpace(val)); err == nil && n > 0 {
-			return time.Duration(n) * time.Second
-		}
-	}
-	return fallback
 }

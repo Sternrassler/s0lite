@@ -481,23 +481,8 @@ func checkWatchInvocation(assigns []envAssign, args []shellWord, depth int) stri
 		case strings.HasPrefix(val, "--"):
 			i++
 		case len(val) > 1:
-			flags := val[1:]
-			for j := 0; j < len(flags); j++ {
-				switch flags[j] {
-				case 'x':
-					execMode = true
-				case 'n', 'q':
-					if j+1 >= len(flags) {
-						if i+1 >= len(args) {
-							return fmt.Sprintf("watch-Option -%c ohne Wert", flags[j])
-						}
-						if args[i+1].isDynamic() {
-							return "dynamisches Argument bei watch ist im Modus enforce blockiert"
-						}
-						i++
-					}
-					j = len(flags)
-				}
+			if reason := consumeWatchShortFlags(val[1:], args, &i, &execMode); reason != "" {
+				return reason
 			}
 			i++
 		default:
@@ -519,10 +504,27 @@ func checkWatchInvocation(assigns []envAssign, args []shellWord, depth int) stri
 			}
 			parts = append(parts, pw.value)
 		}
-		if subIntent, reason := analyzeShellScript(strings.Join(parts, " "), true); reason != "" {
-			return reason
-		} else if subIntent != nil {
-			return fmt.Sprintf("Delivery-Konstrukt über watch (%s) ist im Modus enforce blockiert", subIntent.CommandLabel)
+		return analyzeInlineScriptForLabel(strings.Join(parts, " "), "watch")
+	}
+	return ""
+}
+
+func consumeWatchShortFlags(flags string, args []shellWord, i *int, execMode *bool) string {
+	for j := 0; j < len(flags); j++ {
+		switch flags[j] {
+		case 'x':
+			*execMode = true
+		case 'n', 'q':
+			if j+1 >= len(flags) {
+				if *i+1 >= len(args) {
+					return fmt.Sprintf("watch-Option -%c ohne Wert", flags[j])
+				}
+				if args[*i+1].isDynamic() {
+					return "dynamisches Argument bei watch ist im Modus enforce blockiert"
+				}
+				*i++
+			}
+			return ""
 		}
 	}
 	return ""

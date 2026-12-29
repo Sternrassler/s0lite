@@ -143,50 +143,7 @@ func parseCodexRateLimitHeaders(hdr http.Header, providerName, model string) *ll
 		if !strings.HasPrefix(lowerKey, "x-") {
 			continue
 		}
-		rest := strings.TrimPrefix(lowerKey, "x-")
-		parseWin := func(suffix string, target func(*codexRawFamily) *codexRawWindow, kind string) bool {
-			if !strings.HasSuffix(rest, suffix) {
-				return false
-			}
-			famName := strings.TrimSuffix(rest, suffix)
-			if famName == "" {
-				return false
-			}
-			fam := getFam(famName)
-			win := target(fam)
-			switch kind {
-			case "pct":
-				if f, err := strconv.ParseFloat(val, 64); err == nil {
-					win.usedPercent = &f
-				}
-			case "min":
-				if n, err := strconv.Atoi(val); err == nil && n > 0 {
-					win.windowMinutes = n
-				}
-			case "reset":
-				if n, err := strconv.ParseInt(val, 10, 64); err == nil && n > 0 {
-					win.resetAt = n
-				}
-			}
-			return true
-		}
-
-		primaryFn := func(f *codexRawFamily) *codexRawWindow { return &f.primary }
-		secondaryFn := func(f *codexRawFamily) *codexRawWindow { return &f.secondary }
-
-		switch {
-		case parseWin("-primary-used-percent", primaryFn, "pct"):
-		case parseWin("-primary-window-minutes", primaryFn, "min"):
-		case parseWin("-primary-reset-at", primaryFn, "reset"):
-		case parseWin("-secondary-used-percent", secondaryFn, "pct"):
-		case parseWin("-secondary-window-minutes", secondaryFn, "min"):
-		case parseWin("-secondary-reset-at", secondaryFn, "reset"):
-		case strings.HasSuffix(rest, "-limit-name"):
-			famName := strings.TrimSuffix(rest, "-limit-name")
-			if famName != "" {
-				getFam(famName).limitName = val
-			}
-		}
+		applyCodexRateLimitHeader(strings.TrimPrefix(lowerKey, "x-"), val, getFam)
 	}
 
 	var activeNames []string
@@ -216,6 +173,52 @@ func parseCodexRateLimitHeaders(hdr http.Header, providerName, model string) *ll
 		return nil
 	}
 	return buildCodexRateLimits(providerName, model, chosen.primary, chosen.secondary)
+}
+
+func applyCodexRateLimitHeader(rest, val string, getFam func(string) *codexRawFamily) {
+	if famName, ok := strings.CutSuffix(rest, "-limit-name"); ok {
+		if famName != "" {
+			getFam(famName).limitName = val
+		}
+		return
+	}
+	for _, spec := range []struct {
+		suffix    string
+		secondary bool
+		kind      string
+	}{
+		{"-primary-used-percent", false, "pct"},
+		{"-primary-window-minutes", false, "min"},
+		{"-primary-reset-at", false, "reset"},
+		{"-secondary-used-percent", true, "pct"},
+		{"-secondary-window-minutes", true, "min"},
+		{"-secondary-reset-at", true, "reset"},
+	} {
+		famName, ok := strings.CutSuffix(rest, spec.suffix)
+		if !ok || famName == "" {
+			continue
+		}
+		fam := getFam(famName)
+		win := &fam.primary
+		if spec.secondary {
+			win = &fam.secondary
+		}
+		switch spec.kind {
+		case "pct":
+			if f, err := strconv.ParseFloat(val, 64); err == nil {
+				win.usedPercent = &f
+			}
+		case "min":
+			if n, err := strconv.Atoi(val); err == nil && n > 0 {
+				win.windowMinutes = n
+			}
+		case "reset":
+			if n, err := strconv.ParseInt(val, 10, 64); err == nil && n > 0 {
+				win.resetAt = n
+			}
+		}
+		return
+	}
 }
 
 type codexEventWindow struct {

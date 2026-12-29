@@ -28,9 +28,7 @@ func NewCwdExtension(cfg *core.Config, hooks *core.HookRegistry, kernel *core.Ke
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &CwdExtension{
 		Config: cfg,
 		Hooks:  hooks,
@@ -40,39 +38,18 @@ func NewCwdExtension(cfg *core.Config, hooks *core.HookRegistry, kernel *core.Ke
 	}
 }
 
-func (c *CwdExtension) hooks() *core.HookRegistry {
-	if c != nil && c.Hooks != nil {
-		return c.Hooks
-	}
-	return nil
-}
-
-func (c *CwdExtension) ui() *core.UI {
-	if c == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(c.UI)
-}
-
-func (c *CwdExtension) config() *core.Config {
-	if c == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(c.Config, nil)
-}
-
 func (c *CwdExtension) currentCwd() string {
 	if wd, err := os.Getwd(); err == nil && strings.TrimSpace(wd) != "" {
 		return wd
 	}
-	if cfg := c.config(); cfg != nil && strings.TrimSpace(cfg.Cwd) != "" {
+	if cfg := core.ResolveConfig(c.Config, nil); cfg != nil && strings.TrimSpace(cfg.Cwd) != "" {
 		return cfg.Cwd
 	}
 	return "."
 }
 
 func (c *CwdExtension) LoadPromptTemplate() string {
-	return LoadPromptTemplate(c.config(), "cwd", "prompts/cwd.md", "Working directory, your shell starts here: {cwd}")
+	return LoadPromptTemplate(core.ResolveConfig(c.Config, nil), "cwd", "prompts/cwd.md", "Working directory, your shell starts here: {cwd}")
 }
 
 func (c *CwdExtension) onAgentSections(call *core.Call) error {
@@ -93,14 +70,83 @@ func (c *CwdExtension) onAgentSections(call *core.Call) error {
 	return nil
 }
 
-func (c *CwdExtension) runCwdCommand(ctx context.Context, args string) (int, error) {
-	ui := c.ui()
-	fields := core.CommandFieldArgs(ctx, args)
-	if len(fields) == 0 {
-		ui.Write(c.currentCwd()+"\n", core.WriteOptions{})
-		return 0, nil
-	}
+type cwdSnapshot struct {
+	prevWd          string
+	wdErr           error
+	cfg             *core.Config
+	prevCfgCwd      string
+	prevStoreCwd    string
+	hasPrevStoreCwd bool
+}
 
+func (c *CwdExtension) captureCwdSnapshot() cwdSnapshot {
+	prevWd, wdErr := os.Getwd()
+	cfg := core.ResolveConfig(c.Config, nil)
+	snap := cwdSnapshot{
+		prevWd: prevWd,
+		wdErr:  wdErr,
+		cfg:    cfg,
+	}
+	if cfg != nil {
+		snap.prevCfgCwd = cfg.Cwd
+	}
+	if c.Store != nil {
+		snap.prevStoreCwd = c.Store.Cwd()
+		snap.hasPrevStoreCwd = true
+	}
+	return snap
+}
+
+func (c *CwdExtension) restoreCwdSnapshot(ctx context.Context, snap cwdSnapshot, reloadInvoked, hookInvoked bool) {
+	if snap.wdErr == nil && snap.prevWd != "" {
+		_ = os.Chdir(snap.prevWd)
+	}
+	if snap.cfg != nil {
+		snap.cfg.Cwd = snap.prevCfgCwd
+	}
+	if snap.hasPrevStoreCwd {
+		if snap.prevStoreCwd != "" {
+			_ = c.Store.Update("cwd", snap.prevStoreCwd)
+		} else {
+			_ = c.Store.Update("cwd", nil)
+		}
+	}
+	if reloadInvoked {
+		if c.Kernel != nil {
+			_ = c.Kernel.Configure(nil)
+		} else if snap.cfg != nil {
+			_ = snap.cfg.Reload()
+			_ = snap.cfg.ApplyEnv()
+		}
+	}
+	if hookInvoked {
+		prevTarget := snap.prevWd
+		if prevTarget == "" {
+			prevTarget = snap.prevCfgCwd
+		}
+		if hooks := c.Hooks; hooks != nil && prevTarget != "" {
+			_, _ = hooks.InvokeContext(ctx, core.HookCwdReload, nil, prevTarget)
+		}
+	}
+}
+
+func (c *CwdExtension) reloadAfterCwdChange(ctx context.Context, cfg *core.Config) error {
+	switch {
+	case c.ReloadFunc != nil:
+		return c.ReloadFunc(ctx)
+	case c.Kernel != nil:
+		return c.Kernel.Configure(nil)
+	case cfg != nil:
+		if err := cfg.Reload(); err != nil {
+			return err
+		}
+		return cfg.ApplyEnv()
+	default:
+		return nil
+	}
+}
+
+func (c *CwdExtension) resolveTargetCwd(fields []string) (string, error) {
 	rawTarget := strings.TrimSpace(strings.Join(fields, " "))
 	if len(fields) == 1 {
 		rawTarget = fields[0]
@@ -111,103 +157,55 @@ func (c *CwdExtension) runCwdCommand(ctx context.Context, args string) (int, err
 	}
 	absTarget, err := filepath.Abs(expanded)
 	if err != nil {
-		return 1, err
+		return "", err
 	}
 	absTarget = filepath.Clean(absTarget)
-
 	info, err := os.Stat(absTarget)
 	if err != nil {
-		return 1, fmt.Errorf("Verzeichnis nicht erreichbar: %w", err)
+		return "", fmt.Errorf("Verzeichnis nicht erreichbar: %w", err)
 	}
 	if !info.IsDir() {
-		return 1, fmt.Errorf("%q ist kein Verzeichnis", absTarget)
+		return "", fmt.Errorf("%q ist kein Verzeichnis", absTarget)
+	}
+	return absTarget, nil
+}
+
+func (c *CwdExtension) runCwdCommand(ctx context.Context, args string) (int, error) {
+	ui := core.ResolveUI(c.UI)
+	fields := core.CommandFieldArgs(ctx, args)
+	if len(fields) == 0 {
+		ui.Write(c.currentCwd()+"\n", core.WriteOptions{})
+		return 0, nil
 	}
 
-	prevWd, wdErr := os.Getwd()
-	cfg := c.config()
-	var prevCfgCwd string
-	if cfg != nil {
-		prevCfgCwd = cfg.Cwd
-	}
-	var prevStoreCwd string
-	hasPrevStoreCwd := false
-	if c.Store != nil {
-		prevStoreCwd = c.Store.Cwd()
-		hasPrevStoreCwd = true
+	absTarget, err := c.resolveTargetCwd(fields)
+	if err != nil {
+		return 1, err
 	}
 
-	rollback := func(reloadInvoked, hookInvoked bool) {
-		if wdErr == nil && prevWd != "" {
-			_ = os.Chdir(prevWd)
-		}
-		if cfg != nil {
-			cfg.Cwd = prevCfgCwd
-		}
-		if hasPrevStoreCwd {
-			if prevStoreCwd != "" {
-				_ = c.Store.Update("cwd", prevStoreCwd)
-			} else {
-				_ = c.Store.Update("cwd", nil)
-			}
-		}
-		if reloadInvoked {
-			if c.Kernel != nil {
-				_ = c.Kernel.Configure(nil)
-			} else if cfg != nil {
-				_ = cfg.Reload()
-				_ = cfg.ApplyEnv()
-			}
-		}
-		if hookInvoked {
-			prevTarget := prevWd
-			if prevTarget == "" {
-				prevTarget = prevCfgCwd
-			}
-			if hooks := c.hooks(); hooks != nil && prevTarget != "" {
-				_, _ = hooks.InvokeContext(ctx, core.HookCwdReload, nil, prevTarget)
-			}
-		}
-	}
-
+	snap := c.captureCwdSnapshot()
 	if err := os.Chdir(absTarget); err != nil {
 		return 1, fmt.Errorf("Arbeitsverzeichnis wechseln fehlgeschlagen: %w", err)
 	}
 
-	if cfg != nil {
-		cfg.Cwd = absTarget
+	if snap.cfg != nil {
+		snap.cfg.Cwd = absTarget
 	}
 	if c.Store != nil {
 		if err := c.Store.Update("cwd", absTarget); err != nil {
-			rollback(false, false)
+			c.restoreCwdSnapshot(ctx, snap, false, false)
 			return 1, err
 		}
 	}
 
-	switch {
-	case c.ReloadFunc != nil:
-		if err := c.ReloadFunc(ctx); err != nil {
-			rollback(true, false)
-			return 1, err
-		}
-	case c.Kernel != nil:
-		if err := c.Kernel.Configure(nil); err != nil {
-			rollback(true, false)
-			return 1, err
-		}
-	case cfg != nil:
-		if err := cfg.Reload(); err != nil {
-			rollback(true, false)
-			return 1, err
-		}
-		if err := cfg.ApplyEnv(); err != nil {
-			rollback(true, false)
-			return 1, err
-		}
+	if err := c.reloadAfterCwdChange(ctx, snap.cfg); err != nil {
+		c.restoreCwdSnapshot(ctx, snap, true, false)
+		return 1, err
 	}
 
-	if hooks := c.hooks(); hooks != nil {
+	if hooks := c.Hooks; hooks != nil {
 		if _, err := hooks.InvokeContext(ctx, core.HookCwdReload, nil, absTarget); err != nil {
-			rollback(true, true)
+			c.restoreCwdSnapshot(ctx, snap, true, true)
 			return 1, err
 		}
 	}

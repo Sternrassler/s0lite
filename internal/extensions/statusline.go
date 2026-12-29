@@ -41,27 +41,6 @@ func NewStatuslineExtension(cfg *core.Config, hooks *core.HookRegistry, ui *core
 	}
 }
 
-func (s *StatuslineExtension) hooks() *core.HookRegistry {
-	if s != nil && s.Hooks != nil {
-		return s.Hooks
-	}
-	return nil
-}
-
-func (s *StatuslineExtension) ui() *core.UI {
-	if s == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(s.UI)
-}
-
-func (s *StatuslineExtension) config() *core.Config {
-	if s == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(s.Config, nil)
-}
-
 func coerceConfigStringSlice(v any) []string {
 	switch val := v.(type) {
 	case []string:
@@ -91,7 +70,7 @@ func coerceConfigStringSlice(v any) []string {
 
 func (s *StatuslineExtension) rawItems() []Item {
 	var collected []Item
-	res, err := s.hooks().Invoke(core.HookStatuslineItems, func(_ *core.Call) (any, error) {
+	res, err := s.Hooks.Invoke(core.HookStatuslineItems, func(_ *core.Call) (any, error) {
 		return nil, nil
 	}, &collected)
 	if err == nil {
@@ -187,7 +166,7 @@ func (s *StatuslineExtension) Items() []Item {
 	var offMap map[string]bool
 	var hasOff bool
 
-	if cfg := s.config(); cfg != nil {
+	if cfg := core.ResolveConfig(s.Config, nil); cfg != nil {
 		if rawOrder, ok := cfg.Get("status.order"); ok {
 			order = coerceConfigStringSlice(rawOrder)
 		} else if rawOrder, ok := cfg.Get("status", "order"); ok {
@@ -237,7 +216,7 @@ func paintStatusFirstChar(u *core.UI, text string) string {
 // Pack packt Item-Texte mit 2 Leerzeichen Abstand in Zeilen bis width (bricht niemals innerhalb eines Items um)
 // und färbt das erste Zeichen jedes Items als "highlight".
 func (s *StatuslineExtension) Pack(texts []string, width int) []string {
-	u := s.ui()
+	u := core.ResolveUI(s.UI)
 	type packedEntry struct {
 		styled string
 		cells  int
@@ -300,7 +279,7 @@ func (s *StatuslineExtension) Lines(width int) []string {
 
 func (s *StatuslineExtension) linesWithItems(items []Item, width int) []string {
 	if width <= 0 {
-		width = s.ui().Columns()
+		width = core.ResolveUI(s.UI).Columns()
 	}
 	texts := make([]string, 0, len(items))
 	for _, it := range items {
@@ -330,7 +309,7 @@ func (s *StatuslineExtension) onInputAbove(call *core.Call) error {
 		return nil
 	}
 
-	width := s.ui().Columns()
+	width := core.ResolveUI(s.UI).Columns()
 
 	s.mu.Lock()
 	inPreview := s.hasPreview && (box == nil || box == s.previewBox)
@@ -348,7 +327,7 @@ func (s *StatuslineExtension) onInputAbove(call *core.Call) error {
 		items := applyStatuslineOrderAndOff(s.rawItems(), pOrder, true, pOff)
 		lines = s.linesWithItems(items, width)
 		if len(lines) == 0 {
-			lines = []string{s.ui().Paint("(keine aktiven Statusline-Items)", "muted", false)}
+			lines = []string{core.ResolveUI(s.UI).Paint("(keine aktiven Statusline-Items)", "muted", false)}
 		}
 	} else {
 		lines = s.Lines(width)
@@ -368,11 +347,11 @@ func (s *StatuslineExtension) statuslineCommand() core.Command {
 }
 
 func (s *StatuslineExtension) runStatuslineCommand(ctx context.Context, args string) (int, error) {
-	cfg := s.config()
+	cfg := core.ResolveConfig(s.Config, nil)
 	if cfg == nil {
 		return 1, errors.New("keine Konfiguration verfügbar")
 	}
-	ui := s.ui()
+	ui := core.ResolveUI(s.UI)
 	fields := core.CommandFieldArgs(ctx, args)
 	items := s.Items()
 
@@ -380,7 +359,7 @@ func (s *StatuslineExtension) runStatuslineCommand(ctx context.Context, args str
 		return s.applyStatuslineArgs(cfg, ui, items, fields)
 	}
 
-	if !core.Asking(ctx, s.hooks(), ui) {
+	if !core.Asking(ctx, s.Hooks, ui) {
 		var active, off []string
 		for _, it := range items {
 			if it.Off {
@@ -640,7 +619,7 @@ func (s *StatuslineExtension) runStatuslineDialog(ctx context.Context, cfg *core
 		return true
 	}
 
-	_, cancelled, err := tui.RunHookDialog(ctx, s.hooks(), ui, box)
+	_, cancelled, err := tui.RunHookDialog(ctx, s.Hooks, ui, box)
 	if err != nil {
 		return 1, err
 	}

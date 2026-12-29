@@ -20,52 +20,58 @@ func checkMapfileInvocation(cmdName string, args []shellWord, st shellStmt) stri
 		if !strings.HasPrefix(val, "-") || val == "-" {
 			break
 		}
-		flags := val[1:]
-		j := 0
-		for j < len(flags) {
-			ch := flags[j]
-			switch ch {
-			case 't':
-				j++
-			case 'C':
-				var cbWord shellWord
-				if j+1 < len(flags) {
-					cbWord = shellWord{value: flags[j+1:]}
-				} else {
-					if i+1 >= len(args) {
-						return cmdName + "-Option -C ohne Callback ist im Modus enforce blockiert"
-					}
-					i++
-					cbWord = args[i]
-				}
-				if cbWord.isDynamic() {
-					return fmt.Sprintf("dynamischer Callback bei %s -C ist im Modus enforce blockiert", cmdName)
-				}
-				if subIntent, reason := analyzeShellScript(cbWord.value, true); reason != "" {
-					return reason
-				} else if subIntent != nil {
-					return fmt.Sprintf("Delivery-Konstrukt über %s -C (%s) ist im Modus enforce blockiert", cmdName, subIntent.CommandLabel)
-				}
-				j = len(flags)
-			case 'u':
-				return cmdName + " -u (Eingabe aus Dateideskriptor) ist im Modus enforce blockiert"
-			case 'd', 'n', 'O', 's', 'c':
-				if j+1 < len(flags) {
-					j = len(flags)
-				} else {
-					if i+1 >= len(args) {
-						return fmt.Sprintf("%s-Option -%c ohne Wert ist im Modus enforce blockiert", cmdName, ch)
-					}
-					i++
-					j = len(flags)
-				}
-			default:
-				return fmt.Sprintf("unbekannte %s-Option %q ist im Modus enforce blockiert", cmdName, val)
-			}
+		if reason := consumeMapfileShortFlags(cmdName, val, args, &i); reason != "" {
+			return reason
 		}
 		i++
 	}
-	for _, w := range args[i:] {
+	return checkMapfileTargetsAndRedirs(cmdName, args[i:], st)
+}
+
+func consumeMapfileShortFlags(cmdName, val string, args []shellWord, i *int) string {
+	flags := val[1:]
+	for j := 0; j < len(flags); {
+		ch := flags[j]
+		switch ch {
+		case 't':
+			j++
+		case 'C':
+			var cbWord shellWord
+			if j+1 < len(flags) {
+				cbWord = shellWord{value: flags[j+1:]}
+			} else {
+				if *i+1 >= len(args) {
+					return cmdName + "-Option -C ohne Callback ist im Modus enforce blockiert"
+				}
+				*i++
+				cbWord = args[*i]
+			}
+			if cbWord.isDynamic() {
+				return fmt.Sprintf("dynamischer Callback bei %s -C ist im Modus enforce blockiert", cmdName)
+			}
+			if reason := analyzeInlineScriptForLabel(cbWord.value, cmdName+" -C"); reason != "" {
+				return reason
+			}
+			return ""
+		case 'u':
+			return cmdName + " -u (Eingabe aus Dateideskriptor) ist im Modus enforce blockiert"
+		case 'd', 'n', 'O', 's', 'c':
+			if j+1 >= len(flags) {
+				if *i+1 >= len(args) {
+					return fmt.Sprintf("%s-Option -%c ohne Wert ist im Modus enforce blockiert", cmdName, ch)
+				}
+				*i++
+			}
+			return ""
+		default:
+			return fmt.Sprintf("unbekannte %s-Option %q ist im Modus enforce blockiert", cmdName, val)
+		}
+	}
+	return ""
+}
+
+func checkMapfileTargetsAndRedirs(cmdName string, targets []shellWord, st shellStmt) string {
+	for _, w := range targets {
 		if w.isDynamic() {
 			return fmt.Sprintf("dynamische Zielvariable bei %s ist im Modus enforce blockiert", cmdName)
 		}
@@ -99,39 +105,31 @@ func checkGetoptsInvocation(args []shellWord) string {
 	if len(args) == 0 {
 		return ""
 	}
-	i := 0
-	if !args[0].isDynamic() && args[0].value == "--" {
-		i = 1
-	} else if args[0].isDynamic() {
+	if args[0].isDynamic() {
 		for k := 1; k < len(args) && k <= 2; k++ {
-			if k == 1 && args[k].isDynamic() {
-				return "dynamische Zielvariable bei getopts ist im Modus enforce blockiert"
+			if args[k].isDynamic() {
+				if k == 1 {
+					return "dynamische Zielvariable bei getopts ist im Modus enforce blockiert"
+				}
+				continue
 			}
-			if !args[k].isDynamic() {
-				if name := extractShellVarName(args[k].value); isProtectedShellEnvVar(name) {
-					return fmt.Sprintf("Änderung der geschützten Variable %s über getopts ist im Modus enforce blockiert", name)
-				}
-				if reason := checkShellVarSubscript(args[k].value, "getopts"); reason != "" {
-					return reason
-				}
+			if reason := checkGetoptsTargetVar(args[k].value); reason != "" {
+				return reason
 			}
 		}
 		return ""
 	}
+	i := 0
+	if args[0].value == "--" {
+		i = 1
+	}
 	if i+1 >= len(args) {
 		return ""
 	}
-	target := args[i+1]
-	if target.isDynamic() {
+	if args[i+1].isDynamic() {
 		return "dynamische Zielvariable bei getopts ist im Modus enforce blockiert"
 	}
-	if name := extractShellVarName(target.value); isProtectedShellEnvVar(name) {
-		return fmt.Sprintf("Änderung der geschützten Variable %s über getopts ist im Modus enforce blockiert", name)
-	}
-	if reason := checkShellVarSubscript(target.value, "getopts"); reason != "" {
-		return reason
-	}
-	return ""
+	return checkGetoptsTargetVar(args[i+1].value)
 }
 
 func checkLetInvocation(args []shellWord) string {
@@ -658,4 +656,11 @@ func parseLiteralCdDir(args []shellWord) (string, bool, string) {
 		return "", false, "logisches cd mit \"..\" ist wegen möglicher Symlink-Abweichung im Modus enforce blockiert (bitte absoluten Pfad oder cd -P verwenden)"
 	}
 	return pos[0].value, physical, ""
+}
+
+func checkGetoptsTargetVar(val string) string {
+	if name := extractShellVarName(val); isProtectedShellEnvVar(name) {
+		return fmt.Sprintf("Änderung der geschützten Variable %s über getopts ist im Modus enforce blockiert", name)
+	}
+	return checkShellVarSubscript(val, "getopts")
 }

@@ -298,9 +298,7 @@ func NewPluginsExtension(
 	if plugins == nil {
 		plugins = core.NewPluginRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &PluginsExtension{
 		Config:   cfg,
 		Hooks:    hooks,
@@ -313,39 +311,18 @@ func NewPluginsExtension(
 	}
 }
 
-func (p *PluginsExtension) hooks() *core.HookRegistry {
-	if p != nil && p.Hooks != nil {
-		return p.Hooks
-	}
-	return nil
-}
-
 func (p *PluginsExtension) plugins() *core.PluginRegistry {
-	if p != nil && p.Plugins != nil {
-		return p.Plugins
-	}
-	if p != nil && p.Kernel != nil && p.Kernel.Plugins != nil {
-		return p.Kernel.Plugins
-	}
-	return nil
-}
-
-func (p *PluginsExtension) ui() *core.UI {
 	if p == nil {
-		return core.DefaultUI
+		return nil
 	}
-	return core.ResolveUI(p.UI)
+	return core.ResolvePlugins(p.Plugins, p.Kernel)
 }
 
 func (p *PluginsExtension) config() *core.Config {
-	if p != nil && p.Config != nil {
-		return p.Config
+	if p == nil {
+		return core.ResolveConfig(nil, nil)
 	}
-	if p != nil && p.Kernel != nil && p.Kernel.Config != nil {
-		return p.Kernel.Config
-	}
-	cfg, _ := core.DefaultConfig()
-	return cfg
+	return core.ResolveConfig(p.Config, p.Kernel)
 }
 
 func (p *PluginsExtension) currentCwd() string {
@@ -471,14 +448,16 @@ func (p *PluginsExtension) onKernelConfigure(_ *core.Call) error {
 	p.mu.Unlock()
 	if key != prev {
 		if cfg := p.config(); cfg != nil {
-			_ = cfg.Reload()
+			if err := cfg.Reload(); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
 
 func (p *PluginsExtension) onKernelStart(_ *core.Call) error {
-	ui := p.ui()
+	ui := core.ResolveUI(p.UI)
 	found := p.plugins().Found(p.currentCwd())
 	missing := p.missingConfiguredPlugins(found)
 	for _, name := range missing {
@@ -532,7 +511,7 @@ func (p *PluginsExtension) Changed(ctx context.Context, summary string) error {
 		p.plugins().Load(cfg.Cwd, cfg)
 	}
 
-	if _, err := p.hooks().InvokeContext(ctx, core.HookPluginsChanged, nil, summary); err != nil {
+	if _, err := p.Hooks.InvokeContext(ctx, core.HookPluginsChanged, nil, summary); err != nil {
 		return err
 	}
 	if p.Skills != nil {
@@ -551,7 +530,7 @@ func (p *PluginsExtension) Changed(ctx context.Context, summary string) error {
 		}
 	}
 
-	ui := p.ui()
+	ui := core.ResolveUI(p.UI)
 	for _, w := range warnings {
 		ui.Write("  ! "+termtext.SanitizeTerminalText(w)+"\n", core.WriteOptions{Color: "warning"})
 	}
@@ -563,7 +542,7 @@ func (p *PluginsExtension) Changed(ctx context.Context, summary string) error {
 	if p.Agent != nil {
 		_ = p.Agent.Note(ctx, "plugins", noteText)
 	} else {
-		_, _ = p.hooks().InvokeContext(ctx, core.HookAgentNote, nil, "plugins", noteText)
+		_, _ = p.Hooks.InvokeContext(ctx, core.HookAgentNote, nil, "plugins", noteText)
 	}
 	return nil
 }
@@ -656,7 +635,7 @@ func (p *PluginsExtension) Scan(ctx context.Context, source string) ([]ScanNode,
 			node.Enabled = reg.Enabled(existing, cfg)
 		}
 
-		res, err := p.hooks().InvokeContext(ctx, core.HookPluginsManifest, func(_ context.Context, _ *core.Call) (any, error) {
+		res, err := p.Hooks.InvokeContext(ctx, core.HookPluginsManifest, func(_ context.Context, _ *core.Call) (any, error) {
 			return nil, fmt.Errorf("keine Plugin-Quelle für %q registriert", src.Kind)
 		}, src)
 		if err != nil {
@@ -694,31 +673,34 @@ func (p *PluginsExtension) Scan(ctx context.Context, source string) ([]ScanNode,
 		ancestors[src.Name] = true
 		defer delete(ancestors, src.Name)
 
-		depKeys := make([]string, 0, len(meta.Dependencies))
-		for k := range meta.Dependencies {
-			depKeys = append(depKeys, k)
-		}
-		slices.Sort(depKeys)
-
-		for _, depKey := range depKeys {
-			depWanted := meta.Dependencies[depKey]
-			depSrc, parseErr := parsePluginSource(depKey)
-			if parseErr != nil {
-				nodes = append(nodes, ScanNode{
-					Source:   PluginSource{Raw: depKey, Name: depKey},
-					Depth:    depth + 1,
-					Wanted:   depWanted,
-					Err:      parseErr,
-					Problems: []string{parseErr.Error()},
-				})
-				continue
-			}
-			walk(depSrc, depth+1, depWanted)
-		}
+		walkSortedPluginDeps(meta.Dependencies, depth+1, &nodes, walk)
 	}
 
 	walk(rootSrc, 0, "")
 	return nodes, nil
+}
+
+func walkSortedPluginDeps(deps map[string]string, nextDepth int, nodes *[]ScanNode, walk func(PluginSource, int, string)) {
+	depKeys := make([]string, 0, len(deps))
+	for k := range deps {
+		depKeys = append(depKeys, k)
+	}
+	slices.Sort(depKeys)
+	for _, depKey := range depKeys {
+		depWanted := deps[depKey]
+		depSrc, parseErr := parsePluginSource(depKey)
+		if parseErr != nil {
+			*nodes = append(*nodes, ScanNode{
+				Source:   PluginSource{Raw: depKey, Name: depKey},
+				Depth:    nextDepth,
+				Wanted:   depWanted,
+				Err:      parseErr,
+				Problems: []string{parseErr.Error()},
+			})
+			continue
+		}
+		walk(depSrc, nextDepth, depWanted)
+	}
 }
 
 // Report formatiert das Scan-Ergebnis als eingerückten Baum.

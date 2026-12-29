@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -206,35 +205,9 @@ func (a *anthropicAdapter) Models(ctx context.Context, client *llm.Client, provi
 	return ids, nil
 }
 
-func positiveIntFromAny(v any) int {
-	switch val := v.(type) {
-	case int:
-		if val > 0 {
-			return val
-		}
-	case int64:
-		if val > 0 {
-			return int(val)
-		}
-	case float64:
-		if val > 0 {
-			return int(val)
-		}
-	case json.Number:
-		if n, err := val.Int64(); err == nil && n > 0 {
-			return int(n)
-		}
-	case string:
-		if n, err := strconv.Atoi(strings.TrimSpace(val)); err == nil && n > 0 {
-			return n
-		}
-	}
-	return 0
-}
-
 func (a *anthropicAdapter) resolveMaxTokens(ctx context.Context, client *llm.Client, req llm.Request) int {
 	if req.Body != nil {
-		if n := positiveIntFromAny(req.Body["max_tokens"]); n > 0 {
+		if n := core.PositiveIntFromAny(req.Body["max_tokens"]); n > 0 {
 			return n
 		}
 	}
@@ -284,8 +257,44 @@ func (a *anthropicAdapter) resolveMaxTokens(ctx context.Context, client *llm.Cli
 	return info.MaxTokens
 }
 
-func convertPartsToAnthropicBlocks(parts []llm.ContentPart) []map[string]any {
-	blocks := make([]map[string]any, 0, len(parts))
+type anthropicImageSource struct {
+	Type      string `json:"type"`
+	MediaType string `json:"media_type,omitempty"`
+	Data      string `json:"data,omitempty"`
+	URL       string `json:"url,omitempty"`
+}
+
+type anthropicTextOrImageBlock struct {
+	Type   string                `json:"type"`
+	Text   string                `json:"text,omitempty"`
+	Source *anthropicImageSource `json:"source,omitempty"`
+}
+
+type anthropicToolUseBlock struct {
+	Type  string `json:"type"`
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Input any    `json:"input"`
+}
+
+type anthropicToolResultBlock struct {
+	Type      string `json:"type"`
+	ToolUseID string `json:"tool_use_id"`
+	Content   any    `json:"content"`
+}
+
+type anthropicCacheControl struct {
+	Type string `json:"type"`
+}
+
+type anthropicToolDef struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	InputSchema any    `json:"input_schema"`
+}
+
+func convertPartsToAnthropicBlocks(parts []llm.ContentPart) []any {
+	blocks := make([]any, 0, len(parts))
 	for _, p := range parts {
 		if p.Type == llm.ContentTypeImageURL || p.ImageURL != nil {
 			if p.ImageURL == nil {
@@ -296,30 +305,20 @@ func convertPartsToAnthropicBlocks(parts []llm.ContentPart) []map[string]any {
 				continue
 			}
 			if mime, data, ok := llm.ParseBase64DataURI(imgURL); ok {
-				blocks = append(blocks, map[string]any{
-					"type": "image",
-					"source": map[string]any{
-						"type":       "base64",
-						"media_type": mime,
-						"data":       data,
-					},
+				blocks = append(blocks, anthropicTextOrImageBlock{
+					Type:   "image",
+					Source: &anthropicImageSource{Type: "base64", MediaType: mime, Data: data},
 				})
 			} else {
-				blocks = append(blocks, map[string]any{
-					"type": "image",
-					"source": map[string]any{
-						"type": "url",
-						"url":  imgURL,
-					},
+				blocks = append(blocks, anthropicTextOrImageBlock{
+					Type:   "image",
+					Source: &anthropicImageSource{Type: "url", URL: imgURL},
 				})
 			}
 			continue
 		}
 		if p.Text != "" {
-			blocks = append(blocks, map[string]any{
-				"type": "text",
-				"text": p.Text,
-			})
+			blocks = append(blocks, anthropicTextOrImageBlock{Type: "text", Text: p.Text})
 		}
 	}
 	return blocks
@@ -327,24 +326,20 @@ func convertPartsToAnthropicBlocks(parts []llm.ContentPart) []map[string]any {
 
 type anthropicTurn struct {
 	Role    string `json:"role"`
-	Content any    `json:"content"`
+	Content []any  `json:"content"`
 }
 
-func appendTurnBlocks(turns []anthropicTurn, role string, blocks []map[string]any) []anthropicTurn {
+func appendTurnBlocks(turns []anthropicTurn, role string, blocks []any) []anthropicTurn {
 	if len(blocks) == 0 {
 		return turns
 	}
 	if n := len(turns); n > 0 && turns[n-1].Role == role {
-		existing, _ := turns[n-1].Content.([]map[string]any)
-		merged := make([]map[string]any, 0, len(existing)+len(blocks))
-		merged = append(merged, existing...)
-		merged = append(merged, blocks...)
-		turns[n-1].Content = merged
+		turns[n-1].Content = append(turns[n-1].Content, blocks...)
 		return turns
 	}
 	return append(turns, anthropicTurn{
 		Role:    role,
-		Content: blocks,
+		Content: append([]any(nil), blocks...),
 	})
 }
 
@@ -359,7 +354,7 @@ func buildAnthropicPayload(req llm.Request, maxTokens int, useSavedBlocks bool) 
 	payload["max_tokens"] = maxTokens
 	payload["stream"] = true
 	if _, exists := payload["cache_control"]; !exists {
-		payload["cache_control"] = map[string]any{"type": "ephemeral"}
+		payload["cache_control"] = anthropicCacheControl{Type: "ephemeral"}
 	}
 
 	var sysParts []string
@@ -388,37 +383,34 @@ func buildAnthropicPayload(req llm.Request, maxTokens int, useSavedBlocks bool) 
 			if hasImage {
 				contentVal = convertPartsToAnthropicBlocks(parts)
 			}
-			block := map[string]any{
-				"type":        "tool_result",
-				"tool_use_id": msg.ToolCallID,
-				"content":     contentVal,
+			block := anthropicToolResultBlock{
+				Type:      "tool_result",
+				ToolUseID: msg.ToolCallID,
+				Content:   contentVal,
 			}
-			turns = appendTurnBlocks(turns, "user", []map[string]any{block})
+			turns = appendTurnBlocks(turns, "user", []any{block})
 		case llm.RoleAssistant:
 			if useSavedBlocks && msg.Extras != nil {
-				if saved := llm.ExtractSavedMaps(msg.Extras["anthropic.content"]); len(saved) > 0 {
+				if saved := llm.ExtractSavedItems(msg.Extras["anthropic.content"]); len(saved) > 0 {
 					usedSavedBlocks = true
 					turns = appendTurnBlocks(turns, "assistant", saved)
 					continue
 				}
 			}
-			var blocks []map[string]any
+			var blocks []any
 			if txt := msg.Text(); txt != "" {
-				blocks = append(blocks, map[string]any{
-					"type": "text",
-					"text": txt,
-				})
+				blocks = append(blocks, anthropicTextOrImageBlock{Type: "text", Text: txt})
 			}
 			for _, tc := range msg.ToolCalls {
 				id := tc.ID
 				if id == "" {
 					id = llm.GenerateToolCallID()
 				}
-				blocks = append(blocks, map[string]any{
-					"type":  "tool_use",
-					"id":    id,
-					"name":  tc.Function.Name,
-					"input": llm.ParseJSONObjectArgs(tc.Function.Arguments),
+				blocks = append(blocks, anthropicToolUseBlock{
+					Type:  "tool_use",
+					ID:    id,
+					Name:  tc.Function.Name,
+					Input: llm.ParseJSONObjectArgs(tc.Function.Arguments),
 				})
 			}
 			turns = appendTurnBlocks(turns, "assistant", blocks)
@@ -433,27 +425,31 @@ func buildAnthropicPayload(req llm.Request, maxTokens int, useSavedBlocks bool) 
 	payload["messages"] = turns
 
 	if len(req.Tools) > 0 {
-		toolsOut := make([]map[string]any, 0, len(req.Tools))
-		for _, td := range req.Tools {
-			schema := map[string]any{"type": "object", "properties": map[string]any{}}
-			if td.Function.Parameters != nil {
-				schema = llm.CloneAnyValue(td.Function.Parameters).(map[string]any)
-			}
-			toolObj := map[string]any{
-				"name":         td.Function.Name,
-				"input_schema": schema,
-			}
-			if td.Function.Description != "" {
-				toolObj["description"] = td.Function.Description
-			}
-			toolsOut = append(toolsOut, toolObj)
-		}
-		payload["tools"] = toolsOut
+		payload["tools"] = buildAnthropicToolDefs(req.Tools)
 	} else {
 		delete(payload, "tools")
 	}
 
 	return payload, usedSavedBlocks
+}
+
+func buildAnthropicToolDefs(tools []llm.ToolDef) []anthropicToolDef {
+	toolsOut := make([]anthropicToolDef, 0, len(tools))
+	for _, td := range tools {
+		var schema any = struct {
+			Type       string   `json:"type"`
+			Properties struct{} `json:"properties"`
+		}{Type: "object"}
+		if td.Function.Parameters != nil {
+			schema = llm.CloneAnyValue(td.Function.Parameters)
+		}
+		toolsOut = append(toolsOut, anthropicToolDef{
+			Name:        td.Function.Name,
+			Description: td.Function.Description,
+			InputSchema: schema,
+		})
+	}
+	return toolsOut
 }
 
 func (a *anthropicAdapter) onRateLimits(call *core.Call) error {

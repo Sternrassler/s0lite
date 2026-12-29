@@ -4,12 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
+
+	"github.com/Sternrassler/s0lite/internal/core"
 )
 
 // Counter holds aggregated, content-free usage metrics for a single target.
@@ -86,61 +86,18 @@ func (s *Store) withFileLock(fn func() error) error {
 	if s.path == "" {
 		return fn()
 	}
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	lockPath := s.path + ".lock"
-	lf, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = lf.Close() }()
-	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
-	defer func() { _ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN) }()
-	return fn()
+	return core.Locked(s.path+".lock", fn)
 }
 
 func (s *Store) saveLocked() error {
 	if s.path == "" {
 		return nil
 	}
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
 	raw, err := json.MarshalIndent(s.data, "", "  ")
 	if err != nil {
 		return err
 	}
-	raw = append(raw, '\n')
-	f, err := os.CreateTemp(dir, "counters-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if _, err := f.Write(raw); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, s.path)
+	return core.AtomicWriteFileFixedMode(s.path, append(raw, '\n'), 0o600)
 }
 
 func mergeBucket(dst, src Bucket) {
@@ -249,7 +206,9 @@ func (s *Store) Query(period, kindFilter string) (label string, rows []Row, err 
 		}
 		now := s.now().UTC()
 		if s.rollupLocked(now) {
-			_ = s.saveLocked()
+			if err := s.saveLocked(); err != nil {
+				return err
+			}
 		}
 
 		kindFilter = strings.TrimSpace(strings.ToLower(kindFilter))

@@ -196,9 +196,7 @@ func NewExtension(
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	if cfg == nil && kernel != nil && kernel.Config != nil {
 		cfg = kernel.Config
 	}
@@ -235,13 +233,6 @@ func NewExtension(
 	return ext
 }
 
-func (e *Extension) hooks() *core.HookRegistry {
-	if e != nil && e.Hooks != nil {
-		return e.Hooks
-	}
-	return nil
-}
-
 func (e *Extension) store() *chat.Store {
 	if e == nil {
 		return nil
@@ -250,13 +241,6 @@ func (e *Extension) store() *chat.Store {
 		return e.Store
 	}
 	return e.lifecycle.discoveredStore.Load()
-}
-
-func (e *Extension) ui() *core.UI {
-	if e == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(e.UI)
 }
 
 func (e *Extension) persistentConfig() *core.Config {
@@ -283,13 +267,13 @@ func (e *Extension) client() *llm.Client {
 	if e != nil && e.Agent != nil && e.Agent.Client != nil {
 		return e.Agent.Client
 	}
-	if h := e.hooks(); h != nil {
+	if h := e.Hooks; h != nil {
 		return llm.NewClient(e.config(), h, nil)
 	}
 	if llm.DefaultClient != nil {
 		return llm.DefaultClient
 	}
-	return llm.NewClient(e.config(), e.hooks(), nil)
+	return llm.NewClient(e.config(), e.Hooks, nil)
 }
 
 func (e *Extension) tracker() *cascade.WriterTracker {
@@ -297,13 +281,6 @@ func (e *Extension) tracker() *cascade.WriterTracker {
 		return e.Tracker
 	}
 	return cascade.NewWriterTracker(e.config(), e.store())
-}
-
-func (e *Extension) now() time.Time {
-	if e != nil && e.Now != nil {
-		return e.Now()
-	}
-	return time.Now().UTC()
 }
 
 func (e *Extension) refresh() {
@@ -345,7 +322,7 @@ func (e *Extension) isPluginActive() bool {
 	if cfg := e.persistentConfig(); cfg != nil {
 		return core.PluginEnabledInConfig(cfg, cascade.PluginName, true)
 	}
-	if defCfg, err := core.DefaultConfig(); err == nil && defCfg != nil {
+	if defCfg := core.ResolveConfig(nil, nil); defCfg != nil {
 		return core.PluginEnabledInConfig(defCfg, cascade.PluginName, true)
 	}
 	return true

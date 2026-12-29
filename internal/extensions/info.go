@@ -52,9 +52,7 @@ func NewInfoExtension(
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &InfoExtension{
 		Config:  cfg,
 		Hooks:   hooks,
@@ -67,34 +65,6 @@ func NewInfoExtension(
 		Skills:  skillsExt,
 		Model:   modelExt,
 	}
-}
-
-func (i *InfoExtension) hooks() *core.HookRegistry {
-	if i != nil && i.Hooks != nil {
-		return i.Hooks
-	}
-	return nil
-}
-
-func (i *InfoExtension) plugins() *core.PluginRegistry {
-	if i != nil && i.Plugins != nil {
-		return i.Plugins
-	}
-	return nil
-}
-
-func (i *InfoExtension) ui() *core.UI {
-	if i == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(i.UI)
-}
-
-func (i *InfoExtension) config() *core.Config {
-	if i == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(i.Config, nil)
 }
 
 func (i *InfoExtension) currentCwd() string {
@@ -117,7 +87,7 @@ func (i *InfoExtension) headerExt(cfg *core.Config) *HeaderExtension {
 		}
 		return i.Header
 	}
-	return NewHeaderExtension(cfg, i.hooks(), i.plugins(), i.ui(), i.Context, i.Skills)
+	return NewHeaderExtension(cfg, i.Hooks, i.Plugins, core.ResolveUI(i.UI), i.Context, i.Skills)
 }
 
 func (i *InfoExtension) contextExt(cfg *core.Config) *ContextExtension {
@@ -129,21 +99,21 @@ func (i *InfoExtension) contextExt(cfg *core.Config) *ContextExtension {
 		}
 		return i.Context
 	}
-	return NewContextExtension(cfg, i.hooks())
+	return NewContextExtension(cfg, i.Hooks)
 }
 
 func (i *InfoExtension) skillsExt(cfg *core.Config) *SkillsExtension {
 	if i != nil && i.Skills != nil {
 		return i.Skills
 	}
-	return NewSkillsExtension(cfg, i.hooks(), i.plugins())
+	return NewSkillsExtension(cfg, i.Hooks, i.Plugins)
 }
 
 func (i *InfoExtension) modelExt(cfg *core.Config) *ModelExtension {
 	if i != nil && i.Model != nil {
 		return i.Model
 	}
-	return NewModelExtension(cfg, i.hooks(), i.Client, i.ui())
+	return NewModelExtension(cfg, i.Hooks, i.Client, core.ResolveUI(i.UI))
 }
 
 func filterNonEmptySections(sections []InfoSection) []InfoSection {
@@ -172,7 +142,7 @@ func (i *InfoExtension) Collect(ctx context.Context) ([]InfoSection, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	cfg := i.config()
+	cfg := core.ResolveConfig(i.Config, nil)
 	cwd := i.currentCwd()
 
 	exeFn := os.Executable
@@ -241,9 +211,24 @@ func (i *InfoExtension) Collect(ctx context.Context) ([]InfoSection, error) {
 		sections = append(sections, InfoSection{Title: "Context", Lines: ordered})
 	}
 
-	if reg := i.plugins(); reg != nil {
-		found := reg.Found(cwd)
-		if len(found) > 0 {
+	sections = i.appendPluginsAndSkillsSections(sections, cfg, cwd)
+
+	hookExtras := make(map[string]any)
+	res, err := i.Hooks.InvokeContext(ctx, core.HookExtensionsInfo, func(_ context.Context, _ *core.Call) (any, error) {
+		return &sections, nil
+	}, &sections, hookExtras)
+	if err != nil {
+		return nil, err
+	}
+
+	sections = appendHookSessionSocket(sections, sessionIdx, socket, hookExtras)
+	sections = appendExtraInfoSections(sections, res)
+	return filterNonEmptySections(sections), nil
+}
+
+func (i *InfoExtension) appendPluginsAndSkillsSections(sections []InfoSection, cfg *core.Config, cwd string) []InfoSection {
+	if reg := i.Plugins; reg != nil {
+		if found := reg.Found(cwd); len(found) > 0 {
 			pluginLines := make([]string, 0, len(found))
 			for _, p := range found {
 				status := "off"
@@ -261,7 +246,6 @@ func (i *InfoExtension) Collect(ctx context.Context) ([]InfoSection, error) {
 			sections = append(sections, InfoSection{Title: "Plugins", Lines: pluginLines})
 		}
 	}
-
 	if skills := i.skillsExt(cfg).Skills(); len(skills) > 0 {
 		skillLines := make([]string, 0, len(skills))
 		for _, sk := range skills {
@@ -269,43 +253,42 @@ func (i *InfoExtension) Collect(ctx context.Context) ([]InfoSection, error) {
 		}
 		sections = append(sections, InfoSection{Title: "Skills", Lines: skillLines})
 	}
+	return sections
+}
 
-	hookExtras := make(map[string]any)
-	res, err := i.hooks().InvokeContext(ctx, core.HookExtensionsInfo, func(_ context.Context, _ *core.Call) (any, error) {
-		return &sections, nil
-	}, &sections, hookExtras)
-	if err != nil {
-		return nil, err
+func appendHookSessionSocket(sections []InfoSection, sessionIdx int, socket string, hookExtras map[string]any) []InfoSection {
+	sock, ok := hookExtras["session_socket"].(string)
+	if !ok {
+		return sections
 	}
-
-	if sock, ok := hookExtras["session_socket"].(string); ok {
-		sock = strings.TrimSpace(sock)
-		if sock != "" && sock != socket {
-			sockLine := "Session socket: " + sock
-			if sessionIdx >= 0 {
-				sections[sessionIdx].Lines = append(sections[sessionIdx].Lines, sockLine)
-			} else {
-				sections = append(sections, InfoSection{Title: "Session", Lines: []string{sockLine}})
-			}
-		}
+	sock = strings.TrimSpace(sock)
+	if sock == "" || sock == socket {
+		return sections
 	}
+	sockLine := "Session socket: " + sock
+	if sessionIdx >= 0 {
+		sections[sessionIdx].Lines = append(sections[sessionIdx].Lines, sockLine)
+		return sections
+	}
+	return append(sections, InfoSection{Title: "Session", Lines: []string{sockLine}})
+}
 
+func appendExtraInfoSections(sections []InfoSection, res any) []InfoSection {
 	switch extra := res.(type) {
 	case []InfoSection:
-		sections = append(sections, extra...)
+		return append(sections, extra...)
 	case InfoSection:
-		sections = append(sections, extra)
+		return append(sections, extra)
 	case string:
 		if strings.TrimSpace(extra) != "" {
-			sections = append(sections, InfoSection{Title: "Extra", Lines: []string{extra}})
+			return append(sections, InfoSection{Title: "Extra", Lines: []string{extra}})
 		}
 	case []string:
 		if len(extra) > 0 {
-			sections = append(sections, InfoSection{Title: "Extra", Lines: extra})
+			return append(sections, InfoSection{Title: "Extra", Lines: extra})
 		}
 	}
-
-	return filterNonEmptySections(sections), nil
+	return sections
 }
 
 func (i *InfoExtension) runInfoCommand(ctx context.Context, _ string) (int, error) {
@@ -313,7 +296,7 @@ func (i *InfoExtension) runInfoCommand(ctx context.Context, _ string) (int, erro
 	if err != nil {
 		return 1, err
 	}
-	ui := i.ui()
+	ui := core.ResolveUI(i.UI)
 	for idx, sec := range sections {
 		if idx > 0 {
 			ui.Write("\n", core.WriteOptions{})

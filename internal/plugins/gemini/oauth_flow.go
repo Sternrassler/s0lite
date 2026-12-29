@@ -79,9 +79,7 @@ func (a *geminiAdapter) onChooseProvider(call *core.Call) error {
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 
 	if !core.Asking(ctx, hooks, ui) {
 		return nil

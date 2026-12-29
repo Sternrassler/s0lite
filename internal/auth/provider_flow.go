@@ -322,3 +322,12 @@ func ResolveTokenExpiry(toks EnvTokens, fallbackJWTExp bool) (time.Time, bool) {
 	}
 	return time.Time{}, false
 }
+
+// ParseDurationSeconds konvertiert einen dynamischen Sekundenwert (Zahl/String) in time.Duration
+// oder liefert fallback bei ungültigen/nicht-positiven Werten.
+func ParseDurationSeconds(v any, fallback time.Duration) time.Duration {
+	if n := core.PositiveIntFromAny(v); n > 0 {
+		return time.Duration(n) * time.Second
+	}
+	return fallback
+}

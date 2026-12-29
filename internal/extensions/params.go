@@ -28,27 +28,6 @@ func NewParamsExtension(cfg *core.Config, hooks *core.HookRegistry, ui *core.UI)
 	}
 }
 
-func (p *ParamsExtension) hooks() *core.HookRegistry {
-	if p != nil && p.Hooks != nil {
-		return p.Hooks
-	}
-	return nil
-}
-
-func (p *ParamsExtension) ui() *core.UI {
-	if p == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(p.UI)
-}
-
-func (p *ParamsExtension) config() *core.Config {
-	if p == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(p.Config, nil)
-}
-
 func mapAtPath(cfg *core.Config, path ...string) map[string]any {
 	if cfg == nil {
 		return nil
@@ -85,7 +64,7 @@ func mergeBody(cfg *core.Config, providerName, modelID string, providerBody, ext
 }
 
 func (p *ParamsExtension) resolveCurrent(ctx context.Context) (llm.Current, error) {
-	cfg := p.config()
+	cfg := core.ResolveConfig(p.Config, nil)
 	provName, modelID := core.ActiveProviderAndModel(cfg)
 	var prov llm.Provider
 	if provName != "" {
@@ -100,7 +79,7 @@ func (p *ParamsExtension) resolveCurrent(ctx context.Context) (llm.Current, erro
 		Provider: prov,
 		Model:    modelID,
 	}
-	res, err := p.hooks().InvokeContext(ctx, core.HookLLMCurrent, func(_ context.Context, _ *core.Call) (any, error) {
+	res, err := p.Hooks.InvokeContext(ctx, core.HookLLMCurrent, func(_ context.Context, _ *core.Call) (any, error) {
 		return initial, nil
 	}, initial)
 	if err != nil {
@@ -121,7 +100,7 @@ func (p *ParamsExtension) onLLMCurrent(call *core.Call) error {
 	if call == nil {
 		return nil
 	}
-	cfg := p.config()
+	cfg := core.ResolveConfig(p.Config, nil)
 
 	var cur llm.Current
 	isPtr := false
@@ -212,11 +191,11 @@ func resolveParamTargetPath(rawPath, activeProvider, activeModel string) ([]stri
 }
 
 func (p *ParamsExtension) runParamsCommand(ctx context.Context, args string) (int, error) {
-	cfg := p.config()
+	cfg := core.ResolveConfig(p.Config, nil)
 	if cfg == nil {
 		return 1, errors.New("keine Konfiguration verfügbar")
 	}
-	ui := p.ui()
+	ui := core.ResolveUI(p.UI)
 	fields := core.CommandFieldArgs(ctx, args)
 
 	cur, err := p.resolveCurrent(ctx)

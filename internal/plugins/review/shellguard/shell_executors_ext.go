@@ -25,58 +25,63 @@ func checkScriptInvocation(assigns []envAssign, args []shellWord) string {
 		}
 		switch {
 		case val == "-c" || val == "--command":
-			if i+1 >= len(args) {
-				return fmt.Sprintf("script %s ohne Kommando ist im Modus enforce blockiert", val)
-			}
-			next := args[i+1]
-			if next.isDynamic() {
-				return fmt.Sprintf("dynamisches Kommando bei script %s ist im Modus enforce blockiert", val)
-			}
-			if subIntent, reason := analyzeShellScript(next.value, true); reason != "" {
+			if reason := checkNextArgInlineScript(args, &i, "script "+val); reason != "" {
 				return reason
-			} else if subIntent != nil {
-				return fmt.Sprintf("Delivery-Konstrukt über script %s (%s) ist im Modus enforce blockiert", val, subIntent.CommandLabel)
 			}
-			i++
 		case strings.HasPrefix(val, "--command="):
-			cmdStr := strings.TrimPrefix(val, "--command=")
-			if subIntent, reason := analyzeShellScript(cmdStr, true); reason != "" {
+			if reason := analyzeInlineScriptForLabel(strings.TrimPrefix(val, "--command="), "script --command"); reason != "" {
 				return reason
-			} else if subIntent != nil {
-				return fmt.Sprintf("Delivery-Konstrukt über script --command (%s) ist im Modus enforce blockiert", subIntent.CommandLabel)
 			}
-		case val == "-B" || val == "--log-io" || val == "-I" || val == "--log-in" ||
-			val == "-O" || val == "--log-out" || val == "-T" || val == "--log-timing" ||
-			val == "-o" || val == "--output-limit" || val == "-E" || val == "--echo":
+		case isScriptArgFlag(val):
 			i++
 		case !strings.HasPrefix(val, "--") && len(val) > 1:
-			flags := val[1:]
-			for j := 0; j < len(flags); j++ {
-				switch flags[j] {
-				case 'c':
-					if reason := checkFlagInlineScript(flags, j, args, &i, "script -c"); reason != "" {
-						return reason
-					}
-					j = len(flags)
-				case 'B', 'I', 'O', 'T', 'o', 'E':
-					if j+1 >= len(flags) && i+1 < len(args) {
-						i++
-					}
-					j = len(flags)
-				}
+			if reason := consumeClusteredInlineScriptFlags(val[1:], args, &i, 'c', "BITEoO", "script -c"); reason != "" {
+				return reason
 			}
 		}
 	}
 	return ""
 }
 
-func analyzeFlockCmdString(cmdStr string) string {
+func analyzeInlineScriptForLabel(cmdStr, label string) string {
 	if subIntent, reason := analyzeShellScript(cmdStr, true); reason != "" {
 		return reason
 	} else if subIntent != nil {
-		return fmt.Sprintf("Delivery-Konstrukt über flock -c (%s) ist im Modus enforce blockiert", subIntent.CommandLabel)
+		return fmt.Sprintf("Delivery-Konstrukt über %s (%s) ist im Modus enforce blockiert", label, subIntent.CommandLabel)
 	}
 	return ""
+}
+
+func checkNextArgInlineScript(args []shellWord, i *int, label string) string {
+	if *i+1 >= len(args) {
+		return label + " ohne Kommando ist im Modus enforce blockiert"
+	}
+	next := args[*i+1]
+	if next.isDynamic() {
+		return fmt.Sprintf("dynamisches Kommando bei %s ist im Modus enforce blockiert", label)
+	}
+	*i++
+	return analyzeInlineScriptForLabel(next.value, label)
+}
+
+func consumeClusteredInlineScriptFlags(flags string, args []shellWord, i *int, scriptFlag byte, argFlags, label string) string {
+	for j := 0; j < len(flags); j++ {
+		ch := flags[j]
+		if ch == scriptFlag {
+			return checkFlagInlineScript(flags, j, args, i, label)
+		}
+		if strings.IndexByte(argFlags, ch) >= 0 {
+			if j+1 >= len(flags) && *i+1 < len(args) {
+				*i++
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+func analyzeFlockCmdString(cmdStr string) string {
+	return analyzeInlineScriptForLabel(cmdStr, "flock -c")
 }
 
 func skipFlockFlags(args []shellWord) (int, string) {
@@ -440,25 +445,10 @@ func scanLiteralDeliveryWords(label string, args []shellWord) string {
 }
 
 func checkFlagInlineScript(flags string, j int, args []shellWord, i *int, label string) string {
-	var cmdStr string
 	if j+1 < len(flags) {
-		cmdStr = flags[j+1:]
-	} else {
-		if *i+1 >= len(args) {
-			return label + " ohne Kommando ist im Modus enforce blockiert"
-		}
-		if args[*i+1].isDynamic() {
-			return fmt.Sprintf("dynamisches Kommando bei %s ist im Modus enforce blockiert", label)
-		}
-		cmdStr = args[*i+1].value
-		*i++
+		return analyzeInlineScriptForLabel(flags[j+1:], label)
 	}
-	if subIntent, reason := analyzeShellScript(cmdStr, true); reason != "" {
-		return reason
-	} else if subIntent != nil {
-		return fmt.Sprintf("Delivery-Konstrukt über %s (%s) ist im Modus enforce blockiert", label, subIntent.CommandLabel)
-	}
-	return ""
+	return checkNextArgInlineScript(args, i, label)
 }
 
 func scanSshShortFlags(w shellWord, flags string, args []shellWord, i *int) string {
@@ -489,4 +479,13 @@ func scanSshShortFlags(w shellWord, flags string, args []shellWord, i *int) stri
 		return ""
 	}
 	return ""
+}
+
+func isScriptArgFlag(val string) bool {
+	switch val {
+	case "-B", "--log-io", "-I", "--log-in", "-O", "--log-out", "-T", "--log-timing", "-o", "--output-limit", "-E", "--echo":
+		return true
+	default:
+		return false
+	}
 }

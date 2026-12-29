@@ -25,9 +25,7 @@ func flattenSingleLine(s string) string {
 }
 
 func buildTerminalsCommand(mgr *Manager, ui *core.UI) core.Command {
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return core.Command{
 		Name:        "terminals",
 		Description: "Listet laufende Terminal-Sessions auf oder beendet sie",

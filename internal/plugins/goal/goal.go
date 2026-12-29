@@ -96,9 +96,7 @@ func NewExtension(
 	if hooks == nil {
 		hooks = core.NewHookRegistry()
 	}
-	if ui == nil {
-		ui = core.DefaultUI
-	}
+	ui = core.ResolveUI(ui)
 	return &Extension{
 		Config: cfg,
 		Hooks:  hooks,
@@ -110,20 +108,6 @@ func NewExtension(
 		Steer:  steer,
 		UI:     ui,
 	}
-}
-
-func (e *Extension) ui() *core.UI {
-	if e == nil {
-		return core.DefaultUI
-	}
-	return core.ResolveUI(e.UI)
-}
-
-func (e *Extension) config() *core.Config {
-	if e == nil {
-		return core.ResolveConfig(nil, nil)
-	}
-	return core.ResolveConfig(e.Config, nil)
 }
 
 // Stop bricht alle ausstehenden oder laufenden Hintergrund-Runden ab und wartet auf deren Ende.
@@ -226,7 +210,7 @@ func (e *Extension) saveGoal(g Goal) error {
 
 // Limit liefert das konfigurierte Rundenlimit (goal.limit) mit Standardwert 50.
 func (e *Extension) Limit() int {
-	cfg := e.config()
+	cfg := core.ResolveConfig(e.Config, nil)
 	if cfg == nil {
 		return DefaultLimit
 	}
@@ -262,7 +246,7 @@ func (e *Extension) busyWaitTimeout() time.Duration {
 	if e != nil && e.BusyWaitTimeout > 0 {
 		return e.BusyWaitTimeout
 	}
-	cfg := e.config()
+	cfg := core.ResolveConfig(e.Config, nil)
 	if cfg == nil {
 		return defaultBusyWaitTimeout
 	}
@@ -300,7 +284,7 @@ func parsePositiveConfigDuration(val any) (time.Duration, bool) {
 
 func (e *Extension) loadGoalPrompt(goalText string) string {
 	tmpl := ""
-	if cfg := e.config(); cfg != nil {
+	if cfg := core.ResolveConfig(e.Config, nil); cfg != nil {
 		if content, err := cfg.Prompt("goal"); err == nil && strings.TrimSpace(content) != "" {
 			tmpl = content
 		}
@@ -360,7 +344,7 @@ func (e *Extension) pauseGoalWithReason(reason string) {
 	e.round = 0
 	e.stalled = 0
 	e.mu.Unlock()
-	e.ui().Write(fmt.Sprintf("Ziel pausiert: %s\n", termtext.SanitizeTerminalText(reason)), core.WriteOptions{Color: "warning"})
+	core.ResolveUI(e.UI).Write(fmt.Sprintf("Ziel pausiert: %s\n", termtext.SanitizeTerminalText(reason)), core.WriteOptions{Color: "warning"})
 }
 
 func (e *Extension) onBeforeTurn(_ *core.Call) error {
@@ -428,7 +412,7 @@ func (e *Extension) onAfterTurn(call *core.Call) error {
 	}
 
 	if reason := e.deferReason(); reason != "" {
-		e.ui().Write(fmt.Sprintf("Ziel zurückgestellt: %s\n", termtext.SanitizeTerminalText(reason)), core.WriteOptions{Color: "muted"})
+		core.ResolveUI(e.UI).Write(fmt.Sprintf("Ziel zurückgestellt: %s\n", termtext.SanitizeTerminalText(reason)), core.WriteOptions{Color: "muted"})
 		return nil
 	}
 
@@ -575,7 +559,7 @@ func (e *Extension) launchGoalRoundForGen(nextRound int, goalText string, gen ui
 			return
 		}
 		if reason := e.deferReason(); reason != "" {
-			e.ui().Write(fmt.Sprintf("Ziel zurückgestellt: %s\n", termtext.SanitizeTerminalText(reason)), core.WriteOptions{Color: "muted"})
+			core.ResolveUI(e.UI).Write(fmt.Sprintf("Ziel zurückgestellt: %s\n", termtext.SanitizeTerminalText(reason)), core.WriteOptions{Color: "muted"})
 			return
 		}
 
@@ -592,7 +576,7 @@ func (e *Extension) launchGoalRoundForGen(nextRound int, goalText string, gen ui
 		if strings.TrimSpace(goalText) != "" && g.Text == "" {
 			prompt = e.loadGoalPrompt(goalText)
 		}
-		e.ui().Write(fmt.Sprintf("Goal round %d\n", nextRound), core.WriteOptions{Color: "muted"})
+		core.ResolveUI(e.UI).Write(fmt.Sprintf("Goal round %d\n", nextRound), core.WriteOptions{Color: "muted"})
 
 		e.runRoundMu.Lock()
 		defer e.runRoundMu.Unlock()
@@ -606,7 +590,7 @@ func (e *Extension) launchGoalRoundForGen(nextRound int, goalText string, gen ui
 			if asyncCtx.Err() != nil || errors.Is(err, context.Canceled) || core.IsTurnCanceled(err) || errors.Is(err, core.ErrPaused) {
 				return
 			}
-			e.ui().Fail(err)
+			core.ResolveUI(e.UI).Fail(err)
 		}
 	}()
 }

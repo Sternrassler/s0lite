@@ -176,11 +176,11 @@ func (e *Extension) takeStepCallID(step *tools.Step) string {
 }
 
 func (e *Extension) activeProviderAndModel() (provName, modelID string) {
-	return core.ActiveProviderAndModel(e.config())
+	return core.ActiveProviderAndModel(core.ResolveConfig(e.Config, e.Kernel))
 }
 
 func (e *Extension) configOptions() []acpConfigOption {
-	cfg := e.config()
+	cfg := core.ResolveConfig(e.Config, e.Kernel)
 	provName, modelID := e.activeProviderAndModel()
 	currentValue := ""
 	if provName != "" && modelID != "" {
@@ -251,7 +251,7 @@ func opened(mctx *methodContext) (any, error) {
 
 func setOption(mctx *methodContext) (any, error) {
 	ext := mctx.Extension
-	cfg := ext.config()
+	cfg := core.ResolveConfig(ext.Config, ext.Kernel)
 	if cfg == nil {
 		return nil, &rpcError{Code: -32603, Message: "keine Konfiguration verfügbar"}
 	}
@@ -643,7 +643,7 @@ func (e *Extension) runWorker(ctx context.Context) (int, error) {
 		return 1, errors.New("acp worker erfordert initialisierten Kernel und Chat-Store")
 	}
 
-	u := e.ui()
+	u := core.ResolveUI(e.UI)
 	protoOut, restoreFD := core.IsolateProtocolStdout(u)
 	defer restoreFD()
 

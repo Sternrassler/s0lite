@@ -59,17 +59,10 @@ func validateValue(schema map[string]any, val any, path string) error {
 	}
 
 	if isNum {
-		if minRaw, hasMin := schema["minimum"]; hasMin && minRaw != nil {
-			if minNum, ok := parseNumber(minRaw); ok && num.rat.Cmp(minNum.rat) < 0 {
-				return fmt.Errorf("%s must be >= %s (got %s)", fieldDesc(path), minNum.raw, num.raw)
-			}
+		if err := checkNumericBound(schema, "minimum", ">=", -1, path, num); err != nil {
+			return err
 		}
-		if maxRaw, hasMax := schema["maximum"]; hasMax && maxRaw != nil {
-			if maxNum, ok := parseNumber(maxRaw); ok && num.rat.Cmp(maxNum.rat) > 0 {
-				return fmt.Errorf("%s must be <= %s (got %s)", fieldDesc(path), maxNum.raw, num.raw)
-			}
-		}
-		return nil
+		return checkNumericBound(schema, "maximum", "<=", 1, path, num)
 	}
 
 	if arr, ok := extractSlice(val); ok {
@@ -499,4 +492,15 @@ func joinKeyPath(parent, key string) string {
 
 func joinIndexPath(parent string, index int) string {
 	return fmt.Sprintf("%s[%d]", parent, index)
+}
+
+func checkNumericBound(schema map[string]any, key, op string, failCmp int, path string, num parsedNumber) error {
+	raw, has := schema[key]
+	if !has || raw == nil {
+		return nil
+	}
+	if bound, ok := parseNumber(raw); ok && num.rat.Cmp(bound.rat) == failCmp {
+		return fmt.Errorf("%s must be %s %s (got %s)", fieldDesc(path), op, bound.raw, num.raw)
+	}
+	return nil
 }

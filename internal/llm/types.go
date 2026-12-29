@@ -500,9 +500,9 @@ func ExtractRequestFromCall(call *core.Call) (Request, bool) {
 	return Request{}, false
 }
 
-// ExtractSavedMaps klont und extrahiert gespeicherte Map-Slices (z. B. Anthropic-Blocks,
-// Codex-Reasoning-Items oder Gemini-Parts) aus einem beliebigen Extras-Wert.
-func ExtractSavedMaps(raw any) []map[string]any {
+// ExtractSavedItems klont und extrahiert gespeicherte Objekt-Slices (z. B. Anthropic-Blocks,
+// Codex-Reasoning-Items oder Gemini-Parts) als []any für typisierte Wire-Payloads.
+func ExtractSavedItems(raw any) []any {
 	if raw == nil {
 		return nil
 	}
@@ -512,16 +512,19 @@ func ExtractSavedMaps(raw any) []map[string]any {
 		if len(items) == 0 {
 			return nil
 		}
-		return items
+		out := make([]any, 0, len(items))
+		for _, m := range items {
+			if len(m) > 0 {
+				out = append(out, m)
+			}
+		}
+		return out
 	case []any:
-		out := make([]map[string]any, 0, len(items))
+		out := make([]any, 0, len(items))
 		for _, item := range items {
 			if m, ok := item.(map[string]any); ok && len(m) > 0 {
 				out = append(out, m)
 			}
-		}
-		if len(out) == 0 {
-			return nil
 		}
 		return out
 	default:

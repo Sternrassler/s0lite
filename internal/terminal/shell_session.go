@@ -219,46 +219,7 @@ func (s *shell) handleChunk(p *terminalPTY, chunk []byte, markReady func()) {
 	}
 
 	if s.running {
-		cleaned := clean(string(s.rawBuf))
-		if loc := p.MarkerRe.FindStringSubmatchIndex(cleaned); loc != nil {
-			code, _ := strconv.Atoi(cleaned[loc[2]:loc[3]])
-			markerText := cleaned[loc[0]:loc[1]]
-			out := s.extractOutputBeforeMarkerLocked(cleaned, loc[0], markerText)
-			res := Result{
-				Output:   out,
-				OK:       new(code == 0),
-				ExitCode: code,
-			}
-			wasBG := s.bg && !s.fgWaiting && !s.killed
-			wasTimeout := !s.bg && !s.fgWaiting && !s.killed
-			s.running = false
-			s.bg = false
-			s.fgWaiting = false
-			s.cmdResult = res
-			if wasTimeout {
-				cp := res
-				s.pendingResult = &cp
-			}
-			s.rawBuf = s.rawBuf[:0]
-			s.deltaStart = 0
-			if s.doneCh != nil {
-				close(s.doneCh)
-				s.doneCh = nil
-			}
-			if wasBG {
-				bgDone = &BackgroundCompletion{
-					Session:  s.id,
-					Output:   res.Output,
-					OK:       code == 0,
-					ExitCode: code,
-				}
-			}
-		} else if s.notifyCh != nil {
-			select {
-			case s.notifyCh <- struct{}{}:
-			default:
-			}
-		}
+		bgDone = s.handleRunningChunkLocked(p)
 	}
 	s.mu.Unlock()
 
@@ -303,49 +264,7 @@ func (s *shell) handleEOF(p *terminalPTY, markReady func()) {
 		return
 	}
 	if s.running {
-		maxOut := MaxOutputChars
-		if s.manager != nil {
-			maxOut = s.manager.captureMaxOutput()
-		}
-		var out string
-		if s.deltaStart <= len(s.rawBuf) {
-			out = strings.TrimRight(clean(string(s.rawBuf[s.deltaStart:])), "\n")
-			out = limitOutput(out, maxOut)
-		}
-		if out == "" {
-			out = "[shell exited]"
-		} else {
-			out += "\n[shell exited]"
-		}
-		res := Result{
-			Output:   out,
-			OK:       new(false),
-			ExitCode: 1,
-		}
-		wasBG := s.bg && !s.fgWaiting && !s.killed
-		wasTimeout := !s.bg && !s.fgWaiting && !s.killed
-		s.running = false
-		s.bg = false
-		s.fgWaiting = false
-		s.cmdResult = res
-		if wasTimeout {
-			cp := res
-			s.pendingResult = &cp
-		}
-		s.rawBuf = s.rawBuf[:0]
-		s.deltaStart = 0
-		if s.doneCh != nil {
-			close(s.doneCh)
-			s.doneCh = nil
-		}
-		if wasBG {
-			bgDone = &BackgroundCompletion{
-				Session:  s.id,
-				Output:   res.Output,
-				OK:       false,
-				ExitCode: 1,
-			}
-		}
+		bgDone = s.completeExitedRunningLocked()
 	}
 	s.mu.Unlock()
 
@@ -640,3 +559,73 @@ func (s *shell) handleWaitCancel(doneCh <-chan struct{}) Result {
 }
 
 // Manager verwaltet alle Terminal-Sessions nach Session-ID und abgeschlossene Background-Ergebnisse.
+
+func (s *shell) handleRunningChunkLocked(p *terminalPTY) *BackgroundCompletion {
+	cleaned := clean(string(s.rawBuf))
+	loc := p.MarkerRe.FindStringSubmatchIndex(cleaned)
+	if loc == nil {
+		if s.notifyCh != nil {
+			select {
+			case s.notifyCh <- struct{}{}:
+			default:
+			}
+		}
+		return nil
+	}
+	code, _ := strconv.Atoi(cleaned[loc[2]:loc[3]])
+	out := s.extractOutputBeforeMarkerLocked(cleaned, loc[0], cleaned[loc[0]:loc[1]])
+	return s.completeRunningLocked(Result{
+		Output:   out,
+		OK:       new(code == 0),
+		ExitCode: code,
+	})
+}
+
+func (s *shell) completeExitedRunningLocked() *BackgroundCompletion {
+	maxOut := MaxOutputChars
+	if s.manager != nil {
+		maxOut = s.manager.captureMaxOutput()
+	}
+	var out string
+	if s.deltaStart <= len(s.rawBuf) {
+		out = limitOutput(strings.TrimRight(clean(string(s.rawBuf[s.deltaStart:])), "\n"), maxOut)
+	}
+	if out == "" {
+		out = "[shell exited]"
+	} else {
+		out += "\n[shell exited]"
+	}
+	return s.completeRunningLocked(Result{
+		Output:   out,
+		OK:       new(false),
+		ExitCode: 1,
+	})
+}
+
+func (s *shell) completeRunningLocked(res Result) *BackgroundCompletion {
+	wasBG := s.bg && !s.fgWaiting && !s.killed
+	wasTimeout := !s.bg && !s.fgWaiting && !s.killed
+	s.running = false
+	s.bg = false
+	s.fgWaiting = false
+	s.cmdResult = res
+	if wasTimeout {
+		cp := res
+		s.pendingResult = &cp
+	}
+	s.rawBuf = s.rawBuf[:0]
+	s.deltaStart = 0
+	if s.doneCh != nil {
+		close(s.doneCh)
+		s.doneCh = nil
+	}
+	if !wasBG {
+		return nil
+	}
+	return &BackgroundCompletion{
+		Session:  s.id,
+		Output:   res.Output,
+		OK:       res.OK != nil && *res.OK,
+		ExitCode: res.ExitCode,
+	}
+}

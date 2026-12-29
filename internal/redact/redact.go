@@ -69,7 +69,7 @@ func closerForOpener(open byte) byte {
 	}
 }
 
-func trimUnquotedTrailingDelimiters(linePrefix, val string) (string, string) {
+func scanPrefixOpeners(linePrefix string) []byte {
 	var openers []byte
 	inQuote := byte(0)
 	for i := 0; i < len(linePrefix); i++ {
@@ -107,19 +107,10 @@ func trimUnquotedTrailingDelimiters(linePrefix, val string) (string, string) {
 			}
 		}
 	}
+	return openers
+}
 
-	trailingOpeners := 0
-	for _, opener := range slices.Backward(openers) {
-		if opener != '(' && opener != '[' {
-			break
-		}
-		trailingOpeners++
-	}
-	if trailingOpeners == 0 || len(val) == 0 {
-		return val, ""
-	}
-	activeOpeners := openers[len(openers)-trailingOpeners:]
-
+func markMatchedValueClosers(val string) []bool {
 	matched := make([]bool, len(val))
 	var valOpeners []byte
 	for i := range len(val) {
@@ -138,6 +129,23 @@ func trimUnquotedTrailingDelimiters(linePrefix, val string) (string, string) {
 			}
 		}
 	}
+	return matched
+}
+
+func trimUnquotedTrailingDelimiters(linePrefix, val string) (string, string) {
+	openers := scanPrefixOpeners(linePrefix)
+	trailingOpeners := 0
+	for _, opener := range slices.Backward(openers) {
+		if opener != '(' && opener != '[' {
+			break
+		}
+		trailingOpeners++
+	}
+	if trailingOpeners == 0 || len(val) == 0 {
+		return val, ""
+	}
+	activeOpeners := openers[len(openers)-trailingOpeners:]
+	matched := markMatchedValueClosers(val)
 
 	maxK := min(len(val), len(activeOpeners))
 	for k := maxK; k >= 1; k-- {

@@ -61,7 +61,7 @@ func (c *Client) CheckAuthReady(ctx context.Context, provider Provider) AuthRead
 
 	handled := false
 	var out AuthReadiness
-	res, err := c.hooks().InvokeContext(ctx, core.HookLLMAuthReady, func(_ context.Context, _ *core.Call) (any, error) {
+	res, err := c.Hooks.InvokeContext(ctx, core.HookLLMAuthReady, func(_ context.Context, _ *core.Call) (any, error) {
 		if handled {
 			return out, nil
 		}
@@ -119,7 +119,7 @@ func (c *Client) Calling(ctx context.Context, args ...any) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	_, _ = c.hooks().InvokeContext(ctx, core.HookLLMCalling, nil, args...)
+	_, _ = c.Hooks.InvokeContext(ctx, core.HookLLMCalling, nil, args...)
 }
 
 // ReadHTTPError liest den begrenzten Fehler-Body und Retry-After-Header einer HTTP-Fehlerantwort.
@@ -224,7 +224,7 @@ func (c *Client) Models(ctx context.Context, provider Provider) ([]string, error
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	res, err := c.hooks().InvokeContext(ctx, core.HookLLMModels, func(callCtx context.Context, _ *core.Call) (any, error) {
+	res, err := c.Hooks.InvokeContext(ctx, core.HookLLMModels, func(callCtx context.Context, _ *core.Call) (any, error) {
 		return c.defaultModels(callCtx, provider)
 	}, provider, c)
 	if err != nil {
