@@ -232,55 +232,41 @@ func normalizeInteractionsGenerationConfig(payload map[string]any) {
 	var camelLevel string
 	var includeThoughtsFalse bool
 
-	if genCamel, ok := payload["generationConfig"].(map[string]any); ok && genCamel != nil {
-		if tCfg, ok := genCamel["thinkingConfig"].(map[string]any); ok && tCfg != nil {
-			camelLevel, _ = tCfg["thinkingLevel"].(string)
-			if inc, hasInc := tCfg["includeThoughts"]; hasInc {
-				if b, ok := inc.(bool); ok && !b {
-					includeThoughtsFalse = true
-				}
-			}
-			delete(tCfg, "thinkingLevel")
-			delete(tCfg, "includeThoughts")
-			if len(tCfg) == 0 {
-				delete(genCamel, "thinkingConfig")
-			}
+	genCamel, _ := payload["generationConfig"].(map[string]any)
+	if tCfg, ok := genCamel["thinkingConfig"].(map[string]any); ok && tCfg != nil {
+		camelLevel, _ = tCfg["thinkingLevel"].(string)
+		if b, isBool := tCfg["includeThoughts"].(bool); isBool && !b {
+			includeThoughtsFalse = true
 		}
-		if len(genCamel) == 0 {
-			delete(payload, "generationConfig")
+		delete(tCfg, "thinkingLevel")
+		delete(tCfg, "includeThoughts")
+		if len(tCfg) == 0 {
+			delete(genCamel, "thinkingConfig")
 		}
 	}
-
-	genSnake, hasSnake := payload["generation_config"].(map[string]any)
-	var snakeLevel string
-	if hasSnake && genSnake != nil {
-		snakeLevel, _ = genSnake["thinking_level"].(string)
+	if genCamel != nil && len(genCamel) == 0 {
+		delete(payload, "generationConfig")
 	}
 
-	rawLevel := snakeLevel
-	if strings.TrimSpace(rawLevel) == "" {
-		rawLevel = camelLevel
-	}
-	lvl := strings.ToLower(strings.TrimSpace(rawLevel))
+	genSnake, _ := payload["generation_config"].(map[string]any)
+	snakeLevel, _ := genSnake["thinking_level"].(string)
+
+	lvl := strings.ToLower(firstNonEmptyStr(snakeLevel, camelLevel))
 	if lvl == "" || lvl == "default" {
-		if hasSnake && genSnake != nil {
-			delete(genSnake, "thinking_level")
-			if len(genSnake) == 0 {
-				delete(payload, "generation_config")
-			}
+		delete(genSnake, "thinking_level")
+		if genSnake != nil && len(genSnake) == 0 {
+			delete(payload, "generation_config")
 		}
 		return
 	}
 
-	if !hasSnake || genSnake == nil {
+	if genSnake == nil {
 		genSnake = make(map[string]any)
 		payload["generation_config"] = genSnake
 	}
 	genSnake["thinking_level"] = lvl
-	if lvl != "none" && lvl != "off" && !includeThoughtsFalse {
-		if _, exists := genSnake["thinking_summaries"]; !exists {
-			genSnake["thinking_summaries"] = "auto"
-		}
+	if _, exists := genSnake["thinking_summaries"]; !exists && lvl != "none" && lvl != "off" && !includeThoughtsFalse {
+		genSnake["thinking_summaries"] = "auto"
 	}
 }
 
@@ -487,7 +473,7 @@ func (s *interactionsSSEState) getOrStartStep(idx int, stepType string) *interac
 	return st
 }
 
-func (s *interactionsSSEState) appendOutputText(step *interactionsStepState, txt string) error {
+func (s *interactionsSSEState) appendStreamText(stepBuf, totalBuf *strings.Builder, cb func(string), txt string) error {
 	if txt == "" {
 		return nil
 	}
@@ -495,28 +481,20 @@ func (s *interactionsSSEState) appendOutputText(step *interactionsStepState, txt
 		return err
 	}
 	s.receivedToken = true
-	step.textBuf.WriteString(txt)
-	s.contentBuf.WriteString(txt)
-	if s.req.OnText != nil {
-		s.req.OnText(txt)
+	stepBuf.WriteString(txt)
+	totalBuf.WriteString(txt)
+	if cb != nil {
+		cb(txt)
 	}
 	return nil
 }
 
+func (s *interactionsSSEState) appendOutputText(step *interactionsStepState, txt string) error {
+	return s.appendStreamText(&step.textBuf, &s.contentBuf, s.req.OnText, txt)
+}
+
 func (s *interactionsSSEState) appendThoughtText(step *interactionsStepState, txt string) error {
-	if txt == "" {
-		return nil
-	}
-	if err := s.bufferBudget.Add(len(txt)); err != nil {
-		return err
-	}
-	s.receivedToken = true
-	step.thoughtBuf.WriteString(txt)
-	s.reasoningBuf.WriteString(txt)
-	if s.req.OnThink != nil {
-		s.req.OnThink(txt)
-	}
-	return nil
+	return s.appendStreamText(&step.thoughtBuf, &s.reasoningBuf, s.req.OnThink, txt)
 }
 
 func (s *interactionsSSEState) appendSignature(step *interactionsStepState, sig string) error {
@@ -811,6 +789,32 @@ func marshalStepsToMaps(steps []any) []map[string]any {
 	return out
 }
 
+func buildSavedTextStep(step *interactionsStepState) (any, bool) {
+	txt := step.textBuf.String()
+	if step.stepType == "thought" {
+		txt = step.thoughtBuf.String()
+	}
+	if txt == "" && step.signature == "" {
+		return nil, false
+	}
+	var parts []interactionsContentPart
+	if txt != "" {
+		parts = []interactionsContentPart{{Type: "text", Text: txt}}
+	}
+	if step.stepType == "thought" {
+		return interactionsThoughtStep{
+			Type:      "thought",
+			Signature: step.signature,
+			Summary:   parts,
+		}, true
+	}
+	return interactionsModelOutputStep{
+		Type:      "model_output",
+		Signature: step.signature,
+		Content:   parts,
+	}, true
+}
+
 func (s *interactionsSSEState) buildResponse() (llm.Response, error) {
 	if s.blockedErr != nil {
 		return llm.Response{}, s.blockedErr
@@ -827,30 +831,10 @@ func (s *interactionsSSEState) buildResponse() (llm.Response, error) {
 
 	for _, step := range s.stepOrder {
 		switch step.stepType {
-		case "thought":
-			if step.thoughtBuf.Len() == 0 && step.signature == "" {
-				continue
+		case "thought", "model_output":
+			if saved, ok := buildSavedTextStep(step); ok {
+				savedSteps = append(savedSteps, saved)
 			}
-			tStep := interactionsThoughtStep{
-				Type:      "thought",
-				Signature: step.signature,
-			}
-			if step.thoughtBuf.Len() > 0 {
-				tStep.Summary = []interactionsContentPart{{Type: "text", Text: step.thoughtBuf.String()}}
-			}
-			savedSteps = append(savedSteps, tStep)
-		case "model_output":
-			if step.textBuf.Len() == 0 && step.signature == "" {
-				continue
-			}
-			mStep := interactionsModelOutputStep{
-				Type:      "model_output",
-				Signature: step.signature,
-			}
-			if step.textBuf.Len() > 0 {
-				mStep.Content = []interactionsContentPart{{Type: "text", Text: step.textBuf.String()}}
-			}
-			savedSteps = append(savedSteps, mStep)
 		case "function_call":
 			callID := strings.TrimSpace(step.id)
 			if callID == "" {
