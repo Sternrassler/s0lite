@@ -39,6 +39,8 @@ type TokenSet struct {
 	TokenType    string    `json:"token_type,omitempty"`
 	ExpiresAt    time.Time `json:"expires_at"`
 	Scopes       []string  `json:"scopes,omitempty"`
+	DPoPKey      string    `json:"dpop_key,omitempty"`
+	DPoPNonce    string    `json:"dpop_nonce,omitempty"`
 }
 
 // Valid prüft, ob ein nicht-leeres Access-Token vorliegt und noch außerhalb des Refresh-Fensters liegt.
