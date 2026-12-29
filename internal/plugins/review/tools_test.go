@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
 	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"os"
 	"path/filepath"
@@ -49,7 +50,7 @@ func TestReviewToolsAllowlistAndHardBlocksCommitAndWorkingTree(t *testing.T) {
 		t.Fatalf("gitscope.CollectCommitCoverage: %v", err)
 	}
 
-	cfg := DefaultConfig()
+	cfg := cascade.DefaultConfig()
 	cfg.AllowedReadGlobs = []string{"docs/**"}
 	cfg.ExcludeGlobs = []string{"*.env", "secret.env"}
 
@@ -89,7 +90,7 @@ func TestReviewToolsAllowlistAndHardBlocksCommitAndWorkingTree(t *testing.T) {
 	exec, err := NewReviewToolExecutor(ReviewToolExecutorConfig{
 		Config:       cfg,
 		Policy:       policy,
-		SnapshotMode: SnapshotModeCommit,
+		SnapshotMode: gitscope.SnapshotModeCommit,
 		RepoDir:      repoDir,
 		BaseSHA:      baseSHA,
 		HeadSHA:      headSHA,
@@ -161,7 +162,7 @@ func TestPrepareDiffForReviewBlocksDisallowedSymlinkAndRealFIFOWithoutBlocking(t
 		t.Fatalf("syscall.Mkfifo: %v", err)
 	}
 
-	cfg := DefaultConfig()
+	cfg := cascade.DefaultConfig()
 	cfg.ExcludeGlobs = []string{"*.env"}
 	cfg.AllowedReadGlobs = []string{"**"} // Selbst bei breitem Glob müssen harte Sperren (Symlink, FIFO, .git, .s0lite, excludeGlobs, Traversal) greifen!
 
@@ -226,7 +227,7 @@ func TestPrepareDiffForReviewBlocksDisallowedSymlinkAndRealFIFOWithoutBlocking(t
 		prepared, prepErr = PrepareDiffForReview(context.Background(), DiffPrepareInput{
 			Config:           cfg,
 			Policy:           policy,
-			SnapshotMode:     SnapshotModeWorkingTree,
+			SnapshotMode:     gitscope.SnapshotModeWorkingTree,
 			RepoDir:          repoDir,
 			Snapshot:         snap,
 			Manifest:         snap.Manifest,
@@ -259,7 +260,7 @@ func TestPrepareDiffForReviewBlocksDisallowedSymlinkAndRealFIFOWithoutBlocking(t
 	_, err = PrepareDiffForReview(context.Background(), DiffPrepareInput{
 		Config:           cfg,
 		Policy:           policy,
-		SnapshotMode:     SnapshotModeWorkingTree,
+		SnapshotMode:     gitscope.SnapshotModeWorkingTree,
 		RepoDir:          repoDir,
 		Snapshot:         snap,
 		Manifest:         snap.Manifest,
@@ -274,7 +275,7 @@ func TestPrepareDiffForReviewBlocksDisallowedSymlinkAndRealFIFOWithoutBlocking(t
 	exec, err := NewReviewToolExecutor(ReviewToolExecutorConfig{
 		Config:       cfg,
 		Policy:       policy,
-		SnapshotMode: SnapshotModeWorkingTree,
+		SnapshotMode: gitscope.SnapshotModeWorkingTree,
 		RepoDir:      repoDir,
 		Snapshot:     snap,
 	})
@@ -318,7 +319,7 @@ func TestCommitAndWorkingTreeSourceConsistencyAgainstLiveDiskMutations(t *testin
 	// 1. Commit-Modus: mutiere Live-Disk nach Commit und prüfe base vs. head.
 	writeTestFile(t, filepath.Join(repoDir, "README.md"), []byte("MUTATED-LIVE-DISK\n"), 0o644)
 
-	cfg := DefaultConfig()
+	cfg := cascade.DefaultConfig()
 	cfg.AllowedReadGlobs = []string{"README.md", "script.sh"}
 	policy, err := NewReadPolicy(cfg, nil, []string{"README.md", "script.sh"})
 	if err != nil {
@@ -328,7 +329,7 @@ func TestCommitAndWorkingTreeSourceConsistencyAgainstLiveDiskMutations(t *testin
 	commitExec, err := NewReviewToolExecutor(ReviewToolExecutorConfig{
 		Config:       cfg,
 		Policy:       policy,
-		SnapshotMode: SnapshotModeCommit,
+		SnapshotMode: gitscope.SnapshotModeCommit,
 		RepoDir:      repoDir,
 		BaseSHA:      baseSHA,
 		HeadSHA:      headSHA,
@@ -373,7 +374,7 @@ func TestCommitAndWorkingTreeSourceConsistencyAgainstLiveDiskMutations(t *testin
 	wtExec, err := NewReviewToolExecutor(ReviewToolExecutorConfig{
 		Config:       cfg,
 		Policy:       policy,
-		SnapshotMode: SnapshotModeWorkingTree,
+		SnapshotMode: gitscope.SnapshotModeWorkingTree,
 		RepoDir:      repoDir,
 		Snapshot:     snap,
 	})
@@ -409,7 +410,7 @@ func TestToolBudgetsAndOutputSanitizationTriggerCoverageDeficit(t *testing.T) {
 	writeTestFile(t, filepath.Join(repoDir, "b.txt"), []byte(strings.Repeat("B", 200)), 0o644)
 	writeTestFile(t, filepath.Join(repoDir, "c.txt"), []byte(strings.Repeat("C", 200)), 0o644)
 
-	snapCfg := DefaultConfig()
+	snapCfg := cascade.DefaultConfig()
 	snap, err := gitscope.CreateWorkingTreeSnapshotWithOptions(context.Background(), repoDir, snapCfg.SnapshotOptions())
 	if err != nil {
 		t.Fatalf("gitscope.CreateWorkingTreeSnapshotWithOptions: %v", err)
@@ -417,7 +418,7 @@ func TestToolBudgetsAndOutputSanitizationTriggerCoverageDeficit(t *testing.T) {
 
 	// 1. maxToolOutputBytes + SanitizeAndScan.
 	t.Run("maxToolOutputBytes-and-sanitize", func(t *testing.T) {
-		cfg := DefaultConfig()
+		cfg := cascade.DefaultConfig()
 		cfg.MaxToolOutputBytes = 64
 		policy, err := NewReadPolicy(cfg, nil, []string{"a.txt"})
 		if err != nil {
@@ -426,7 +427,7 @@ func TestToolBudgetsAndOutputSanitizationTriggerCoverageDeficit(t *testing.T) {
 		exec, err := NewReviewToolExecutor(ReviewToolExecutorConfig{
 			Config:       cfg,
 			Policy:       policy,
-			SnapshotMode: SnapshotModeWorkingTree,
+			SnapshotMode: gitscope.SnapshotModeWorkingTree,
 			RepoDir:      repoDir,
 			Snapshot:     snap,
 		})
@@ -450,7 +451,7 @@ func TestToolBudgetsAndOutputSanitizationTriggerCoverageDeficit(t *testing.T) {
 
 	// 2. maxReadBytesTotal.
 	t.Run("maxReadBytesTotal", func(t *testing.T) {
-		cfg := DefaultConfig()
+		cfg := cascade.DefaultConfig()
 		cfg.MaxReadBytesTotal = 100
 		policy, err := NewReadPolicy(cfg, nil, []string{"a.txt"})
 		if err != nil {
@@ -459,7 +460,7 @@ func TestToolBudgetsAndOutputSanitizationTriggerCoverageDeficit(t *testing.T) {
 		exec, err := NewReviewToolExecutor(ReviewToolExecutorConfig{
 			Config:       cfg,
 			Policy:       policy,
-			SnapshotMode: SnapshotModeWorkingTree,
+			SnapshotMode: gitscope.SnapshotModeWorkingTree,
 			RepoDir:      repoDir,
 			Snapshot:     snap,
 		})
@@ -476,7 +477,7 @@ func TestToolBudgetsAndOutputSanitizationTriggerCoverageDeficit(t *testing.T) {
 
 	// 3. maxFilesScanned.
 	t.Run("maxFilesScanned", func(t *testing.T) {
-		cfg := DefaultConfig()
+		cfg := cascade.DefaultConfig()
 		cfg.MaxFilesScanned = 2
 		policy, err := NewReadPolicy(cfg, nil, []string{"a.txt", "b.txt", "c.txt"})
 		if err != nil {
@@ -485,7 +486,7 @@ func TestToolBudgetsAndOutputSanitizationTriggerCoverageDeficit(t *testing.T) {
 		exec, err := NewReviewToolExecutor(ReviewToolExecutorConfig{
 			Config:       cfg,
 			Policy:       policy,
-			SnapshotMode: SnapshotModeWorkingTree,
+			SnapshotMode: gitscope.SnapshotModeWorkingTree,
 			RepoDir:      repoDir,
 			Snapshot:     snap,
 		})
@@ -503,7 +504,7 @@ func TestToolBudgetsAndOutputSanitizationTriggerCoverageDeficit(t *testing.T) {
 
 	// 4. maxDiffBytes.
 	t.Run("maxDiffBytes", func(t *testing.T) {
-		cfg := DefaultConfig()
+		cfg := cascade.DefaultConfig()
 		cfg.MaxDiffBytes = 80
 		policy, err := NewReadPolicy(cfg, nil, []string{"a.txt"})
 		if err != nil {
@@ -513,7 +514,7 @@ func TestToolBudgetsAndOutputSanitizationTriggerCoverageDeficit(t *testing.T) {
 		prepared, err := PrepareDiffForReview(context.Background(), DiffPrepareInput{
 			Config:       cfg,
 			Policy:       policy,
-			SnapshotMode: SnapshotModeWorkingTree,
+			SnapshotMode: gitscope.SnapshotModeWorkingTree,
 			RepoDir:      repoDir,
 			Snapshot:     snap,
 			Patch:        largeDiff,
@@ -540,11 +541,11 @@ func TestReviewReadFileDefaultCapAndDeduplication(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repoDir, "big.txt"), []byte(strings.Join(lines, "\n")), 0o644); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	snap, err := gitscope.CreateWorkingTreeSnapshotWithOptions(context.Background(), repoDir, SnapshotOptions{})
+	snap, err := gitscope.CreateWorkingTreeSnapshotWithOptions(context.Background(), repoDir, gitscope.SnapshotOptions{})
 	if err != nil {
 		t.Fatalf("CreateWorkingTreeSnapshot: %v", err)
 	}
-	cfg := DefaultConfig()
+	cfg := cascade.DefaultConfig()
 	policy, err := NewReadPolicy(cfg, snap.Manifest, nil)
 	if err != nil {
 		t.Fatalf("NewReadPolicy: %v", err)
@@ -552,8 +553,8 @@ func TestReviewReadFileDefaultCapAndDeduplication(t *testing.T) {
 	exec, err := NewReviewToolExecutor(ReviewToolExecutorConfig{
 		Config:       cfg,
 		Policy:       policy,
-		Budget:       NewBudgetTracker(cfg),
-		SnapshotMode: SnapshotModeWorkingTree,
+		Budget:       newBudgetTracker(cfg),
+		SnapshotMode: gitscope.SnapshotModeWorkingTree,
 		RepoDir:      repoDir,
 		Snapshot:     snap,
 	})

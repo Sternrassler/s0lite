@@ -2,6 +2,7 @@ package tips
 
 import (
 	"context"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"os"
 	"path/filepath"
 	"strings"
@@ -98,7 +99,7 @@ func resolveTrustedRoot(root string) (string, bool) {
 func appendTipsFromContent(raw string, seen map[string]struct{}, dst []string) []string {
 	normalized := strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n")
 	for line := range strings.SplitSeq(normalized, "\n") {
-		trimmed := strings.TrimSpace(core.SanitizeTerminalText(line))
+		trimmed := strings.TrimSpace(termtext.SanitizeTerminalText(line))
 		if trimmed == "" {
 			continue
 		}
@@ -179,7 +180,7 @@ func (e *Extension) TipAt(now time.Time) string {
 // und wendet Paint(..., "muted", false) erst nach Wrap und Cut an, sodass die
 // sichtbare Breitenberechnung exakt bleibt.
 func (e *Extension) RenderRows(tip string, width int) []string {
-	clean := strings.TrimSpace(core.SanitizeTerminalText(strings.ReplaceAll(strings.ReplaceAll(tip, "\r\n", " "), "\r", " ")))
+	clean := strings.TrimSpace(termtext.SanitizeTerminalText(strings.ReplaceAll(strings.ReplaceAll(tip, "\r\n", " "), "\r", " ")))
 	clean = strings.Join(strings.Fields(clean), " ")
 	if clean == "" {
 		return nil
@@ -198,7 +199,7 @@ func (e *Extension) RenderRows(tip string, width int) []string {
 	if width < 16 {
 		prefix2 = "  "
 	}
-	avail := width - core.Cells(prefix1)
+	avail := width - termtext.Cells(prefix1)
 	if avail < 1 {
 		row := u.Cut(prefix1+clean, width)
 		return []string{u.Paint(row, "muted", false)}

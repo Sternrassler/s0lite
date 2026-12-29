@@ -29,16 +29,16 @@ func decodeArgsWithUseNumber(t *testing.T, raw string) map[string]any {
 
 func TestValidateArgsNilAndEmptySchema(t *testing.T) {
 	args := map[string]any{"anything": "goes", "n": 42}
-	if err := ValidateArgs(nil, args); err != nil {
+	if err := validateArgs(nil, args); err != nil {
 		t.Fatalf("nil schema sollte nil liefern, bekam: %v", err)
 	}
-	if err := ValidateArgs(map[string]any{}, args); err != nil {
+	if err := validateArgs(map[string]any{}, args); err != nil {
 		t.Fatalf("leeres Schema sollte nil liefern, bekam: %v", err)
 	}
-	if err := ValidateArgs(map[string]any{"type": "object"}, nil); err != nil {
+	if err := validateArgs(map[string]any{"type": "object"}, nil); err != nil {
 		t.Fatalf("nil args ohne required sollte nil liefern, bekam: %v", err)
 	}
-	if err := ValidateArgs(map[string]any{"type": "object", "required": []string{"q"}}, nil); err == nil {
+	if err := validateArgs(map[string]any{"type": "object", "required": []string{"q"}}, nil); err == nil {
 		t.Fatal("nil args mit required muss Fehler liefern")
 	}
 }
@@ -66,7 +66,7 @@ func TestValidateArgsTypesAndStrictNoCoercion(t *testing.T) {
 		"obj": map[string]any{"k": "v"},
 		"nul": nil,
 	}
-	if err := ValidateArgs(schema, valid); err != nil {
+	if err := validateArgs(schema, valid); err != nil {
 		t.Fatalf("gültige Typen unerwartet fehlgeschlagen: %v", err)
 	}
 
@@ -82,13 +82,13 @@ func TestValidateArgsTypesAndStrictNoCoercion(t *testing.T) {
 		json.Number("2.5e1"),
 		json.Number("-0"),
 	} {
-		if err := ValidateArgs(schema, map[string]any{"i": intVal, "n": intVal}); err != nil {
+		if err := validateArgs(schema, map[string]any{"i": intVal, "n": intVal}); err != nil {
 			t.Fatalf("ganzzahliger Wert %#v (%T) muss integer und number bestehen: %v", intVal, intVal, err)
 		}
 	}
 
 	// Go-native Slices/Maps und json.Number-Brüche.
-	if err := ValidateArgs(schema, map[string]any{
+	if err := validateArgs(schema, map[string]any{
 		"arr": []string{"a", "b"},
 		"obj": map[string]string{"k": "v"},
 		"n":   json.Number("3.14"),
@@ -121,7 +121,7 @@ func TestValidateArgsTypesAndStrictNoCoercion(t *testing.T) {
 	}
 	for _, tc := range invalidCases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := ValidateArgs(schema, tc.args)
+			err := validateArgs(schema, tc.args)
 			if err == nil {
 				t.Fatalf("erwartete Fehler für %v, bekam nil", tc.args)
 			}
@@ -145,12 +145,12 @@ func TestValidateArgsUnionTypesAndNullHandling(t *testing.T) {
 	}
 
 	// Ausgelassene optionale Felder sind gültig.
-	if err := ValidateArgs(schema, map[string]any{}); err != nil {
+	if err := validateArgs(schema, map[string]any{}); err != nil {
 		t.Fatalf("ausgelassene Felder müssen gültig sein: %v", err)
 	}
 
 	// Explizites null nur bei erlaubtem "null" oder fehlendem type.
-	if err := ValidateArgs(schema, decodeArgsWithUnmarshal(t, `{
+	if err := validateArgs(schema, decodeArgsWithUnmarshal(t, `{
 		"nullable_str": null,
 		"nullable_int": null,
 		"unconstrained": null
@@ -158,24 +158,24 @@ func TestValidateArgsUnionTypesAndNullHandling(t *testing.T) {
 		t.Fatalf("erlaubtes null fehlgeschlagen: %v", err)
 	}
 
-	if err := ValidateArgs(schema, map[string]any{"nullable_str": "ok", "nullable_int": 7}); err != nil {
+	if err := validateArgs(schema, map[string]any{"nullable_str": "ok", "nullable_int": 7}); err != nil {
 		t.Fatalf("Union-Werte fehlgeschlagen: %v", err)
 	}
 
 	// Explizites null für reines string-Feld scheitert.
-	err := ValidateArgs(schema, decodeArgsWithUnmarshal(t, `{"opt_str": null}`))
+	err := validateArgs(schema, decodeArgsWithUnmarshal(t, `{"opt_str": null}`))
 	if err == nil || !strings.Contains(err.Error(), `field "opt_str" must be string (got null)`) {
 		t.Fatalf("unerwarteter Fehler für explizites null bei string: %v", err)
 	}
 
 	// Falscher Typ bei Union-Type scheitert mit sauberer Meldung.
-	err = ValidateArgs(schema, map[string]any{"nullable_int": 2.5})
+	err = validateArgs(schema, map[string]any{"nullable_int": 2.5})
 	if err == nil || !strings.Contains(err.Error(), `field "nullable_int" must be integer or null (got number)`) {
 		t.Fatalf("unerwarteter Fehler für 2.5 bei integer|null: %v", err)
 	}
 
 	// Explizites null bei enum ohne null-Eintrag scheitert.
-	err = ValidateArgs(schema, map[string]any{"enum_only": nil})
+	err = validateArgs(schema, map[string]any{"enum_only": nil})
 	if err == nil || !strings.Contains(err.Error(), `field "enum_only" must be one of`) {
 		t.Fatalf("unerwarteter Fehler für null bei enum_only: %v", err)
 	}
@@ -205,13 +205,13 @@ func TestValidateArgs64BitPrecisionWithJSONNumber(t *testing.T) {
 
 	// Exakt 2^53+1 und MaxInt64/MaxUint64/MinInt64 bestehen.
 	validRaw := `{"id": 9007199254740993, "u64": 18446744073709551615, "neg": -9223372036854775808}`
-	if err := ValidateArgs(schema, decodeArgsWithUseNumber(t, validRaw)); err != nil {
+	if err := validateArgs(schema, decodeArgsWithUseNumber(t, validRaw)); err != nil {
 		t.Fatalf("64-Bit json.Number gültig fehlgeschlagen: %v", err)
 	}
 
 	// 2^53 (9007199254740992) unterscheidet sich präzisionssicher von 2^53+1 (9007199254740993).
 	belowRaw := `{"id": 9007199254740992}`
-	err := ValidateArgs(schema, decodeArgsWithUseNumber(t, belowRaw))
+	err := validateArgs(schema, decodeArgsWithUseNumber(t, belowRaw))
 	if err == nil {
 		t.Fatal("9007199254740992 muss gegen enum/minimum 9007199254740993 scheitern")
 	}
@@ -267,36 +267,36 @@ func TestValidateArgsKeywordsConstraintsAndUnknownIgnored(t *testing.T) {
 		},
 		"extra_note": "ok",
 	}
-	if err := ValidateArgs(schema, valid); err != nil {
+	if err := validateArgs(schema, valid); err != nil {
 		t.Fatalf("gültige Constraints fehlgeschlagen: %v", err)
 	}
 
 	// minLength zählt Unicode-Runen, nicht UTF-8-Bytes ("äö" = 4 Bytes, aber nur 2 Runen).
-	err := ValidateArgs(schema, map[string]any{"name": "äö"})
+	err := validateArgs(schema, map[string]any{"name": "äö"})
 	if err == nil || !strings.Contains(err.Error(), `field "name" must have length >= 3 (got 2)`) {
 		t.Fatalf("minLength Unicode-Runen-Fehler unerwartet: %v", err)
 	}
 
 	// minimum / maximum
-	if err := ValidateArgs(schema, map[string]any{"name": "abc", "count": 0}); err == nil || !strings.Contains(err.Error(), `field "count" must be >= 1`) {
+	if err := validateArgs(schema, map[string]any{"name": "abc", "count": 0}); err == nil || !strings.Contains(err.Error(), `field "count" must be >= 1`) {
 		t.Fatalf("minimum-Fehler unerwartet: %v", err)
 	}
-	if err := ValidateArgs(schema, map[string]any{"name": "abc", "count": 11}); err == nil || !strings.Contains(err.Error(), `field "count" must be <= 10`) {
+	if err := validateArgs(schema, map[string]any{"name": "abc", "count": 11}); err == nil || !strings.Contains(err.Error(), `field "count" must be <= 10`) {
 		t.Fatalf("maximum-Fehler unerwartet: %v", err)
 	}
 
 	// enum
-	if err := ValidateArgs(schema, map[string]any{"name": "abc", "mode": "turbo"}); err == nil || !strings.Contains(err.Error(), `field "mode" must be one of`) {
+	if err := validateArgs(schema, map[string]any{"name": "abc", "mode": "turbo"}); err == nil || !strings.Contains(err.Error(), `field "mode" must be one of`) {
 		t.Fatalf("enum-Fehler unerwartet: %v", err)
 	}
 
 	// items Array-Index-Pfad
-	if err := ValidateArgs(schema, map[string]any{"name": "abc", "tags": []any{"ok", "x"}}); err == nil || !strings.Contains(err.Error(), `field "tags[1]" must have length >= 2`) {
+	if err := validateArgs(schema, map[string]any{"name": "abc", "tags": []any{"ok", "x"}}); err == nil || !strings.Contains(err.Error(), `field "tags[1]" must have length >= 2`) {
 		t.Fatalf("Array-Index-Pfad unerwartet: %v", err)
 	}
 
 	// Verschachteltes Objekt mit Typfehler (Beispiel aus Spezifikation)
-	err = ValidateArgs(schema, map[string]any{
+	err = validateArgs(schema, map[string]any{
 		"name": "abc",
 		"self_check": map[string]any{
 			"command":  "go test",
@@ -308,13 +308,13 @@ func TestValidateArgsKeywordsConstraintsAndUnknownIgnored(t *testing.T) {
 	}
 
 	// additionalProperties Sub-Schema-Validierung
-	err = ValidateArgs(schema, map[string]any{"name": "abc", "extra": 123})
+	err = validateArgs(schema, map[string]any{"name": "abc", "extra": 123})
 	if err == nil || !strings.Contains(err.Error(), `field "extra" must be string (got integer)`) {
 		t.Fatalf("additionalProperties Sub-Schema-Fehler unerwartet: %v", err)
 	}
 
 	// Verschachteltes additionalProperties: false
-	err = ValidateArgs(schema, map[string]any{
+	err = validateArgs(schema, map[string]any{
 		"name": "abc",
 		"self_check": map[string]any{
 			"command":  "go test",
@@ -346,7 +346,7 @@ func TestValidateArgsDeterministicErrorOrder(t *testing.T) {
 		"extraA": 2,
 	}
 	for i := range 30 {
-		err := ValidateArgs(schema, argsMissingAll)
+		err := validateArgs(schema, argsMissingAll)
 		if err == nil || err.Error() != `field "zeta" is required` {
 			t.Fatalf("Lauf %d: erwartet field \"zeta\" is required, bekam: %v", i, err)
 		}
@@ -361,7 +361,7 @@ func TestValidateArgsDeterministicErrorOrder(t *testing.T) {
 		"extraA": 2,
 	}
 	for i := range 30 {
-		err := ValidateArgs(schema, argsBadProps)
+		err := validateArgs(schema, argsBadProps)
 		if err == nil || err.Error() != `field "alpha" must be integer (got string)` {
 			t.Fatalf("Lauf %d: erwartet field \"alpha\" must be integer (got string), bekam: %v", i, err)
 		}
@@ -376,7 +376,7 @@ func TestValidateArgsDeterministicErrorOrder(t *testing.T) {
 		"extraA": 2,
 	}
 	for i := range 30 {
-		err := ValidateArgs(schema, argsBadExtra)
+		err := validateArgs(schema, argsBadExtra)
 		if err == nil || err.Error() != `field "extraA" is not allowed` {
 			t.Fatalf("Lauf %d: erwartet field \"extraA\" is not allowed, bekam: %v", i, err)
 		}
@@ -593,18 +593,18 @@ func TestValidateArgsBuiltInToolSchemas(t *testing.T) {
 			t.Fatalf("Schema für %s fehlt im Test", tc.tool)
 		}
 		t.Run(tc.tool+"/minimal", func(t *testing.T) {
-			if err := ValidateArgs(schema, decodeArgsWithUnmarshal(t, tc.minimal)); err != nil {
+			if err := validateArgs(schema, decodeArgsWithUnmarshal(t, tc.minimal)); err != nil {
 				t.Fatalf("Unmarshal minimal fehlgeschlagen: %v", err)
 			}
-			if err := ValidateArgs(schema, decodeArgsWithUseNumber(t, tc.minimal)); err != nil {
+			if err := validateArgs(schema, decodeArgsWithUseNumber(t, tc.minimal)); err != nil {
 				t.Fatalf("UseNumber minimal fehlgeschlagen: %v", err)
 			}
 		})
 		t.Run(tc.tool+"/complete", func(t *testing.T) {
-			if err := ValidateArgs(schema, decodeArgsWithUnmarshal(t, tc.complete)); err != nil {
+			if err := validateArgs(schema, decodeArgsWithUnmarshal(t, tc.complete)); err != nil {
 				t.Fatalf("Unmarshal complete fehlgeschlagen: %v", err)
 			}
-			if err := ValidateArgs(schema, decodeArgsWithUseNumber(t, tc.complete)); err != nil {
+			if err := validateArgs(schema, decodeArgsWithUseNumber(t, tc.complete)); err != nil {
 				t.Fatalf("UseNumber complete fehlgeschlagen: %v", err)
 			}
 		})
@@ -626,7 +626,7 @@ func TestValidateArgsBuiltInToolSchemas(t *testing.T) {
 	}
 	for _, tc := range badBuiltins {
 		t.Run(tc.tool+"/invalid", func(t *testing.T) {
-			if err := ValidateArgs(builtinSchemas[tc.tool], decodeArgsWithUnmarshal(t, tc.raw)); err == nil {
+			if err := validateArgs(builtinSchemas[tc.tool], decodeArgsWithUnmarshal(t, tc.raw)); err == nil {
 				t.Fatalf("%s mit %s hätte scheitern müssen", tc.tool, tc.raw)
 			}
 		})

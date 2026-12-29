@@ -33,25 +33,20 @@ var anchorTagRE = regexp.MustCompile(`(?i)</?anchor\b`)
 
 // AnchorConfig liest context.anchor und context.anchor_messages gemäß Defaulting-Vertrag:
 // fehlende Schlüssel nutzen Defaults; explizites false oder 0 bleibt erhalten.
-func (c *CompactExtension) AnchorConfig() (enabled bool, recentCount int) {
-	enabled = DefaultAnchorEnabled
-	recentCount = DefaultAnchorMessages
+type anchorContextConfig struct {
+	Anchor         bool `json:"anchor"`
+	AnchorMessages int  `json:"anchor_messages"`
+}
 
-	cfg := c.config()
-	if cfg == nil {
-		return enabled, recentCount
+func (c *CompactExtension) AnchorConfig() (enabled bool, recentCount int) {
+	sec := anchorContextConfig{
+		Anchor:         DefaultAnchorEnabled,
+		AnchorMessages: DefaultAnchorMessages,
 	}
-	if raw, ok := cfg.Get("context", "anchor"); ok {
-		if b, ok := raw.(bool); ok {
-			enabled = b
-		}
+	if ok, err := core.DecodeSection(c.config(), &sec, "context"); ok && err == nil {
+		sec.AnchorMessages = max(sec.AnchorMessages, 0)
 	}
-	if raw, ok := cfg.Get("context", "anchor_messages"); ok {
-		if n, ok := core.ParseIntValue(raw); ok {
-			recentCount = max(n, 0)
-		}
-	}
-	return enabled, recentCount
+	return sec.Anchor, sec.AnchorMessages
 }
 
 func escapeAnchorTags(s string) string {

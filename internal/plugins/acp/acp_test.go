@@ -277,7 +277,7 @@ func TestACPWorkerAnswerFallbackPromptConcurrencyAndHooks(t *testing.T) {
 	cmds := core.NewCommandRegistry()
 	plugins := core.NewPluginRegistry()
 	inR, inW := io.Pipe()
-	defer inW.Close()
+	defer func() { _ = inW.Close() }()
 	outR, outW := io.Pipe()
 	var stderr bytes.Buffer
 	ui := core.NewUI(inR, outW, &stderr, func() bool { return false })
@@ -331,7 +331,7 @@ func TestACPWorkerAnswerFallbackPromptConcurrencyAndHooks(t *testing.T) {
 
 	workerDone := make(chan error, 1)
 	go func() {
-		defer outW.Close()
+		defer func() { _ = outW.Close() }()
 		_, runErr := kernel.Run(context.Background(), []string{"acp", "worker"})
 		workerDone <- runErr
 	}()
@@ -355,7 +355,7 @@ func TestACPWorkerAnswerFallbackPromptConcurrencyAndHooks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		_, _ = io.WriteString(conn, `{"type":"acp","message":`+rawMsg+`}`+"\n")
 		var res []map[string]any
 		sc := bufio.NewScanner(conn)
@@ -605,7 +605,7 @@ func TestACPE2ERouterWorkerHandshakeToolsSetOptionCancelResumeAndEOF(t *testing.
 	routerDone := make(chan int, 1)
 	var routerErr error
 	go func() {
-		defer outW.Close()
+		defer func() { _ = outW.Close() }()
 		var code int
 		code, routerErr = kernel.Run(context.Background(), []string{"acp"})
 		routerDone <- code
@@ -902,7 +902,7 @@ func TestACPE2ERouterWorkerHandshakeToolsSetOptionCancelResumeAndEOF(t *testing.
 
 	done2 := make(chan int, 1)
 	go func() {
-		defer outW2.Close()
+		defer func() { _ = outW2.Close() }()
 		c, _ := kernel2.Run(context.Background(), []string{"acp"})
 		done2 <- c
 	}()

@@ -53,13 +53,13 @@ func newTestExtension(t *testing.T, advertised []string, callFn func(name string
 	if err != nil {
 		t.Fatal(err)
 	}
-	cli := NewClient(2 * time.Second)
+	cli := newClient(2 * time.Second)
 	if err := cli.Connect(context.Background(), mcpCli); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cli.Close() })
 
-	cfg := DefaultConfig()
+	cfg := defaultConfig()
 	cfg.Enabled = true
 	ext := NewExtension(cfg, nil, nil, false)
 	ext.Client = cli

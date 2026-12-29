@@ -175,7 +175,7 @@ func TestBackgroundAgentTurnWatcherReadyMutedAndStatusline(t *testing.T) {
 
 	// Erste Zeile muss in muted ausgegeben worden sein (zweite Zeile nicht auf stdout).
 	gotOut := stdout.String()
-	wantMutedFirst := "\x1b[" + core.Colors["muted"] + "m[system] Background session 1 has finished\n\x1b[0m"
+	wantMutedFirst := "\x1b[" + core.ColorSGR("muted") + "m[system] Background session 1 has finished\n\x1b[0m"
 	if gotOut != wantMutedFirst {
 		t.Fatalf("UI-Ausgabe = %q, erwartet %q", gotOut, wantMutedFirst)
 	}

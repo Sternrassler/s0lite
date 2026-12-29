@@ -35,7 +35,8 @@ func startDarwinPTYChunkReader(r io.Reader) <-chan string {
 	return ch
 }
 
-func readDarwinUntilMarker(t *testing.T, chunks <-chan string, re *regexp.Regexp, timeout time.Duration) (string, string) {
+func readDarwinUntilMarker(t *testing.T, chunks <-chan string, re *regexp.Regexp) (string, string) {
+	const timeout = 5 * time.Second
 	t.Helper()
 	var acc strings.Builder
 	deadline := time.NewTimer(timeout)
@@ -47,7 +48,7 @@ func readDarwinUntilMarker(t *testing.T, chunks <-chan string, re *regexp.Regexp
 				t.Fatalf("PTY unerwartet geschlossen vor Marker; bisher: %q", acc.String())
 			}
 			acc.WriteString(data)
-			cleaned := Clean(acc.String())
+			cleaned := clean(acc.String())
 			if m := re.FindStringSubmatch(cleaned); len(m) == 2 {
 				return cleaned, m[1]
 			}
@@ -76,7 +77,7 @@ func TestDarwinSpawnPTYSetupEnvTermiosWinsizeAndHook(t *testing.T) {
 		return nil
 	})
 
-	p, err := SpawnPTY(context.Background(), hooks, t.TempDir())
+	p, err := spawnPTY(context.Background(), hooks, t.TempDir())
 	if err != nil {
 		t.Fatalf("SpawnPTY fehlgeschlagen: %v", err)
 	}
@@ -110,7 +111,7 @@ func TestDarwinSpawnPTYSetupEnvTermiosWinsizeAndHook(t *testing.T) {
 	}
 
 	chunks := startDarwinPTYChunkReader(p.Master)
-	_, code := readDarwinUntilMarker(t, chunks, p.MarkerRe, 5*time.Second)
+	_, code := readDarwinUntilMarker(t, chunks, p.MarkerRe)
 	if code != "0" {
 		t.Fatalf("Initialer Exit-Code = %q, erwartet \"0\"", code)
 	}
@@ -118,7 +119,7 @@ func TestDarwinSpawnPTYSetupEnvTermiosWinsizeAndHook(t *testing.T) {
 	if _, err := io.WriteString(p.Master, "pwd; printf '%s|%s|%s' \"$HISTFILE\" \"$PAGER\" \"$S0LITE_SPAWN_TEST\"; (exit 42)\n"); err != nil {
 		t.Fatalf("Schreiben in PTY fehlgeschlagen: %v", err)
 	}
-	out, code := readDarwinUntilMarker(t, chunks, p.MarkerRe, 5*time.Second)
+	out, code := readDarwinUntilMarker(t, chunks, p.MarkerRe)
 	if code != "42" {
 		t.Fatalf("Exit-Code = %q, erwartet \"42\"; out=%q", code, out)
 	}
@@ -170,21 +171,21 @@ func TestDarwinSpawnPTYIsolatesConfigManagedEnvSecrets(t *testing.T) {
 		t.Fatal("S0LITE_PTY_DOTENV_VAR sollte im Host-Prozess gesetzt sein")
 	}
 
-	p, err := SpawnPTY(context.Background(), core.NewHookRegistry(), base)
+	p, err := spawnPTY(context.Background(), core.NewHookRegistry(), base)
 	if err != nil {
 		t.Fatalf("SpawnPTY fehlgeschlagen: %v", err)
 	}
 	defer func() { _ = p.Close() }()
 
 	chunks := startDarwinPTYChunkReader(p.Master)
-	_, initCode := readDarwinUntilMarker(t, chunks, p.MarkerRe, 5*time.Second)
+	_, initCode := readDarwinUntilMarker(t, chunks, p.MarkerRe)
 	if initCode != "0" {
 		t.Fatalf("Initialer Exit-Code = %q, erwartet 0", initCode)
 	}
 	if _, err := io.WriteString(p.Master, `printf "DOTENV=%s HOST=%s\n" "${S0LITE_PTY_DOTENV_VAR:-}" "${S0LITE_PTY_HOST_VAR:-}"`+"\n"); err != nil {
 		t.Fatalf("Schreiben in PTY fehlgeschlagen: %v", err)
 	}
-	out, code := readDarwinUntilMarker(t, chunks, p.MarkerRe, 5*time.Second)
+	out, code := readDarwinUntilMarker(t, chunks, p.MarkerRe)
 	if code != "0" {
 		t.Fatalf("PTY Exit-Code = %q, erwartet 0; out=%q", code, out)
 	}

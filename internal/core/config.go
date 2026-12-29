@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,9 +21,7 @@ type managedEnvEntry struct {
 
 var (
 	startedEnvMu sync.Mutex
-	// StartedEnv hält den Snapshot der Prozess-Umgebungsvariablen vor dem Boot-Laden von .env.
-	StartedEnv map[string]string
-	managedEnv = make(map[string]managedEnvEntry)
+	managedEnv   = make(map[string]managedEnvEntry)
 )
 
 func init() {
@@ -61,14 +58,18 @@ func captureEnvMap() map[string]string {
 	return out
 }
 
-// CaptureStartedEnv aktualisiert StartedEnv auf den aktuellen Prozess-Zustand.
+// CaptureStartedEnv aktualisiert den Prozessstart-Umgebungs-Snapshot auf den aktuellen Prozess-Zustand.
 func CaptureStartedEnv() map[string]string {
 	startedEnvMu.Lock()
 	defer startedEnvMu.Unlock()
 	snap := captureEnvMap()
 	managedEnv = make(map[string]managedEnvEntry)
-	StartedEnv = cloneStringMap(snap)
 	return snap
+}
+
+// StartedEnvSnapshot liefert eine Kopie der beim Prozessstart erfassten Umgebungsvariablen.
+func StartedEnvSnapshot() map[string]string {
+	return snapshotStartedEnv()
 }
 
 func snapshotStartedEnv() map[string]string {
@@ -94,14 +95,7 @@ func snapshotStartedEnv() map[string]string {
 			delete(managedEnv, k)
 		}
 	}
-	StartedEnv = cloneStringMap(snap)
 	return snap
-}
-
-func cloneStringMap(src map[string]string) map[string]string {
-	out := make(map[string]string, len(src))
-	maps.Copy(out, src)
-	return out
 }
 
 // SanitizedChildEnv entfernt alle über Config (.env / SetEnv) in den Prozess injizierten

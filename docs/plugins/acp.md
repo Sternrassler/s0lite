@@ -8,7 +8,7 @@ The ACP plugin exposes `s0lite` as an **Agent Client Protocol (ACP) v1 JSON-RPC 
 - **Plugin ID:** `s0lite/acp`
 - **Transport:** Non-interactive JSON-RPC over stdin/stdout pipes; rejects TTY stdin/stdout explicitly.
 - **Router / Worker Split:** `s0lite acp` runs the router process and spawns isolated `s0lite acp worker` processes per session.
-- **Environment Isolation:** `BuildWorkerEnv` constructs the worker environment from `cfg.StartedEnv` (or `core.StartedEnv`) while stripping `S0LITE_SESSION` so spawned workers do not inherit or hijack the parent session lock.
+- **Environment Isolation:** `BuildWorkerEnv` constructs the worker environment from `cfg.StartedEnv` (or `core.StartedEnvSnapshot()`) while stripping `S0LITE_SESSION` so spawned workers do not inherit or hijack the parent session lock.
 - **Working Directory:** Defaults to `cfg.Cwd` when no explicit directory is supplied.
 - **Hooks:** Registers worker hooks on `chat.change`, `progress.begin`, `session.receive`, `agent.stream`, `tools.start`, and `tools.finish`.
 

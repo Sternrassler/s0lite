@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
 	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"math"
 	"strings"
@@ -32,7 +33,7 @@ func (e *Extension) isToolsEnabled() bool {
 	if err != nil {
 		return false
 	}
-	return rc.Mode != ModeOff
+	return rc.Mode != cascade.ModeOff
 }
 
 func (e *Extension) reviewTools() []tools.Tool {
@@ -177,7 +178,7 @@ func (e *Extension) guardToolActive() (tools.Result, bool) {
 			OK:   new(false),
 		}, false
 	}
-	if rc.Mode == ModeOff {
+	if rc.Mode == cascade.ModeOff {
 		return tools.Result{
 			Text: "Error: review mode is off.",
 			OK:   new(false),
@@ -256,7 +257,7 @@ func (e *Extension) runReviewScopeTool(ctx context.Context, args map[string]any)
 		return failToolResult(err), nil
 	}
 
-	rep, err := e.evaluateScope(ctx, ScopeInput{
+	rep, err := e.evaluateScope(ctx, scopeInput{
 		Trigger:         tools.StringArg(args, "trigger"),
 		BaseRef:         baseRef,
 		HeadRef:         headRef,
@@ -300,7 +301,7 @@ func (e *Extension) runReviewRunTool(ctx context.Context, args map[string]any) (
 		return failToolResult(err), nil
 	}
 
-	rep, err := e.executeRun(ctx, RunInput{
+	rep, err := e.executeRun(ctx, runInput{
 		Trigger:                       tools.StringArg(args, "trigger"),
 		BaseRef:                       baseRef,
 		HeadRef:                       headRef,
@@ -350,7 +351,7 @@ func (e *Extension) runReviewVerifyTool(ctx context.Context, args map[string]any
 	}, nil
 }
 
-func argSelfCheck(args map[string]any, key string) (*SelfCheck, error) {
+func argSelfCheck(args map[string]any, key string) (*cascade.SelfCheck, error) {
 	if len(args) == 0 {
 		return nil, nil
 	}
@@ -358,17 +359,17 @@ func argSelfCheck(args map[string]any, key string) (*SelfCheck, error) {
 	if !exists || raw == nil {
 		return nil, nil
 	}
-	if sc, ok := raw.(*SelfCheck); ok {
+	if sc, ok := raw.(*cascade.SelfCheck); ok {
 		return sc, nil
 	}
-	if sc, ok := raw.(SelfCheck); ok {
+	if sc, ok := raw.(cascade.SelfCheck); ok {
 		return &sc, nil
 	}
 	m, ok := raw.(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("Parameter %q muss ein Objekt sein (bekam %T)", key, raw)
 	}
-	var sc SelfCheck
+	var sc cascade.SelfCheck
 	if cmd, ok := m["command"].(string); ok {
 		sc.Command = strings.TrimSpace(cmd)
 	}

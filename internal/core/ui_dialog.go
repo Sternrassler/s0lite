@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"strings"
 	"sync"
@@ -61,7 +62,7 @@ func NewBox() *Box {
 }
 
 func sanitizeDialogText(s string) string {
-	cleaned := sanitizeTerminalText(s)
+	cleaned := termtext.SanitizeTerminalText(s)
 	cleaned = strings.ReplaceAll(cleaned, "\t", "    ")
 	var b strings.Builder
 	b.Grow(len(cleaned))

@@ -67,13 +67,5 @@ func (t *TodayExtension) onAgentSections(call *core.Call) error {
 
 // Plugin liefert das gebündelte today-Plugin für die PluginRegistry.
 func (t *TodayExtension) Plugin() core.Plugin {
-	return core.Plugin{
-		Name: "today",
-		Meta: core.PluginMeta{
-			Description: "System-Prompt-Section date (YYYY-MM-DD)",
-		},
-		InitWith: func(reg *core.PluginRegistrar) {
-			reg.After(core.HookAgentSections, 0, t.onAgentSections)
-		},
-	}
+	return newAfterHookPlugin("today", "System-Prompt-Section date (YYYY-MM-DD)", core.HookAgentSections, t.onAgentSections)
 }

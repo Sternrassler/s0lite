@@ -486,7 +486,7 @@ func (e *Extension) onBeforeAgentTurn(call *core.Call) error {
 	}
 	e.mu.Unlock()
 
-	firstIdx, matchCount := EvaluateRules(rc.Rules, prompt)
+	firstIdx, matchCount := evaluateRules(rc.Rules, prompt)
 	e.routingTel.Record(matchCount)
 
 	var matchedRule *RuleSpec
@@ -547,7 +547,7 @@ func (e *Extension) applyMatchedRuleLocked(cfg *core.Config, rc RouterConfig, ti
 	case ModeAuto:
 		curProv, curModel, curRank := e.currentAutoTargetLocked(cfg, rc, tierMap, baseProv, baseModel)
 		targetRank, _ := resolveTierRank(matchedTier.Name, rc.TierOrder, tierMap)
-		if ok, _ := e.cacheTel.CheckSwitch(LoadCacheGuardConfig(cfg), curProv, curModel, curRank, targetProv.Name, targetModel, targetRank, false, false); !ok {
+		if ok, _ := e.cacheTel.CheckSwitch(loadCacheGuardConfig(cfg), curProv, curModel, curRank, targetProv.Name, targetModel, targetRank, false, false); !ok {
 			return
 		}
 		if !strings.EqualFold(curProv, targetProv.Name) || !strings.EqualFold(curModel, targetModel) {
@@ -558,7 +558,7 @@ func (e *Extension) applyMatchedRuleLocked(cfg *core.Config, rc RouterConfig, ti
 		e.activeReason = reason
 		e.hintTier = ""
 		e.hintReason = ""
-		e.lastDecision = Decision{
+		e.lastDecision = routerDecision{
 			Tier:      matchedTier.Name,
 			Source:    "rule",
 			Reason:    reason,
@@ -569,7 +569,7 @@ func (e *Extension) applyMatchedRuleLocked(cfg *core.Config, rc RouterConfig, ti
 	case ModeHint:
 		e.hintTier = matchedTier.Name
 		e.hintReason = reason
-		e.lastDecision = Decision{
+		e.lastDecision = routerDecision{
 			Tier:      matchedTier.Name,
 			Source:    "hint",
 			Reason:    reason,
@@ -601,7 +601,7 @@ func (e *Extension) resetOverride(rc RouterConfig, clearHint bool) {
 			e.activeTier = tier.Name
 			e.activeSource = "reset"
 			e.activeReason = ""
-			e.lastDecision = Decision{
+			e.lastDecision = routerDecision{
 				Tier:      tier.Name,
 				Source:    "reset",
 				Provider:  targetProv.Name,
@@ -803,7 +803,7 @@ func (e *Extension) runSwitchModelTier(_ context.Context, args map[string]any) (
 		e.mu.Lock()
 		e.hintTier = tier.Name
 		e.hintReason = reason
-		e.lastDecision = Decision{
+		e.lastDecision = routerDecision{
 			Tier:      tier.Name,
 			Source:    "hint",
 			Reason:    reason,
@@ -822,7 +822,7 @@ func (e *Extension) runSwitchModelTier(_ context.Context, args map[string]any) (
 
 	curProv, curModel, curRank := e.currentProviderModelAndRank(rc, tierMap, cfg, baseProv, baseModel)
 	targetRank, _ := resolveTierRank(tier.Name, rc.TierOrder, tierMap)
-	if ok, blockReason := e.cacheTel.CheckSwitch(LoadCacheGuardConfig(cfg), curProv, curModel, curRank, targetProv.Name, targetModel, targetRank, false, false); !ok {
+	if ok, blockReason := e.cacheTel.CheckSwitch(loadCacheGuardConfig(cfg), curProv, curModel, curRank, targetProv.Name, targetModel, targetRank, false, false); !ok {
 		return tools.Result{
 			Text: "Error: " + blockReason,
 			OK:   new(false),
@@ -838,7 +838,7 @@ func (e *Extension) runSwitchModelTier(_ context.Context, args map[string]any) (
 	e.activeReason = reason
 	e.hintTier = ""
 	e.hintReason = ""
-	e.lastDecision = Decision{
+	e.lastDecision = routerDecision{
 		Tier:      tier.Name,
 		Source:    "tool",
 		Reason:    reason,

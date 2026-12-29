@@ -83,7 +83,7 @@ func TestReserveServerBlocksGenericLifecycleAndBridge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET /mcp/servers failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /mcp/servers status = %d, want 200", resp.StatusCode)
 	}
@@ -108,7 +108,7 @@ func TestReserveServerBlocksGenericLifecycleAndBridge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET /mcp/servers/mem/tools failed: %v", err)
 	}
-	respTools.Body.Close()
+	_ = respTools.Body.Close()
 	if respTools.StatusCode != http.StatusForbidden {
 		t.Fatalf("GET /mcp/servers/mem/tools status = %d, want 403", respTools.StatusCode)
 	}
@@ -120,7 +120,7 @@ func TestReserveServerBlocksGenericLifecycleAndBridge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("POST /mcp/servers/mem/call failed: %v", err)
 	}
-	respCall.Body.Close()
+	_ = respCall.Body.Close()
 	if respCall.StatusCode != http.StatusForbidden {
 		t.Fatalf("POST /mcp/servers/mem/call status = %d, want 403", respCall.StatusCode)
 	}

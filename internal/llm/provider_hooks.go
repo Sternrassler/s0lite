@@ -18,7 +18,7 @@ type StreamBufferBudget struct {
 // Add erhöht das gepufferte Volumen um n Bytes und prüft das globale Limit.
 func (b *StreamBufferBudget) Add(n int) error {
 	b.bytes += n
-	return CheckBufferLimit(b.bytes)
+	return checkBufferLimit(b.bytes)
 }
 
 // HandleAuthHook entpackt die kanonischen Argumente des llm.auth-Hooks für Provider-Adapter,

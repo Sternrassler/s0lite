@@ -5,10 +5,10 @@ import (
 	"strings"
 )
 
-// ValidateAndBindScope prüft Scope-Regeln (inkl. Isolation) und bindet die
+// validateAndBindScope prüft Scope-Regeln (inkl. Isolation) und bindet die
 // harness-eigene project_id. Eine vom Modell übergebene project_id wird nie
 // übernommen.
-func ValidateAndBindScope(tool, requestedScope string, isolate bool, projectID string) (scope string, outProjectID string, err error) {
+func validateAndBindScope(tool, requestedScope string, isolate bool, projectID string) (scope string, outProjectID string, err error) {
 	scope = strings.TrimSpace(requestedScope)
 	if scope == "" {
 		scope = ScopeProject
@@ -17,21 +17,21 @@ func ValidateAndBindScope(tool, requestedScope string, isolate bool, projectID s
 	case ScopeProject:
 	case ScopeGlobal:
 		if isolate {
-			return "", "", &Error{Code: ErrPermissionDenied, Message: "global scope blocked in isolation mode"}
+			return "", "", &memoryError{Code: ErrPermissionDenied, Message: "global scope blocked in isolation mode"}
 		}
 		return ScopeGlobal, "", nil
 	case ScopeAll:
 		if isolate {
-			return "", "", &Error{Code: ErrPermissionDenied, Message: "scope 'all' blocked in isolation mode"}
+			return "", "", &memoryError{Code: ErrPermissionDenied, Message: "scope 'all' blocked in isolation mode"}
 		}
 		if tool != "recall" && tool != "list" {
-			return "", "", &Error{Code: ErrInvalidArgument, Message: "scope 'all' is only allowed for recall and list"}
+			return "", "", &memoryError{Code: ErrInvalidArgument, Message: "scope 'all' is only allowed for recall and list"}
 		}
 	default:
-		return "", "", &Error{Code: ErrInvalidArgument, Message: fmt.Sprintf("invalid scope %q", scope)}
+		return "", "", &memoryError{Code: ErrInvalidArgument, Message: fmt.Sprintf("invalid scope %q", scope)}
 	}
 	if strings.TrimSpace(projectID) == "" {
-		return "", "", &Error{Code: ErrUnavailable, Message: "missing project_id for scoped call"}
+		return "", "", &memoryError{Code: ErrUnavailable, Message: "missing project_id for scoped call"}
 	}
 	return scope, projectID, nil
 }
@@ -40,31 +40,31 @@ func checkReturnedScope(reqScope, reqProjectID, gotScope, gotProjectID string) e
 	switch reqScope {
 	case ScopeProject:
 		if gotScope != ScopeProject || gotProjectID != reqProjectID {
-			return &Error{Code: ErrInvalidResponse, Message: "adapter returned item outside requested project scope"}
+			return &memoryError{Code: ErrInvalidResponse, Message: "adapter returned item outside requested project scope"}
 		}
 	case ScopeGlobal:
 		if gotScope != ScopeGlobal || gotProjectID != "" {
-			return &Error{Code: ErrInvalidResponse, Message: "adapter returned item outside requested global scope"}
+			return &memoryError{Code: ErrInvalidResponse, Message: "adapter returned item outside requested global scope"}
 		}
 	case ScopeAll:
 		switch {
 		case gotScope == ScopeProject:
 			if gotProjectID != reqProjectID {
-				return &Error{Code: ErrInvalidResponse, Message: "adapter returned item from foreign project"}
+				return &memoryError{Code: ErrInvalidResponse, Message: "adapter returned item from foreign project"}
 			}
 		case gotScope == ScopeGlobal:
 			if gotProjectID != "" {
-				return &Error{Code: ErrInvalidResponse, Message: "adapter returned global item with project_id"}
+				return &memoryError{Code: ErrInvalidResponse, Message: "adapter returned global item with project_id"}
 			}
 		default:
-			return &Error{Code: ErrInvalidResponse, Message: "adapter returned item with invalid scope"}
+			return &memoryError{Code: ErrInvalidResponse, Message: "adapter returned item with invalid scope"}
 		}
 	}
 	return nil
 }
 
-// ValidateRecallResult führt Defense-in-Depth auf allen Treffern aus.
-func ValidateRecallResult(reqScope, reqProjectID string, res RecallResult) error {
+// validateRecallResult führt Defense-in-Depth auf allen Treffern aus.
+func validateRecallResult(reqScope, reqProjectID string, res recallResult) error {
 	for _, item := range res.Items {
 		if err := checkReturnedScope(reqScope, reqProjectID, item.Scope, item.ProjectID); err != nil {
 			return err
@@ -73,24 +73,24 @@ func ValidateRecallResult(reqScope, reqProjectID string, res RecallResult) error
 	return nil
 }
 
-// ValidateListResult prüft Paginierungskonsistenz und Scope-Grenzen.
-func ValidateListResult(reqScope, reqProjectID string, offset int, res ListResult) error {
+// validateListResult prüft Paginierungskonsistenz und Scope-Grenzen.
+func validateListResult(reqScope, reqProjectID string, offset int, res listResult) error {
 	if res.Total < 0 {
-		return &Error{Code: ErrInvalidResponse, Message: "negative total in list result"}
+		return &memoryError{Code: ErrInvalidResponse, Message: "negative total in list result"}
 	}
 	if offset >= res.Total {
 		if len(res.Items) != 0 || res.NextOffset != nil {
-			return &Error{Code: ErrInvalidResponse, Message: "expected empty page and null next_offset when offset >= total"}
+			return &memoryError{Code: ErrInvalidResponse, Message: "expected empty page and null next_offset when offset >= total"}
 		}
 		return nil
 	}
 	next := offset + len(res.Items)
 	if next < res.Total {
 		if len(res.Items) == 0 || res.NextOffset == nil || *res.NextOffset != next {
-			return &Error{Code: ErrInvalidResponse, Message: "invalid next_offset or zero progress in list result"}
+			return &memoryError{Code: ErrInvalidResponse, Message: "invalid next_offset or zero progress in list result"}
 		}
 	} else if res.NextOffset != nil {
-		return &Error{Code: ErrInvalidResponse, Message: "expected null next_offset on final page"}
+		return &memoryError{Code: ErrInvalidResponse, Message: "expected null next_offset on final page"}
 	}
 	for _, item := range res.Items {
 		if err := checkReturnedScope(reqScope, reqProjectID, item.Scope, item.ProjectID); err != nil {
@@ -100,18 +100,18 @@ func ValidateListResult(reqScope, reqProjectID string, offset int, res ListResul
 	return nil
 }
 
-// ValidateIDItem prüft get/update-Ergebnisse auf exakte ID-, Scope- und Projekt-Übereinstimmung.
-func ValidateIDItem(reqID, reqScope, reqProjectID string, item MemoryItem) error {
+// validateIDItem prüft get/update-Ergebnisse auf exakte ID-, Scope- und Projekt-Übereinstimmung.
+func validateIDItem(reqID, reqScope, reqProjectID string, item memoryItem) error {
 	if item.ID != reqID {
-		return &Error{Code: ErrInvalidResponse, Message: "adapter returned mismatched item id"}
+		return &memoryError{Code: ErrInvalidResponse, Message: "adapter returned mismatched item id"}
 	}
 	return checkReturnedScope(reqScope, reqProjectID, item.Scope, item.ProjectID)
 }
 
-// ValidateForgetResult prüft das forget-Ergebnis auf exakte ID-Übereinstimmung und deleted==true.
-func ValidateForgetResult(reqID string, res ForgetResult) error {
+// validateForgetResult prüft das forget-Ergebnis auf exakte ID-Übereinstimmung und deleted==true.
+func validateForgetResult(reqID string, res forgetResult) error {
 	if !res.Deleted || res.ID != reqID {
-		return &Error{Code: ErrInvalidResponse, Message: "invalid forget result"}
+		return &memoryError{Code: ErrInvalidResponse, Message: "invalid forget result"}
 	}
 	return nil
 }
@@ -128,23 +128,23 @@ type WriteRequest struct {
 // ConfirmFunc fragt eine explizite Nutzerbestätigung im Harness ab.
 type ConfirmFunc func(req WriteRequest) bool
 
-// CheckWriteGate erzwingt write_policy: confirm (Default) vs. auto.
-func CheckWriteGate(policy string, interactive bool, confirm ConfirmFunc, req WriteRequest) error {
+// checkWriteGate erzwingt write_policy: confirm (Default) vs. auto.
+func checkWriteGate(policy string, interactive bool, confirm ConfirmFunc, req WriteRequest) error {
 	if policy == WritePolicyAuto {
 		return nil
 	}
 	if !interactive || confirm == nil {
-		return &Error{Code: ErrPermissionDenied, Message: "user confirmation required"}
+		return &memoryError{Code: ErrPermissionDenied, Message: "user confirmation required"}
 	}
 	if !confirm(req) {
-		return &Error{Code: ErrPermissionDenied, Message: "user confirmation required"}
+		return &memoryError{Code: ErrPermissionDenied, Message: "user confirmation required"}
 	}
 	return nil
 }
 
-// FormatPreload formatiert Preload-Treffer innerhalb eines exakten Rune-Budgets
+// formatPreload formatiert Preload-Treffer innerhalb eines exakten Rune-Budgets
 // (token_budget * 4 Runes inkl. Trennzeichen und "...").
-func FormatPreload(items []RecallItem, maxRunes int) string {
+func formatPreload(items []recallItem, maxRunes int) string {
 	if maxRunes <= 0 || len(items) == 0 {
 		return ""
 	}

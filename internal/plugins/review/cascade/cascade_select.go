@@ -1,18 +1,17 @@
-package review
+package cascade
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
-
-	"github.com/Sternrassler/s0lite/internal/core"
-	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
 // CandidateOutcome beschreibt das Prüfergebnis eines Review-Kandidaten in der Kaskade.
@@ -144,7 +143,7 @@ func (r *cascadeRunContext) tryCandidate(cand CascadeCandidate, independent, sam
 	outcome, errCode := classifyCandidateFailure(invokeErr, candDeadlineErr, r.totalCtx.Err())
 	att.Outcome = outcome
 	att.ErrorCode = errCode
-	att.Reason = core.SanitizeTerminalText(invokeErr.Error())
+	att.Reason = termtext.SanitizeTerminalText(invokeErr.Error())
 	r.res.CandidatesTried = append(r.res.CandidatesTried, att)
 
 	if r.totalCtx.Err() != nil && !errors.Is(r.ctx.Err(), context.Canceled) {
@@ -346,7 +345,7 @@ func isDifferentModelFromWriters(candModel string, writerModels []string) bool {
 	if trimmedCand == "" || len(writerModels) == 0 {
 		return false
 	}
-	normCand := NormalizeModelID(trimmedCand)
+	normCand := normalizeModelID(trimmedCand)
 	if normCand == "" {
 		return false
 	}
@@ -355,7 +354,7 @@ func isDifferentModelFromWriters(candModel string, writerModels []string) bool {
 		if trimmedWriter == "" {
 			return false
 		}
-		if strings.EqualFold(trimmedCand, trimmedWriter) || NormalizeModelID(trimmedWriter) == normCand {
+		if strings.EqualFold(trimmedCand, trimmedWriter) || normalizeModelID(trimmedWriter) == normCand {
 			return false
 		}
 	}

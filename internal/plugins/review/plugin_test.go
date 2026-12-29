@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
 	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"io"
 	"net/http"
@@ -24,6 +25,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/extensions"
 	"github.com/Sternrassler/s0lite/internal/extensions/tui"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 	"github.com/Sternrassler/s0lite/internal/tools"
 )
 
@@ -64,7 +66,7 @@ func newReviewPluginHarness(t *testing.T, initialCfg map[string]any, httpClient 
 	t.Setenv("HOME", userHome)
 	t.Setenv("S0LITE_HOME", home)
 	t.Setenv("NO_COLOR", "1")
-	_ = os.Unsetenv(EnvReviewMode)
+	_ = os.Unsetenv(cascade.EnvReviewMode)
 
 	globalRoot := core.Personal("/")
 	if err := os.MkdirAll(globalRoot, 0o700); err != nil {
@@ -291,20 +293,20 @@ func TestReviewCommandsProviderToggleCascadeModeAndStatus(t *testing.T) {
 		t.Fatalf("/review suspend openai-prov fehlgeschlagen: (%d, %v)", code, err)
 	}
 
-	rc, err := LoadConfig(h.cfg)
+	rc, err := cascade.LoadConfig(h.cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cands := ResolveCascadeCandidates(rc, h.cfg, "")
+	cands := cascade.ResolveCascadeCandidates(rc, h.cfg, "")
 	if len(cands) != 2 || !cands[0].Inactive || !cands[1].Inactive {
 		t.Fatalf("erwartete beide Kandidaten als Inactive, bekam: %+v", cands)
 	}
-	sel := &CascadeSelector{Config: rc, CoreConfig: h.cfg, Client: h.client, Hooks: h.hooks}
-	pre, err := sel.PreflightCandidates(context.Background(), CascadeRequest{})
+	sel := &cascade.CascadeSelector{Config: rc, CoreConfig: h.cfg, Client: h.client, Hooks: h.hooks}
+	pre, err := sel.PreflightCandidates(context.Background(), cascade.CascadeRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pre[0].Outcome != CandidateInactive || pre[1].Outcome != CandidateInactive {
+	if pre[0].Outcome != cascade.CandidateInactive || pre[1].Outcome != cascade.CandidateInactive {
 		t.Fatalf("PreflightCandidates hätte CandidateInactive liefern müssen: %+v", pre)
 	}
 
@@ -315,7 +317,7 @@ func TestReviewCommandsProviderToggleCascadeModeAndStatus(t *testing.T) {
 	if code, err := h.cmds.Run(context.Background(), "/review on anth-prov"); err != nil || code != 0 {
 		t.Fatalf("/review on anth-prov fehlgeschlagen: (%d, %v)", code, err)
 	}
-	cands = ResolveCascadeCandidates(rc, h.cfg, "")
+	cands = cascade.ResolveCascadeCandidates(rc, h.cfg, "")
 	if cands[0].Inactive || cands[1].Inactive {
 		t.Fatalf("nach resume/on sollten beide Kandidaten wieder aktiv sein: %+v", cands)
 	}
@@ -334,7 +336,7 @@ func TestReviewCommandsProviderToggleCascadeModeAndStatus(t *testing.T) {
 	if !strings.Contains(h.stdout.String(), "In-Memory-Fallback, nicht persistent nach Neustart") {
 		t.Fatalf("In-Memory-Fallback-Hinweis unvollständig: %q", h.stdout.String())
 	}
-	cands = ResolveCascadeCandidates(rc, h.cfg, "")
+	cands = cascade.ResolveCascadeCandidates(rc, h.cfg, "")
 	if !cands[0].Inactive {
 		t.Fatal("In-Memory-Fallback muss anth-prov als Inactive markieren")
 	}
@@ -373,7 +375,7 @@ func TestReviewCommandsProviderToggleCascadeModeAndStatus(t *testing.T) {
 		t.Fatalf("/review mode invalid hätte Exit-Code 1 liefern müssen: (%d, %v)", code, err)
 	}
 
-	t.Setenv(EnvReviewMode, ModeEnforce)
+	t.Setenv(cascade.EnvReviewMode, cascade.ModeEnforce)
 	h.stdout.Reset()
 	if code, err := h.cmds.Run(context.Background(), "/review status"); err != nil || code != 0 {
 		t.Fatal(err)
@@ -413,7 +415,8 @@ func TestReviewCommandsProviderToggleCascadeModeAndStatus(t *testing.T) {
 		cancelRun()
 		_ = pw.Close()
 		_ = pr.Close()
-		<-runDone
+		runExitErr := <-runDone
+		_ = runExitErr
 		h.reviewExt.Input = h.inputExt
 	}
 	stoppedTTY := false
@@ -487,7 +490,7 @@ func TestReviewRunApproveVerifyAndToolsCommitAndWorkingTree(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mockRequests.Add(1)
 		_, _ = io.ReadAll(r.Body)
-		writeSSETextResponse(w, `{"verdict":"erfuellt","summary":"Alles geprüft","findings":[],"gaps":[],"signals":{"contradictionResolved":true,"providerIndependent":true,"coreAssumptionsVerified":true}}`)
+		testutil.WriteSSEText(w, `{"verdict":"erfuellt","summary":"Alles geprüft","findings":[],"gaps":[],"signals":{"contradictionResolved":true,"providerIndependent":true,"coreAssumptionsVerified":true}}`)
 	}))
 	defer srv.Close()
 
@@ -539,11 +542,11 @@ func TestReviewRunApproveVerifyAndToolsCommitAndWorkingTree(t *testing.T) {
 	if scopeRes.OK == nil || !*scopeRes.OK {
 		t.Fatalf("review_scope Stufe 0 fehlgeschlagen: %+v", scopeRes)
 	}
-	var scopeRep0 ScopeReport
+	var scopeRep0 scopeReport
 	if err := json.Unmarshal([]byte(scopeRes.Text), &scopeRep0); err != nil {
 		t.Fatalf("ScopeReport JSON ungültig: %v (%s)", err, scopeRes.Text)
 	}
-	if scopeRep0.Stage != Stage0 || scopeRep0.SnapshotMode != SnapshotModeWorkingTree {
+	if scopeRep0.Stage != cascade.Stage0 || scopeRep0.SnapshotMode != gitscope.SnapshotModeWorkingTree {
 		t.Fatalf("erwartete Stage0/working-tree, bekam: %+v", scopeRep0)
 	}
 	if it, ok := findReviewStatusItem(h.statusExt.Items()); !ok || it.Text != "rev:S0✓" {
@@ -563,7 +566,7 @@ func TestReviewRunApproveVerifyAndToolsCommitAndWorkingTree(t *testing.T) {
 	if err := json.Unmarshal([]byte(runWTRes.Text), &runWTRep); err != nil {
 		t.Fatalf("RunReport JSON ungültig: %v", err)
 	}
-	if runWTRep.SnapshotMode != SnapshotModeWorkingTree || runWTRep.Stage != Stage2 || runWTRep.Verdict != VerdictErfuellt {
+	if runWTRep.SnapshotMode != gitscope.SnapshotModeWorkingTree || runWTRep.Stage != cascade.Stage2 || runWTRep.Verdict != cascade.VerdictErfuellt {
 		t.Fatalf("unerwarteter Working-Tree RunReport: %+v", runWTRep)
 	}
 	if mockRequests.Load() != 1 {
@@ -610,11 +613,11 @@ func TestReviewRunApproveVerifyAndToolsCommitAndWorkingTree(t *testing.T) {
 	if scopeCommitRes.OK == nil || !*scopeCommitRes.OK {
 		t.Fatalf("review_scope commit fehlgeschlagen: %+v", scopeCommitRes)
 	}
-	var scopeCommitRep ScopeReport
+	var scopeCommitRep scopeReport
 	if err := json.Unmarshal([]byte(scopeCommitRes.Text), &scopeCommitRep); err != nil {
 		t.Fatal(err)
 	}
-	if scopeCommitRep.Stage != Stage3 || !slices.Contains(scopeCommitRep.MissingEvidence, "userApproval") {
+	if scopeCommitRep.Stage != cascade.Stage3 || !slices.Contains(scopeCommitRep.MissingEvidence, "userApproval") {
 		t.Fatalf("erwartete Stage3 mit fehlender userApproval, bekam: %+v", scopeCommitRep)
 	}
 
@@ -681,7 +684,7 @@ func TestReviewRunApproveVerifyAndToolsCommitAndWorkingTree(t *testing.T) {
 		}
 	}
 	repoID := h.reviewExt.resolveRepoID(h.repoDir)
-	rc, err := LoadConfig(h.cfg)
+	rc, err := cascade.LoadConfig(h.cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -692,7 +695,7 @@ func TestReviewRunApproveVerifyAndToolsCommitAndWorkingTree(t *testing.T) {
 	if approvedRec.RecordSHA256 != origDigest {
 		t.Fatalf("RecordSHA256 wurde durch approve verändert: vorher %s, nachher %s", origDigest, approvedRec.RecordSHA256)
 	}
-	if err := ValidateUserApprovalBinding(approvedRec.UserApproval, runRep.RunID, origDigest); err != nil {
+	if err := validateUserApprovalBinding(approvedRec.UserApproval, runRep.RunID, origDigest); err != nil {
 		t.Fatalf("UserApproval-Bindung ungültig: %v", err)
 	}
 
@@ -736,7 +739,7 @@ func TestReviewRunApproveVerifyAndToolsCommitAndWorkingTree(t *testing.T) {
 func TestReviewStatuslineAndSectionsStates(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.ReadAll(r.Body)
-		writeSSETextResponse(w, `{"verdict":"offen","summary":"Noch offen","gaps":["Test fehlt"]}`)
+		testutil.WriteSSEText(w, `{"verdict":"offen","summary":"Noch offen","gaps":["Test fehlt"]}`)
 	}))
 	defer srv.Close()
 
@@ -811,7 +814,7 @@ func TestReviewCommandsWithoutPersistentConfig(t *testing.T) {
 	t.Setenv("HOME", filepath.Join(base, "user"))
 	t.Setenv("S0LITE_HOME", filepath.Join(base, "s0home"))
 	t.Setenv("NO_COLOR", "1")
-	t.Setenv(EnvReviewMode, "")
+	t.Setenv(cascade.EnvReviewMode, "")
 	core.SetDefaultConfig(nil)
 	t.Cleanup(func() {
 		core.SetDefaultConfig(nil)
@@ -833,7 +836,7 @@ func TestReviewCommandsWithoutPersistentConfig(t *testing.T) {
 	if !strings.Contains(stdout.String(), "In-Memory-Fallback") {
 		t.Fatalf("erwartete In-Memory-Fallback-Hinweis, bekam: %q", stdout.String())
 	}
-	rc := Config{Cascade: []string{"openai"}}
+	rc := cascade.Config{Cascade: []string{"openai"}}
 	cands := ext.resolveCandidatesWithFallback(rc, nil, "")
 	if len(cands) != 1 || !cands[0].Inactive {
 		t.Fatalf("providerExtrasFallback hätte openai als Inactive markieren müssen: %+v", cands)
@@ -866,7 +869,7 @@ func TestStatuslineActiveReviewerItem(t *testing.T) {
 		t.Fatalf("ohne aktiven Reviewer genau ein review-Item erwartet, bekam %+v", items)
 	}
 
-	ext.setActiveReviewer("codex", "gpt-5.4", Stage2)
+	ext.setActiveReviewer("codex", "gpt-5.4", cascade.Stage2)
 	items = nil
 	if _, err := h.hooks.InvokeContext(context.Background(), "statusline.items", nil, &items); err != nil {
 		t.Fatalf("statusline.items Invoke mit aktivem Reviewer: %v", err)
@@ -956,4 +959,14 @@ func TestExtensionRateLimitCooldown(t *testing.T) {
 	if !activeQuota || !untilQuota.Equal(now.Add(15*time.Minute)) {
 		t.Fatalf("erwartete 15m-Cooldown für Kimi-5h-Quota, bekam active=%v until=%v", activeQuota, untilQuota)
 	}
+}
+
+func registerStaticAuthReady(hooks *core.HookRegistry, statuses map[string]llm.AuthReadiness) {
+	hooks.Before(core.HookLLMAuthReady, 0, func(call *core.Call) error {
+		return llm.HandleAuthReadyHook(
+			call,
+			func(p llm.Provider) bool { _, ok := statuses[p.Name]; return ok },
+			func(p llm.Provider, _ *llm.Client) llm.AuthReadiness { return statuses[p.Name] },
+		)
+	})
 }

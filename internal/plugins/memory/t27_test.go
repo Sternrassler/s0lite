@@ -15,7 +15,7 @@ func TestT27ForgetHistoryRetainedFixture(t *testing.T) {
 	cases := []struct {
 		name     string
 		setup    func(t *testing.T, dir string)
-		response ForgetResult
+		response forgetResult
 		wantErr  bool
 	}{
 		{
@@ -24,7 +24,7 @@ func TestT27ForgetHistoryRetainedFixture(t *testing.T) {
 				_ = os.WriteFile(filepath.Join(dir, "index.json"), []byte(`{"entries":[{"id":"m1","stale":true}]}`), 0o600)
 				_ = os.MkdirAll(filepath.Join(dir, ".git"), 0o700)
 			},
-			response: ForgetResult{ID: "m1", Deleted: true, HistoryRetained: true},
+			response: forgetResult{ID: "m1", Deleted: true, HistoryRetained: true},
 			wantErr:  false,
 		},
 		{
@@ -32,7 +32,7 @@ func TestT27ForgetHistoryRetainedFixture(t *testing.T) {
 			setup: func(t *testing.T, dir string) {
 				_ = os.MkdirAll(filepath.Join(dir, ".git"), 0o700)
 			},
-			response: ForgetResult{ID: "m2", Deleted: true, HistoryRetained: true},
+			response: forgetResult{ID: "m2", Deleted: true, HistoryRetained: true},
 			wantErr:  false,
 		},
 		{
@@ -40,7 +40,7 @@ func TestT27ForgetHistoryRetainedFixture(t *testing.T) {
 			setup: func(t *testing.T, dir string) {
 				_ = os.WriteFile(filepath.Join(dir, "journal.log"), []byte("remember m3\nforget m3\n"), 0o600)
 			},
-			response: ForgetResult{ID: "m3", Deleted: true, HistoryRetained: true},
+			response: forgetResult{ID: "m3", Deleted: true, HistoryRetained: true},
 			wantErr:  false,
 		},
 		{
@@ -48,7 +48,7 @@ func TestT27ForgetHistoryRetainedFixture(t *testing.T) {
 			setup: func(t *testing.T, dir string) {
 				_ = os.WriteFile(filepath.Join(dir, "journal.log"), []byte("forget m4\n"), 0o600)
 			},
-			response: ForgetResult{ID: "other", Deleted: true, HistoryRetained: true},
+			response: forgetResult{ID: "other", Deleted: true, HistoryRetained: true},
 			wantErr:  true,
 		},
 	}
@@ -85,7 +85,7 @@ func TestT27ForgetHistoryRetainedFixture(t *testing.T) {
 			if res.OK == nil || !*res.OK {
 				t.Fatalf("expected ok for %s, got %+v", tc.name, res)
 			}
-			var got ForgetResult
+			var got forgetResult
 			if err := json.Unmarshal([]byte(res.Text), &got); err != nil {
 				t.Fatalf("invalid json: %v", err)
 			}

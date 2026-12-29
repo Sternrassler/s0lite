@@ -11,17 +11,17 @@ func TestDupFD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("os.Pipe 1: %v", err)
 	}
-	defer r1.Close()
-	defer w1.Close()
+	defer func() { _ = r1.Close() }()
+	defer func() { _ = w1.Close() }()
 
 	r2, w2, err := os.Pipe()
 	if err != nil {
 		t.Fatalf("os.Pipe 2: %v", err)
 	}
-	defer r2.Close()
-	defer w2.Close()
+	defer func() { _ = r2.Close() }()
+	defer func() { _ = w2.Close() }()
 
-	if err := DupFD(int(w2.Fd()), int(w1.Fd())); err != nil {
+	if err := coreDupFD(int(w2.Fd()), int(w1.Fd())); err != nil {
 		t.Fatalf("DupFD(%d, %d) failed: %v", w2.Fd(), w1.Fd(), err)
 	}
 
@@ -58,10 +58,10 @@ func TestDupFDInvalidFD(t *testing.T) {
 	if err != nil {
 		t.Fatalf("os.Pipe: %v", err)
 	}
-	defer r.Close()
-	defer w.Close()
+	defer func() { _ = r.Close() }()
+	defer func() { _ = w.Close() }()
 
-	if err := DupFD(-1, int(w.Fd())); err == nil {
+	if err := coreDupFD(-1, int(w.Fd())); err == nil {
 		t.Fatalf("expected error for invalid oldfd -1, got nil")
 	}
 }

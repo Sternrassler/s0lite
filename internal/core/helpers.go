@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"math"
 	"os"
@@ -24,8 +25,8 @@ func cloneTrueKeys(m map[string]bool) map[string]bool {
 	return cp
 }
 
-// UnwrapWriterFile entpackt verschachtelte io.Writer-Wrapper bis zu einer zugrundeliegenden *os.File.
-func UnwrapWriterFile(w io.Writer) (*os.File, bool) {
+// unwrapWriterFile entpackt verschachtelte io.Writer-Wrapper bis zu einer zugrundeliegenden *os.File.
+func unwrapWriterFile(w io.Writer) (*os.File, bool) {
 	for w != nil {
 		if f, ok := w.(*os.File); ok {
 			return f, true
@@ -58,7 +59,7 @@ func IsolateProtocolStdout(u *UI) (protoOut io.Writer, restoreFD func()) {
 
 	if outFile, ok := u.StdoutFile(); ok && outFile == os.Stdout {
 		errFD := int(os.Stderr.Fd())
-		if errFile, errOk := UnwrapWriterFile(origErr); errOk {
+		if errFile, errOk := unwrapWriterFile(origErr); errOk {
 			errFD = int(errFile.Fd())
 		}
 		if file, restore, redirected := redirectStdoutFD(int(outFile.Fd()), errFD); redirected {
@@ -81,12 +82,12 @@ func redirectStdoutFD(outFD, errFD int) (*os.File, func(), bool) {
 	}
 	syscall.CloseOnExec(dupFD)
 	protoFile := os.NewFile(uintptr(dupFD), "protocol-stdout")
-	if err := DupFD(errFD, outFD); err != nil {
+	if err := coreDupFD(errFD, outFD); err != nil {
 		_ = protoFile.Close()
 		return nil, nil, false
 	}
 	return protoFile, func() {
-		_ = DupFD(dupFD, outFD)
+		_ = coreDupFD(dupFD, outFD)
 		_ = protoFile.Close()
 	}, true
 }
@@ -168,7 +169,7 @@ func CountWrappedLines(text string, cols int) int {
 	if cols <= 0 {
 		cols = 80
 	}
-	cleaned := SanitizeTerminalText(text)
+	cleaned := termtext.SanitizeTerminalText(text)
 	lines := 0
 	col := 0
 	for _, r := range cleaned {
@@ -187,7 +188,7 @@ func CountWrappedLines(text string, cols int) int {
 			}
 			continue
 		}
-		rw := RuneDisplayWidth(r)
+		rw := termtext.RuneDisplayWidth(r)
 		if rw == 0 {
 			continue
 		}

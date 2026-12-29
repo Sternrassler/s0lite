@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"os"
 	"path/filepath"
@@ -129,11 +130,8 @@ type TrustExtension struct {
 
 	OrigArgs        []string
 	ChooseFunc      func(ctx context.Context, dirs []string) (string, error)
-	ExecFunc        func(argv0 string, argv []string, envv []string) error
-	ExecutableFunc  func() (string, error)
 	CommandPathFunc func() string
 	ReloadFunc      func(ctx context.Context) error
-	IsTurnActive    func() bool
 
 	inSession atomic.Bool
 }
@@ -147,9 +145,15 @@ func NewTrustExtension(
 	store *chat.Store,
 	ag *agent.Agent,
 	ui *core.UI,
+	origArgs ...string,
 ) *TrustExtension {
+	var clonedArgs []string
+	if len(origArgs) > 0 {
+		clonedArgs = append([]string(nil), origArgs...)
+	}
 	return &TrustExtension{
 		sessionExtensionDeps: newSessionExtensionDeps(cfg, hooks, cmds, kernel, store, ag, ui),
+		OrigArgs:             clonedArgs,
 	}
 }
 
@@ -162,16 +166,6 @@ func (t *TrustExtension) commandPath() string {
 		return t.CommandPathFunc()
 	}
 	return core.CommandPath()
-}
-
-func (t *TrustExtension) turnActive() bool {
-	if t != nil && t.IsTurnActive != nil {
-		return t.IsTurnActive()
-	}
-	if t != nil && t.Agent != nil {
-		return !t.Agent.Idle()
-	}
-	return false
 }
 
 func isTrustCommandArgv(argv []string) bool {
@@ -220,7 +214,7 @@ func (t *TrustExtension) PromptChooseDialog(ctx context.Context, dirs []string) 
 	ui := t.ui()
 	safeDirs := make([]string, len(dirs))
 	for i, dir := range dirs {
-		safeDirs[i] = core.SanitizeTerminalText(dir)
+		safeDirs[i] = termtext.SanitizeTerminalText(dir)
 	}
 	box := tui.NewBox()
 	box.Label = "Untrusted project folders"
@@ -244,7 +238,7 @@ func (t *TrustExtension) promptChooseStdin(ctx context.Context, dirs []string) (
 	ui := t.ui()
 	ui.Write("Untrusted project folders:\n", core.WriteOptions{Color: "warning"})
 	for _, dir := range dirs {
-		ui.Write("  "+core.SanitizeTerminalText(dir)+"\n", core.WriteOptions{})
+		ui.Write("  "+termtext.SanitizeTerminalText(dir)+"\n", core.WriteOptions{})
 	}
 	for {
 		ui.Write("Choose [trust/skip]: ", core.WriteOptions{Color: "highlight"})
@@ -329,7 +323,7 @@ func (t *TrustExtension) onKernelRun(call *core.Call) error {
 	if !interactive {
 		safeDirs := make([]string, len(unasked))
 		for i, dir := range unasked {
-			safeDirs[i] = core.SanitizeTerminalText(dir)
+			safeDirs[i] = termtext.SanitizeTerminalText(dir)
 		}
 		var stderr io.Writer = os.Stderr
 		if ui != nil && ui.Stderr != nil {
@@ -339,7 +333,7 @@ func (t *TrustExtension) onKernelRun(call *core.Call) error {
 			stderr,
 			"▲ Untrusted: %s (run: %s trust)\n",
 			strings.Join(safeDirs, ", "),
-			core.SanitizeTerminalText(t.commandPath()),
+			termtext.SanitizeTerminalText(t.commandPath()),
 		)
 		return nil
 	}
@@ -421,7 +415,7 @@ func (t *TrustExtension) runTrustCommand(ctx context.Context, args string) (int,
 
 	safeProjects := make([]string, len(projects))
 	for i, dir := range projects {
-		safeProjects[i] = core.SanitizeTerminalText(dir)
+		safeProjects[i] = termtext.SanitizeTerminalText(dir)
 	}
 	if trusted {
 		ui.Write(fmt.Sprintf("Trusted: %s\n", strings.Join(safeProjects, ", ")), core.WriteOptions{})
@@ -440,38 +434,14 @@ func (t *TrustExtension) runTrustCommand(ctx context.Context, args string) (int,
 		return 0, nil
 	}
 	if t.ExecFunc != nil {
-		if err := ReloadProcess(
-			ctx,
-			t.config(),
-			t.hooks(),
-			t.Store,
-			t.Agent,
-			t.ExecutableFunc,
-			t.ExecFunc,
-			t.turnActive(),
-		); err != nil {
-			return 1, err
-		}
-		return 0, nil
+		return t.reloadProcess(ctx, t.ExecFunc)
 	}
 	if cmds := t.commands(); cmds != nil {
 		if _, ok := cmds.Find("reload"); ok {
 			return cmds.Run(ctx, "/reload")
 		}
 	}
-	if err := ReloadProcess(
-		ctx,
-		t.config(),
-		t.hooks(),
-		t.Store,
-		t.Agent,
-		t.ExecutableFunc,
-		nil,
-		t.turnActive(),
-	); err != nil {
-		return 1, err
-	}
-	return 0, nil
+	return t.reloadProcess(ctx, nil)
 }
 
 func (t *TrustExtension) trustCommand() core.Command {

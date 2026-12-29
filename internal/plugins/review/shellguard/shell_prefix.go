@@ -173,13 +173,7 @@ func (u *prefixUnwrapper) handleEnvFlag(val string) bool {
 		}
 		u.i++
 	case strings.HasPrefix(val, "--chdir="):
-		dir := strings.TrimPrefix(val, "--chdir=")
-		if errMsg := validateLiteralDirString(dir, "env --chdir"); errMsg != "" {
-			u.blockErr = errMsg
-			return false
-		}
-		u.dirChanges = append(u.dirChanges, DirChange{Path: dir, Physical: true})
-		u.i++
+		return u.consumeChdirEqFlag(val, "env --chdir")
 	case strings.HasPrefix(val, "--split-string="):
 		if !u.checkEnvSplitScript(strings.TrimPrefix(val, "--split-string=")) {
 			return false
@@ -528,13 +522,7 @@ func (u *prefixUnwrapper) handleSudoFlag(val string) bool {
 		u.dirChanges = append(u.dirChanges, DirChange{Path: u.words[u.i+1].value, Physical: true})
 		u.i += 2
 	case strings.HasPrefix(val, "--chdir="):
-		dir := strings.TrimPrefix(val, "--chdir=")
-		if errMsg := validateLiteralDirString(dir, "sudo --chdir"); errMsg != "" {
-			u.blockErr = errMsg
-			return false
-		}
-		u.dirChanges = append(u.dirChanges, DirChange{Path: dir, Physical: true})
-		u.i++
+		return u.consumeChdirEqFlag(val, "sudo --chdir")
 	case strings.HasPrefix(val, "-D") && len(val) > 2:
 		dir := val[2:]
 		if errMsg := validateLiteralDirString(dir, "sudo -D"); errMsg != "" {
@@ -623,4 +611,15 @@ func (u *prefixUnwrapper) unwrapDoas() {
 			return
 		}
 	}
+}
+
+func (u *prefixUnwrapper) consumeChdirEqFlag(val, who string) bool {
+	dir := strings.TrimPrefix(val, "--chdir=")
+	if errMsg := validateLiteralDirString(dir, who); errMsg != "" {
+		u.blockErr = errMsg
+		return false
+	}
+	u.dirChanges = append(u.dirChanges, DirChange{Path: dir, Physical: true})
+	u.i++
+	return true
 }

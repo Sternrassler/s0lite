@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -116,8 +117,8 @@ func TestGoalCommandsMetaPersistenceEditPrefillAndLimit(t *testing.T) {
 	if !strings.HasPrefix(stItem, "◎ ") || strings.Contains(stItem, "[active]") {
 		t.Fatalf("StatusItem active unerwartet: %q", stItem)
 	}
-	if core.Cells(stItem) > maxStatusWidth {
-		t.Fatalf("StatusItem Breite %d > %d: %q", core.Cells(stItem), maxStatusWidth, stItem)
+	if termtext.Cells(stItem) > maxStatusWidth {
+		t.Fatalf("StatusItem Breite %d > %d: %q", termtext.Cells(stItem), maxStatusWidth, stItem)
 	}
 
 	// /goal edit übernimmt /goal <text> als Prefill in InputExtension.
@@ -163,8 +164,8 @@ func TestGoalCommandsMetaPersistenceEditPrefillAndLimit(t *testing.T) {
 		if tc.state != StateActive && !strings.HasSuffix(si, " ["+tc.state+"]") {
 			t.Fatalf("StatusItem für %s fehlt Suffix: %q", tc.state, si)
 		}
-		if core.Cells(si) > maxStatusWidth {
-			t.Fatalf("StatusItem mit Suffix für %s überschreitet %d Zellen (%d): %q", tc.state, maxStatusWidth, core.Cells(si), si)
+		if termtext.Cells(si) > maxStatusWidth {
+			t.Fatalf("StatusItem mit Suffix für %s überschreitet %d Zellen (%d): %q", tc.state, maxStatusWidth, termtext.Cells(si), si)
 		}
 	}
 

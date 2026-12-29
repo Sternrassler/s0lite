@@ -1,4 +1,4 @@
-package review
+package cascade
 
 import (
 	"errors"
@@ -69,11 +69,6 @@ var defaultPlanGlobs = []string{
 	"AGENTS.md",
 }
 
-// DefaultPlanGlobs liefert eine Kopie der Standard-Plan-Globs für automatische Stufe-2-Erkennung.
-func DefaultPlanGlobs() []string {
-	return slices.Clone(defaultPlanGlobs)
-}
-
 // ModelTriggerConfig beschreibt die modellspezifische Trigger-Konfiguration unter review.models.
 type ModelTriggerConfig struct {
 	Provider  string         `json:"provider,omitempty"`
@@ -120,7 +115,7 @@ func DefaultConfig() Config {
 		Models:                  make(map[string]ModelTriggerConfig),
 		Vendors:                 make(map[string]string),
 		ModelVendors:            make(map[string]string),
-		PlanGlobs:               DefaultPlanGlobs(),
+		PlanGlobs:               slices.Clone(defaultPlanGlobs),
 		Stage1MaxFiles:          DefaultStage1MaxFiles,
 		Stage1MaxBundles:        DefaultStage1MaxBundles,
 		CandidateTimeoutSeconds: DefaultCandidateTimeoutSeconds,
@@ -153,7 +148,7 @@ func LoadConfig(cfg *core.Config) (Config, error) {
 	}
 
 	if envModeRaw, ok := os.LookupEnv(EnvReviewMode); ok && strings.TrimSpace(envModeRaw) != "" {
-		norm, valid := parseReviewMode(envModeRaw)
+		norm, valid := ParseReviewMode(envModeRaw)
 		if !valid {
 			errs = append(errs, fmt.Sprintf("%s: ungültiger Modus %q (erlaubt: assist, enforce, off)", EnvReviewMode, envModeRaw))
 		} else {
@@ -249,8 +244,8 @@ func parseReviewEnumField[T ~string](m map[string]any, key, label, invalidFmt st
 func parseReviewMap(m map[string]any, out *Config, errs *[]string) {
 	rejectUnknownKeys(m, "review.", knownReviewKeys, errs)
 
-	parseReviewEnumField(m, "mode", "review.mode", "ungültiger Modus %q (erlaubt: assist, enforce, off)", parseReviewMode, &out.Mode, errs)
-	parseReviewEnumField(m, "recordDir", "review.recordDir", "ungültiger Wert %q (erlaubt: home, repo)", parseRecordDir, &out.RecordDir, errs)
+	parseReviewEnumField(m, "mode", "review.mode", "ungültiger Modus %q (erlaubt: assist, enforce, off)", ParseReviewMode, &out.Mode, errs)
+	parseReviewEnumField(m, "recordDir", "review.recordDir", "ungültiger Wert %q (erlaubt: home, repo)", ParseRecordDir, &out.RecordDir, errs)
 
 	if rawCascade, exists := m["cascade"]; exists && rawCascade != nil {
 		list, err := parseNonEmptyStringSlice(rawCascade, "review.cascade")
@@ -378,8 +373,8 @@ func parseGlobListField(m map[string]any, key string, dst *[]string, errs *[]str
 }
 
 // SnapshotOptions leitet die Snapshot-Ausschlüsse und Budgetgrenzen aus der Konfiguration ab.
-func (c Config) SnapshotOptions() SnapshotOptions {
-	return SnapshotOptions{
+func (c Config) SnapshotOptions() gitscope.SnapshotOptions {
+	return gitscope.SnapshotOptions{
 		ExcludeGlobs:      slices.Clone(c.ExcludeGlobs),
 		MaxFilesScanned:   c.MaxFilesScanned,
 		MaxReadBytesTotal: c.MaxReadBytesTotal,
@@ -393,10 +388,10 @@ func (c Config) Validate() error {
 }
 
 func (c Config) validateFields(errs *[]string) error {
-	if _, ok := parseReviewMode(c.Mode); !ok {
+	if _, ok := ParseReviewMode(c.Mode); !ok {
 		*errs = append(*errs, fmt.Sprintf("review.mode: ungültiger Modus %q (erlaubt: assist, enforce, off)", c.Mode))
 	}
-	if _, ok := parseRecordDir(c.RecordDir); !ok {
+	if _, ok := ParseRecordDir(c.RecordDir); !ok {
 		*errs = append(*errs, fmt.Sprintf("review.recordDir: ungültiger Wert %q (erlaubt: home, repo)", c.RecordDir))
 	}
 
@@ -450,7 +445,7 @@ func validateGlobSlice(field string, patterns []string, errs *[]string) {
 // ResolveRunDir löst den zulässigen Nachweispfad für (repoID, taskID, runID) gemäß RecordDir auf
 // und verhindert Path-Traversal sowie freie Pfade.
 func (c Config) ResolveRunDir(repoRoot, repoID, taskID, runID string) (string, error) {
-	dirKind, ok := parseRecordDir(c.RecordDir)
+	dirKind, ok := ParseRecordDir(c.RecordDir)
 	if !ok {
 		return "", fmt.Errorf("review.recordDir: ungültiger Wert %q (erlaubt: home, repo)", c.RecordDir)
 	}

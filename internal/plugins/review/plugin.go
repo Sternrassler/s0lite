@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
 	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"os"
 	"path/filepath"
@@ -33,57 +34,57 @@ const (
 
 var nextReviewInstanceID atomic.Uint64
 
-// ScopeInput bündelt die Eingaben für die Review-Scope-Ermittlung.
-type ScopeInput struct {
+// scopeInput bündelt die Eingaben für die Review-Scope-Ermittlung.
+type scopeInput struct {
 	Trigger         string
 	BaseRef         string
 	HeadRef         string
 	TaskID          string
 	MultipleOptions bool
 	OptionsCount    int
-	SelfCheck       *SelfCheck
+	SelfCheck       *cascade.SelfCheck
 }
 
-// ScopeReport dokumentiert das Ergebnis einer Scope- und Stufenbewertung.
-type ScopeReport struct {
-	Mode                   string          `json:"mode"`
-	ModeSource             string          `json:"modeSource"`
-	SnapshotMode           string          `json:"snapshotMode"`
-	TaskID                 string          `json:"taskId"`
-	RepoID                 string          `json:"repoId"`
-	BaseRef                string          `json:"baseRef,omitempty"`
-	HeadRef                string          `json:"headRef,omitempty"`
-	BaseSHA                string          `json:"baseSha,omitempty"`
-	HeadSHA                string          `json:"headSha,omitempty"`
-	SnapshotSHA256         string          `json:"snapshotSha256,omitempty"`
-	Stage                  Stage           `json:"stage"`
-	StageName              string          `json:"stageName"`
-	EffectiveTrigger       string          `json:"effectiveTrigger,omitempty"`
-	FileCount              int             `json:"fileCount"`
-	BundleCount            int             `json:"bundleCount"`
-	Files                  []string        `json:"files,omitempty"`
-	Manifest               []ManifestEntry `json:"manifest,omitempty"`
-	Bundles                []Bundle        `json:"bundles,omitempty"`
-	MatchedPlanPaths       []string        `json:"matchedPlanPaths,omitempty"`
-	MatchedCriticalPaths   []string        `json:"matchedCriticalPaths,omitempty"`
-	MatchedStage3Paths     []string        `json:"matchedStage3Paths,omitempty"`
-	RequiresLLMReview      bool            `json:"requiresLlmReview"`
-	RequiresSelfCheck      bool            `json:"requiresSelfCheck"`
-	SelfCheckValid         bool            `json:"selfCheckValid"`
-	RequiresUserApproval   bool            `json:"requiresUserApproval"`
-	UserApprovalValid      bool            `json:"userApprovalValid"`
-	SecondReviewerRequired bool            `json:"secondReviewerRequired"`
-	RequiredSignals        []string        `json:"requiredSignals,omitempty"`
-	SuggestedRange         string          `json:"suggestedRange,omitempty"`
-	DiffBytes              int             `json:"diffBytes,omitempty"`
-	ScopeWarnings          []string        `json:"scopeWarnings,omitempty"`
-	MissingEvidence        []string        `json:"missingEvidence,omitempty"`
-	Reasons                []string        `json:"reasons,omitempty"`
-	Violations             []string        `json:"violations,omitempty"`
+// scopeReport dokumentiert das Ergebnis einer Scope- und Stufenbewertung.
+type scopeReport struct {
+	Mode                   string                   `json:"mode"`
+	ModeSource             string                   `json:"modeSource"`
+	SnapshotMode           string                   `json:"snapshotMode"`
+	TaskID                 string                   `json:"taskId"`
+	RepoID                 string                   `json:"repoId"`
+	BaseRef                string                   `json:"baseRef,omitempty"`
+	HeadRef                string                   `json:"headRef,omitempty"`
+	BaseSHA                string                   `json:"baseSha,omitempty"`
+	HeadSHA                string                   `json:"headSha,omitempty"`
+	SnapshotSHA256         string                   `json:"snapshotSha256,omitempty"`
+	Stage                  cascade.Stage            `json:"stage"`
+	StageName              string                   `json:"stageName"`
+	EffectiveTrigger       string                   `json:"effectiveTrigger,omitempty"`
+	FileCount              int                      `json:"fileCount"`
+	BundleCount            int                      `json:"bundleCount"`
+	Files                  []string                 `json:"files,omitempty"`
+	Manifest               []gitscope.ManifestEntry `json:"manifest,omitempty"`
+	Bundles                []gitscope.Bundle        `json:"bundles,omitempty"`
+	MatchedPlanPaths       []string                 `json:"matchedPlanPaths,omitempty"`
+	MatchedCriticalPaths   []string                 `json:"matchedCriticalPaths,omitempty"`
+	MatchedStage3Paths     []string                 `json:"matchedStage3Paths,omitempty"`
+	RequiresLLMReview      bool                     `json:"requiresLlmReview"`
+	RequiresSelfCheck      bool                     `json:"requiresSelfCheck"`
+	SelfCheckValid         bool                     `json:"selfCheckValid"`
+	RequiresUserApproval   bool                     `json:"requiresUserApproval"`
+	UserApprovalValid      bool                     `json:"userApprovalValid"`
+	SecondReviewerRequired bool                     `json:"secondReviewerRequired"`
+	RequiredSignals        []string                 `json:"requiredSignals,omitempty"`
+	SuggestedRange         string                   `json:"suggestedRange,omitempty"`
+	DiffBytes              int                      `json:"diffBytes,omitempty"`
+	ScopeWarnings          []string                 `json:"scopeWarnings,omitempty"`
+	MissingEvidence        []string                 `json:"missingEvidence,omitempty"`
+	Reasons                []string                 `json:"reasons,omitempty"`
+	Violations             []string                 `json:"violations,omitempty"`
 }
 
-// RunInput bündelt die Eingaben für einen vollständigen Review-Lauf.
-type RunInput struct {
+// runInput bündelt die Eingaben für einen vollständigen Review-Lauf.
+type runInput struct {
 	Trigger                       string
 	BaseRef                       string
 	HeadRef                       string
@@ -91,7 +92,7 @@ type RunInput struct {
 	Objective                     string
 	SuccessCriteria               []string
 	PreviousRunID                 string
-	SelfCheck                     *SelfCheck
+	SelfCheck                     *cascade.SelfCheck
 	AllowSameVendorDifferentModel bool
 	MultipleOptions               bool
 	OptionsCount                  int
@@ -99,45 +100,45 @@ type RunInput struct {
 
 // RunReport dokumentiert einen ausgeführten und veröffentlichten Review-Lauf.
 type RunReport struct {
-	RunID                  string             `json:"runId"`
-	TaskID                 string             `json:"taskId"`
-	RepoID                 string             `json:"repoId"`
-	RunDir                 string             `json:"runDir"`
-	RecordPath             string             `json:"recordPath"`
-	DiffPatchPath          string             `json:"diffPatchPath"`
-	ReportPath             string             `json:"reportPath"`
-	SnapshotMode           string             `json:"snapshotMode"`
-	Stage                  Stage              `json:"stage"`
-	StageName              string             `json:"stageName"`
-	EffectiveTrigger       string             `json:"effectiveTrigger,omitempty"`
-	Verdict                string             `json:"verdict"`
-	CoverageDeficit        bool               `json:"coverageDeficit"`
-	CoverageDeficitReasons []string           `json:"coverageDeficitReasons,omitempty"`
-	Gaps                   []string           `json:"gaps,omitempty"`
-	RecordSHA256           string             `json:"recordSha256"`
-	Reviewers              []ReviewerResult   `json:"reviewers,omitempty"`
-	CandidatesTried        []CandidateAttempt `json:"candidatesTried,omitempty"`
-	Record                 ReviewRecord       `json:"-"`
+	RunID                  string                     `json:"runId"`
+	TaskID                 string                     `json:"taskId"`
+	RepoID                 string                     `json:"repoId"`
+	RunDir                 string                     `json:"runDir"`
+	RecordPath             string                     `json:"recordPath"`
+	DiffPatchPath          string                     `json:"diffPatchPath"`
+	ReportPath             string                     `json:"reportPath"`
+	SnapshotMode           string                     `json:"snapshotMode"`
+	Stage                  cascade.Stage              `json:"stage"`
+	StageName              string                     `json:"stageName"`
+	EffectiveTrigger       string                     `json:"effectiveTrigger,omitempty"`
+	Verdict                string                     `json:"verdict"`
+	CoverageDeficit        bool                       `json:"coverageDeficit"`
+	CoverageDeficitReasons []string                   `json:"coverageDeficitReasons,omitempty"`
+	Gaps                   []string                   `json:"gaps,omitempty"`
+	RecordSHA256           string                     `json:"recordSha256"`
+	Reviewers              []ReviewerResult           `json:"reviewers,omitempty"`
+	CandidatesTried        []cascade.CandidateAttempt `json:"candidatesTried,omitempty"`
+	Record                 ReviewRecord               `json:"-"`
 }
 
 // VerifyReport dokumentiert das Ergebnis einer Verify-Gate-Ausführung.
 type VerifyReport struct {
-	TaskID           string       `json:"taskId"`
-	RunID            string       `json:"runId"`
-	Passed           bool         `json:"passed"`
-	RunDir           string       `json:"runDir,omitempty"`
-	CurrentHeadSHA   string       `json:"currentHeadSha,omitempty"`
-	ArtifactFollowUp bool         `json:"artifactFollowUp,omitempty"`
-	Stage            Stage        `json:"stage"`
-	StageName        string       `json:"stageName"`
-	Verdict          string       `json:"verdict,omitempty"`
-	Violations       []string     `json:"violations,omitempty"`
-	Result           VerifyResult `json:"-"`
+	TaskID           string        `json:"taskId"`
+	RunID            string        `json:"runId"`
+	Passed           bool          `json:"passed"`
+	RunDir           string        `json:"runDir,omitempty"`
+	CurrentHeadSHA   string        `json:"currentHeadSha,omitempty"`
+	ArtifactFollowUp bool          `json:"artifactFollowUp,omitempty"`
+	Stage            cascade.Stage `json:"stage"`
+	StageName        string        `json:"stageName"`
+	Verdict          string        `json:"verdict,omitempty"`
+	Violations       []string      `json:"violations,omitempty"`
+	Result           VerifyResult  `json:"-"`
 }
 
 type lastScopeState struct {
 	seq    uint64
-	report ScopeReport
+	report scopeReport
 }
 
 type lastRunState struct {
@@ -162,7 +163,7 @@ type Extension struct {
 	Input    core.InputPort
 	Plugins  *core.PluginRegistry
 	UI       *core.UI
-	Tracker  *WriterTracker
+	Tracker  *cascade.WriterTracker
 	RepoRoot string
 	RepoID   string
 	TaskID   string
@@ -222,7 +223,7 @@ func NewExtension(
 		Input:   inp,
 		Plugins: pluginsReg,
 		UI:      ui,
-		Tracker: NewWriterTracker(cfg, store),
+		Tracker: cascade.NewWriterTracker(cfg, store),
 		lifecycle: pluginLifecycleState{
 			instanceToken: fmt.Sprintf("review-%d", nextReviewInstanceID.Add(1)),
 		},
@@ -291,11 +292,11 @@ func (e *Extension) client() *llm.Client {
 	return llm.NewClient(e.config(), e.hooks(), nil)
 }
 
-func (e *Extension) tracker() *WriterTracker {
+func (e *Extension) tracker() *cascade.WriterTracker {
 	if e != nil && e.Tracker != nil {
 		return e.Tracker
 	}
-	return NewWriterTracker(e.config(), e.store())
+	return cascade.NewWriterTracker(e.config(), e.store())
 }
 
 func (e *Extension) now() time.Time {
@@ -309,28 +310,6 @@ func (e *Extension) refresh() {
 	if e != nil && e.Input != nil {
 		e.Input.Refresh()
 	}
-}
-
-func isPluginEnabledInConfig(cfg *core.Config, name string) bool {
-	if cfg == nil {
-		return true
-	}
-	val, ok := cfg.Get("plugins", name)
-	if !ok {
-		return true
-	}
-	switch v := val.(type) {
-	case bool:
-		return v
-	case map[string]any:
-		if enabled, ok := v["enabled"].(bool); ok {
-			return enabled
-		}
-		if disabled, ok := v["disabled"].(bool); ok {
-			return !disabled
-		}
-	}
-	return true
 }
 
 func (e *Extension) pluginRegistry() *core.PluginRegistry {
@@ -361,13 +340,13 @@ func (e *Extension) isPluginActive() bool {
 		return true
 	}
 	if reg := e.pluginRegistry(); reg != nil {
-		return reg.IsLoaded(PluginName)
+		return reg.IsLoaded(cascade.PluginName)
 	}
 	if cfg := e.persistentConfig(); cfg != nil {
-		return isPluginEnabledInConfig(cfg, PluginName)
+		return core.PluginEnabledInConfig(cfg, cascade.PluginName, true)
 	}
 	if defCfg, err := core.DefaultConfig(); err == nil && defCfg != nil {
-		return isPluginEnabledInConfig(defCfg, PluginName)
+		return core.PluginEnabledInConfig(defCfg, cascade.PluginName, true)
 	}
 	return true
 }
@@ -386,11 +365,11 @@ func (e *Extension) Sync() {
 	e.syncTools()
 }
 
-func (e *Extension) effectiveConfig() (Config, string, error) {
+func (e *Extension) effectiveConfig() (cascade.Config, string, error) {
 	coreCfg := e.config()
-	rc, err := LoadConfig(coreCfg)
+	rc, err := cascade.LoadConfig(coreCfg)
 	if err != nil {
-		return Config{}, "", err
+		return cascade.Config{}, "", err
 	}
 
 	modeSource := "Config (Default)"
@@ -402,7 +381,7 @@ func (e *Extension) effectiveConfig() (Config, string, error) {
 		}
 	}
 
-	envNow := strings.TrimSpace(os.Getenv(EnvReviewMode))
+	envNow := strings.TrimSpace(os.Getenv(cascade.EnvReviewMode))
 	if rtMode, ok := e.session.runtimeModeForEnv(envNow); ok {
 		rc.Mode = rtMode
 		rc.ModeFromEnv = false
@@ -412,8 +391,8 @@ func (e *Extension) effectiveConfig() (Config, string, error) {
 	return rc, modeSource, nil
 }
 
-func (e *Extension) resolveCandidatesWithFallback(rc Config, coreCfg *core.Config, trigger string) []CascadeCandidate {
-	return e.session.applyProviderFallbacks(ResolveCascadeCandidates(rc, coreCfg, trigger))
+func (e *Extension) resolveCandidatesWithFallback(rc cascade.Config, coreCfg *core.Config, trigger string) []cascade.CascadeCandidate {
+	return e.session.applyProviderFallbacks(cascade.ResolveCascadeCandidates(rc, coreCfg, trigger))
 }
 
 func (e *Extension) resolveWorkingDir() string {
@@ -451,7 +430,7 @@ func (e *Extension) resolveRepoIDForTarget(repoRoot string) string {
 	if e != nil && strings.TrimSpace(e.RepoID) != "" {
 		if strings.TrimSpace(e.RepoRoot) == "" || gitscope.SameCanonicalPath(e.RepoRoot, repoRoot) {
 			cand := strings.TrimSpace(e.RepoID)
-			if ValidatePathSegment("repo-id", cand) == nil {
+			if cascade.ValidatePathSegment("repo-id", cand) == nil {
 				return cand
 			}
 		}
@@ -462,7 +441,7 @@ func (e *Extension) resolveRepoIDForTarget(repoRoot string) string {
 func (e *Extension) resolveRepoID(repoRoot string) string {
 	if e != nil && strings.TrimSpace(e.RepoID) != "" {
 		cand := strings.TrimSpace(e.RepoID)
-		if ValidatePathSegment("repo-id", cand) == nil {
+		if cascade.ValidatePathSegment("repo-id", cand) == nil {
 			return cand
 		}
 	}
@@ -496,7 +475,7 @@ func (e *Extension) computeRepoID(repoRoot string) string {
 	}
 	sum := sha256.Sum256([]byte(canon))
 	id := slug + "-" + hex.EncodeToString(sum[:])[:12]
-	if ValidatePathSegment("repo-id", id) != nil {
+	if cascade.ValidatePathSegment("repo-id", id) != nil {
 		return "repo-" + hex.EncodeToString(sum[:])[:16]
 	}
 	return id
@@ -504,31 +483,31 @@ func (e *Extension) computeRepoID(repoRoot string) string {
 
 func (e *Extension) resolveTaskID(ctx context.Context, explicit string) (string, error) {
 	if s := strings.TrimSpace(explicit); s != "" {
-		if err := ValidatePathSegment("task-id", s); err != nil {
+		if err := cascade.ValidatePathSegment("task-id", s); err != nil {
 			return "", err
 		}
 		return s, nil
 	}
-	if id := TaskIDFromContext(ctx); id != "" {
-		if err := ValidatePathSegment("task-id", id); err == nil {
+	if id := cascade.TaskIDFromContext(ctx); id != "" {
+		if err := cascade.ValidatePathSegment("task-id", id); err == nil {
 			return id, nil
 		}
 	}
 	if e != nil && strings.TrimSpace(e.TaskID) != "" {
 		id := strings.TrimSpace(e.TaskID)
-		if err := ValidatePathSegment("task-id", id); err == nil {
+		if err := cascade.ValidatePathSegment("task-id", id); err == nil {
 			return id, nil
 		}
 	}
 	if st := e.store(); st != nil {
-		if id := strings.TrimSpace(st.ID()); id != "" && ValidatePathSegment("task-id", id) == nil {
+		if id := strings.TrimSpace(st.ID()); id != "" && cascade.ValidatePathSegment("task-id", id) == nil {
 			return id, nil
 		}
 	}
 	if e != nil && e.Tracker != nil {
-		if id := strings.TrimSpace(e.Tracker.ActiveTaskID()); id != "" && ValidatePathSegment("task-id", id) == nil {
+		if id := strings.TrimSpace(e.Tracker.ActiveTaskID()); id != "" && cascade.ValidatePathSegment("task-id", id) == nil {
 			return id, nil
 		}
 	}
-	return DefaultTaskID, nil
+	return cascade.DefaultTaskID, nil
 }

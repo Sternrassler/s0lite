@@ -16,16 +16,16 @@ import (
 
 const gitResolveTimeout = 5 * time.Second
 
-// ResolveProjectID berechnet die deterministische 16-Hex-Zeichen-Projekt-ID
+// resolveProjectID berechnet die deterministische 16-Hex-Zeichen-Projekt-ID
 // aus dem kanonischen Git-Root oder (falls kein Git-Repo) dem kanonischen cwd.
 // Sonstige Git-Fehler werden explizit als MemoryError (unavailable) zurückgegeben.
-func ResolveProjectID(cwd string) (string, error) {
+func resolveProjectID(cwd string) (string, error) {
 	if strings.TrimSpace(cwd) == "" {
-		return "", &Error{Code: ErrUnavailable, Message: "project cwd is empty"}
+		return "", &memoryError{Code: ErrUnavailable, Message: "project cwd is empty"}
 	}
 	absCwd, err := filepath.Abs(cwd)
 	if err != nil {
-		return "", &Error{Code: ErrUnavailable, Message: fmt.Sprintf("resolve abs cwd: %v", err)}
+		return "", &memoryError{Code: ErrUnavailable, Message: fmt.Sprintf("resolve abs cwd: %v", err)}
 	}
 	basePath := absCwd
 
@@ -50,7 +50,7 @@ func ResolveProjectID(cwd string) (string, error) {
 			if detail == "" {
 				detail = err.Error()
 			}
-			return "", &Error{Code: ErrUnavailable, Message: "git rev-parse failed: " + detail}
+			return "", &memoryError{Code: ErrUnavailable, Message: "git rev-parse failed: " + detail}
 		}
 	} else {
 		top := strings.TrimSpace(stdout.String())
@@ -61,7 +61,7 @@ func ResolveProjectID(cwd string) (string, error) {
 
 	resolved, err := filepath.EvalSymlinks(basePath)
 	if err != nil {
-		return "", &Error{Code: ErrUnavailable, Message: fmt.Sprintf("canonicalize path: %v", err)}
+		return "", &memoryError{Code: ErrUnavailable, Message: fmt.Sprintf("canonicalize path: %v", err)}
 	}
 	cleaned := filepath.Clean(resolved)
 	if cleaned != string(filepath.Separator) {

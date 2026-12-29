@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
 	"io"
 	"net"
 	"net/url"
@@ -27,9 +28,9 @@ const (
 	MaxPreviousRecordBytes = 64 * 1024
 )
 
-// SanitizeHTTPError bildet beliebige Transport-/HTTP-Fehler auf einen geheimnisfreien,
+// sanitizeHTTPError bildet beliebige Transport-/HTTP-Fehler auf einen geheimnisfreien,
 // strukturierten Fehlercode ab (für *llm.HTTPError ausschließlich via SanitizedCode()).
-func SanitizeHTTPError(err error) string {
+func sanitizeHTTPError(err error) string {
 	if err == nil {
 		return ""
 	}
@@ -113,15 +114,15 @@ func sanitizeRecordCopy(rec *ReviewRecord) *ReviewRecord {
 }
 
 // resolveRecordBaseDir liefert das zulässige Basisverzeichnis für Review-Nachweise.
-func resolveRecordBaseDir(cfg Config, repoRoot string) (string, error) {
-	dirKind, ok := parseRecordDir(cfg.RecordDir)
+func resolveRecordBaseDir(cfg cascade.Config, repoRoot string) (string, error) {
+	dirKind, ok := cascade.ParseRecordDir(cfg.RecordDir)
 	if !ok {
 		return "", fmt.Errorf("review.recordDir: ungültiger Wert %q (erlaubt: home, repo)", cfg.RecordDir)
 	}
 	switch dirKind {
-	case RecordDirHome:
+	case cascade.RecordDirHome:
 		return filepath.Clean(filepath.Join(core.Home(), "reviews")), nil
-	case RecordDirRepo:
+	case cascade.RecordDirRepo:
 		if strings.TrimSpace(repoRoot) == "" {
 			return "", errors.New("repoRoot darf bei recordDir=repo nicht leer sein")
 		}
@@ -234,17 +235,17 @@ func readRegularFileBounded(fullPath string, maxBytes int64) ([]byte, error) {
 // alle Pfadbestandteile frei von Symlinks/Traversal sind, record.json regulär und <= 64 KiB ist
 // und der kanonische recordSha256-Digest verifiziert wurde. Der zurückgegebene Record ist
 // per SanitizeAndScan bereinigt.
-func LoadPreviousRecord(cfg Config, repoRoot, repoID, taskID, previousRunID string) (*ReviewRecord, error) {
+func LoadPreviousRecord(cfg cascade.Config, repoRoot, repoID, taskID, previousRunID string) (*ReviewRecord, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	if err := ValidatePathSegment("repo-id", repoID); err != nil {
+	if err := cascade.ValidatePathSegment("repo-id", repoID); err != nil {
 		return nil, fmt.Errorf("previousRecord: %w", err)
 	}
-	if err := ValidatePathSegment("task-id", taskID); err != nil {
+	if err := cascade.ValidatePathSegment("task-id", taskID); err != nil {
 		return nil, fmt.Errorf("previousRecord: %w", err)
 	}
-	if err := ValidatePathSegment("runId", previousRunID); err != nil {
+	if err := cascade.ValidatePathSegment("runId", previousRunID); err != nil {
 		return nil, fmt.Errorf("previousRecord: %w", err)
 	}
 
@@ -291,7 +292,7 @@ func LoadPreviousRecord(cfg Config, repoRoot, repoID, taskID, previousRunID stri
 	if rec.TaskID != taskID {
 		return nil, fmt.Errorf("previousRecord: taskId %q passt nicht zu erwarteter taskId %q", rec.TaskID, taskID)
 	}
-	if err := VerifyRecordDigest(&rec); err != nil {
+	if err := verifyRecordDigest(&rec); err != nil {
 		return nil, fmt.Errorf("previousRecord: Integritätsprüfung fehlgeschlagen: %w", err)
 	}
 
@@ -299,9 +300,9 @@ func LoadPreviousRecord(cfg Config, repoRoot, repoID, taskID, previousRunID stri
 	return sanitized, nil
 }
 
-// FormatPreviousRecordForPrompt serialisiert ein geladenes previousRecord kompakt und
+// formatPreviousRecordForPrompt serialisiert ein geladenes previousRecord kompakt und
 // garantiert secret-bereinigt für den externen Reviewer-Handoff.
-func FormatPreviousRecordForPrompt(rec *ReviewRecord) (string, redact.Result, error) {
+func formatPreviousRecordForPrompt(rec *ReviewRecord) (string, redact.Result, error) {
 	if rec == nil {
 		return "", redact.Result{}, nil
 	}
@@ -321,7 +322,7 @@ func FormatPreviousRecordForPrompt(rec *ReviewRecord) (string, redact.Result, er
 	}
 	compactReviewers := make([]compactReviewer, 0, len(sanitized.Reviewers))
 	for _, r := range sanitized.Reviewers {
-		if len(r.Findings) == 0 && len(r.Gaps) == 0 && r.Verdict == VerdictErfuellt {
+		if len(r.Findings) == 0 && len(r.Gaps) == 0 && r.Verdict == cascade.VerdictErfuellt {
 			continue
 		}
 		cf := make([]compactFinding, 0, len(r.Findings))

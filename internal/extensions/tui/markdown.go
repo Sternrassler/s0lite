@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"strings"
 	"sync"
 	"unicode"
@@ -155,7 +156,7 @@ func buildSGRPrefix(u *core.UI, color string, bold, italic bool) string {
 		codes = append(codes, "3")
 	}
 	if color != "" {
-		if sgr, ok := core.Colors[color]; ok {
+		if sgr := core.ColorSGR(color); sgr != "" {
 			codes = append(codes, sgr)
 		}
 	}
@@ -312,7 +313,7 @@ func isASCIIPunct(b byte) bool {
 }
 
 func renderInlineTop(u *core.UI, text string) string {
-	clean := core.SanitizeTerminalText(text)
+	clean := termtext.SanitizeTerminalText(text)
 	return renderInlineStyled(u, clean, "", false, false)
 }
 

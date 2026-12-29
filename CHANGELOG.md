@@ -3,6 +3,29 @@
 All notable changes to `s0lite` are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.8] - 2026-12-29
+
+### Added
+- **Ring-0 Terminal Text Leaf Package (`internal/termtext/`):**
+  - Extracted stdlib-only ANSI/CSI/OSC/APC escape scanning, terminal control sanitizing, rune display width, and span-preserving line wrapping (`WrapSpans`, `WrapText`) into `internal/termtext` with zero internal imports, removing `internal/core/ui_info.go` and eliminating the duplicate `core.WrapText` / `tui.wrapWithSpans` engines without forwarding wrappers.
+- **Typed Configuration Decoding (`internal/core/config_typed.go`):**
+  - Added generic `core.DecodeSection[T](cfg, dst, path...)` and consolidated `plugins.<name>` enable checks (`internal/core/plugins.go`), migrating manual `map[string]any` configuration and wire parsers across `memory`, `router`, `extensions` (`skills`, `compact`), `stats`, `websearch`, `acp`, and `llm` while preserving the `ADR-0004` hook bus contract.
+- **Review Cascade Subpackage & `shellguard` Fuzzing (`internal/plugins/review/cascade/`, `internal/plugins/review/shellguard/`):**
+  - Split `Extension`-free review domain logic (`config*`, `stages`, `vendor`, `tracker`, `cascade*`) into `internal/plugins/review/cascade` (`gitscope` <- `cascade` <- `review`), deleted `internal/plugins/review/git_aliases.go`, and added direct `shellguard` unit tests plus `FuzzAnalyzeTerminalCommand`.
+- **Shared Test Harness & New Architecture Fitness Functions (`internal/testutil/`, `internal/integration/`):**
+  - Added `testutil.MockLLMServer` (OpenAI-compatible JSON/SSE test server) and `testutil.WaitFor` polling helper.
+  - Added `TestArchitectureInternalExportSurface` (`0` unreferenced `internal/` top-level exported funcs/types via transitive `go/types` analysis across `linux`/`darwin` `amd64`/`arm64`), `TestArchitecturePackageSizeBudgets` (`<= 20` production files and `<= 10,000` production lines per package), and `TestArchitectureMapStringAnyRatchet` (`<= 526`).
+
+### Changed
+- **Global Map Encapsulation & Internal Export Surface (`internal/core/`, `internal/...`):**
+  - Encapsulated `core.Colors` behind `core.ColorSGR` and `core.StartedEnv` behind `core.StartedEnvSnapshot` (`frozenExportedGlobalMaps = 0`), deduplicated `extensions` (`commands`/`trust`), `auth`, `core`, and `llm` helpers, and unexported 150 purely package-internal top-level functions and types under `internal/`.
+- **Test Monolith Decomposition & Tightened Lint Ratchets (`.golangci.yml`, `*_test.go`):**
+  - Split all six test files exceeding 1,500 lines (`cmd/s0lite/main_test.go`, `internal/llm/client_test.go`, `internal/integration/review_test.go`, `internal/plugins/voice/voice_test.go`, `internal/plugins/kimi/kimi_test.go`, `internal/extensions/tui/input_test.go`) and lowered `defaultMaxTestFileLines` from `3000` to `1500`.
+  - Lowered `dupl.threshold` (`60` -> `50` with zero package exclusions) and enabled `errcheck` and `unparam` across all `*_test.go` files.
+
+### Documentation
+- Updated `docs/adr/0005-review-delivery-guard-modularization.md`, `docs/adr/0006-architecture-fitness-functions-and-lint-ratchets.md`, `docs/architecture.md`, `docs/development.md`, `docs/configuration.md`, `docs/plugins/acp.md`, `docs/plugins/review.md`, and `docs/plans/anti-slop-architektur-v0.3.8-plan.md`.
+
 ## [0.3.7] - 2026-12-28
 
 ### Added

@@ -43,8 +43,8 @@ type SpawnConfig struct {
 	Marker  string
 }
 
-// PTY kapselt ein geöffnetes Master-/Slave-PTY-Paar inklusive gestartetem Kindprozess.
-type PTY struct {
+// terminalPTY kapselt ein geöffnetes Master-/Slave-PTY-Paar inklusive gestartetem Kindprozess.
+type terminalPTY struct {
 	Master    *os.File
 	SlavePath string
 	Marker    string
@@ -58,8 +58,8 @@ type PTY struct {
 	closeOnce sync.Once
 }
 
-// NewMarker erzeugt einen eindeutigen Shell-Prompt-Marker der Form "[s0:<8-hex-chars>:".
-func NewMarker() (string, error) {
+// newMarker erzeugt einen eindeutigen Shell-Prompt-Marker der Form "[s0:<8-hex-chars>:".
+func newMarker() (string, error) {
 	var buf [4]byte
 	if _, err := rand.Read(buf[:]); err != nil {
 		return "", fmt.Errorf("Marker-Zufallsbytes fehlgeschlagen: %w", err)
@@ -67,8 +67,8 @@ func NewMarker() (string, error) {
 	return "[s0:" + hex.EncodeToString(buf[:]) + ":", nil
 }
 
-// MarkerRegex kompiliert den Exit-Code-Suchausdruck \Q<marker>\E(\d+)\]$.
-func MarkerRegex(marker string) *regexp.Regexp {
+// markerRegex kompiliert den Exit-Code-Suchausdruck \Q<marker>\E(\d+)\]$.
+func markerRegex(marker string) *regexp.Regexp {
 	return regexp.MustCompile(regexp.QuoteMeta(marker) + `(\d+)\]$`)
 }
 
@@ -142,13 +142,13 @@ func openPTY() (master *os.File, slave *os.File, slavePath string, err error) {
 	return master, slave, slavePath, nil
 }
 
-// SpawnPTY öffnet ein konfiguriertes Unix-PTY (ECHO aus, 80x25), löst den Hook "terminal.spawn"
+// spawnPTY öffnet ein konfiguriertes Unix-PTY (ECHO aus, 80x25), löst den Hook "terminal.spawn"
 // aus und startet die konfigurierte Shell in eigener Session (Setsid + Setctty).
-func SpawnPTY(ctx context.Context, hooks *core.HookRegistry, dir string) (*PTY, error) {
+func spawnPTY(ctx context.Context, hooks *core.HookRegistry, dir string) (*terminalPTY, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	marker, err := NewMarker()
+	marker, err := newMarker()
 	if err != nil {
 		return nil, err
 	}
@@ -212,11 +212,11 @@ func SpawnPTY(ctx context.Context, hooks *core.HookRegistry, dir string) (*PTY, 
 		_ = slave.Close()
 
 		waitDone := make(chan struct{})
-		p := &PTY{
+		p := &terminalPTY{
 			Master:    master,
 			SlavePath: slavePath,
 			Marker:    active.Marker,
-			MarkerRe:  MarkerRegex(active.Marker),
+			MarkerRe:  markerRegex(active.Marker),
 			Config: SpawnConfig{
 				Command: active.Command,
 				Args:    append([]string(nil), active.Args...),
@@ -240,7 +240,7 @@ func SpawnPTY(ctx context.Context, hooks *core.HookRegistry, dir string) (*PTY, 
 		if err != nil {
 			return nil, err
 		}
-		p, ok := res.(*PTY)
+		p, ok := res.(*terminalPTY)
 		if !ok || p == nil {
 			return nil, errors.New("terminal.spawn lieferte kein gültiges PTY")
 		}
@@ -251,11 +251,11 @@ func SpawnPTY(ctx context.Context, hooks *core.HookRegistry, dir string) (*PTY, 
 	if err != nil {
 		return nil, err
 	}
-	return res.(*PTY), nil
+	return res.(*terminalPTY), nil
 }
 
 // Close beendet die Prozessgruppe (SIGHUP, nach kurzer Wartezeit SIGKILL) und schließt das Master-FD.
-func (p *PTY) Close() error {
+func (p *terminalPTY) Close() error {
 	if p == nil {
 		return nil
 	}

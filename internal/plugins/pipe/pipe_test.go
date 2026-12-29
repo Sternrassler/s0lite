@@ -411,7 +411,7 @@ func TestPipeE2EStreamingToolReasoningSteerStopAndEOF(t *testing.T) {
 	defer closeRelease()
 
 	inR, inW := io.Pipe()
-	defer inW.Close()
+	defer func() { _ = inW.Close() }()
 	outR, outW := io.Pipe()
 	var stderr bytes.Buffer
 	h := newPipeHarness(t, inR, outW, &stderr, srv.URL)
@@ -421,7 +421,7 @@ func TestPipeE2EStreamingToolReasoningSteerStopAndEOF(t *testing.T) {
 	var runErr error
 	go func() {
 		defer close(runDone)
-		defer outW.Close()
+		defer func() { _ = outW.Close() }()
 		runCode, runErr = h.kernel.Run(context.Background(), []string{"pipe"})
 	}()
 
@@ -551,7 +551,7 @@ func TestPipeE2EStopCommandAndErrorTermination(t *testing.T) {
 	defer close(serverStop)
 
 	inR, inW := io.Pipe()
-	defer inW.Close()
+	defer func() { _ = inW.Close() }()
 	outR, outW := io.Pipe()
 	var stderr bytes.Buffer
 	h := newPipeHarness(t, inR, outW, &stderr, srv.URL)
@@ -559,7 +559,7 @@ func TestPipeE2EStopCommandAndErrorTermination(t *testing.T) {
 	runDone := make(chan struct{})
 	go func() {
 		defer close(runDone)
-		defer outW.Close()
+		defer func() { _ = outW.Close() }()
 		_, _ = h.kernel.Run(context.Background(), []string{"pipe"})
 	}()
 

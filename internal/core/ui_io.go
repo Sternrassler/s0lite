@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"math"
 	"os"
@@ -22,12 +23,12 @@ func cutLine(line string, width int) string {
 	visWidth := 0
 	for i := 0; i < len(line); {
 		if line[i] == 0x1b {
-			end, _, _ := skipEscapeSequence(line, i)
+			end, _, _ := termtext.SkipEscapeSequence(line, i)
 			i = end
 			continue
 		}
 		r, size := utf8.DecodeRuneInString(line[i:])
-		visWidth += runeDisplayWidth(r)
+		visWidth += termtext.RuneDisplayWidth(r)
 		i += size
 	}
 	if visWidth <= width {
@@ -47,7 +48,7 @@ func cutLine(line string, width int) string {
 			if taken >= limit {
 				break
 			}
-			end, isSGR, isReset := skipEscapeSequence(line, i)
+			end, isSGR, isReset := termtext.SkipEscapeSequence(line, i)
 			b.WriteString(line[i:end])
 			if isSGR {
 				openSGR = !isReset
@@ -56,7 +57,7 @@ func cutLine(line string, width int) string {
 			continue
 		}
 		r, size := utf8.DecodeRuneInString(line[i:])
-		rw := runeDisplayWidth(r)
+		rw := termtext.RuneDisplayWidth(r)
 		if rw > 0 && taken+rw > limit {
 			break
 		}
@@ -154,9 +155,9 @@ func (u *UI) Cut(text string, width int) string {
 func (u *UI) Write(text string, opts WriteOptions) {
 	var out string
 	if opts.Raw {
-		out = sanitizeRawTerminalText(text)
+		out = termtext.StripControlSequences(text, true)
 	} else {
-		out = sanitizeTerminalText(text)
+		out = termtext.SanitizeTerminalText(text)
 	}
 	if opts.Color != "" || opts.Bold {
 		out = u.Paint(out, opts.Color, opts.Bold)
@@ -181,7 +182,7 @@ func (u *UI) Fail(err error) {
 	if err == nil {
 		return
 	}
-	msg := sanitizeTerminalText(err.Error())
+	msg := termtext.SanitizeTerminalText(err.Error())
 	u.writeMu.Lock()
 	defer u.writeMu.Unlock()
 	u.mu.Lock()

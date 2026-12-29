@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"os"
 	"path/filepath"
@@ -183,7 +184,7 @@ func (e *Extension) runImageCommand(ctx context.Context, args string) (int, erro
 		return 1, err
 	}
 
-	core.ResolveUI(e.UI).Write(fmt.Sprintf("Bild angehängt: %s\n", core.SanitizeTerminalText(absPath)), core.WriteOptions{})
+	core.ResolveUI(e.UI).Write(fmt.Sprintf("Bild angehängt: %s\n", termtext.SanitizeTerminalText(absPath)), core.WriteOptions{})
 	return 0, nil
 }
 

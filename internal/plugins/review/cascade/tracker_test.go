@@ -1,4 +1,4 @@
-package review
+package cascade
 
 import (
 	"context"
@@ -17,7 +17,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
-func setupTrackerTest(t *testing.T, handler http.HandlerFunc) (*core.Config, *core.HookRegistry, *llm.Client, *chat.Store, *WriterTracker, string) {
+func setupTrackerTest(t *testing.T, handler http.HandlerFunc) (*core.HookRegistry, *llm.Client, *chat.Store, *WriterTracker, string) {
 	t.Helper()
 	base := t.TempDir()
 	t.Setenv("HOME", filepath.Join(base, "user"))
@@ -38,12 +38,12 @@ func setupTrackerTest(t *testing.T, handler http.HandlerFunc) (*core.Config, *co
 	tracker := NewWriterTracker(cfg, store)
 	tracker.RegisterHooks(hooks)
 
-	return cfg, hooks, client, store, tracker, srv.URL
+	return hooks, client, store, tracker, srv.URL
 }
 
 func TestWriterTrackerRecordsNonIsolatedAndIgnoresIsolated(t *testing.T) {
 	var failNext atomic.Bool
-	_, hooks, client, _, tracker, url := setupTrackerTest(t, func(w http.ResponseWriter, _ *http.Request) {
+	hooks, client, _, tracker, url := setupTrackerTest(t, func(w http.ResponseWriter, _ *http.Request) {
 		if failNext.Load() {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -116,7 +116,7 @@ func TestWriterTrackerRecordsNonIsolatedAndIgnoresIsolated(t *testing.T) {
 }
 
 func TestWriterTrackerSessionIsolationAndStoreFallback(t *testing.T) {
-	_, _, client, store, tracker, url := setupTrackerTest(t, func(w http.ResponseWriter, _ *http.Request) {
+	_, client, store, tracker, url := setupTrackerTest(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 	})
@@ -150,7 +150,7 @@ func TestWriterTrackerSessionIsolationAndStoreFallback(t *testing.T) {
 }
 
 func TestWriterTrackerIndependenceFailLoud(t *testing.T) {
-	_, _, client, _, tracker, url := setupTrackerTest(t, func(w http.ResponseWriter, _ *http.Request) {
+	_, client, _, tracker, url := setupTrackerTest(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 	})
@@ -206,7 +206,7 @@ func TestWriterTrackerIndependenceFailLoud(t *testing.T) {
 }
 
 func TestWriterTrackerConcurrentSafety(t *testing.T) {
-	_, hooks, client, _, tracker, _ := setupTrackerTest(t, func(w http.ResponseWriter, _ *http.Request) {
+	hooks, client, _, tracker, _ := setupTrackerTest(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
 
@@ -314,7 +314,7 @@ func TestWriterTrackerInvalidConfigFailClosedAndCached(t *testing.T) {
 func TestWriterTracker_SnapshotFallsBackToSessionID(t *testing.T) {
 	tr := NewWriterTracker(nil, nil)
 	tr.SetActiveTaskID("session-123")
-	tr.recordCall("session-123", "gemini-oauth", "gemini-4-neon", false)
+	tr.RecordCall("session-123", "gemini-oauth", "gemini-4-neon", false)
 
 	snap := tr.Snapshot("custom-task-id")
 	if len(snap.WriterVendors) != 1 || snap.WriterVendors[0] != "google" {

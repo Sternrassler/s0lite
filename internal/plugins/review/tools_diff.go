@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
 	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"github.com/Sternrassler/s0lite/internal/redact"
 	"os"
@@ -20,14 +21,14 @@ type BlockedDiffPath struct {
 
 // DiffPrepareInput bündelt alle Eingaben zur Vorabprüfung und Filterung eines Commit- oder Arbeitsbaum-Diffs.
 type DiffPrepareInput struct {
-	Config           Config
+	Config           cascade.Config
 	Policy           ReadPolicy
 	SnapshotMode     string
 	RepoDir          string
 	BaseSHA          string
 	HeadSHA          string
-	Snapshot         *WorkingTreeSnapshot
-	Manifest         []ManifestEntry
+	Snapshot         *gitscope.WorkingTreeSnapshot
+	Manifest         []gitscope.ManifestEntry
 	Patch            string
 	FailOnDisallowed bool
 	Budget           *BudgetTracker
@@ -38,7 +39,7 @@ type PreparedDiff struct {
 	Patch                  string
 	DiffSHA256             string
 	DiffBytes              int
-	Manifest               []ManifestEntry
+	Manifest               []gitscope.ManifestEntry
 	BlockedPaths           []BlockedDiffPath
 	CoverageDeficit        bool
 	CoverageDeficitReasons []string
@@ -55,7 +56,7 @@ type diffPreparer struct {
 	maxDiffBytes     int
 	baseTree         map[string]gitscope.HeadTreeEntry
 	headTree         map[string]gitscope.HeadTreeEntry
-	snapshotFiles    map[string]SnapshotFile
+	snapshotFiles    map[string]gitscope.SnapshotFile
 	skippedSymlinks  map[string]struct{}
 	snapshotExcluded map[string]struct{}
 	blockedByPath    map[string]string
@@ -65,12 +66,12 @@ type diffPreparer struct {
 func newDiffPreparer(ctx context.Context, input DiffPrepareInput) (*diffPreparer, error) {
 	maxDiffBytes := input.Config.MaxDiffBytes
 	if maxDiffBytes <= 0 {
-		maxDiffBytes = DefaultMaxDiffBytes
+		maxDiffBytes = cascade.DefaultMaxDiffBytes
 	}
 	dp := &diffPreparer{
 		input:            input,
 		maxDiffBytes:     maxDiffBytes,
-		snapshotFiles:    make(map[string]SnapshotFile),
+		snapshotFiles:    make(map[string]gitscope.SnapshotFile),
 		skippedSymlinks:  make(map[string]struct{}),
 		snapshotExcluded: make(map[string]struct{}),
 		blockedByPath:    make(map[string]string),
@@ -93,7 +94,7 @@ func newDiffPreparer(ctx context.Context, input DiffPrepareInput) (*diffPreparer
 }
 
 func (dp *diffPreparer) loadCommitTrees(ctx context.Context) error {
-	if dp.input.SnapshotMode != SnapshotModeCommit || strings.TrimSpace(dp.input.RepoDir) == "" {
+	if dp.input.SnapshotMode != gitscope.SnapshotModeCommit || strings.TrimSpace(dp.input.RepoDir) == "" {
 		return nil
 	}
 	extraCfgArgs, err := gitscope.CollectLocalConfigNeutralizationArgs(ctx, dp.input.RepoDir)
@@ -134,7 +135,7 @@ func (dp *diffPreparer) checkDiffPath(rawPath string) error {
 	if err != nil {
 		return err
 	}
-	if dp.input.SnapshotMode == SnapshotModeCommit {
+	if dp.input.SnapshotMode == gitscope.SnapshotModeCommit {
 		if err := checkCommitTreeEntry(dp.headTree, norm, "HEAD"); err != nil {
 			return err
 		}
@@ -189,8 +190,8 @@ func (dp *diffPreparer) recordBlocked(p, reason string) error {
 	return nil
 }
 
-func (dp *diffPreparer) filterManifest() ([]ManifestEntry, error) {
-	var filteredMan []ManifestEntry
+func (dp *diffPreparer) filterManifest() ([]gitscope.ManifestEntry, error) {
+	var filteredMan []gitscope.ManifestEntry
 	for _, entry := range dp.input.Manifest {
 		var entryErr error
 		if entry.Path != "" {

@@ -30,7 +30,8 @@ func sha256HexBytes(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func setupUpdateTestEnv(t *testing.T) (base string, home string, cfg *core.Config, hooks *core.HookRegistry, cmds *core.CommandRegistry, ui *core.UI, stdout *bytes.Buffer, stderr *bytes.Buffer) {
+func setupUpdateTestEnv(t *testing.T) (base string, home string, cfg *core.Config, hooks *core.HookRegistry, cmds *core.CommandRegistry, ui *core.UI, stdout *bytes.Buffer) {
+	var stderr *bytes.Buffer
 	t.Helper()
 	base = t.TempDir()
 	home = filepath.Join(base, "s0home")
@@ -54,7 +55,7 @@ func setupUpdateTestEnv(t *testing.T) (base string, home string, cfg *core.Confi
 }
 
 func TestKindAndModeDetection(t *testing.T) {
-	base, home, cfg, hooks, _, ui, _, _ := setupUpdateTestEnv(t)
+	base, home, cfg, hooks, _, ui, _ := setupUpdateTestEnv(t)
 
 	// 1. Binary unter <S0LITE_HOME>/bin -> "binary", Mode Default "on".
 	homeBin := filepath.Join(home, "bin", "s0lite")
@@ -185,7 +186,7 @@ func TestSemVerComparison(t *testing.T) {
 		{"invalid", "0.2.0", false},
 	}
 	for _, tc := range cases {
-		if got := IsNewerVersion(tc.current, tc.latest); got != tc.wantNew {
+		if got := isNewerVersion(tc.current, tc.latest); got != tc.wantNew {
 			t.Errorf("IsNewerVersion(%q, %q) = %v, erwartet %v", tc.current, tc.latest, got, tc.wantNew)
 		}
 	}
@@ -202,7 +203,7 @@ func TestSemVerComparison(t *testing.T) {
 		"0.2.0-alpha..1",
 	}
 	for _, raw := range invalidVersions {
-		if _, err := ParseSemVer(raw); err == nil {
+		if _, err := parseSemVer(raw); err == nil {
 			t.Errorf("ParseSemVer(%q) hätte Fehler liefern müssen", raw)
 		}
 	}
@@ -212,7 +213,7 @@ func TestSemVerComparison(t *testing.T) {
 }
 
 func TestLatestManifestFormatsAndValidation(t *testing.T) {
-	_, _, cfg, hooks, _, ui, _, _ := setupUpdateTestEnv(t)
+	_, _, cfg, hooks, _, ui, _ := setupUpdateTestEnv(t)
 
 	payload := []byte("binary-payload-v0.2.0")
 	sumHex := sha256HexBytes(payload)
@@ -366,7 +367,7 @@ func TestLatestManifestFormatsAndValidation(t *testing.T) {
 }
 
 func TestUpdateCommandsModesDialogChecksumAndAtomicReload(t *testing.T) {
-	base, home, cfg, hooks, cmds, ui, stdout, _ := setupUpdateTestEnv(t)
+	base, home, cfg, hooks, cmds, ui, stdout := setupUpdateTestEnv(t)
 
 	binPath := filepath.Join(home, "bin", "s0lite")
 	if err := os.MkdirAll(filepath.Dir(binPath), 0o755); err != nil {
@@ -669,7 +670,7 @@ func TestUpdateCommandsModesDialogChecksumAndAtomicReload(t *testing.T) {
 }
 
 func TestBackgroundCheckNotesSanitizationAndF8Passthrough(t *testing.T) {
-	_, home, cfg, hooks, cmds, ui, _, _ := setupUpdateTestEnv(t)
+	_, home, cfg, hooks, cmds, ui, _ := setupUpdateTestEnv(t)
 
 	binPath := filepath.Join(home, "bin", "s0lite")
 	if err := os.MkdirAll(filepath.Dir(binPath), 0o755); err != nil {
@@ -822,7 +823,7 @@ func TestBackgroundCheckNotesSanitizationAndF8Passthrough(t *testing.T) {
 }
 
 func TestBackgroundCheckSkippedWhenDevOffOrNonAsking(t *testing.T) {
-	base, home, cfg, hooks, cmds, ui, _, _ := setupUpdateTestEnv(t)
+	base, home, cfg, hooks, cmds, ui, _ := setupUpdateTestEnv(t)
 
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -930,7 +931,7 @@ func (f failRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func TestInstallReleaseRejectsNonLoopbackHTTPAssetURL(t *testing.T) {
-	base, _, cfg, hooks, _, ui, _, _ := setupUpdateTestEnv(t)
+	base, _, cfg, hooks, _, ui, _ := setupUpdateTestEnv(t)
 	binPath := filepath.Join(base, "bin", "s0lite")
 	if err := os.MkdirAll(filepath.Dir(binPath), 0o755); err != nil {
 		t.Fatal(err)
@@ -970,7 +971,7 @@ func TestInstallReleaseRejectsNonLoopbackHTTPAssetURL(t *testing.T) {
 }
 
 func TestInstallReleaseBlocksLoopbackRedirectToRemoteHTTP(t *testing.T) {
-	base, _, cfg, hooks, _, ui, _, _ := setupUpdateTestEnv(t)
+	base, _, cfg, hooks, _, ui, _ := setupUpdateTestEnv(t)
 	binPath := filepath.Join(base, "bin", "s0lite")
 	if err := os.MkdirAll(filepath.Dir(binPath), 0o755); err != nil {
 		t.Fatal(err)

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
 	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"net/http"
 	"slices"
 	"strings"
@@ -16,8 +18,8 @@ import (
 
 type runSnapshotData struct {
 	snapshotMode string
-	cov          *CommitCoverage
-	wtSnap       *WorkingTreeSnapshot
+	cov          *gitscope.CommitCoverage
+	wtSnap       *gitscope.WorkingTreeSnapshot
 	wtPatch      string
 	baseRef      string
 	headRef      string
@@ -25,16 +27,16 @@ type runSnapshotData struct {
 	headSHA      string
 	reviewedHead string
 	snapSHA      string
-	manifest     []ManifestEntry
-	bundles      []Bundle
+	manifest     []gitscope.ManifestEntry
+	bundles      []gitscope.Bundle
 	rawPatch     string
 }
 
 type runStageOutcome struct {
 	reviewers              []ReviewerResult
-	candidatesTried        []CandidateAttempt
+	candidatesTried        []cascade.CandidateAttempt
 	verdict                string
-	signals                *ReviewSignals
+	signals                *cascade.ReviewSignals
 	gaps                   []string
 	coverageDeficit        bool
 	coverageDeficitReasons []string
@@ -43,7 +45,7 @@ type runStageOutcome struct {
 	publishPatch           string
 }
 
-func collectRunSnapshot(ctx context.Context, rc Config, repoRoot string, input RunInput) (runSnapshotData, error) {
+func collectRunSnapshot(ctx context.Context, rc cascade.Config, repoRoot string, input runInput) (runSnapshotData, error) {
 	if strings.TrimSpace(input.BaseRef) != "" {
 		baseRef := strings.TrimSpace(input.BaseRef)
 		headRef := strings.TrimSpace(input.HeadRef)
@@ -55,7 +57,7 @@ func collectRunSnapshot(ctx context.Context, rc Config, repoRoot string, input R
 			return runSnapshotData{}, err
 		}
 		return runSnapshotData{
-			snapshotMode: SnapshotModeCommit,
+			snapshotMode: gitscope.SnapshotModeCommit,
 			cov:          cov,
 			baseRef:      cov.BaseRef,
 			headRef:      cov.HeadRef,
@@ -76,7 +78,7 @@ func collectRunSnapshot(ctx context.Context, rc Config, repoRoot string, input R
 		return runSnapshotData{}, err
 	}
 	return runSnapshotData{
-		snapshotMode: SnapshotModeWorkingTree,
+		snapshotMode: gitscope.SnapshotModeWorkingTree,
 		wtSnap:       wtSnap,
 		wtPatch:      wtPatch,
 		headSHA:      wtSnap.HeadSHA,
@@ -89,20 +91,20 @@ func collectRunSnapshot(ctx context.Context, rc Config, repoRoot string, input R
 
 func (e *Extension) buildReviewerInvoker(
 	transport *NativeTransport,
-	rc Config,
-	stageDec StageDecision,
+	rc cascade.Config,
+	stageDec cascade.StageDecision,
 	round int,
 	taskID, repoID, repoRoot, prevRunID string,
-	input RunInput,
+	input runInput,
 	snap runSnapshotData,
 	excludeReviewerID string,
-) func(context.Context, CascadeCandidate) (CascadeInvokeResult, error) {
-	return func(candCtx context.Context, cand CascadeCandidate) (CascadeInvokeResult, error) {
+) func(context.Context, cascade.CascadeCandidate) (cascade.CascadeInvokeResult, error) {
+	return func(candCtx context.Context, cand cascade.CascadeCandidate) (cascade.CascadeInvokeResult, error) {
 		if excludeReviewerID != "" && strings.EqualFold(cand.Name, excludeReviewerID) {
-			return CascadeInvokeResult{}, errors.New("Zweitreviewer darf nicht mit Erstreviewer identisch sein")
+			return cascade.CascadeInvokeResult{}, errors.New("Zweitreviewer darf nicht mit Erstreviewer identisch sein")
 		}
 		if until, ok := e.checkRateLimitCooldown(cand.Name, e.now()); ok {
-			return CascadeInvokeResult{}, &llm.HTTPError{
+			return cascade.CascadeInvokeResult{}, &llm.HTTPError{
 				StatusCode: http.StatusTooManyRequests,
 				Body:       "lokaler Rate-Limit-Cooldown bis " + until.UTC().Format(time.RFC3339),
 			}
@@ -130,9 +132,9 @@ func (e *Extension) buildReviewerInvoker(
 		})
 		if runErr != nil {
 			e.recordRateLimitCooldown(cand.Name, runErr, e.now())
-			return CascadeInvokeResult{}, runErr
+			return cascade.CascadeInvokeResult{}, runErr
 		}
-		return CascadeInvokeResult{
+		return cascade.CascadeInvokeResult{
 			RateLimits: revRes.RateLimits,
 			Verdict:    revRes.Verdict,
 			Payload:    revRes,
@@ -142,25 +144,25 @@ func (e *Extension) buildReviewerInvoker(
 
 func (e *Extension) executeLLMReviewStage(
 	ctx context.Context,
-	rc Config,
-	stageDec StageDecision,
-	writerSnap WriterSnapshot,
+	rc cascade.Config,
+	stageDec cascade.StageDecision,
+	writerSnap cascade.WriterSnapshot,
 	round int,
 	taskID, repoID, repoRoot, prevRunID string,
-	input RunInput,
+	input runInput,
 	snap runSnapshotData,
 ) (runStageOutcome, error) {
 	coreCfg := e.config()
 	candidates := e.resolveCandidatesWithFallback(rc, coreCfg, stageDec.EffectiveTrigger)
-	ApplyTieredReasoning(candidates, round, int(stageDec.Stage), len(stageDec.MatchedCriticalPaths) > 0)
-	sel := &CascadeSelector{
+	cascade.ApplyTieredReasoning(candidates, round, int(stageDec.Stage), len(stageDec.MatchedCriticalPaths) > 0)
+	sel := &cascade.CascadeSelector{
 		Config:     rc,
 		CoreConfig: coreCfg,
 		Hooks:      e.hooks(),
 		Now:        e.now,
 	}
 	transport := NewNativeTransport(e.client())
-	cascadeRes, selErr := sel.SelectAndRun(ctx, CascadeRequest{
+	cascadeRes, selErr := sel.SelectAndRun(ctx, cascade.CascadeRequest{
 		Stage:                         stageDec.Stage,
 		Trigger:                       stageDec.EffectiveTrigger,
 		WriterVendors:                 writerSnap.WriterVendors,
@@ -197,21 +199,21 @@ func (e *Extension) executeLLMReviewStage(
 		verdictList = e.runSecondStage3Reviewer(ctx, sel, transport, rc, stageDec, writerSnap, candidates, round, taskID, repoID, repoRoot, prevRunID, input, snap, revRes, &out, verdictList)
 	}
 
-	aggVerdict, aggErr := AggregateVerdicts(verdictList...)
+	aggVerdict, aggErr := cascade.AggregateVerdicts(verdictList...)
 	if aggErr != nil {
-		out.verdict = VerdictGestoppt
+		out.verdict = cascade.VerdictGestoppt
 		out.gaps = appendUniqueString(out.gaps, aggErr.Error())
 	} else {
 		out.verdict = aggVerdict
 	}
-	if out.coverageDeficit && out.verdict == VerdictErfuellt {
-		out.verdict = VerdictOffen
+	if out.coverageDeficit && out.verdict == cascade.VerdictErfuellt {
+		out.verdict = cascade.VerdictOffen
 		out.gaps = appendUniqueString(out.gaps, "coverageDeficit: true verbietet Urteil erfuellt")
 	}
 	return out, nil
 }
 
-func formatCascadeFailure(candidates []CascadeCandidate, cascadeRes CascadeResult) error {
+func formatCascadeFailure(candidates []cascade.CascadeCandidate, cascadeRes cascade.CascadeResult) error {
 	if len(candidates) == 0 {
 		return errors.New("kein Reviewer in review.cascade konfiguriert")
 	}
@@ -219,41 +221,41 @@ func formatCascadeFailure(candidates []CascadeCandidate, cascadeRes CascadeResul
 	for _, att := range cascadeRes.CandidatesTried {
 		reasons = append(reasons, fmt.Sprintf("%s=%s(%s)", att.Candidate, att.Outcome, att.Reason))
 	}
-	msg := "kein Reviewer in der Kaskade erfolgreich: " + core.SanitizeTerminalText(strings.Join(reasons, "; "))
+	msg := "kein Reviewer in der Kaskade erfolgreich: " + termtext.SanitizeTerminalText(strings.Join(reasons, "; "))
 	if cascadeRes.LimitSelfReview.Allowed {
-		msg = fmt.Sprintf("%s [limitSelfReview=zulässig: %s]", msg, core.SanitizeTerminalText(cascadeRes.LimitSelfReview.Reason))
+		msg = fmt.Sprintf("%s [limitSelfReview=zulässig: %s]", msg, termtext.SanitizeTerminalText(cascadeRes.LimitSelfReview.Reason))
 	}
 	return errors.New(msg)
 }
 
-func needsSecondStage3Reviewer(stageDec StageDecision, input RunInput, signals *ReviewSignals) bool {
-	if stageDec.Stage != Stage3 {
+func needsSecondStage3Reviewer(stageDec cascade.StageDecision, input runInput, signals *cascade.ReviewSignals) bool {
+	if stageDec.Stage != cascade.Stage3 {
 		return false
 	}
-	postNorm := NormalizeSignals(signals)
+	postNorm := cascade.NormalizeSignals(signals)
 	effIndep := postNorm.ProviderIndependent || (input.AllowSameVendorDifferentModel && stageDec.OverrideReasonPresent)
 	return !postNorm.ContradictionResolved || !effIndep || !postNorm.CoreAssumptionsVerified
 }
 
 func (e *Extension) runSecondStage3Reviewer(
 	ctx context.Context,
-	sel *CascadeSelector,
+	sel *cascade.CascadeSelector,
 	transport *NativeTransport,
-	rc Config,
-	stageDec StageDecision,
-	writerSnap WriterSnapshot,
-	candidates []CascadeCandidate,
+	rc cascade.Config,
+	stageDec cascade.StageDecision,
+	writerSnap cascade.WriterSnapshot,
+	candidates []cascade.CascadeCandidate,
 	round int,
 	taskID, repoID, repoRoot, prevRunID string,
-	input RunInput,
+	input runInput,
 	snap runSnapshotData,
 	revRes ReviewerResult,
 	out *runStageOutcome,
 	verdictList []string,
 ) []string {
-	firstVendor := NormalizeVendor(revRes.Vendor)
+	firstVendor := cascade.NormalizeVendor(revRes.Vendor)
 	if firstVendor == "" || firstVendor == "unknown" {
-		firstVendor = ResolveVendorName(rc, revRes.Provider, revRes.Model)
+		firstVendor = cascade.ResolveVendorName(rc, revRes.Provider, revRes.Model)
 	}
 	excludedVendors := slices.Clone(writerSnap.WriterVendors)
 	if firstVendor != "" && firstVendor != "unknown" {
@@ -263,7 +265,7 @@ func (e *Extension) runSecondStage3Reviewer(
 	if strings.TrimSpace(revRes.Model) != "" {
 		excludedModels = append(excludedModels, revRes.Model)
 	}
-	secondRes, secondErr := sel.SelectAndRun(ctx, CascadeRequest{
+	secondRes, secondErr := sel.SelectAndRun(ctx, cascade.CascadeRequest{
 		Stage:                         stageDec.Stage,
 		Trigger:                       stageDec.EffectiveTrigger,
 		WriterVendors:                 excludedVendors,
@@ -300,12 +302,12 @@ func (e *Extension) runSecondStage3Reviewer(
 	return verdictList
 }
 
-func executeLocalReviewStage(ctx context.Context, rc Config, repoRoot string, snap runSnapshotData, stageDec StageDecision) (runStageOutcome, error) {
+func executeLocalReviewStage(ctx context.Context, rc cascade.Config, repoRoot string, snap runSnapshotData, stageDec cascade.StageDecision) (runStageOutcome, error) {
 	policy, polErr := NewReadPolicy(rc, snap.manifest, nil)
 	if polErr != nil {
 		return runStageOutcome{}, polErr
 	}
-	budget := NewBudgetTracker(rc)
+	budget := newBudgetTracker(rc)
 	prep, prepErr := PrepareDiffForReview(ctx, DiffPrepareInput{
 		Config:       rc,
 		Policy:       policy,
@@ -327,17 +329,17 @@ func executeLocalReviewStage(ctx context.Context, rc Config, repoRoot string, sn
 		coverageDeficit:        prep.CoverageDeficit,
 		coverageDeficitReasons: slices.Clone(prep.CoverageDeficitReasons),
 		budgetUsage:            budget.Usage(),
-		verdict:                VerdictErfuellt,
+		verdict:                cascade.VerdictErfuellt,
 	}
 	if len(stageDec.Violations) > 0 || out.coverageDeficit {
-		out.verdict = VerdictOffen
+		out.verdict = cascade.VerdictOffen
 		out.gaps = appendUniqueStrings(out.gaps, stageDec.Violations)
 		out.gaps = appendUniqueStrings(out.gaps, out.coverageDeficitReasons)
 	}
 	return out, nil
 }
 
-func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, error) {
+func (e *Extension) executeRun(ctx context.Context, input runInput) (RunReport, error) {
 	if !e.isPluginActive() {
 		return RunReport{}, errors.New("Plugin s0lite/review ist deaktiviert")
 	}
@@ -345,7 +347,7 @@ func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, 
 	if err != nil {
 		return RunReport{}, err
 	}
-	if rc.Mode == ModeOff {
+	if rc.Mode == cascade.ModeOff {
 		return RunReport{}, errors.New("Review ist deaktiviert (mode=off)")
 	}
 
@@ -357,7 +359,7 @@ func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, 
 	}
 	prevRunID := strings.TrimSpace(input.PreviousRunID)
 	if prevRunID != "" {
-		if err := ValidatePathSegment("runId", prevRunID); err != nil {
+		if err := cascade.ValidatePathSegment("runId", prevRunID); err != nil {
 			return RunReport{}, err
 		}
 	}
@@ -366,7 +368,7 @@ func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, 
 	if err != nil {
 		return RunReport{}, err
 	}
-	stageDec, err := EvaluateStage(rc, StageInput{
+	stageDec, err := cascade.EvaluateStage(rc, cascade.StageInput{
 		Trigger:                       input.Trigger,
 		Manifest:                      snap.manifest,
 		Bundles:                       snap.bundles,
@@ -472,12 +474,12 @@ func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, 
 	}
 
 	var missing []string
-	if stageDec.Stage == Stage1 && !stageDec.SelfCheckValid {
+	if stageDec.Stage == cascade.Stage1 && !stageDec.SelfCheckValid {
 		missing = append(missing, "selfCheck")
 	}
-	if stageDec.Stage == Stage3 {
+	if stageDec.Stage == cascade.Stage3 {
 		missing = append(missing, "userApproval")
-		normSig := NormalizeSignals(pubRes.Record.Signals)
+		normSig := cascade.NormalizeSignals(pubRes.Record.Signals)
 		if !normSig.ContradictionResolved {
 			missing = append(missing, "contradictionResolved")
 		}
@@ -488,11 +490,11 @@ func (e *Extension) executeRun(ctx context.Context, input RunInput) (RunReport, 
 			missing = append(missing, "coreAssumptionsVerified")
 		}
 	}
-	if snapshotMode == SnapshotModeWorkingTree && stageDec.Stage != Stage0 {
+	if snapshotMode == gitscope.SnapshotModeWorkingTree && stageDec.Stage != cascade.Stage0 {
 		missing = append(missing, "commitSnapshot")
 	}
 
-	e.session.recordScope(ScopeReport{
+	e.session.recordScope(scopeReport{
 		Mode:             rc.Mode,
 		ModeSource:       modeSource,
 		SnapshotMode:     snapshotMode,
@@ -551,7 +553,7 @@ func (e *Extension) executeVerify(ctx context.Context, explicitTaskID, explicitR
 	if err != nil {
 		return VerifyReport{}, err
 	}
-	if rc.Mode == ModeOff {
+	if rc.Mode == cascade.ModeOff {
 		return VerifyReport{}, errors.New("Review ist deaktiviert (mode=off)")
 	}
 
@@ -564,7 +566,7 @@ func (e *Extension) executeVerify(ctx context.Context, explicitTaskID, explicitR
 
 	runID := strings.TrimSpace(explicitRunID)
 	if runID != "" {
-		if err := ValidatePathSegment("runId", runID); err != nil {
+		if err := cascade.ValidatePathSegment("runId", runID); err != nil {
 			return VerifyReport{}, err
 		}
 	} else {

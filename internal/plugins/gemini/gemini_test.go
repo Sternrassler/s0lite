@@ -18,7 +18,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
-func setupGeminiTestPlugin(t *testing.T) (*core.Config, *core.HookRegistry, *core.PluginRegistry) {
+func setupGeminiTestPlugin(t *testing.T) (*core.Config, *core.HookRegistry) {
 	t.Helper()
 	home := filepath.Join(t.TempDir(), "s0home")
 	t.Setenv("HOME", filepath.Join(t.TempDir(), "user"))
@@ -39,11 +39,11 @@ func setupGeminiTestPlugin(t *testing.T) (*core.Config, *core.HookRegistry, *cor
 	if err := cfg.Reload(); err != nil {
 		t.Fatal(err)
 	}
-	return cfg, hooks, plugins
+	return cfg, hooks
 }
 
 func TestGeminiPresetAuthAndModelsFilter(t *testing.T) {
-	cfg, hooks, _ := setupGeminiTestPlugin(t)
+	cfg, hooks := setupGeminiTestPlugin(t)
 	t.Setenv("GEMINI_API_KEY", "AIza-test-key")
 
 	prov, ok := llm.ProviderFromConfig(cfg, "gemini")
@@ -96,7 +96,7 @@ func TestGeminiPresetAuthAndModelsFilter(t *testing.T) {
 }
 
 func TestGeminiStreamGenerateContentToolsThoughtSignatureAndUsage(t *testing.T) {
-	cfg, hooks, _ := setupGeminiTestPlugin(t)
+	cfg, hooks := setupGeminiTestPlugin(t)
 	t.Setenv("GEMINI_API_KEY", "AIza-test-key")
 
 	var capturedPaths []string
@@ -133,7 +133,7 @@ func TestGeminiStreamGenerateContentToolsThoughtSignatureAndUsage(t *testing.T) 
 	})
 
 	client := llm.NewClient(cfg, hooks, srv.Client())
-	prov := Preset()
+	prov := preset()
 	prov.URL = srv.URL
 
 	var streamedText, streamedThink strings.Builder
@@ -254,7 +254,7 @@ func TestGeminiStreamGenerateContentToolsThoughtSignatureAndUsage(t *testing.T) 
 }
 
 func TestGeminiBlockReasonAndStreamErrors(t *testing.T) {
-	cfg, hooks, _ := setupGeminiTestPlugin(t)
+	cfg, hooks := setupGeminiTestPlugin(t)
 	t.Setenv("GEMINI_API_KEY", "AIza-test-key")
 
 	// 1. promptFeedback.blockReason -> klarer Fehler
@@ -264,7 +264,7 @@ func TestGeminiBlockReasonAndStreamErrors(t *testing.T) {
 	}))
 	defer blockSrv.Close()
 
-	prov := Preset()
+	prov := preset()
 	prov.URL = blockSrv.URL
 	_, err := llm.NewClient(cfg, hooks, blockSrv.Client()).Complete(context.Background(), llm.Request{
 		Provider: prov,
@@ -285,7 +285,7 @@ func TestGeminiBlockReasonAndStreamErrors(t *testing.T) {
 	errClient := llm.NewClient(cfg, hooks, errSrv.Client())
 	errClient.Hooks = core.NewHookRegistry()
 	// Isolierte Prüfung ohne Patient-Endlosschleife via direktem Adapter-Aufruf:
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	errProv := prov
 	errProv.URL = errSrv.URL
 	_, streamErr := adapter.Complete(context.Background(), errClient, llm.Request{
@@ -299,7 +299,7 @@ func TestGeminiBlockReasonAndStreamErrors(t *testing.T) {
 }
 
 func TestGeminiCheckAuthReadyAPIKeyAndHeader(t *testing.T) {
-	cfg, hooks, _ := setupGeminiTestPlugin(t)
+	cfg, hooks := setupGeminiTestPlugin(t)
 	t.Setenv("GEMINI_API_KEY", "")
 	t.Setenv(EnvAccessToken, "")
 	t.Setenv(EnvRefreshToken, "")
@@ -399,7 +399,7 @@ func TestGeminiRespectsClientSSEIdleTimeout(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	client := llm.NewClient(nil, core.NewHookRegistry(), srv.Client())
 	client.SSEIdleTimeout = 40 * time.Millisecond
 

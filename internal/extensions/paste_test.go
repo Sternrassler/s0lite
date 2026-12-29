@@ -47,7 +47,7 @@ func TestPasteThresholdsAndMarkerDeduplication(t *testing.T) {
 
 	// Unter/auf Schwelle bleibt direkt (kein Marker)
 	shortText := strings.Repeat("a", 1000)
-	if IsLargePaste(shortText) {
+	if isLargePaste(shortText) {
 		t.Fatal("1000 Zeichen ohne >10 Zeilenumbrüche darf kein Langtext-Paste sein")
 	}
 	gotShort, err := pasteExt.HandlePaste(context.Background(), shortText)
@@ -56,13 +56,13 @@ func TestPasteThresholdsAndMarkerDeduplication(t *testing.T) {
 	}
 
 	tenNewlines := strings.Repeat("x\n", 10) + "end"
-	if IsLargePaste(tenNewlines) {
+	if isLargePaste(tenNewlines) {
 		t.Fatal("Genau 10 Zeilenumbrüche darf kein Langtext-Paste sein")
 	}
 
 	// > 10 Zeilenumbrüche -> Marker
 	elevenNewlines := strings.Repeat("y\n", 11) + "end"
-	if !IsLargePaste(elevenNewlines) {
+	if !isLargePaste(elevenNewlines) {
 		t.Fatal("11 Zeilenumbrüche muss Langtext-Paste sein")
 	}
 	mLines, err := pasteExt.HandlePaste(context.Background(), elevenNewlines)

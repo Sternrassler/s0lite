@@ -42,7 +42,7 @@ func (s *Store) AppendScrollback(kind, text string) error {
 	s.mu.Lock()
 	id := s.id
 	persisted := s.persisted
-	dir := filepath.Join(ChatsDir(), id)
+	dir := filepath.Join(chatsDir(), id)
 	s.scrollback = append(s.scrollback, ev)
 	s.mu.Unlock()
 
@@ -81,7 +81,7 @@ func (s *Store) AddInput(text string) error {
 	}
 	id := s.id
 	persisted := s.persisted
-	dir := filepath.Join(ChatsDir(), id)
+	dir := filepath.Join(chatsDir(), id)
 	inputsCopy := append([]string(nil), s.inputs...)
 	s.mu.Unlock()
 
@@ -116,7 +116,7 @@ func (s *Store) Start(work func(ctx context.Context)) {
 	}
 	s.mu.Lock()
 	if s.ended || s.chatCtx == nil {
-		if s.persisted && !s.acquireActiveLockLocked(filepath.Join(ChatsDir(), s.id)) {
+		if s.persisted && !s.acquireActiveLockLocked(filepath.Join(chatsDir(), s.id)) {
 			s.mu.Unlock()
 			return
 		}
@@ -186,7 +186,7 @@ func (s *Store) restoreChatLifecycle() bool {
 		ctx, cancel := context.WithCancel(context.Background())
 		s.chatCtx = ctx
 		s.chatCancel = cancel
-		if s.persisted && !s.acquireActiveLockLocked(filepath.Join(ChatsDir(), s.id)) {
+		if s.persisted && !s.acquireActiveLockLocked(filepath.Join(chatsDir(), s.id)) {
 			s.mu.Unlock()
 			return false
 		}
@@ -389,7 +389,7 @@ func (s *Store) acquireReady(ctx context.Context) (func(), error) {
 
 // ListChats listet alle gespeicherten Chats absteigend nach Aktualität auf.
 func (s *Store) ListChats() ([]ChatSummary, error) {
-	base := ChatsDir()
+	base := chatsDir()
 	entries, err := os.ReadDir(base)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -698,7 +698,7 @@ func (s *Store) resumeChatBody(callCtx context.Context, id string) error {
 	if err := s.checkReady(callCtx); err != nil {
 		return err
 	}
-	targetDir := filepath.Join(ChatsDir(), id)
+	targetDir := filepath.Join(chatsDir(), id)
 	if err := validateResumeTarget(id, targetDir); err != nil {
 		return err
 	}
@@ -741,7 +741,7 @@ func (s *Store) Old(days int) ([]string, error) {
 		days = 36500
 	}
 	collect := func() ([]string, error) {
-		base := ChatsDir()
+		base := chatsDir()
 		entries, err := os.ReadDir(base)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {

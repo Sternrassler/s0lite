@@ -2,6 +2,7 @@ package integration
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -17,14 +18,17 @@ import (
 )
 
 const (
-	modulePrefix                  = "github.com/Sternrassler/s0lite"
-	internalPrefix                = modulePrefix + "/internal"
-	cmdPrefix                     = modulePrefix + "/cmd"
-	pluginsImportPrefix           = internalPrefix + "/plugins/"
-	extensionsImportPath          = internalPrefix + "/extensions"
-	defaultMaxProductionFileLines = 1000
-	defaultMaxProductionFuncLines = 120
-	defaultMaxTestFileLines       = 3000
+	modulePrefix                     = "github.com/Sternrassler/s0lite"
+	internalPrefix                   = modulePrefix + "/internal"
+	cmdPrefix                        = modulePrefix + "/cmd"
+	pluginsImportPrefix              = internalPrefix + "/plugins/"
+	extensionsImportPath             = internalPrefix + "/extensions"
+	defaultMaxProductionFileLines    = 1000
+	defaultMaxProductionFuncLines    = 120
+	defaultMaxTestFileLines          = 1500
+	defaultMaxPackageProdFiles       = 20
+	defaultMaxPackageProdLines       = 10000
+	maxProductionMapStringAnyASTNode = 526
 )
 
 var (
@@ -47,39 +51,35 @@ var (
 	}
 
 	// Explicit allowlist of exported package-level map variables.
-	frozenExportedGlobalMaps = map[string]struct{}{
-		"internal/core/config.go:StartedEnv": {},
-		"internal/core/ui.go:Colors":         {},
-	}
+	frozenExportedGlobalMaps = map[string]struct{}{}
 
 	// Explicit shrinking ratchet of production functions exceeding
 	// defaultMaxProductionFuncLines (120 lines). New oversized functions are
 	// rejected; refactored entries must be removed immediately.
 	frozenOversizedProductionFuncs = map[string]struct{}{
-		"internal/auth/oauth.go:(*Manager).StartLoopbackLogin":                        {},
-		"internal/extensions/compact/compact_commands.go:(*CompactExtension).Compact": {},
-		"internal/extensions/cwd.go:(*CwdExtension).runCwdCommand":                    {},
-		"internal/extensions/github.go:extractGitHubTarball":                          {},
-		"internal/extensions/info.go:(*InfoExtension).Collect":                        {},
-		"internal/extensions/plugins.go:(*PluginsExtension).Scan":                     {},
-		"internal/extensions/session/wait.go:(*WaitExtension).runWaitCommand":         {},
-		"internal/extensions/tui/input_render.go:RenderMenuLines":                     {},
-		"internal/extensions/tui/input_text.go:wrapWithSpans":                         {},
-		"internal/plugins/codex/auth.go:(*Adapter).onChooseProvider":                  {},
-		"internal/plugins/gemini/oauth_flow.go:(*Adapter).onChooseProvider":           {},
-		"internal/plugins/goal/goal_commands.go:(*Extension).runGoalCommand":          {},
-		"internal/plugins/review/cascade_select.go:(*CascadeSelector).SelectAndRun":   {},
-		"internal/plugins/review/cascade_select.go:(*cascadeRunContext).tryCandidate": {},
-		"internal/plugins/review/cascade_select.go:EvaluateLimitSelfReview":           {},
-		"internal/plugins/review/commands.go:(*Extension).runReviewStatus":            {},
-		"internal/plugins/review/plan_review.go:(*Extension).runReviewPlanTool":       {},
-		"internal/plugins/review/plan_review.go:RunPlanReview":                        {},
-		"internal/plugins/review/plugin_run.go:(*Extension).executeRun":               {},
-		"internal/plugins/review/record.go:PublishRun":                                {},
-		"internal/plugins/router/router.go:(*Extension).LoadConfig":                   {},
-		"internal/plugins/update/update_install.go:(*Extension).installRelease":       {},
-		"internal/terminal/shell_manager.go:(*Manager).executeRaw":                    {},
-		"internal/tools/registry.go:(*Registry).Run":                                  {},
+		"internal/auth/oauth.go:(*Manager).StartLoopbackLogin":                                {},
+		"internal/extensions/compact/compact_commands.go:(*CompactExtension).Compact":         {},
+		"internal/extensions/cwd.go:(*CwdExtension).runCwdCommand":                            {},
+		"internal/extensions/github.go:extractGitHubTarball":                                  {},
+		"internal/extensions/info.go:(*InfoExtension).Collect":                                {},
+		"internal/extensions/plugins.go:(*PluginsExtension).Scan":                             {},
+		"internal/extensions/session/wait.go:(*WaitExtension).runWaitCommand":                 {},
+		"internal/extensions/tui/input_render.go:renderMenuLines":                             {},
+		"internal/plugins/codex/auth.go:(*codexAdapter).onChooseProvider":                     {},
+		"internal/plugins/gemini/oauth_flow.go:(*geminiAdapter).onChooseProvider":             {},
+		"internal/plugins/goal/goal_commands.go:(*Extension).runGoalCommand":                  {},
+		"internal/plugins/review/cascade/cascade_select.go:(*CascadeSelector).SelectAndRun":   {},
+		"internal/plugins/review/cascade/cascade_select.go:(*cascadeRunContext).tryCandidate": {},
+		"internal/plugins/review/cascade/cascade_select.go:EvaluateLimitSelfReview":           {},
+		"internal/plugins/review/commands.go:(*Extension).runReviewStatus":                    {},
+		"internal/plugins/review/plan_review.go:(*Extension).runReviewPlanTool":               {},
+		"internal/plugins/review/plan_review.go:runPlanReview":                                {},
+		"internal/plugins/review/plugin_run.go:(*Extension).executeRun":                       {},
+		"internal/plugins/review/record.go:PublishRun":                                        {},
+		"internal/plugins/router/router.go:(*Extension).LoadConfig":                           {},
+		"internal/plugins/update/update_install.go:(*Extension).installRelease":               {},
+		"internal/terminal/shell_manager.go:(*Manager).executeRaw":                            {},
+		"internal/tools/registry.go:(*Registry).Run":                                          {},
 	}
 
 	chronologicalRoundTestRe = regexp.MustCompile(`^Test.*Round[0-9]`)
@@ -212,14 +212,24 @@ func compareRatchetSet(kind string, observed, allowed map[string]struct{}) error
 }
 
 func checkKernelPurity(files []productionGoFile) error {
+	const ring0Termtext = internalPrefix + "/termtext"
 	var violations []string
 	for _, f := range files {
-		if !strings.HasPrefix(f.relPath, "internal/core/") {
-			continue
-		}
-		for _, imp := range f.imports {
-			if matchesPackagePrefix(imp, internalPrefix) || matchesPackagePrefix(imp, cmdPrefix) {
-				violations = append(violations, fmt.Sprintf("%s imports %q", f.relPath, imp))
+		switch {
+		case strings.HasPrefix(f.relPath, "internal/termtext/"):
+			for _, imp := range f.imports {
+				if matchesPackagePrefix(imp, internalPrefix) || matchesPackagePrefix(imp, cmdPrefix) {
+					violations = append(violations, fmt.Sprintf("%s imports %q", f.relPath, imp))
+				}
+			}
+		case strings.HasPrefix(f.relPath, "internal/core/"):
+			for _, imp := range f.imports {
+				if imp == ring0Termtext {
+					continue
+				}
+				if matchesPackagePrefix(imp, internalPrefix) || matchesPackagePrefix(imp, cmdPrefix) {
+					violations = append(violations, fmt.Sprintf("%s imports %q", f.relPath, imp))
+				}
 			}
 		}
 	}
@@ -820,6 +830,9 @@ func TestArchitectureExtensionsLayering(t *testing.T) {
 			"github.com/Sternrassler/s0lite/internal/extensions/tui": true,
 		},
 		"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope": {},
+		"github.com/Sternrassler/s0lite/internal/plugins/review/cascade": {
+			"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope": true,
+		},
 		"github.com/Sternrassler/s0lite/internal/plugins/review/shellguard": {
 			"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope": true,
 		},
@@ -1005,4 +1018,103 @@ func TestArchitectureAntiSlopFitnessDetectors(t *testing.T) {
 			t.Fatalf("unexpected test hygiene error: %v", err)
 		}
 	})
+}
+
+// TestArchitecturePackageSizeBudgets erzwingt die ADR-0005-Paketbudgets
+// (maximal 20 Produktionsdateien und maximal 10.000 Produktions-LOC je Go-Paket).
+func TestArchitecturePackageSizeBudgets(t *testing.T) {
+	t.Parallel()
+
+	root := findRepoRoot(t)
+	files, err := scanProductionGoFiles(root)
+	if err != nil {
+		t.Fatalf("scan production go files: %v", err)
+	}
+	if err := checkPackageSizeBudgets(files, defaultMaxPackageProdFiles, defaultMaxPackageProdLines); err != nil {
+		t.Fatalf("Architektur-Verstoß (ADR-0005 Paketgrößen-Budget):\n%v", err)
+	}
+}
+
+func checkPackageSizeBudgets(files []productionGoFile, maxFiles, maxLines int) error {
+	type pkgStat struct {
+		files int
+		lines int
+	}
+	stats := make(map[string]*pkgStat)
+	for _, f := range files {
+		dir := filepath.ToSlash(filepath.Dir(f.relPath))
+		st := stats[dir]
+		if st == nil {
+			st = &pkgStat{}
+			stats[dir] = st
+		}
+		st.files++
+		st.lines += f.lines
+	}
+	var dirs []string
+	for dir := range stats {
+		dirs = append(dirs, dir)
+	}
+	slices.Sort(dirs)
+	var violations []string
+	for _, dir := range dirs {
+		st := stats[dir]
+		if st.files > maxFiles {
+			violations = append(violations, fmt.Sprintf("%s has %d production files (budget %d)", dir, st.files, maxFiles))
+		}
+		if st.lines > maxLines {
+			violations = append(violations, fmt.Sprintf("%s has %d production lines (budget %d)", dir, st.lines, maxLines))
+		}
+	}
+	if len(violations) > 0 {
+		return errors.New(strings.Join(violations, "\n"))
+	}
+	return nil
+}
+
+// TestArchitectureMapStringAnyRatchet begrenzt untypisierte map[string]any-AST-Knoten
+// im Produktionscode (außerhalb examples/), um neuen Stringly-Typed-Drift zu verhindern.
+func TestArchitectureMapStringAnyRatchet(t *testing.T) {
+	t.Parallel()
+
+	root := findRepoRoot(t)
+	files, err := scanProductionGoFiles(root)
+	if err != nil {
+		t.Fatalf("scan production go files: %v", err)
+	}
+	fset := token.NewFileSet()
+	total := 0
+	for _, f := range files {
+		if strings.HasPrefix(f.relPath, "examples/") {
+			continue
+		}
+		parsed, err := parser.ParseFile(fset, filepath.Join(root, filepath.FromSlash(f.relPath)), nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", f.relPath, err)
+		}
+		ast.Inspect(parsed, func(n ast.Node) bool {
+			mt, ok := n.(*ast.MapType)
+			if !ok {
+				return true
+			}
+			keyIdent, ok := mt.Key.(*ast.Ident)
+			if !ok || keyIdent.Name != "string" {
+				return true
+			}
+			switch v := mt.Value.(type) {
+			case *ast.Ident:
+				if v.Name == "any" {
+					total++
+				}
+			case *ast.InterfaceType:
+				if v.Methods == nil || len(v.Methods.List) == 0 {
+					total++
+				}
+			}
+			return true
+		})
+	}
+	if total > maxProductionMapStringAnyASTNode {
+		t.Fatalf("map[string]any AST ratchet exceeded: observed %d > budget %d (use core.DecodeSection[T] or typed structs)", total, maxProductionMapStringAnyASTNode)
+	}
 }

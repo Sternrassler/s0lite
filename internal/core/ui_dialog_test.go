@@ -35,17 +35,15 @@ func TestDialogBoxSnapshotLabelAndConcurrency(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
-	for g := range 8 {
-		wg.Add(1)
-		go func(id int) {
-			defer wg.Done()
+	for range 8 {
+		wg.Go(func() {
 			for range 20 {
 				box.SetUpdate([]Choice{{Value: "x", Label: "X\x1b[31m", Description: "desc\x07\tok"}}, "note\x1b]0;evil\x07")
 				box.SetText("hello\x1b[31m\tworld")
 				_ = box.DialogLabel()
 				_, _ = box.Snapshot()
 			}
-		}(g)
+		})
 	}
 	wg.Wait()
 

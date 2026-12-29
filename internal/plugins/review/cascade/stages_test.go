@@ -1,6 +1,7 @@
-package review
+package cascade
 
 import (
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"slices"
 	"strings"
 	"testing"
@@ -439,7 +440,7 @@ func TestEvaluateStageInvalidInputsFailClosed(t *testing.T) {
 
 	// Über Manifest übergebene Pfade werden ebenfalls erkannt.
 	dec, err := EvaluateStage(DefaultConfig(), StageInput{
-		Manifest: []ManifestEntry{
+		Manifest: []gitscope.ManifestEntry{
 			{Path: "docs/plans/roadmap.md", Status: "M"},
 		},
 		OptionsCount: 2,

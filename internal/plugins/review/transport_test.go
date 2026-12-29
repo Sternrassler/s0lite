@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
 	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"io"
 	"net/http"
@@ -21,54 +22,18 @@ import (
 
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
-func writeSSETextResponse(w http.ResponseWriter, content string) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	chunk := map[string]any{
-		"choices": []map[string]any{
-			{
-				"delta":         map[string]any{"content": content},
-				"finish_reason": "stop",
-			},
-		},
-		"usage": map[string]any{
-			"prompt_tokens":     12,
-			"completion_tokens": 8,
-			"total_tokens":      20,
-		},
-	}
-	raw, _ := json.Marshal(chunk)
-	_, _ = io.WriteString(w, "data: "+string(raw)+"\n\ndata: [DONE]\n\n")
-}
-
 func writeSSEToolCallsResponse(w http.ResponseWriter, calls ...llm.ToolCall) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	wireCalls := make([]map[string]any, len(calls))
+	wire := make([]testutil.SSEToolCall, len(calls))
 	for i, c := range calls {
-		wireCalls[i] = map[string]any{
-			"index": i,
-			"id":    c.ID,
-			"type":  "function",
-			"function": map[string]any{
-				"name":      c.Function.Name,
-				"arguments": c.Function.Arguments,
-			},
-		}
+		wire[i] = testutil.SSEToolCall{ID: c.ID, Name: c.Function.Name, Arguments: c.Function.Arguments}
 	}
-	chunk := map[string]any{
-		"choices": []map[string]any{
-			{
-				"delta":         map[string]any{"tool_calls": wireCalls},
-				"finish_reason": "tool_calls",
-			},
-		},
-	}
-	raw, _ := json.Marshal(chunk)
-	_, _ = io.WriteString(w, "data: "+string(raw)+"\n\ndata: [DONE]\n\n")
+	testutil.WriteSSEToolCalls(w, wire...)
 }
 
-func setupCommitFixtureForTransport(t *testing.T) (repoDir string, cov *CommitCoverage) {
+func setupCommitFixtureForTransport(t *testing.T) (repoDir string, cov *gitscope.CommitCoverage) {
 	t.Helper()
 	repoDir = setupTempGitRepo(t)
 	baseSHA, err := gitscope.ResolveCommitSHA(context.Background(), repoDir, "HEAD")
@@ -123,7 +88,7 @@ func TestNativeTransportIsolatedRequestToolLoopAndVerdictParsing(t *testing.T) {
 				},
 			})
 		default:
-			writeSSETextResponse(w, "```json\n{\"verdict\":\"erfuellt\",\"summary\":\"Prüfung bestanden\",\"findings\":[{\"severity\":\"low\",\"file\":\"README.md\",\"line\":2,\"detail\":\"Hinweis\"}],\"gaps\":[],\"signals\":{\"contradictionResolved\":true,\"providerIndependent\":true,\"coreAssumptionsVerified\":true}}\n```")
+			testutil.WriteSSEText(w, "```json\n{\"verdict\":\"erfuellt\",\"summary\":\"Prüfung bestanden\",\"findings\":[{\"severity\":\"low\",\"file\":\"README.md\",\"line\":2,\"detail\":\"Hinweis\"}],\"gaps\":[],\"signals\":{\"contradictionResolved\":true,\"providerIndependent\":true,\"coreAssumptionsVerified\":true}}\n```")
 		}
 	}))
 	defer srv.Close()
@@ -140,11 +105,11 @@ func TestNativeTransportIsolatedRequestToolLoopAndVerdictParsing(t *testing.T) {
 	client := llm.NewClient(nil, hooks, srv.Client())
 	transport := NewNativeTransport(client)
 
-	cfg := DefaultConfig()
+	cfg := cascade.DefaultConfig()
 	res, err := transport.RunReview(context.Background(), ReviewerRequest{
 		Config:     cfg,
 		ReviewerID: "rev-openai",
-		Candidate: CascadeCandidate{
+		Candidate: cascade.CascadeCandidate{
 			Name: "openai-rev",
 			Provider: llm.Provider{
 				Name:   "openai",
@@ -164,15 +129,15 @@ func TestNativeTransportIsolatedRequestToolLoopAndVerdictParsing(t *testing.T) {
 				"tools": []any{"evil"},
 			},
 		},
-		Stage:           Stage2,
-		Trigger:         TriggerBoundedStandard,
+		Stage:           cascade.Stage2,
+		Trigger:         cascade.TriggerBoundedStandard,
 		Round:           1,
 		TaskID:          "task-46",
 		RepoID:          "repo-46",
 		RepoRoot:        repoDir,
 		Objective:       "Prüfe README mit ghp_1234567890abcdef1234567890abcdef",
 		SuccessCriteria: []string{"Keine Secrets wie AIzaSyTestKey1234567890abcdef"},
-		SnapshotMode:    SnapshotModeCommit,
+		SnapshotMode:    gitscope.SnapshotModeCommit,
 		CommitCoverage:  cov,
 	})
 	if err != nil {
@@ -181,8 +146,8 @@ func TestNativeTransportIsolatedRequestToolLoopAndVerdictParsing(t *testing.T) {
 	if forbiddenHookHits.Load() != 0 {
 		t.Fatalf("CompleteIsolated-Isolationsverletzung: forbidden hooks=%d", forbiddenHookHits.Load())
 	}
-	if res.Verdict != VerdictErfuellt {
-		t.Fatalf("Verdict=%q, erwartet %q (gaps=%v)", res.Verdict, VerdictErfuellt, res.Gaps)
+	if res.Verdict != cascade.VerdictErfuellt {
+		t.Fatalf("Verdict=%q, erwartet %q (gaps=%v)", res.Verdict, cascade.VerdictErfuellt, res.Gaps)
 	}
 	if res.CoverageDeficit {
 		t.Fatalf("erwartete coverageDeficit=false, bekam Gründe: %v", res.CoverageDeficitReasons)
@@ -193,7 +158,7 @@ func TestNativeTransportIsolatedRequestToolLoopAndVerdictParsing(t *testing.T) {
 	if res.BudgetUsage.Steps != 2 || res.BudgetUsage.ToolCalls != 1 {
 		t.Fatalf("unerwarteter BudgetUsage: %+v", res.BudgetUsage)
 	}
-	normSig := NormalizeSignals(res.Signals)
+	normSig := cascade.NormalizeSignals(res.Signals)
 	if !normSig.ContradictionResolved || !normSig.ProviderIndependent || !normSig.CoreAssumptionsVerified {
 		t.Fatalf("Signale nicht korrekt geparst: %+v", normSig)
 	}
@@ -263,21 +228,21 @@ func TestNativeTransportRejectsDisallowedToolFailClosed(t *testing.T) {
 	transport := NewNativeTransport(client)
 
 	res, err := transport.RunReview(context.Background(), ReviewerRequest{
-		Config: DefaultConfig(),
-		Candidate: CascadeCandidate{
+		Config: cascade.DefaultConfig(),
+		Candidate: cascade.CascadeCandidate{
 			Name:     "rev-evil",
 			Provider: llm.Provider{Name: "openai", URL: srv.URL, HasKey: true},
 			Model:    "gpt-5.4",
 		},
-		Stage:          Stage2,
-		SnapshotMode:   SnapshotModeCommit,
+		Stage:          cascade.Stage2,
+		SnapshotMode:   gitscope.SnapshotModeCommit,
 		CommitCoverage: cov,
 		RepoRoot:       repoDir,
 	})
 	if !errors.Is(err, ErrDisallowedTool) {
 		t.Fatalf("erwartete ErrDisallowedTool, bekam: %v", err)
 	}
-	if res.Verdict != VerdictGestoppt || res.ErrorCode != "disallowed_tool" {
+	if res.Verdict != cascade.VerdictGestoppt || res.ErrorCode != "disallowed_tool" {
 		t.Fatalf("erwartete Verdict=gestoppt und ErrorCode=disallowed_tool, bekam: %+v", res)
 	}
 }
@@ -298,25 +263,25 @@ func TestNativeTransportBudgetExhaustionSetsCoverageDeficit(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		cfg := DefaultConfig()
+		cfg := cascade.DefaultConfig()
 		cfg.MaxStepsPerReview = 2
 		transport := NewNativeTransport(llm.NewClient(nil, core.NewHookRegistry(), srv.Client()))
 		res, err := transport.RunReview(context.Background(), ReviewerRequest{
 			Config: cfg,
-			Candidate: CascadeCandidate{
+			Candidate: cascade.CascadeCandidate{
 				Name:     "rev-steps",
 				Provider: llm.Provider{Name: "openai", URL: srv.URL, HasKey: true},
 				Model:    "gpt-5.4",
 			},
-			Stage:          Stage2,
-			SnapshotMode:   SnapshotModeCommit,
+			Stage:          cascade.Stage2,
+			SnapshotMode:   gitscope.SnapshotModeCommit,
 			CommitCoverage: cov,
 			RepoRoot:       repoDir,
 		})
 		if err != nil {
 			t.Fatalf("unerwarteter Fehler: %v", err)
 		}
-		if !res.CoverageDeficit || res.Verdict == VerdictErfuellt {
+		if !res.CoverageDeficit || res.Verdict == cascade.VerdictErfuellt {
 			t.Fatalf("erwartete coverageDeficit=true und Verdict!=erfuellt, bekam: %+v", res)
 		}
 	})
@@ -330,54 +295,54 @@ func TestNativeTransportBudgetExhaustionSetsCoverageDeficit(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		cfg := DefaultConfig()
+		cfg := cascade.DefaultConfig()
 		cfg.MaxToolCallsTotal = 1
 		transport := NewNativeTransport(llm.NewClient(nil, core.NewHookRegistry(), srv.Client()))
 		res, err := transport.RunReview(context.Background(), ReviewerRequest{
 			Config: cfg,
-			Candidate: CascadeCandidate{
+			Candidate: cascade.CascadeCandidate{
 				Name:     "rev-tools",
 				Provider: llm.Provider{Name: "openai", URL: srv.URL, HasKey: true},
 				Model:    "gpt-5.4",
 			},
-			Stage:          Stage2,
-			SnapshotMode:   SnapshotModeCommit,
+			Stage:          cascade.Stage2,
+			SnapshotMode:   gitscope.SnapshotModeCommit,
 			CommitCoverage: cov,
 			RepoRoot:       repoDir,
 		})
 		if err != nil {
 			t.Fatalf("unerwarteter Fehler: %v", err)
 		}
-		if !res.CoverageDeficit || res.Verdict == VerdictErfuellt {
+		if !res.CoverageDeficit || res.Verdict == cascade.VerdictErfuellt {
 			t.Fatalf("erwartete coverageDeficit=true und Verdict!=erfuellt, bekam: %+v", res)
 		}
 	})
 
 	t.Run("maxDiffBytes-blocks-erfuellt", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			writeSSETextResponse(w, `{"verdict":"erfuellt","summary":"Sieht gut aus"}`)
+			testutil.WriteSSEText(w, `{"verdict":"erfuellt","summary":"Sieht gut aus"}`)
 		}))
 		defer srv.Close()
 
-		cfg := DefaultConfig()
+		cfg := cascade.DefaultConfig()
 		cfg.MaxDiffBytes = 40
 		transport := NewNativeTransport(llm.NewClient(nil, core.NewHookRegistry(), srv.Client()))
 		res, err := transport.RunReview(context.Background(), ReviewerRequest{
 			Config: cfg,
-			Candidate: CascadeCandidate{
+			Candidate: cascade.CascadeCandidate{
 				Name:     "rev-diff",
 				Provider: llm.Provider{Name: "openai", URL: srv.URL, HasKey: true},
 				Model:    "gpt-5.4",
 			},
-			Stage:          Stage2,
-			SnapshotMode:   SnapshotModeCommit,
+			Stage:          cascade.Stage2,
+			SnapshotMode:   gitscope.SnapshotModeCommit,
 			CommitCoverage: cov,
 			RepoRoot:       repoDir,
 		})
 		if err != nil {
 			t.Fatalf("unerwarteter Fehler: %v", err)
 		}
-		if !res.CoverageDeficit || res.Verdict == VerdictErfuellt {
+		if !res.CoverageDeficit || res.Verdict == cascade.VerdictErfuellt {
 			t.Fatalf("maxDiffBytes-Defizit muss erfuellt verhindern: %+v", res)
 		}
 	})
@@ -398,27 +363,27 @@ func TestNativeTransportFailClosedOnInvalidVerdictsAndStructuredHTTPErrors(t *te
 	for _, tc := range invalidResponses {
 		t.Run("invalid-"+tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				writeSSETextResponse(w, tc.body)
+				testutil.WriteSSEText(w, tc.body)
 			}))
 			defer srv.Close()
 
 			transport := NewNativeTransport(llm.NewClient(nil, core.NewHookRegistry(), srv.Client()))
 			res, err := transport.RunReview(context.Background(), ReviewerRequest{
-				Config: DefaultConfig(),
-				Candidate: CascadeCandidate{
+				Config: cascade.DefaultConfig(),
+				Candidate: cascade.CascadeCandidate{
 					Name:     "rev-bad-verdict",
 					Provider: llm.Provider{Name: "openai", URL: srv.URL, HasKey: true},
 					Model:    "gpt-5.4",
 				},
-				Stage:          Stage2,
-				SnapshotMode:   SnapshotModeCommit,
+				Stage:          cascade.Stage2,
+				SnapshotMode:   gitscope.SnapshotModeCommit,
 				CommitCoverage: cov,
 				RepoRoot:       repoDir,
 			})
 			if err != nil {
 				t.Fatalf("unerwarteter Fehler: %v", err)
 			}
-			if res.Verdict == VerdictErfuellt || res.Verdict != VerdictGestoppt {
+			if res.Verdict == cascade.VerdictErfuellt || res.Verdict != cascade.VerdictGestoppt {
 				t.Fatalf("ungültiges Urteil %s hätte fail-closed gestoppt ergeben müssen, bekam: %q", tc.name, res.Verdict)
 			}
 		})
@@ -446,15 +411,15 @@ func TestNativeTransportFailClosedOnInvalidVerdictsAndStructuredHTTPErrors(t *te
 			transport := NewNativeTransport(client)
 
 			res, err := transport.RunReview(context.Background(), ReviewerRequest{
-				Config: DefaultConfig(),
-				Candidate: CascadeCandidate{
+				Config: cascade.DefaultConfig(),
+				Candidate: cascade.CascadeCandidate{
 					Name:     "rev-http-err",
 					Provider: llm.Provider{Name: "openai", URL: srv.URL, HasKey: true},
 					Model:    "gpt-5.4",
 				},
 				MaxRetries:     -1,
-				Stage:          Stage2,
-				SnapshotMode:   SnapshotModeCommit,
+				Stage:          cascade.Stage2,
+				SnapshotMode:   gitscope.SnapshotModeCommit,
 				CommitCoverage: cov,
 				RepoRoot:       repoDir,
 			})
@@ -464,8 +429,8 @@ func TestNativeTransportFailClosedOnInvalidVerdictsAndStructuredHTTPErrors(t *te
 			if res.ErrorCode != tc.wantCode {
 				t.Fatalf("ErrorCode=%q, erwartet %q", res.ErrorCode, tc.wantCode)
 			}
-			if res.Verdict != VerdictGestoppt {
-				t.Fatalf("Verdict=%q, erwartet %q", res.Verdict, VerdictGestoppt)
+			if res.Verdict != cascade.VerdictGestoppt {
+				t.Fatalf("Verdict=%q, erwartet %q", res.Verdict, cascade.VerdictGestoppt)
 			}
 			if strings.Contains(res.ErrorCode, "sk-proj") || strings.Contains(res.Summary, "sk-proj") {
 				t.Fatalf("Roh-HTTP-Body/Secret darf nicht im Ergebnis gespeichert werden: %+v", res)
@@ -534,31 +499,31 @@ func TestNativeTransportFinalStepDisablesToolsAndPromptsVerdict(t *testing.T) {
 					})
 					return
 				}
-				writeSSETextResponse(w, `{"verdict":"erfuellt","summary":"Alles geprüft.","findings":[],"gaps":[]}`)
+				testutil.WriteSSEText(w, `{"verdict":"erfuellt","summary":"Alles geprüft.","findings":[],"gaps":[]}`)
 			}))
 			defer srv.Close()
 
-			cfg := DefaultConfig()
+			cfg := cascade.DefaultConfig()
 			cfg.MaxStepsPerReview = tc.maxSteps
 			cfg.MaxToolCallsTotal = tc.maxToolCalls
 			transport := NewNativeTransport(llm.NewClient(nil, core.NewHookRegistry(), srv.Client()))
 			res, err := transport.RunReview(context.Background(), ReviewerRequest{
 				Config: cfg,
-				Candidate: CascadeCandidate{
+				Candidate: cascade.CascadeCandidate{
 					Name:     "rev-final",
 					Provider: llm.Provider{Name: "openai", URL: srv.URL, HasKey: true},
 					Model:    "gpt-5.4",
 				},
-				Stage:          Stage2,
+				Stage:          cascade.Stage2,
 				Round:          2,
-				SnapshotMode:   SnapshotModeCommit,
+				SnapshotMode:   gitscope.SnapshotModeCommit,
 				CommitCoverage: cov,
 				RepoRoot:       repoDir,
 			})
 			if err != nil {
 				t.Fatalf("unerwarteter Fehler: %v", err)
 			}
-			if res.Verdict != VerdictErfuellt || res.CoverageDeficit {
+			if res.Verdict != cascade.VerdictErfuellt || res.CoverageDeficit {
 				t.Fatalf("erwartete Verdict=erfuellt ohne CoverageDeficit, bekam: %+v", res)
 			}
 
@@ -622,34 +587,34 @@ func TestNativeTransportFormatRetryAndToolRejection(t *testing.T) {
 			mu.Unlock()
 
 			if stepNum.Add(1) == 1 {
-				writeSSETextResponse(w, "Alles sieht gut aus, keine Probleme.")
+				testutil.WriteSSEText(w, "Alles sieht gut aus, keine Probleme.")
 				return
 			}
-			writeSSETextResponse(w, `{"verdict":"erfuellt","summary":"Format-Retry ok.","findings":[],"gaps":[]}`)
+			testutil.WriteSSEText(w, `{"verdict":"erfuellt","summary":"Format-Retry ok.","findings":[],"gaps":[]}`)
 		}))
 		defer srv.Close()
 
-		cfg := DefaultConfig()
+		cfg := cascade.DefaultConfig()
 		cfg.MaxStepsPerReview = 4
 		cfg.MaxToolCallsTotal = 4
 		transport := NewNativeTransport(llm.NewClient(nil, core.NewHookRegistry(), srv.Client()))
 		res, err := transport.RunReview(context.Background(), ReviewerRequest{
 			Config: cfg,
-			Candidate: CascadeCandidate{
+			Candidate: cascade.CascadeCandidate{
 				Name:     "rev-format-ok",
 				Provider: llm.Provider{Name: "openai", URL: srv.URL, HasKey: true},
 				Model:    "gpt-5.4",
 			},
-			Stage:          Stage2,
+			Stage:          cascade.Stage2,
 			Round:          1,
-			SnapshotMode:   SnapshotModeCommit,
+			SnapshotMode:   gitscope.SnapshotModeCommit,
 			CommitCoverage: cov,
 			RepoRoot:       repoDir,
 		})
 		if err != nil {
 			t.Fatalf("unerwarteter Fehler: %v", err)
 		}
-		if res.Verdict != VerdictErfuellt || stepNum.Load() != 2 {
+		if res.Verdict != cascade.VerdictErfuellt || stepNum.Load() != 2 {
 			t.Fatalf("erwartete Verdict=erfuellt nach 2 Schritten, bekam verdict=%s steps=%d", res.Verdict, stepNum.Load())
 		}
 		if rawTools, exists := requests[1]["tools"]; exists && rawTools != nil {
@@ -666,7 +631,7 @@ func TestNativeTransportFormatRetryAndToolRejection(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, r.Body)
 			if stepNum.Add(1) == 1 {
-				writeSSETextResponse(w, "Prosa ohne JSON-Urteil.")
+				testutil.WriteSSEText(w, "Prosa ohne JSON-Urteil.")
 				return
 			}
 			writeSSEToolCallsResponse(w, llm.ToolCall{
@@ -680,27 +645,27 @@ func TestNativeTransportFormatRetryAndToolRejection(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		cfg := DefaultConfig()
+		cfg := cascade.DefaultConfig()
 		cfg.MaxStepsPerReview = 4
 		cfg.MaxToolCallsTotal = 4
 		transport := NewNativeTransport(llm.NewClient(nil, core.NewHookRegistry(), srv.Client()))
 		res, err := transport.RunReview(context.Background(), ReviewerRequest{
 			Config: cfg,
-			Candidate: CascadeCandidate{
+			Candidate: cascade.CascadeCandidate{
 				Name:     "rev-format-tool",
 				Provider: llm.Provider{Name: "openai", URL: srv.URL, HasKey: true},
 				Model:    "gpt-5.4",
 			},
-			Stage:          Stage2,
+			Stage:          cascade.Stage2,
 			Round:          1,
-			SnapshotMode:   SnapshotModeCommit,
+			SnapshotMode:   gitscope.SnapshotModeCommit,
 			CommitCoverage: cov,
 			RepoRoot:       repoDir,
 		})
 		if !errors.Is(err, ErrDisallowedTool) {
 			t.Fatalf("erwartete ErrDisallowedTool bei Tool-Call im Format-Retry, bekam: %v", err)
 		}
-		if res.Verdict != VerdictGestoppt || res.ErrorCode != "disallowed_tool" {
+		if res.Verdict != cascade.VerdictGestoppt || res.ErrorCode != "disallowed_tool" {
 			t.Fatalf("erwartete Verdict=gestoppt und ErrorCode=disallowed_tool, bekam: %+v", res)
 		}
 		if stepNum.Load() != 2 {
@@ -734,30 +699,30 @@ func TestNativeTransportSelfCheckPromptAndJSONMode(t *testing.T) {
 		mu.Unlock()
 
 		if stepNum.Add(1) == 1 {
-			writeSSETextResponse(w, "Prosa ohne JSON.")
+			testutil.WriteSSEText(w, "Prosa ohne JSON.")
 			return
 		}
-		writeSSETextResponse(w, `{"verdict":"erfuellt","summary":"ok","findings":[],"gaps":[]}`)
+		testutil.WriteSSEText(w, `{"verdict":"erfuellt","summary":"ok","findings":[],"gaps":[]}`)
 	}))
 	defer srv.Close()
 
-	cfg := DefaultConfig()
+	cfg := cascade.DefaultConfig()
 	cfg.MaxStepsPerReview = 4
 	cfg.MaxToolCallsTotal = 4
 	transport := NewNativeTransport(llm.NewClient(nil, core.NewHookRegistry(), srv.Client()))
 	res, err := transport.RunReview(context.Background(), ReviewerRequest{
 		Config: cfg,
-		Candidate: CascadeCandidate{
+		Candidate: cascade.CascadeCandidate{
 			Name:     "rev-json-mode",
 			Provider: llm.Provider{Name: "kimi", URL: srv.URL, HasKey: true},
 			Model:    "k3",
 		},
-		Stage:          Stage2,
+		Stage:          cascade.Stage2,
 		Round:          1,
-		SnapshotMode:   SnapshotModeCommit,
+		SnapshotMode:   gitscope.SnapshotModeCommit,
 		CommitCoverage: cov,
 		RepoRoot:       repoDir,
-		SelfCheck: &SelfCheck{
+		SelfCheck: &cascade.SelfCheck{
 			Command:   "./scripts/quality-gate.sh --fast --token sk-1234567890abcdef1234567890",
 			ExitCode:  0,
 			Timestamp: time.Date(2026, 12, 19, 8, 30, 0, 0, time.UTC),
@@ -766,7 +731,7 @@ func TestNativeTransportSelfCheckPromptAndJSONMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unerwarteter Fehler: %v", err)
 	}
-	if res.Verdict != VerdictErfuellt {
+	if res.Verdict != cascade.VerdictErfuellt {
 		t.Fatalf("erwartete Verdict=erfuellt, bekam: %s", res.Verdict)
 	}
 	if !res.RedactedInputs {
@@ -815,21 +780,21 @@ func TestNativeTransportSelfCheckPromptAndJSONMode(t *testing.T) {
 	respTransport := NewNativeTransport(llm.NewClient(nil, respHooks, srv.Client()))
 	resResp, err := respTransport.RunReview(context.Background(), ReviewerRequest{
 		Config: cfg,
-		Candidate: CascadeCandidate{
+		Candidate: cascade.CascadeCandidate{
 			Name:     "rev-responses",
 			Provider: llm.Provider{Name: "openai-resp", API: "responses", URL: srv.URL, HasKey: true},
 			Model:    "gpt-5.4",
 		},
-		Stage:          Stage2,
+		Stage:          cascade.Stage2,
 		Round:          1,
-		SnapshotMode:   SnapshotModeCommit,
+		SnapshotMode:   gitscope.SnapshotModeCommit,
 		CommitCoverage: cov,
 		RepoRoot:       repoDir,
 	})
 	if err != nil {
 		t.Fatalf("unerwarteter Fehler (responses): %v", err)
 	}
-	if resResp.Verdict != VerdictErfuellt {
+	if resResp.Verdict != cascade.VerdictErfuellt {
 		t.Fatalf("erwartete Verdict=erfuellt (responses), bekam: %s", resResp.Verdict)
 	}
 	if len(respBodies) < 2 {
@@ -870,7 +835,7 @@ func TestNativeTransportIncrementalDeltaDiffOnReReview(t *testing.T) {
 				capturedPrompt, _ = m["content"].(string)
 			}
 		}
-		writeSSETextResponse(w, `{"verdict":"erfuellt","summary":"ok","findings":[],"gaps":[]}`)
+		testutil.WriteSSEText(w, `{"verdict":"erfuellt","summary":"ok","findings":[],"gaps":[]}`)
 	}))
 	defer srv.Close()
 
@@ -880,14 +845,14 @@ func TestNativeTransportIncrementalDeltaDiffOnReReview(t *testing.T) {
 		RepoID:        "repo-1",
 		TaskID:        "task-1",
 		Round:         1,
-		Stage:         Stage2,
-		Verdict:       VerdictOffen,
+		Stage:         cascade.Stage2,
+		Verdict:       cascade.VerdictOffen,
 		BaseSHA:       baseCov.BaseSHA,
 		HeadSHA:       prevHead,
 		Reviewers: []ReviewerResult{
 			{
 				ReviewerID: "rev-1",
-				Verdict:    VerdictOffen,
+				Verdict:    cascade.VerdictOffen,
 				Findings: []ReviewFinding{
 					{Severity: "medium", File: "fix.txt", Line: 1, Title: "Fehlt noch"},
 				},
@@ -895,33 +860,33 @@ func TestNativeTransportIncrementalDeltaDiffOnReReview(t *testing.T) {
 			},
 		},
 	}
-	if prevRec.RecordSHA256, err = ComputeRecordSHA256(prevRec); err != nil {
+	if prevRec.RecordSHA256, err = computeRecordSHA256(prevRec); err != nil {
 		t.Fatalf("ComputeRecordSHA256: %v", err)
 	}
 
-	cfg := DefaultConfig()
+	cfg := cascade.DefaultConfig()
 	transport := NewNativeTransport(llm.NewClient(nil, core.NewHookRegistry(), srv.Client()))
 	res, err := transport.RunReview(context.Background(), ReviewerRequest{
 		Config: cfg,
-		Candidate: CascadeCandidate{
+		Candidate: cascade.CascadeCandidate{
 			Name:     "rev-delta",
 			Provider: llm.Provider{Name: "kimi", URL: srv.URL, HasKey: true},
 			Model:    "k3",
 		},
-		Stage:          Stage2,
+		Stage:          cascade.Stage2,
 		Round:          2,
 		RepoID:         "repo-1",
 		TaskID:         "task-1",
 		PreviousRunID:  "run-prev-1",
 		PreviousRecord: prevRec,
-		SnapshotMode:   SnapshotModeCommit,
+		SnapshotMode:   gitscope.SnapshotModeCommit,
 		CommitCoverage: fullCov,
 		RepoRoot:       repoDir,
 	})
 	if err != nil {
 		t.Fatalf("RunReview fehlgeschlagen: %v", err)
 	}
-	if res.Verdict != VerdictErfuellt {
+	if res.Verdict != cascade.VerdictErfuellt {
 		t.Fatalf("erwartete Verdict=erfuellt, bekam: %s", res.Verdict)
 	}
 	if !strings.Contains(capturedPrompt, "Inkrementeller Diff (seit Vorrunde") {

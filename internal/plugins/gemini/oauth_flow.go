@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"strings"
 
 	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
 )
 
-func (a *Adapter) startPKCELogin(cfg *core.Config) (*auth.PKCELoginSession, error) {
+func (a *geminiAdapter) startPKCELogin(cfg *core.Config) (*auth.PKCELoginSession, error) {
 	clientID := a.clientID(cfg)
 	if clientID == "" {
 		return nil, fmt.Errorf(
@@ -41,7 +42,7 @@ func (a *Adapter) startPKCELogin(cfg *core.Config) (*auth.PKCELoginSession, erro
 	})
 }
 
-func (a *Adapter) onChooseProvider(call *core.Call) error {
+func (a *geminiAdapter) onChooseProvider(call *core.Call) error {
 	if call == nil || call.Err != nil {
 		return nil
 	}
@@ -90,7 +91,7 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 	if toks.AccessToken != "" || toks.RefreshToken != "" {
 		choiceBox := core.NewBox()
 		choiceBox.Label = "Google Gemini OAuth Login"
-		choiceBox.Note = core.SanitizeTerminalText("Bestehender Google-OAuth-Login gefunden")
+		choiceBox.Note = termtext.SanitizeTerminalText("Bestehender Google-OAuth-Login gefunden")
 		choiceBox.Choices = []core.Choice{
 			{Value: "keep", Label: "keep", Description: "Bestehenden Login beibehalten", Current: true},
 			{Value: "new", Label: "new", Description: "Neuen Google-OAuth-Login starten"},
@@ -111,11 +112,11 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 
 	sess, err := a.startPKCELogin(cfg)
 	if err != nil {
-		return fmt.Errorf("Google-OAuth-Start fehlgeschlagen: %s", core.SanitizeTerminalText(err.Error()))
+		return fmt.Errorf("Google-OAuth-Start fehlgeschlagen: %s", termtext.SanitizeTerminalText(err.Error()))
 	}
 	defer sess.Close()
 
-	safeURL := core.SanitizeTerminalText(sess.AuthURL)
+	safeURL := termtext.SanitizeTerminalText(sess.AuthURL)
 	if ui != nil {
 		ui.Write(fmt.Sprintf("Google-OAuth-Anmeldung im Browser öffnen:\n%s\n", safeURL), core.WriteOptions{})
 	}
@@ -123,7 +124,7 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 	box := core.NewBox()
 	box.Label = "Google Gemini OAuth Login"
 	box.KeysOnly = true
-	box.Note = core.SanitizeTerminalText("Browser-Login (Esc zum Abbrechen): " + safeURL)
+	box.Note = termtext.SanitizeTerminalText("Browser-Login (Esc zum Abbrechen): " + safeURL)
 
 	loginCtx, loginCancel := context.WithTimeout(ctx, LoginTimeout)
 	defer loginCancel()
@@ -169,7 +170,7 @@ func (a *Adapter) onChooseProvider(call *core.Call) error {
 		if errors.Is(loginErr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return errors.New("Google-OAuth-Login fehlgeschlagen: Zeitüberschreitung beim Warten auf die Browser-Anmeldung")
 		}
-		return fmt.Errorf("Google-OAuth-Login fehlgeschlagen: %s", core.SanitizeTerminalText(loginErr.Error()))
+		return fmt.Errorf("Google-OAuth-Login fehlgeschlagen: %s", termtext.SanitizeTerminalText(loginErr.Error()))
 	}
 	if errors.Is(dlgErr, context.DeadlineExceeded) {
 		return errors.New("Google-OAuth-Login fehlgeschlagen: Zeitüberschreitung beim Warten auf die Browser-Anmeldung")

@@ -62,13 +62,13 @@ func TestEnvTokensReadSaveAndAuthMode(t *testing.T) {
 
 func TestExpiryHelpersAndScopes(t *testing.T) {
 	now := time.Unix(1_750_000_000, 0)
-	if ts, ok := ParseExpiresAt("1750000300"); !ok || ts.Unix() != 1_750_000_300 {
+	if ts, ok := parseExpiresAt("1750000300"); !ok || ts.Unix() != 1_750_000_300 {
 		t.Fatalf("ParseExpiresAt unix fehlgeschlagen: %v %v", ts, ok)
 	}
-	if ts, ok := ParseExpiresAt(now.Add(5 * time.Minute).UTC().Format(time.RFC3339)); !ok || ts.Unix() != now.Add(5*time.Minute).Unix() {
+	if ts, ok := parseExpiresAt(now.Add(5 * time.Minute).UTC().Format(time.RFC3339)); !ok || ts.Unix() != now.Add(5*time.Minute).Unix() {
 		t.Fatalf("ParseExpiresAt rfc3339 fehlgeschlagen: %v %v", ts, ok)
 	}
-	if _, ok := ParseExpiresAt("ungueltig"); ok {
+	if _, ok := parseExpiresAt("ungueltig"); ok {
 		t.Fatal("ParseExpiresAt hätte ungültigen String ablehnen müssen")
 	}
 
@@ -82,10 +82,10 @@ func TestExpiryHelpersAndScopes(t *testing.T) {
 		t.Fatal("Token in 120s darf nicht als bald ablaufend gelten")
 	}
 
-	if !NeedsRefresh(EnvTokens{RefreshToken: "r"}, now, time.Minute) {
+	if !needsRefresh(EnvTokens{RefreshToken: "r"}, now, time.Minute) {
 		t.Fatal("fehlendes Access-Token mit Refresh-Token muss Refresh auslösen")
 	}
-	if NeedsRefresh(EnvTokens{AccessToken: "a"}, now, time.Minute) {
+	if needsRefresh(EnvTokens{AccessToken: "a"}, now, time.Minute) {
 		t.Fatal("ohne Refresh-Token darf NeedsRefresh nicht true liefern")
 	}
 	if got := ComputeExpiresAt(now, 0); got.Unix() != now.Unix()+3600 {
@@ -158,10 +158,10 @@ func TestExchangeFormTokenAndJWT(t *testing.T) {
 	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`))
 	pay := base64.RawURLEncoding.EncodeToString([]byte(`{"exp":1750000999,"sub":"u1"}`))
 	jwt := hdr + "." + pay + ".sig"
-	if exp, ok := ParseJWTExp(jwt); !ok || exp != 1_750_000_999 {
+	if exp, ok := parseJWTExp(jwt); !ok || exp != 1_750_000_999 {
 		t.Fatalf("ParseJWTExp = (%d, %v)", exp, ok)
 	}
-	if _, ok := ParseJWTExp("not-a-jwt"); ok {
+	if _, ok := parseJWTExp("not-a-jwt"); ok {
 		t.Fatal("ParseJWTExp hätte ungültiges JWT ablehnen müssen")
 	}
 }

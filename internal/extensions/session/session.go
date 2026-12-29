@@ -29,15 +29,15 @@ const (
 	sessionIPCReadTimeout = 5 * time.Second
 )
 
-// SessionMessage beschreibt eine eingehende JSON-Line-IPC-Nachricht.
-type SessionMessage struct {
+// sessionMessage beschreibt eine eingehende JSON-Line-IPC-Nachricht.
+type sessionMessage struct {
 	Type string   `json:"type"`
 	Argv []string `json:"argv,omitempty"`
 	Text string   `json:"text,omitempty"`
 }
 
-// SessionResponse beschreibt die JSON-Line-IPC-Antwort des Socket-Servers.
-type SessionResponse = core.SessionResponse
+// sessionResponse beschreibt die JSON-Line-IPC-Antwort des Socket-Servers.
+type sessionResponse = core.SessionResponse
 
 func verifyOwnerAndPerms(path string, info os.FileInfo) error {
 	if info.Mode()&os.ModeSymlink != 0 {
@@ -217,13 +217,10 @@ func (s *SessionExtension) hooks() *core.HookRegistry {
 }
 
 func (s *SessionExtension) commands() *core.CommandRegistry {
-	if s != nil && s.Commands != nil {
-		return s.Commands
+	if s == nil {
+		return nil
 	}
-	if s != nil && s.Kernel != nil && s.Kernel.Commands != nil {
-		return s.Kernel.Commands
-	}
-	return nil
+	return core.ResolveCommands(s.Commands, s.Kernel)
 }
 
 func (s *SessionExtension) ui() *core.UI {

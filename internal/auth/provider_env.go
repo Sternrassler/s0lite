@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"net/http"
 	"net/url"
@@ -132,8 +133,8 @@ func EffectiveAuthMode(providerName string, extras map[string]any, cfg *core.Con
 	return ""
 }
 
-// ParseExpiresAt parst RFC3339(Nano) oder Unix-Sekunden/-Millisekunden.
-func ParseExpiresAt(raw string) (time.Time, bool) {
+// parseExpiresAt parst RFC3339(Nano) oder Unix-Sekunden/-Millisekunden.
+func parseExpiresAt(raw string) (time.Time, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return time.Time{}, false
@@ -155,15 +156,15 @@ func ParseExpiresAt(raw string) (time.Time, bool) {
 
 // TokenExpiringSoon prüft, ob expiresAtRaw innerhalb von skew abläuft oder unparsebar ist.
 func TokenExpiringSoon(expiresAtRaw string, now time.Time, skew time.Duration) bool {
-	exp, ok := ParseExpiresAt(expiresAtRaw)
+	exp, ok := parseExpiresAt(expiresAtRaw)
 	if !ok {
 		return true
 	}
 	return exp.Sub(now) < skew
 }
 
-// NeedsRefresh prüft, ob ein vorhandenes Refresh-Token für einen Token-Refresh verwendet werden sollte.
-func NeedsRefresh(toks EnvTokens, now time.Time, skew time.Duration) bool {
+// needsRefresh prüft, ob ein vorhandenes Refresh-Token für einen Token-Refresh verwendet werden sollte.
+func needsRefresh(toks EnvTokens, now time.Time, skew time.Duration) bool {
 	if toks.RefreshToken == "" {
 		return false
 	}
@@ -233,20 +234,20 @@ func ValidateOAuthTargetURL(u *url.URL, allowed func(*url.URL) bool, providerLab
 	if u != nil {
 		raw := strings.TrimSpace(u.String())
 		if u.Scheme != "" || u.Host != "" {
-			target = core.SanitizeTerminalText(u.Scheme + "://" + u.Host)
+			target = termtext.SanitizeTerminalText(u.Scheme + "://" + u.Host)
 		} else if raw != "" {
-			target = core.SanitizeTerminalText(raw)
+			target = termtext.SanitizeTerminalText(raw)
 		}
 	}
 	return fmt.Errorf("%s-OAuth-Subscription-Token darf aus Sicherheitsgründen nur an HTTPS-Endpoints unter %s gesendet werden (Ziel: %s) – bitte Ziel-URL prüfen oder auf API-Key-Auth wechseln", providerLabel, allowedHostsDesc, target)
 }
 
-// TruncateOAuthErrorText bereinigt Terminal-Steuerzeichen und kürzt auf maxRunes.
-func TruncateOAuthErrorText(raw string, maxRunes int) string {
+// truncateOAuthErrorText bereinigt Terminal-Steuerzeichen und kürzt auf maxRunes.
+func truncateOAuthErrorText(raw string, maxRunes int) string {
 	if maxRunes <= 0 {
 		maxRunes = DefaultOAuthErrorMaxRunes
 	}
-	clean := core.SanitizeTerminalText(strings.TrimSpace(raw))
+	clean := termtext.SanitizeTerminalText(strings.TrimSpace(raw))
 	runes := []rune(clean)
 	if len(runes) > maxRunes {
 		return string(runes[:maxRunes]) + "…"
@@ -285,12 +286,12 @@ func ExtractOAuthErrorCode(rawErr json.RawMessage) string {
 // ParseOAuthErrorMessage extrahiert und bereinigt die beste verfügbare Fehlermeldung aus einer OAuth-Antwort.
 func ParseOAuthErrorMessage(rawErr json.RawMessage, errDesc string, raw []byte) string {
 	if desc := strings.TrimSpace(errDesc); desc != "" {
-		return TruncateOAuthErrorText(desc, DefaultOAuthErrorMaxRunes)
+		return truncateOAuthErrorText(desc, DefaultOAuthErrorMaxRunes)
 	}
 	if code := ExtractOAuthErrorCode(rawErr); code != "" {
-		return TruncateOAuthErrorText(code, DefaultOAuthErrorMaxRunes)
+		return truncateOAuthErrorText(code, DefaultOAuthErrorMaxRunes)
 	}
-	return TruncateOAuthErrorText(string(raw), DefaultOAuthErrorMaxRunes)
+	return truncateOAuthErrorText(string(raw), DefaultOAuthErrorMaxRunes)
 }
 
 func buildRefreshTokenForm(clientID, clientSecret, refreshToken string) url.Values {
@@ -372,8 +373,8 @@ func ParseJWTPayload(token string) (map[string]any, bool) {
 	return claims, true
 }
 
-// ParseJWTExp extrahiert den Unix-Sekunden-Ablaufzeitpunkt (exp) aus einem JWT-Token.
-func ParseJWTExp(token string) (int64, bool) {
+// parseJWTExp extrahiert den Unix-Sekunden-Ablaufzeitpunkt (exp) aus einem JWT-Token.
+func parseJWTExp(token string) (int64, bool) {
 	claims, ok := ParseJWTPayload(token)
 	if !ok {
 		return 0, false

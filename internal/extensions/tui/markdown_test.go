@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"context"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"strings"
 	"testing"
@@ -22,7 +23,7 @@ func TestMarkdownBlocksHeadingsListsCodeQuotesRulesAndWrap(t *testing.T) {
 
 	// 1. Überschrift: bold highlight
 	hOut := md.Render("# Titel eins\n", 40)
-	wantH := "\x1b[1;" + core.Colors["highlight"] + "mTitel\x1b[0m \x1b[1;" + core.Colors["highlight"] + "meins\x1b[0m\n"
+	wantH := "\x1b[1;" + core.ColorSGR("highlight") + "mTitel\x1b[0m \x1b[1;" + core.ColorSGR("highlight") + "meins\x1b[0m\n"
 	if hOut != wantH {
 		t.Fatalf("Überschrift = %q, erwartet %q", hOut, wantH)
 	}
@@ -30,10 +31,10 @@ func TestMarkdownBlocksHeadingsListsCodeQuotesRulesAndWrap(t *testing.T) {
 	// 2. Listen: '•'/'1.' in highlight mit eingerückten Folgezeilen
 	listIn := "- Erster Punkt mit vielen Wörtern zum Umbruch\n1. Nummerierter Punkt mit langem Text\n"
 	listOut := md.Render(listIn, 24)
-	if !strings.Contains(listOut, "\x1b["+core.Colors["highlight"]+"m•\x1b[0m ") {
+	if !strings.Contains(listOut, "\x1b["+core.ColorSGR("highlight")+"m•\x1b[0m ") {
 		t.Fatalf("Bullet '•' in highlight fehlt: %q", listOut)
 	}
-	if !strings.Contains(listOut, "\x1b["+core.Colors["highlight"]+"m1.\x1b[0m ") {
+	if !strings.Contains(listOut, "\x1b["+core.ColorSGR("highlight")+"m1.\x1b[0m ") {
 		t.Fatalf("Nummerierung '1.' in highlight fehlt: %q", listOut)
 	}
 	listLines := strings.Split(strings.TrimSuffix(listOut, "\n"), "\n")
@@ -45,15 +46,15 @@ func TestMarkdownBlocksHeadingsListsCodeQuotesRulesAndWrap(t *testing.T) {
 		t.Fatalf("Folgezeile Bullet nicht eingerückt: %q", listLines[1])
 	}
 	for _, l := range listLines {
-		if core.Cells(l) > 24 {
-			t.Fatalf("Listen-Zeile überschreitet Breite 24 (%d): %q", core.Cells(l), l)
+		if termtext.Cells(l) > 24 {
+			t.Fatalf("Listen-Zeile überschreitet Breite 24 (%d): %q", termtext.Cells(l), l)
 		}
 	}
 
 	// 3. Fenced Code-Block: linke gefüllte 'bar'-Zelle ohne druckbares Zeichen
 	codeIn := "```go\nfmt.Println(\"hi\")\n```\n"
 	codeOut := md.Render(codeIn, 40)
-	wantBar := "\x1b[" + core.Colors["bar"] + "m \x1b[0m "
+	wantBar := "\x1b[" + core.ColorSGR("bar") + "m \x1b[0m "
 	if !strings.HasPrefix(codeOut, wantBar+"fmt.Println") {
 		t.Fatalf("Code-Block fehlt linke bar-Zelle ohne druckbares Zeichen: %q", codeOut)
 	}
@@ -65,15 +66,15 @@ func TestMarkdownBlocksHeadingsListsCodeQuotesRulesAndWrap(t *testing.T) {
 
 	// 4. Zitate ('muted' '│') und horizontale Regeln ('muted')
 	quoteOut := md.Render("> Ein Zitat das umgebrochen werden soll\n\n---\n", 20)
-	if !strings.Contains(quoteOut, "\x1b["+core.Colors["muted"]+"m│\x1b[0m ") {
+	if !strings.Contains(quoteOut, "\x1b["+core.ColorSGR("muted")+"m│\x1b[0m ") {
 		t.Fatalf("Zitat fehlt muted '│': %q", quoteOut)
 	}
-	if !strings.Contains(quoteOut, "\x1b["+core.Colors["muted"]+"m"+strings.Repeat("─", 20)+"\x1b[0m") {
+	if !strings.Contains(quoteOut, "\x1b["+core.ColorSGR("muted")+"m"+strings.Repeat("─", 20)+"\x1b[0m") {
 		t.Fatalf("Horizontale Regel fehlt muted '─': %q", quoteOut)
 	}
 	for l := range strings.SplitSeq(strings.TrimSuffix(quoteOut, "\n"), "\n") {
-		if core.Cells(l) > 20 {
-			t.Fatalf("Zitat/Regel überschreitet Breite 20 (%d): %q", core.Cells(l), l)
+		if termtext.Cells(l) > 20 {
+			t.Fatalf("Zitat/Regel überschreitet Breite 20 (%d): %q", termtext.Cells(l), l)
 		}
 	}
 
@@ -83,8 +84,8 @@ func TestMarkdownBlocksHeadingsListsCodeQuotesRulesAndWrap(t *testing.T) {
 		t.Fatalf("Unsichere Escape-Sequenzen wurden nicht bereinigt: %q", paraOut)
 	}
 	for l := range strings.SplitSeq(strings.TrimSuffix(paraOut, "\n"), "\n") {
-		if core.Cells(l) > 14 {
-			t.Fatalf("Absatz überschreitet Breite 14 (%d): %q", core.Cells(l), l)
+		if termtext.Cells(l) > 14 {
+			t.Fatalf("Absatz überschreitet Breite 14 (%d): %q", termtext.Cells(l), l)
 		}
 	}
 }
@@ -103,13 +104,13 @@ func TestMarkdownInlineStylesAcrossLineWraps(t *testing.T) {
 		t.Fatalf("Erwartete Umbruch über mehrere Zeilen, bekam %#v", lines)
 	}
 	for _, l := range lines {
-		if core.Cells(l) > 16 {
-			t.Fatalf("Inline-Zeile überschreitet Breite 16 (%d): %q", core.Cells(l), l)
+		if termtext.Cells(l) > 16 {
+			t.Fatalf("Inline-Zeile überschreitet Breite 16 (%d): %q", termtext.Cells(l), l)
 		}
 		opens := strings.Count(l, "\x1b[1m") +
 			strings.Count(l, "\x1b[3m") +
-			strings.Count(l, "\x1b["+core.Colors["highlight"]+"m") +
-			strings.Count(l, "\x1b["+core.Colors["muted"]+"m")
+			strings.Count(l, "\x1b["+core.ColorSGR("highlight")+"m") +
+			strings.Count(l, "\x1b["+core.ColorSGR("muted")+"m")
 		if opens != strings.Count(l, "\x1b[0m") {
 			t.Fatalf("Nicht geschlossener/balancierter SGR-Style auf umbrochener Zeile: %q", l)
 		}
@@ -120,10 +121,10 @@ func TestMarkdownInlineStylesAcrossLineWraps(t *testing.T) {
 	if !strings.Contains(rendered, "\x1b[3mkursiv\x1b[0m \x1b[3mdrei\x1b[0m") {
 		t.Fatalf("Kursiv nicht wortweise gepaintet: %q", rendered)
 	}
-	if !strings.Contains(rendered, "\x1b["+core.Colors["highlight"]+"mcode\x1b[0m") {
+	if !strings.Contains(rendered, "\x1b["+core.ColorSGR("highlight")+"mcode\x1b[0m") {
 		t.Fatalf("Inline-Code nicht in highlight gepaintet: %q", rendered)
 	}
-	if !strings.Contains(rendered, "\x1b["+core.Colors["muted"]+"mhttps://go.dev\x1b[0m") {
+	if !strings.Contains(rendered, "\x1b["+core.ColorSGR("muted")+"mhttps://go.dev\x1b[0m") {
 		t.Fatalf("Link-URL nicht in muted gepaintet: %q", rendered)
 	}
 	// snake_case darf nicht als Kursiv zerstört werden.
@@ -146,10 +147,10 @@ func TestMarkdownTablesNarrowReflowAndRecordFallback(t *testing.T) {
 	// 1. Schmale Tabelle: 2 Leerzeichen Abstand, Header bold highlight, Trennlinie ━ in rule
 	small := "| Name | Wert |\n| --- | --- |\n| eins | 1 |\n| zwei | 2 |\n"
 	smallOut := md.Render(small, 60)
-	if !strings.Contains(smallOut, "\x1b[1;"+core.Colors["highlight"]+"mName\x1b[0m  \x1b[1;"+core.Colors["highlight"]+"mWert\x1b[0m") {
+	if !strings.Contains(smallOut, "\x1b[1;"+core.ColorSGR("highlight")+"mName\x1b[0m  \x1b[1;"+core.ColorSGR("highlight")+"mWert\x1b[0m") {
 		t.Fatalf("Tabellen-Header unerwartet: %q", smallOut)
 	}
-	if !strings.Contains(smallOut, "\x1b["+core.Colors["rule"]+"m━━━━━━━━━━\x1b[0m") {
+	if !strings.Contains(smallOut, "\x1b["+core.ColorSGR("rule")+"m━━━━━━━━━━\x1b[0m") {
 		t.Fatalf("Tabellen-Trennlinie ━ in rule fehlt: %q", smallOut)
 	}
 	if strings.Contains(smallOut, "─") {
@@ -164,8 +165,8 @@ func TestMarkdownTablesNarrowReflowAndRecordFallback(t *testing.T) {
 		t.Fatalf("Reflow-Tabelle erwartet ━ Header- und ─ Zeilentrenner:\n%s", reflowOut)
 	}
 	for l := range strings.SplitSeq(strings.TrimSuffix(reflowOut, "\n"), "\n") {
-		if core.Cells(l) > 28 {
-			t.Fatalf("Reflow-Tabellenzeile überschreitet 28 (%d): %q", core.Cells(l), l)
+		if termtext.Cells(l) > 28 {
+			t.Fatalf("Reflow-Tabellenzeile überschreitet 28 (%d): %q", termtext.Cells(l), l)
 		}
 	}
 
@@ -179,8 +180,8 @@ func TestMarkdownTablesNarrowReflowAndRecordFallback(t *testing.T) {
 		t.Fatalf("Record-Fallback erwartet ─ zwischen Records statt ━ Tabellenlinie:\n%s", recOut)
 	}
 	for l := range strings.SplitSeq(strings.TrimSuffix(recOut, "\n"), "\n") {
-		if core.Cells(l) > 24 {
-			t.Fatalf("Record-Zeile überschreitet 24 (%d): %q", core.Cells(l), l)
+		if termtext.Cells(l) > 24 {
+			t.Fatalf("Record-Zeile überschreitet 24 (%d): %q", termtext.Cells(l), l)
 		}
 	}
 }
@@ -191,8 +192,8 @@ func TestMarkdownInputLayoutMarkAndClearInvalidatesCache(t *testing.T) {
 	t.Setenv("COLUMNS", "30")
 
 	pr, pw := io.Pipe()
-	defer pr.Close()
-	defer pw.Close()
+	defer func() { _ = pr.Close() }()
+	defer func() { _ = pw.Close() }()
 
 	var termOut, termErr bytes.Buffer
 	hooks := core.NewHookRegistry()
@@ -213,7 +214,7 @@ func TestMarkdownInputLayoutMarkAndClearInvalidatesCache(t *testing.T) {
 	if strings.Contains(got, "\x1b_md\x1b\\") {
 		t.Fatalf("Mark-APC darf nach Layout nicht roh im Terminal landen: %q", got)
 	}
-	if !strings.Contains(got, "\x1b[1;"+core.Colors["highlight"]+"mHallo\x1b[0m") {
+	if !strings.Contains(got, "\x1b[1;"+core.ColorSGR("highlight")+"mHallo\x1b[0m") {
 		t.Fatalf("Mark 'md' wurde nicht über input.layout gerendert: %q", got)
 	}
 	if len(md.cache) == 0 {

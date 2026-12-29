@@ -101,7 +101,7 @@ func TestBridgeServerAuthAndStitchCall(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bridge := NewBridgeServer(mcpMgr)
+	bridge := newBridgeServer(mcpMgr)
 	if err := bridge.Start(); err != nil {
 		t.Fatalf("bridge.Start: %v", err)
 	}
@@ -184,7 +184,7 @@ func TestExtensionTerminalHookAndCommand(t *testing.T) {
 	ext := NewExtension(nil, hooks, cmds, ui)
 	ext.Auth = auth.NewManager(auth.NewFileTokenStore(t.TempDir()))
 	ext.MCP = mcpclient.NewManager(ext.Auth)
-	ext.Bridge = NewBridgeServer(ext.MCP)
+	ext.Bridge = newBridgeServer(ext.MCP)
 
 	const injectedOAuthSecret = "oauth-secret-must-not-leak-to-terminal"
 	const injectedRefreshSecret = "refresh-must-not-leak"
@@ -329,7 +329,7 @@ func TestBridgeSanitizesUpstreamErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bridge := NewBridgeServer(mcpMgr)
+	bridge := newBridgeServer(mcpMgr)
 	if err := bridge.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -501,7 +501,7 @@ func TestBridgeSanitizesOAuthTokenEndpointError(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	bridge := NewBridgeServer(mcpMgr)
+	bridge := newBridgeServer(mcpMgr)
 	if err := bridge.Start(); err != nil {
 		t.Fatal(err)
 	}

@@ -132,7 +132,7 @@ func TestRouterTelemetryEvaluateRules(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			gotFirst, gotCount := EvaluateRules(tc.rules, tc.prompt)
+			gotFirst, gotCount := evaluateRules(tc.rules, tc.prompt)
 			if gotFirst != tc.wantFirst || gotCount != tc.wantCount {
 				t.Fatalf("EvaluateRules() = (%d, %d), want (%d, %d)", gotFirst, gotCount, tc.wantFirst, tc.wantCount)
 			}
@@ -317,7 +317,7 @@ func TestRouterTelemetryNoTiersConfiguredSkipsRecording(t *testing.T) {
 func TestRouterTelemetryZeroPII(t *testing.T) {
 	// Struct invariant: no string, byte-slice, map, or pointer fields in telemetry types.
 	for _, typ := range []reflect.Type{
-		reflect.TypeFor[RoutingTelemetry](),
+		reflect.TypeFor[routingTelemetry](),
 		reflect.TypeFor[TelemetrySnapshot](),
 	} {
 		for f := range typ.Fields() {

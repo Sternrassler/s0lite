@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"strings"
 
 	"github.com/Sternrassler/s0lite/internal/core"
@@ -380,7 +381,7 @@ func (s *SteerExtension) onAgentMoreSteer(call *core.Call) error {
 			_ = s.Store.AddInput(msg)
 			_ = s.Store.AppendScrollback("in", msg)
 		}
-		clean := core.SanitizeTerminalText(strings.TrimRight(msg, "\n"))
+		clean := termtext.SanitizeTerminalText(strings.TrimRight(msg, "\n"))
 		u.Write("> "+clean+"\n", core.WriteOptions{Color: "highlight"})
 	}
 
@@ -501,7 +502,7 @@ func appendSteerQueueSection(dst *[]string, u *core.UI, header string, items []s
 		if idx == len(items)-1 {
 			branch = "└"
 		}
-		*dst = append(*dst, u.Paint("  "+branch+" ", "muted", false)+core.SanitizeSingleLine(msg))
+		*dst = append(*dst, u.Paint("  "+branch+" ", "muted", false)+termtext.SanitizeSingleLine(msg))
 	}
 }
 

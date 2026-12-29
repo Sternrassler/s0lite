@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -37,59 +38,9 @@ type KeyEvent = core.KeyEvent
 // KeyHandler verarbeitet ein KeyEvent auf einer Box und meldet per Rückgabewert, ob es konsumiert wurde.
 type KeyHandler func(ctx context.Context, box *Box, key KeyEvent) bool
 
-func scanEscape(s string, start int) int {
-	if start+1 >= len(s) {
-		return len(s)
-	}
-	switch s[start+1] {
-	case '[':
-		return core.SkipCSIPayload(s, start+2)
-	case ']':
-		return core.SkipStringTerminated(s, start+2, true)
-	case '_':
-		return core.SkipNestedAPC(s, start+2)
-	case 'P', 'X', '^':
-		return core.SkipStringTerminated(s, start+2, false)
-	default:
-		j := start + 1
-		for j < len(s) && s[j] >= 0x20 && s[j] <= 0x2f {
-			j++
-		}
-		if j < len(s) && s[j] >= 0x30 && s[j] <= 0x7e {
-			return j + 1
-		}
-		return start + 2
-	}
-}
-
-func scanC1(s string, start int) int {
-	if start+1 >= len(s) {
-		return len(s)
-	}
-	switch s[start+1] {
-	case 0x9b:
-		return core.SkipCSIPayload(s, start+2)
-	case 0x9d:
-		return core.SkipStringTerminated(s, start+2, true)
-	case 0x9f:
-		return core.SkipNestedAPC(s, start+2)
-	case 0x90, 0x98, 0x9e:
-		return core.SkipStringTerminated(s, start+2, false)
-	default:
-		return start + 2
-	}
-}
-
-func isSGRSeq(seq string) (isSGR bool, isReset bool) {
-	if len(seq) >= 3 && seq[0] == 0x1b && seq[1] == '[' && seq[len(seq)-1] == 'm' {
-		return true, seq == "\x1b[0m" || seq == "\x1b[m"
-	}
-	return false, false
-}
-
-// Cut kürzt line auf höchstens width sichtbare Spalten (mit "…"),
+// cut kürzt line auf höchstens width sichtbare Spalten (mit "…"),
 // erhält ANSI-Sequenzen sowie Text nach CutSequence (ui.Cut).
-func Cut(line string, width int) string {
+func cut(line string, width int) string {
 	if width <= 0 {
 		return ""
 	}
@@ -99,14 +50,14 @@ func Cut(line string, width int) string {
 		head = line[:idx]
 		tail = line[idx:]
 	}
-	tailWidth := core.Cells(tail)
-	if core.Cells(head)+tailWidth <= width {
+	tailWidth := termtext.Cells(tail)
+	if termtext.Cells(head)+tailWidth <= width {
 		return line
 	}
 	avail := width - tailWidth
 	if avail <= 0 {
 		if strings.HasPrefix(tail, CutSequence) {
-			return CutSequence + Cut(tail[len(CutSequence):], width)
+			return CutSequence + cut(tail[len(CutSequence):], width)
 		}
 		return ""
 	}
@@ -121,9 +72,8 @@ func Cut(line string, width int) string {
 	openSGR := false
 	for i := 0; i < len(head); {
 		if head[i] == 0x1b {
-			end := scanEscape(head, i)
+			end, isSGR, isReset := termtext.SkipEscapeSequence(head, i)
 			seq := head[i:end]
-			isSGR, isReset := isSGRSeq(seq)
 			if taken >= limit && isSGR {
 				break
 			}
@@ -135,12 +85,12 @@ func Cut(line string, width int) string {
 			continue
 		}
 		if head[i] == 0xc2 && i+1 < len(head) && head[i+1] >= 0x80 && head[i+1] <= 0x9f {
-			end := scanC1(head, i)
+			end := termtext.SkipC1Sequence(head, i)
 			i = end
 			continue
 		}
 		r, size := utf8.DecodeRuneInString(head[i:])
-		rw := core.RuneDisplayWidth(r)
+		rw := termtext.RuneDisplayWidth(r)
 		if rw > 0 && taken+rw > limit {
 			break
 		}
@@ -154,144 +104,4 @@ func Cut(line string, width int) string {
 	}
 	b.WriteString(tail)
 	return b.String()
-}
-
-type wrappedSpan struct {
-	text      string
-	runeStart int
-	runeEnd   int
-}
-
-func wrapWithSpans(text string, width int) []wrappedSpan {
-	if width <= 0 {
-		width = 1
-	}
-	logicalLines := strings.Split(text, "\n")
-	var out []wrappedSpan
-	globalRune := 0
-
-	for li, logical := range logicalLines {
-		logicalRuneLen := utf8.RuneCountInString(logical)
-		if logical == "" {
-			out = append(out, wrappedSpan{
-				text:      "",
-				runeStart: globalRune,
-				runeEnd:   globalRune,
-			})
-			if li < len(logicalLines)-1 {
-				globalRune++
-			}
-			continue
-		}
-
-		segStartByte := 0
-		segStartRune := globalRune
-		lastSpaceByte := -1
-		lastSpaceRune := -1
-		curWidth := 0
-		runeIdx := globalRune
-
-		for i := 0; i < len(logical); {
-			if logical[i] == 0x1b {
-				i = scanEscape(logical, i)
-				continue
-			}
-			if logical[i] == 0xc2 && i+1 < len(logical) && logical[i+1] >= 0x80 && logical[i+1] <= 0x9f {
-				i = scanC1(logical, i)
-				continue
-			}
-			r, size := utf8.DecodeRuneInString(logical[i:])
-			rw := max(core.RuneDisplayWidth(r), 0)
-
-			if curWidth+rw > width && curWidth > 0 {
-				if r == ' ' && lastSpaceByte < segStartByte {
-					if i+size < len(logical) {
-						out = append(out, wrappedSpan{
-							text:      logical[segStartByte:i],
-							runeStart: segStartRune,
-							runeEnd:   runeIdx,
-						})
-						segStartByte = i + size
-						segStartRune = runeIdx + 1
-						curWidth = 0
-						lastSpaceByte = -1
-						lastSpaceRune = -1
-						runeIdx++
-						i += size
-						continue
-					}
-					out = append(out, wrappedSpan{
-						text:      logical[segStartByte:i],
-						runeStart: segStartRune,
-						runeEnd:   runeIdx,
-					})
-					segStartByte = i
-					segStartRune = runeIdx
-					curWidth = rw
-					lastSpaceByte = i
-					lastSpaceRune = runeIdx
-					runeIdx++
-					i += size
-					continue
-				}
-				if lastSpaceByte >= segStartByte {
-					out = append(out, wrappedSpan{
-						text:      logical[segStartByte:lastSpaceByte],
-						runeStart: segStartRune,
-						runeEnd:   lastSpaceRune,
-					})
-					segStartByte = lastSpaceByte + 1
-					segStartRune = lastSpaceRune + 1
-					lastSpaceByte = -1
-					lastSpaceRune = -1
-					curWidth = core.Cells(logical[segStartByte:i])
-					if curWidth+rw > width && curWidth > 0 {
-						out = append(out, wrappedSpan{
-							text:      logical[segStartByte:i],
-							runeStart: segStartRune,
-							runeEnd:   runeIdx,
-						})
-						segStartByte = i
-						segStartRune = runeIdx
-						curWidth = 0
-					}
-				} else {
-					out = append(out, wrappedSpan{
-						text:      logical[segStartByte:i],
-						runeStart: segStartRune,
-						runeEnd:   runeIdx,
-					})
-					segStartByte = i
-					segStartRune = runeIdx
-					curWidth = 0
-				}
-			}
-
-			if r == ' ' {
-				lastSpaceByte = i
-				lastSpaceRune = runeIdx
-			}
-			curWidth += rw
-			runeIdx++
-			i += size
-		}
-
-		if segStartByte <= len(logical) {
-			out = append(out, wrappedSpan{
-				text:      logical[segStartByte:],
-				runeStart: segStartRune,
-				runeEnd:   globalRune + logicalRuneLen,
-			})
-		}
-
-		globalRune += logicalRuneLen
-		if li < len(logicalLines)-1 {
-			globalRune++
-		}
-	}
-
-	if len(out) == 0 {
-		out = append(out, wrappedSpan{})
-	}
-	return out
 }

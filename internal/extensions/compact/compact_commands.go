@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"math"
 	"os"
 	"slices"
@@ -582,7 +583,7 @@ func (c *CompactExtension) runContextCommand(ctx context.Context, args string) (
 					lines++
 				}
 				if lines > 150 {
-					hdr.WriteString(fmt.Sprintf(" · warn: %s (%d lines >150)", core.SanitizeTerminalText(extensions.ShortenHome(p)), lines))
+					hdr.WriteString(fmt.Sprintf(" · warn: %s (%d lines >150)", termtext.SanitizeTerminalText(extensions.ShortenHome(p)), lines))
 				}
 			}
 		}
@@ -594,7 +595,7 @@ func (c *CompactExtension) runContextCommand(ctx context.Context, args string) (
 	for _, item := range items {
 		pct := calcContextPercent(item.Tokens, limit)
 		ui.Write(
-			fmt.Sprintf("  %3d%% ~%s  %s\n", pct, core.Number(item.Tokens), core.SanitizeTerminalText(item.Label)),
+			fmt.Sprintf("  %3d%% ~%s  %s\n", pct, core.Number(item.Tokens), termtext.SanitizeTerminalText(item.Label)),
 			core.WriteOptions{},
 		)
 	}
@@ -606,7 +607,7 @@ func (c *CompactExtension) runContextCommand(ctx context.Context, args string) (
 	if len(reportLines) > 0 {
 		ui.Write("\n", core.WriteOptions{})
 		for _, line := range reportLines {
-			ui.Write(core.SanitizeTerminalText(strings.TrimRight(line, "\r\n"))+"\n", core.WriteOptions{})
+			ui.Write(termtext.SanitizeTerminalText(strings.TrimRight(line, "\r\n"))+"\n", core.WriteOptions{})
 		}
 	}
 	return 0, nil

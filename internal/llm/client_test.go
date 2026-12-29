@@ -1,7 +1,6 @@
 package llm
 
 import (
-	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Sternrassler/s0lite/internal/core"
+	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
 func TestMessagePlainAndContentParts(t *testing.T) {
@@ -46,7 +46,7 @@ func TestMessagePlainAndContentParts(t *testing.T) {
 		},
 	}
 
-	plain := Plain(orig)
+	plain := llmPlain(orig)
 	if len(plain) != len(orig) {
 		t.Fatalf("Plain Länge = %d, erwartet %d", len(plain), len(orig))
 	}
@@ -467,7 +467,7 @@ func TestChatAPIStreamLostVsUnavailableBeforeFirstChunk(t *testing.T) {
 	defer lostSrv.Close()
 
 	client := NewClient(nil, core.NewHookRegistry(), lostSrv.Client())
-	_, err := ChatAPI(context.Background(), client, Request{
+	_, err := chatAPI(context.Background(), client, Request{
 		Provider: Provider{Name: "lost", URL: lostSrv.URL, Key: "", HasKey: true},
 		Model:    "m",
 		Messages: []Message{{Role: "user", Content: "hi"}},
@@ -482,7 +482,7 @@ func TestChatAPIStreamLostVsUnavailableBeforeFirstChunk(t *testing.T) {
 	}))
 	defer emptySrv.Close()
 
-	_, err = ChatAPI(context.Background(), client, Request{
+	_, err = chatAPI(context.Background(), client, Request{
 		Provider: Provider{Name: "empty", URL: emptySrv.URL, Key: "", HasKey: true},
 		Model:    "m",
 		Messages: []Message{{Role: "user", Content: "hi"}},
@@ -493,30 +493,11 @@ func TestChatAPIStreamLostVsUnavailableBeforeFirstChunk(t *testing.T) {
 }
 
 func TestTextToolFallbackWithoutToolsAndConfigToolsText(t *testing.T) {
-	var requestPayloads []map[string]any
-	var hitCount atomic.Int32
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		var payload map[string]any
-		_ = json.Unmarshal(raw, &payload)
-		requestPayloads = append(requestPayloads, payload)
-
-		n := hitCount.Add(1)
-		if n == 1 {
-			http.Error(w, `{"error":"This model does not support tools"}`, http.StatusBadRequest)
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		reply := "Ich starte das Tool.\n<tool_call>\n{\"name\":\"terminal\",\"arguments\":{\"command\":\"pwd\"}}\n</tool_call>"
-		chunk, _ := json.Marshal(map[string]any{
-			"choices": []map[string]any{
-				{"delta": map[string]any{"content": reply}, "finish_reason": "stop"},
-			},
-		})
-		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
-	}))
-	defer srv.Close()
+	reply := "Ich starte das Tool.\n<tool_call>\n{\"name\":\"terminal\",\"arguments\":{\"command\":\"pwd\"}}\n</tool_call>"
+	srv := testutil.NewMockLLMServer(t,
+		testutil.JSONErrorResponse(http.StatusBadRequest, `{"error":"This model does not support tools"}`),
+		testutil.SSEResponseText(reply),
+	)
 
 	hooks := core.NewHookRegistry()
 	client := NewClient(nil, hooks, srv.Client())
@@ -541,13 +522,14 @@ func TestTextToolFallbackWithoutToolsAndConfigToolsText(t *testing.T) {
 	if !client.WithoutTools(prov) {
 		t.Fatal("Session muss Provider nach Tool-Fehler in withoutTools merken")
 	}
-	if len(requestPayloads) != 2 {
-		t.Fatalf("Erwartete 2 HTTP-Requests (nativ + fallback), bekam %d", len(requestPayloads))
+	reqs := srv.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("Erwartete 2 HTTP-Requests (nativ + fallback), bekam %d", len(reqs))
 	}
-	if _, hasTools := requestPayloads[0]["tools"]; !hasTools {
+	if _, hasTools := reqs[0].Payload["tools"]; !hasTools {
 		t.Fatal("Erster Request hätte natives tools-Feld senden müssen")
 	}
-	if _, hasTools := requestPayloads[1]["tools"]; hasTools {
+	if _, hasTools := reqs[1].Payload["tools"]; hasTools {
 		t.Fatal("Fallback-Request darf kein natives tools-Feld senden")
 	}
 	if len(called) != 1 || called[0].Function.Name != "terminal" {
@@ -573,10 +555,11 @@ func TestTextToolFallbackWithoutToolsAndConfigToolsText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Zweiter Aufruf mit withoutTools Fehler: %v", err)
 	}
-	if len(requestPayloads) != 3 {
-		t.Fatalf("Zweiter Aufruf sollte nur 1 Request senden (gesamt 3), bekam %d", len(requestPayloads))
+	reqs = srv.Requests()
+	if len(reqs) != 3 {
+		t.Fatalf("Zweiter Aufruf sollte nur 1 Request senden (gesamt 3), bekam %d", len(reqs))
 	}
-	if _, hasTools := requestPayloads[2]["tools"]; hasTools {
+	if _, hasTools := reqs[2].Payload["tools"]; hasTools {
 		t.Fatal("Request mit gemerktem withoutTools darf kein natives tools-Feld senden")
 	}
 
@@ -589,17 +572,7 @@ func TestTextToolFallbackWithoutToolsAndConfigToolsText(t *testing.T) {
 	if err := cfg.Save(map[string]any{"tools": "text"}, false); err != nil {
 		t.Fatal(err)
 	}
-	var cfgPayloads []bytes.Buffer
-	textOnlySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		var buf bytes.Buffer
-		buf.Write(raw)
-		cfgPayloads = append(cfgPayloads, buf)
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"fertig\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
-	}))
-	defer textOnlySrv.Close()
-
+	textOnlySrv := testutil.NewMockLLMServer(t, testutil.SSEResponseText("fertig"))
 	cfgClient := NewClient(cfg, hooks, textOnlySrv.Client())
 	_, err = cfgClient.Complete(context.Background(), Request{
 		Provider: Provider{Name: "text-cfg-prov", URL: textOnlySrv.URL, Key: "", HasKey: true},
@@ -610,29 +583,17 @@ func TestTextToolFallbackWithoutToolsAndConfigToolsText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("config.tools=text Complete Fehler: %v", err)
 	}
-	if len(cfgPayloads) != 1 || strings.Contains(cfgPayloads[0].String(), `"tools":`) {
-		t.Fatalf("config.tools=text darf kein natives tools-Feld senden: %v", cfgPayloads)
+	cfgReqs := textOnlySrv.Requests()
+	if len(cfgReqs) != 1 || strings.Contains(string(cfgReqs[0].RawBody), `"tools":`) {
+		t.Fatalf("config.tools=text darf kein natives tools-Feld senden: %s", string(cfgReqs[0].RawBody))
 	}
 }
 
 func TestHTTP501TriggersToolTextFallbackImmediately(t *testing.T) {
-	var hits atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		n := hits.Add(1)
-		if n == 1 {
-			http.Error(w, `{"error":"tools not supported on this endpoint"}`, http.StatusNotImplemented)
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		reply := `<tool_call>{"name":"ping","arguments":{"a":1}}</tool_call><tool_call>{"name":"pong","arguments":{"b":2}}</tool_call>`
-		chunk, _ := json.Marshal(map[string]any{
-			"choices": []map[string]any{
-				{"delta": map[string]any{"content": reply}, "finish_reason": "stop"},
-			},
-		})
-		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
-	}))
-	defer srv.Close()
+	srv := testutil.NewMockLLMServer(t,
+		testutil.JSONErrorResponse(http.StatusNotImplemented, `{"error":"tools not supported on this endpoint"}`),
+		testutil.SSEResponseText(`<tool_call>{"name":"ping","arguments":{"a":1}}</tool_call><tool_call>{"name":"pong","arguments":{"b":2}}</tool_call>`),
+	)
 
 	client := NewClient(nil, core.NewHookRegistry(), srv.Client())
 	client.Sleep = func(_ context.Context, _ time.Duration) error {
@@ -652,8 +613,8 @@ func TestHTTP501TriggersToolTextFallbackImmediately(t *testing.T) {
 	if err != nil {
 		t.Fatalf("501 Fallback fehlgeschlagen: %v", err)
 	}
-	if hits.Load() != 2 {
-		t.Fatalf("HTTP-Anfragen = %d, erwartet 2 (1x 501 + 1x tooltext)", hits.Load())
+	if srv.Hits() != 2 {
+		t.Fatalf("HTTP-Anfragen = %d, erwartet 2 (1x 501 + 1x tooltext)", srv.Hits())
 	}
 	if !client.WithoutTools(prov) {
 		t.Fatal("Provider muss nach 501-Tool-Fehler in withoutTools gespeichert sein")
@@ -822,7 +783,7 @@ func TestPatientCapsRetryAfterAtMaxWait(t *testing.T) {
 	defer hdrSrv.Close()
 
 	httpClient := NewClient(nil, core.NewHookRegistry(), hdrSrv.Client())
-	_, err = ChatAPI(context.Background(), httpClient, Request{
+	_, err = chatAPI(context.Background(), httpClient, Request{
 		Provider: Provider{Name: "ra", URL: hdrSrv.URL, Key: "", HasKey: true},
 		Model:    "m",
 		Messages: []Message{{Role: "user", Content: "hi"}},
@@ -958,7 +919,7 @@ func TestChatAPIDropAfterRoleWhitespaceOrUsageIsUnavailable(t *testing.T) {
 			defer srv.Close()
 
 			client := NewClient(nil, core.NewHookRegistry(), srv.Client())
-			_, err := ChatAPI(context.Background(), client, Request{
+			_, err := chatAPI(context.Background(), client, Request{
 				Provider: Provider{Name: tc.name, URL: srv.URL, Key: "", HasKey: true},
 				Model:    "m",
 				Messages: []Message{{Role: "user", Content: "hi"}},
@@ -992,7 +953,7 @@ func TestChatAPISSELineStreamAndBufferLimits(t *testing.T) {
 	defer bigLineSrv.Close()
 
 	client := NewClient(nil, core.NewHookRegistry(), bigLineSrv.Client())
-	_, err := ChatAPI(context.Background(), client, Request{
+	_, err := chatAPI(context.Background(), client, Request{
 		Provider: Provider{Name: "bigline", URL: bigLineSrv.URL, Key: "", HasKey: true},
 		Model:    "m",
 		Messages: []Message{{Role: "user", Content: "hi"}},
@@ -1015,7 +976,7 @@ func TestChatAPISSELineStreamAndBufferLimits(t *testing.T) {
 	}))
 	defer bigBufSrv.Close()
 
-	_, err = ChatAPI(context.Background(), client, Request{
+	_, err = chatAPI(context.Background(), client, Request{
 		Provider: Provider{Name: "bigbuf", URL: bigBufSrv.URL, Key: "", HasKey: true},
 		Model:    "m",
 		Messages: []Message{{Role: "user", Content: "hi"}},
@@ -1037,7 +998,7 @@ func TestChatAPISSELineStreamAndBufferLimits(t *testing.T) {
 	}))
 	defer bigStreamSrv.Close()
 
-	_, err = ChatAPI(context.Background(), client, Request{
+	_, err = chatAPI(context.Background(), client, Request{
 		Provider: Provider{Name: "bigstream", URL: bigStreamSrv.URL, Key: "", HasKey: true},
 		Model:    "m",
 		Messages: []Message{{Role: "user", Content: "hi"}},
@@ -1195,1178 +1156,4 @@ func TestChatAPISSEErrorAfterFirstTokenReturnsStreamLostWithoutToolFallback(t *t
 	if streamed.String() != "Teilantwort" {
 		t.Fatalf("Gestreamter Text = %q, erwartet \"Teilantwort\"", streamed.String())
 	}
-}
-
-func TestClientHooksAPIModelsFetchCallingAndPluginDisable(t *testing.T) {
-	home := filepath.Join(t.TempDir(), "s0home")
-	t.Setenv("HOME", filepath.Join(t.TempDir(), "user"))
-	t.Setenv("S0LITE_HOME", home)
-
-	var gotFetchHdr string
-	var gotModelsPath atomic.Bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotFetchHdr = r.Header.Get("X-Fetch-Hook")
-		switch r.URL.Path {
-		case "/models":
-			gotModelsPath.Store(true)
-			_, _ = io.WriteString(w, `{"data":[{"id":"fallback-model"}]}`)
-		case "/custom":
-			_, _ = io.WriteString(w, `{"ok":true}`)
-		case "/chat/completions":
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"ping\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
-		default:
-			http.Error(w, "not found", http.StatusNotFound)
-		}
-	}))
-	defer srv.Close()
-
-	hooks := core.NewHookRegistry()
-	cmds := core.NewCommandRegistry()
-	plugins := core.NewPluginRegistry()
-	cfg, err := core.NewConfigWithHooks(t.TempDir(), "", hooks)
-	if err != nil {
-		t.Fatal(err)
-	}
-	k := core.NewKernel(cfg, hooks, cmds, plugins, nil)
-
-	var callingNames []string
-	hooks.After("llm.calling", 0, func(c *core.Call) error {
-		if len(c.Args) > 0 {
-			if s, ok := c.Args[0].(string); ok && s != "" {
-				callingNames = append(callingNames, s)
-			}
-		}
-		return nil
-	})
-
-	plugins.RegisterBundled(core.Plugin{
-		Name: "acme/hook-test",
-		InitWith: func(reg *core.PluginRegistrar) {
-			reg.Before("llm.fetch", 0, func(c *core.Call) error {
-				if req, ok := c.Args[0].(*http.Request); ok && req != nil {
-					req.Header.Set("X-Fetch-Hook", "active")
-				}
-				return nil
-			})
-			reg.Before("llm.models", 0, func(c *core.Call) error {
-				if p, ok := c.Args[0].(Provider); ok && p.EffectiveAPI() == "hooked" {
-					c.SetResult([]string{"hooked-a", "hooked-b"})
-				}
-				return nil
-			})
-			reg.Before("llm.api", 0, func(c *core.Call) error {
-				apiName, _ := c.Args[0].(string)
-				if apiName != "hooked" {
-					return nil
-				}
-				c.SetResult(APIFunc(func(ctx context.Context, client *Client, req Request) (Response, error) {
-					resp, err := client.Fetch(ctx, req.Provider, http.MethodPost, "custom", map[string]any{"hi": 1}, nil)
-					if err != nil {
-						return Response{}, err
-					}
-					_ = resp.Body.Close()
-					client.Calling(ctx, "demo_tool")
-					return Response{
-						Message:  Message{Role: "assistant", Content: "from-hooked-api"},
-						Model:    req.Model,
-						Provider: req.Provider.Name,
-					}, nil
-				}))
-				return nil
-			})
-		},
-	})
-	if err := k.Configure(nil); err != nil {
-		t.Fatal(err)
-	}
-
-	client := NewClient(cfg, hooks, srv.Client())
-	prov := Provider{Name: "hookprov", URL: srv.URL, Key: "", HasKey: true, API: "hooked"}
-
-	// 1. Aktives Plugin: llm.models, llm.api, llm.fetch und llm.Calling()/llm.calling greifen.
-	models, err := client.Models(context.Background(), prov)
-	if err != nil {
-		t.Fatalf("Models Fehler: %v", err)
-	}
-	if !slices.Equal(models, []string{"hooked-a", "hooked-b"}) || gotModelsPath.Load() {
-		t.Fatalf("llm.models Hook unerwartet: models=%v gotModelsPath=%v", models, gotModelsPath.Load())
-	}
-
-	resp, err := client.Complete(context.Background(), Request{
-		Provider: prov,
-		Model:    "hooked-a",
-		Messages: []Message{{Role: "user", Content: "hi"}},
-	})
-	if err != nil {
-		t.Fatalf("Complete(hooked) Fehler: %v", err)
-	}
-	if resp.Message.Text() != "from-hooked-api" || gotFetchHdr != "active" {
-		t.Fatalf("Complete(hooked) unerwartet: text=%q hdr=%q", resp.Message.Text(), gotFetchHdr)
-	}
-	if !slices.Equal(callingNames, []string{"demo_tool"}) {
-		t.Fatalf("llm.calling unerwartet: %v", callingNames)
-	}
-
-	// Auch ChatAPI meldet llm.Calling() bei Tool-Call-Deltas.
-	callingNames = nil
-	if _, err := client.Complete(context.Background(), Request{
-		Provider: Provider{Name: "chatprov", URL: srv.URL, Key: "", HasKey: true, API: "chat"},
-		Model:    "m",
-		Messages: []Message{{Role: "user", Content: "hi"}},
-	}); err != nil {
-		t.Fatalf("ChatAPI Complete Fehler: %v", err)
-	}
-	if !slices.Equal(callingNames, []string{"ping"}) {
-		t.Fatalf("ChatAPI llm.calling unerwartet: %v", callingNames)
-	}
-
-	// 2. Deaktiviertes Plugin: Hooks (llm.api, llm.models, llm.fetch) greifen nicht mehr.
-	if err := cfg.Save(map[string]any{"plugins": map[string]any{"acme/hook-test": false}}, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := k.Configure(nil); err != nil {
-		t.Fatal(err)
-	}
-
-	gotFetchHdr = ""
-	if _, err := client.Complete(context.Background(), Request{
-		Provider: prov,
-		Model:    "hooked-a",
-		Messages: []Message{{Role: "user", Content: "hi"}},
-	}); err == nil || !strings.Contains(err.Error(), "unbekannte Provider-API") {
-		t.Fatalf("Deaktivierte llm.api hätte Fehler liefern müssen, bekam %v", err)
-	}
-
-	modelsAfter, err := client.Models(context.Background(), prov)
-	if err != nil {
-		t.Fatalf("Models nach Deaktivierung Fehler: %v", err)
-	}
-	if !slices.Equal(modelsAfter, []string{"fallback-model"}) || gotFetchHdr != "" {
-		t.Fatalf("Nach Deaktivierung unerwartet: models=%v hdr=%q", modelsAfter, gotFetchHdr)
-	}
-}
-
-func TestClientCompleteInvokesAfterHookOnError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, `{"error":{"message":"bad image"}}`, http.StatusBadRequest)
-	}))
-	defer srv.Close()
-
-	hooks := core.NewHookRegistry()
-	var afterCalls int
-	var gotErr error
-	var gotResp Response
-	var gotModel string
-	hooks.After("llm.complete", 0, func(call *core.Call) error {
-		afterCalls++
-		gotErr = call.Err
-		if resp, ok := call.Result.(Response); ok {
-			gotResp = resp
-		}
-		if len(call.Args) > 1 {
-			if req, ok := call.Args[1].(Request); ok {
-				gotModel = req.Model
-			}
-		}
-		return nil
-	})
-
-	client := NewClient(nil, hooks, nil)
-	_, err := client.Complete(context.Background(), Request{
-		Provider: Provider{Name: "errprov", URL: srv.URL, HasKey: true, API: "chat"},
-		Model:    "m-err",
-		Messages: []Message{{Role: "user", Content: "hi"}},
-	})
-	if err == nil {
-		t.Fatal("Complete hätte HTTP-400-Fehler liefern müssen")
-	}
-	if afterCalls != 1 {
-		t.Fatalf("After(llm.complete) Aufrufe = %d, erwartet 1", afterCalls)
-	}
-	if gotErr == nil || !strings.Contains(gotErr.Error(), "bad image") {
-		t.Fatalf("call.Err im After-Hook = %v, erwartet 'bad image'", gotErr)
-	}
-	if gotResp.Message.Text() != "" || len(gotResp.Message.ToolCalls) != 0 {
-		t.Fatalf("erwartete leere Response im Fehlerfall, bekam %+v", gotResp)
-	}
-	if gotModel != "m-err" {
-		t.Fatalf("erwartete prepared Request mit Model m-err, bekam %q", gotModel)
-	}
-}
-
-func isSHA256Hex(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		ch := s[i]
-		isHex := (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')
-		if !isHex {
-			return false
-		}
-	}
-	return true
-}
-
-func TestRateLimitEvidenceCloneAndHelpers(t *testing.T) {
-	var nilEv *RateLimitEvidence
-	if nilEv.Clone() != nil {
-		t.Fatal("nil.Clone() muss nil liefern")
-	}
-
-	var nilRL *RateLimits
-	if nilRL.RemainingPct() != nil || !nilRL.ResetAt().IsZero() {
-		t.Fatal("nil RateLimits muss nil RemainingPct und zero ResetAt liefern")
-	}
-
-	observed := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
-	rl := &RateLimits{
-		Provider: "anthropic",
-		Model:    "claude-sonnet-4-6",
-		FiveHour: &RateLimitWindow{
-			UsedPercent:   20,
-			WindowMinutes: 300,
-			ResetAt:       1792500000,
-			Label:         "5h",
-		},
-		Secondary: &RateLimitWindow{
-			UsedPercent:   90,
-			WindowMinutes: 7 * 24 * 60,
-			ResetAt:       1793000000,
-			Label:         "Wk",
-		},
-		SecondaryLabel: "Wk",
-	}
-	rl.PopulateEvidence(observed, 0, "anthropic-headers", "https://api.anthropic.com/v1/messages", "hash-1", "")
-	if rl.Evidence == nil {
-		t.Fatal("PopulateEvidence muss Evidence setzen")
-	}
-	if rl.Evidence.MaxAgeSeconds != 120 {
-		t.Fatalf("MaxAgeSeconds = %d, erwartet 120", rl.Evidence.MaxAgeSeconds)
-	}
-	if !rl.Evidence.ObservedAt.Equal(observed) {
-		t.Fatalf("ObservedAt = %v, erwartet %v", rl.Evidence.ObservedAt, observed)
-	}
-	if rl.Evidence.RemainingPct == nil || *rl.Evidence.RemainingPct != 10 {
-		t.Fatalf("RemainingPct = %v, erwartet 10 (engstes Fenster Secondary 90%% used)", rl.Evidence.RemainingPct)
-	}
-	wantReset := time.Unix(1793000000, 0).UTC()
-	if !rl.Evidence.ResetAt.Equal(wantReset) {
-		t.Fatalf("ResetAt = %v, erwartet %v", rl.Evidence.ResetAt, wantReset)
-	}
-	if rl.Evidence.Model != "claude-sonnet-4-6" {
-		t.Fatalf("Evidence.Model = %q, erwartet claude-sonnet-4-6", rl.Evidence.Model)
-	}
-
-	// Tiefe Kopie ohne Veränderung von ObservedAt oder Aliasing von RemainingPct.
-	cloned := rl.Clone()
-	if cloned == nil || cloned.Evidence == nil || cloned.Evidence == rl.Evidence {
-		t.Fatal("Clone() muss Evidence tief kopieren")
-	}
-	if !cloned.Evidence.ObservedAt.Equal(observed) {
-		t.Fatalf("Clone() darf ObservedAt nicht verändern: %v != %v", cloned.Evidence.ObservedAt, observed)
-	}
-	*cloned.Evidence.RemainingPct = 99
-	if *rl.Evidence.RemainingPct != 10 {
-		t.Fatalf("Mutation von cloned.Evidence.RemainingPct hat Original verändert: %v", *rl.Evidence.RemainingPct)
-	}
-
-	// JSON-Roundtrip inklusive evidence-Feld.
-	encoded, err := json.Marshal(rl)
-	if err != nil {
-		t.Fatalf("Marshal(RateLimits) Fehler: %v", err)
-	}
-	if !strings.Contains(string(encoded), `"evidence":{`) {
-		t.Fatalf("JSON-Serialisierung muss evidence enthalten: %s", encoded)
-	}
-	var decoded RateLimits
-	if err := json.Unmarshal(encoded, &decoded); err != nil {
-		t.Fatalf("Unmarshal(RateLimits) Fehler: %v", err)
-	}
-	if decoded.Evidence == nil || !decoded.Evidence.ObservedAt.Equal(observed) || decoded.Evidence.RemainingPct == nil || *decoded.Evidence.RemainingPct != 10 {
-		t.Fatalf("JSON-Roundtrip Evidence unerwartet: %+v", decoded.Evidence)
-	}
-
-	// Übernutzung (>100%) wird auf 0% verbleibend geklemmt.
-	over := &RateLimits{
-		FiveHour: &RateLimitWindow{UsedPercent: 105, ResetAt: 1792500000},
-	}
-	if rem := over.RemainingPct(); rem == nil || *rem != 0 {
-		t.Fatalf("Übernutzung >100%% muss RemainingPct=0 liefern, bekam %v", rem)
-	}
-}
-
-func TestCheckAuthReadyFallbackAndHook(t *testing.T) {
-	hooks := core.NewHookRegistry()
-	failHTTP := &http.Client{
-		Transport: authReadyTestRoundTripFunc(func(_ *http.Request) (*http.Response, error) {
-			t.Fatal("CheckAuthReady darf niemals Netzwerkaufrufe ausführen")
-			return nil, errors.New("unexpected network call")
-		}),
-	}
-	client := NewClient(nil, hooks, failHTTP)
-
-	// 1. Explizit leerer Key (ollama) -> available, mode none.
-	ollamaRes := client.CheckAuthReady(context.Background(), Provider{
-		Name:   "ollama",
-		URL:    "http://localhost:11434/v1",
-		Key:    "",
-		HasKey: true,
-	})
-	if ollamaRes.Status != AuthStatusAvailable || ollamaRes.Mode != AuthModeNone {
-		t.Fatalf("ollama Readiness unerwartet: %+v", ollamaRes)
-	}
-	if !isSHA256Hex(ollamaRes.AuthContextHash) {
-		t.Fatalf("AuthContextHash ist kein SHA-256-Hex-Digest: %q", ollamaRes.AuthContextHash)
-	}
-
-	// 2. Fehlende Env-Variable -> excluded, mode api-key.
-	t.Setenv("OPENAI_API_KEY", "")
-	excludedRes := client.CheckAuthReady(context.Background(), Provider{
-		Name: "openai",
-		URL:  "https://api.openai.com/v1",
-	})
-	if excludedRes.Status != AuthStatusExcluded || excludedRes.Mode != AuthModeAPIKey {
-		t.Fatalf("Fehlender API-Key Readiness unerwartet: %+v", excludedRes)
-	}
-	if !isSHA256Hex(excludedRes.AuthContextHash) {
-		t.Fatalf("AuthContextHash ist kein SHA-256-Hex-Digest: %q", excludedRes.AuthContextHash)
-	}
-
-	// 3. Gesetzte Env-Variable -> available, mode api-key, Hash deterministisch & geheimnisfrei.
-	const secretKey = "sk-super-secret-openai-value-123"
-	t.Setenv("OPENAI_API_KEY", secretKey)
-	availRes1 := client.CheckAuthReady(context.Background(), Provider{
-		Name: "openai",
-		URL:  "https://api.openai.com/v1",
-	})
-	availRes2 := client.CheckAuthReady(context.Background(), Provider{
-		Name: "openai",
-		URL:  "https://api.openai.com/v1",
-	})
-	if availRes1.Status != AuthStatusAvailable || availRes1.Mode != AuthModeAPIKey {
-		t.Fatalf("Gesetzter API-Key Readiness unerwartet: %+v", availRes1)
-	}
-	if !isSHA256Hex(availRes1.AuthContextHash) || availRes1.AuthContextHash != availRes2.AuthContextHash {
-		t.Fatalf("AuthContextHash muss deterministischer SHA-256-Hex-Digest sein: %q vs %q", availRes1.AuthContextHash, availRes2.AuthContextHash)
-	}
-	if strings.Contains(availRes1.AuthContextHash, secretKey) || strings.Contains(availRes1.Reason, secretKey) {
-		t.Fatal("AuthReadiness darf niemals Klartext-Secrets enthalten")
-	}
-	if availRes1.AuthContextHash == excludedRes.AuthContextHash {
-		t.Fatal("AuthContextHash muss sich bei vorhandenem vs. fehlendem Secret unterscheiden")
-	}
-
-	// 4. Expliziter nicht-leerer Auth-Header -> available, mode api-key.
-	const hdrSecret = "Bearer hdr-secret-token-xyz"
-	hdrRes := client.CheckAuthReady(context.Background(), Provider{
-		Name:    "custom-hdr",
-		URL:     "https://custom.example/v1",
-		Key:     "$MISSING_CUSTOM_HDR_KEY",
-		Headers: map[string]string{"Authorization": hdrSecret},
-	})
-	if hdrRes.Status != AuthStatusAvailable || hdrRes.Mode != AuthModeAPIKey {
-		t.Fatalf("Expliziter Auth-Header Readiness unerwartet: %+v", hdrRes)
-	}
-	if !isSHA256Hex(hdrRes.AuthContextHash) || strings.Contains(hdrRes.AuthContextHash, "hdr-secret-token-xyz") || strings.Contains(hdrRes.Reason, "hdr-secret-token-xyz") {
-		t.Fatalf("Auth-Header Readiness darf kein Klartext-Secret leaken: %+v", hdrRes)
-	}
-
-	// Unaufgelöste $VAR im Header zählt nicht als verfügbar.
-	t.Setenv("MISSING_CUSTOM_HDR_KEY", "")
-	unsetHdrRes := client.CheckAuthReady(context.Background(), Provider{
-		Name:    "custom-hdr",
-		URL:     "https://custom.example/v1",
-		Key:     "$MISSING_CUSTOM_HDR_KEY",
-		Headers: map[string]string{"Authorization": "$MISSING_CUSTOM_HDR_KEY"},
-	})
-	if unsetHdrRes.Status != AuthStatusExcluded || unsetHdrRes.Mode != AuthModeAPIKey {
-		t.Fatalf("Unaufgelöster Auth-Header muss excluded liefern: %+v", unsetHdrRes)
-	}
-
-	// 5. Hook llm.auth_ready mit Args (Provider, *bool handled, *AuthReadiness, *Client) und *handled-Respekt.
-	var secondHookSawHandled bool
-	hooks.Before("llm.auth_ready", 0, func(c *core.Call) error {
-		prov, ok := c.Args[0].(Provider)
-		if !ok || prov.Name != "hooked" {
-			return nil
-		}
-		handled := c.Args[1].(*bool)
-		out := c.Args[2].(*AuthReadiness)
-		if gotClient, ok := c.Args[3].(*Client); !ok || gotClient != client {
-			t.Fatalf("4. Hook-Arg *Client unerwartet: %#v", c.Args[3])
-		}
-		*handled = true
-		*out = AuthReadiness{
-			Status:          AuthStatusUnknown,
-			Mode:            AuthModeOAuth,
-			Reason:          "custom-hook",
-			AuthContextHash: BuildAuthContextHash(prov.Name, prov.EffectiveAPI(), prov.URL, AuthModeOAuth, "custom", "ref"),
-		}
-		return nil
-	})
-	hooks.Before("llm.auth_ready", 10, func(c *core.Call) error {
-		if handled, ok := c.Args[1].(*bool); ok && handled != nil && *handled {
-			secondHookSawHandled = true
-			return nil
-		}
-		return nil
-	})
-
-	hookRes := client.CheckAuthReady(context.Background(), Provider{Name: "hooked", URL: "https://hooked.example/v1"})
-	if hookRes.Status != AuthStatusUnknown || hookRes.Mode != AuthModeOAuth || hookRes.Reason != "custom-hook" {
-		t.Fatalf("llm.auth_ready Hook-Ergebnis unerwartet: %+v", hookRes)
-	}
-	if !secondHookSawHandled {
-		t.Fatal("Nachfolgender Hook hätte *handled == true sehen müssen")
-	}
-
-	// 6. DefaultClient Wrapper CheckAuthReady.
-	defRes := DefaultClient.CheckAuthReady(context.Background(), Provider{
-		Name:   "local-default-check",
-		URL:    "http://localhost:11434/v1",
-		Key:    "",
-		HasKey: true,
-	})
-	if defRes.Status != AuthStatusAvailable || defRes.Mode != AuthModeNone {
-		t.Fatalf("DefaultClient CheckAuthReady unerwartet: %+v", defRes)
-	}
-}
-
-type authReadyTestRoundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f authReadyTestRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
-	return f(r)
-}
-
-func TestPatientStopsAtMaxRetryAttempts(t *testing.T) {
-	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
-	client := NewClient(nil, core.NewHookRegistry(), nil)
-	client.MaxRetryAttempts = 3
-	client.Now = func() time.Time { return now }
-	client.Sleep = func(_ context.Context, d time.Duration) error {
-		now = now.Add(d)
-		return nil
-	}
-
-	var calls int
-	_, err := client.Patient(context.Background(), func(context.Context) (Response, error) {
-		calls++
-		return Response{}, ErrUnavailable
-	})
-	if !errors.Is(err, ErrRetryBudgetExceeded) {
-		t.Fatalf("erwartet ErrRetryBudgetExceeded, bekam: %v", err)
-	}
-	if !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("erwartet gekapseltes ErrUnavailable, bekam: %v", err)
-	}
-	if calls != 3 {
-		t.Fatalf("Anzahl Versuche = %d, erwartet 3", calls)
-	}
-}
-
-func TestPatientStopsAtMaxRetryDuration(t *testing.T) {
-	now := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
-	start := now
-	client := NewClient(nil, core.NewHookRegistry(), nil)
-	client.MaxRetryAttempts = 100
-	client.MaxRetryDuration = 90 * time.Second
-	client.Now = func() time.Time { return now }
-	client.Sleep = func(_ context.Context, d time.Duration) error {
-		now = now.Add(d)
-		return nil
-	}
-
-	var calls int
-	_, err := client.Patient(context.Background(), func(context.Context) (Response, error) {
-		calls++
-		return Response{}, ErrUnavailable
-	})
-	if !errors.Is(err, ErrRetryBudgetExceeded) {
-		t.Fatalf("erwartet ErrRetryBudgetExceeded, bekam: %v", err)
-	}
-	if calls != 3 {
-		t.Fatalf("Anzahl Versuche = %d, erwartet 3 (0s, +60s, Abbruch vor +60s)", calls)
-	}
-	if elapsed := now.Sub(start); elapsed > 90*time.Second {
-		t.Fatalf("verstrichene Zeit %s überschreitet MaxRetryDuration 90s", elapsed)
-	}
-}
-
-func TestDefaultHTTPClientHasResponseHeaderTimeout(t *testing.T) {
-	tr, ok := defaultHTTPClient.Transport.(*http.Transport)
-	if !ok || tr == nil {
-		t.Fatalf("defaultHTTPClient.Transport = %T, erwartet *http.Transport", defaultHTTPClient.Transport)
-	}
-	if tr.ResponseHeaderTimeout != DefaultResponseHeaderTimeout {
-		t.Fatalf("ResponseHeaderTimeout = %s, erwartet %s", tr.ResponseHeaderTimeout, DefaultResponseHeaderTimeout)
-	}
-	if tr.TLSHandshakeTimeout <= 0 || tr.TLSHandshakeTimeout > 15*time.Second {
-		t.Fatalf("TLSHandshakeTimeout = %s, erwartet (0s, 15s]", tr.TLSHandshakeTimeout)
-	}
-}
-
-func TestStreamSSEWithIdleTimeout(t *testing.T) {
-	pr, pw := io.Pipe()
-	defer pr.Close()
-
-	go func() {
-		defer pw.Close()
-		_, _ = io.WriteString(pw, "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n")
-		time.Sleep(150 * time.Millisecond)
-	}()
-
-	var events []string
-	err := StreamSSEWithIdleTimeout(context.Background(), pr, 40*time.Millisecond, func(_, data string) error {
-		events = append(events, data)
-		return nil
-	})
-	if !errors.Is(err, ErrStreamLost) {
-		t.Fatalf("erwartet ErrStreamLost bei SSE-Idle-Timeout nach erstem Event, erhalten: %v", err)
-	}
-	if len(events) != 1 {
-		t.Fatalf("erwartet 1 Event vor Timeout, erhalten: %d", len(events))
-	}
-}
-
-func TestStreamSSEWithIdleTimeoutBeforeFirstEventReturnsLocalTimeout(t *testing.T) {
-	pr, pw := io.Pipe()
-	defer pr.Close()
-	defer pw.Close()
-
-	err := StreamSSEWithIdleTimeout(context.Background(), pr, 35*time.Millisecond, func(_, _ string) error {
-		return nil
-	})
-	if !errors.Is(err, ErrUnavailable) {
-		t.Fatalf("erwartet ErrUnavailable vor erstem Event, erhalten: %v", err)
-	}
-	if !errors.Is(err, ErrLocalTimeout) {
-		t.Fatalf("erwartet ErrLocalTimeout vor erstem Event, erhalten: %v", err)
-	}
-	if errors.Is(err, ErrStreamLost) {
-		t.Fatalf("vor erstem Event darf kein ErrStreamLost geliefert werden: %v", err)
-	}
-}
-
-func TestStreamSSEIdleTimeoutResetOnKeepAlive(t *testing.T) {
-	pr, pw := io.Pipe()
-	defer pr.Close()
-
-	go func() {
-		defer pw.Close()
-		for range 3 {
-			time.Sleep(25 * time.Millisecond)
-			_, _ = io.WriteString(pw, ": keep-alive\n")
-		}
-		_, _ = io.WriteString(pw, "data: [DONE]\n\n")
-	}()
-
-	var done bool
-	err := StreamSSEWithIdleTimeout(context.Background(), pr, 60*time.Millisecond, func(_, data string) error {
-		if data == "[DONE]" {
-			done = true
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("unerwarteter Fehler trotz Keep-Alive: %v", err)
-	}
-	if !done {
-		t.Fatal("[DONE] Event wurde nicht empfangen")
-	}
-}
-
-func TestApplyRetryJitterAndConfig(t *testing.T) {
-	c := NewClient(nil, nil, nil)
-	c.RetryJitter = 0.2
-	c.jitterRand = func() float64 { return 0.0 }
-	if got := c.applyRetryJitter(10*time.Second, 0); got != 8*time.Second {
-		t.Fatalf("jitter r=0: got %v, want 8s", got)
-	}
-	c.jitterRand = func() float64 { return 0.999999 }
-	gotHigh := c.applyRetryJitter(10*time.Second, 0)
-	if gotHigh < 11990*time.Millisecond || gotHigh > 12*time.Second {
-		t.Fatalf("jitter r~1: got %v, want ~12s", gotHigh)
-	}
-	c.jitterRand = func() float64 { return 0.0 }
-	if gotMin := c.applyRetryJitter(10*time.Second, 10*time.Second); gotMin != 10*time.Second {
-		t.Fatalf("jitter minWait: got %v, want 10s", gotMin)
-	}
-	c.RetryJitter = -1
-	if gotOff := c.applyRetryJitter(10*time.Second, 0); gotOff != 10*time.Second {
-		t.Fatalf("jitter disabled: got %v, want 10s", gotOff)
-	}
-}
-
-func TestStreamSSEIdleTimeoutIgnoresSlowOnEvent(t *testing.T) {
-	pr, pw := io.Pipe()
-	go func() {
-		_, _ = pw.Write([]byte("data: a\n\n"))
-		_, _ = pw.Write([]byte("data: [DONE]\n\n"))
-		_ = pw.Close()
-	}()
-
-	var got []string
-	err := StreamSSEWithIdleTimeout(context.Background(), pr, 30*time.Millisecond, func(_, data string) error {
-		got = append(got, data)
-		if data == "a" {
-			time.Sleep(60 * time.Millisecond)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("unerwarteter Idle-Timeout während langsamer Event-Verarbeitung: %v", err)
-	}
-	if !slices.Equal(got, []string{"a", "[DONE]"}) {
-		t.Fatalf("unerwartete Events: %#v", got)
-	}
-}
-
-func TestPatientRetryJitterRespectsRetryAfterBelowSchedule(t *testing.T) {
-	hooks := core.NewHookRegistry()
-	client := NewClient(nil, hooks, nil)
-	client.RetryJitter = 0.2
-	client.jitterRand = func() float64 { return 0.0 }
-
-	fakeNow := time.Unix(1_700_000_000, 0)
-	var slept []time.Duration
-	client.Now = func() time.Time { return fakeNow }
-	client.Sleep = func(_ context.Context, d time.Duration) error {
-		slept = append(slept, d)
-		fakeNow = fakeNow.Add(d)
-		return nil
-	}
-
-	attempts := 0
-	_, err := client.Patient(context.Background(), func(_ context.Context) (Response, error) {
-		attempts++
-		switch attempts {
-		case 1, 2:
-			return Response{}, &HTTPError{StatusCode: 429, RetryAfter: 55 * time.Second}
-		default:
-			return Response{Message: Message{Role: "assistant", Content: "ok"}}, nil
-		}
-	})
-	if err != nil {
-		t.Fatalf("Patient Fehler: %v", err)
-	}
-	if len(slept) != 1 || slept[0] < 55*time.Second {
-		t.Fatalf("Wartezeit unterschritt Retry-After (55s): %v", slept)
-	}
-}
-
-func TestStreamSSEIdleTimeoutMultiReadGenerations(t *testing.T) {
-	pr, pw := io.Pipe()
-	go func() {
-		for i := range 5 {
-			time.Sleep(5 * time.Millisecond)
-			_, _ = fmt.Fprintf(pw, "data: ev%d\n\n", i)
-		}
-		_, _ = pw.Write([]byte("data: [DONE]\n\n"))
-		_ = pw.Close()
-	}()
-
-	var got []string
-	err := StreamSSEWithIdleTimeout(context.Background(), pr, 25*time.Millisecond, func(_, data string) error {
-		got = append(got, data)
-		if data != "[DONE]" {
-			time.Sleep(30 * time.Millisecond)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("unerwarteter Idle-Timeout bei mehreren Read-Generationen: %v", err)
-	}
-	want := []string{"ev0", "ev1", "ev2", "ev3", "ev4", "[DONE]"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("got %#v, want %#v", got, want)
-	}
-}
-
-func TestIsolatedRetryRespectsRetryAfterAndPaceFloor(t *testing.T) {
-	hooks := core.NewHookRegistry()
-	hooks.Before("llm.pace", 0, func(c *core.Call) error {
-		c.Result = 1 * time.Second
-		return nil
-	})
-	client := NewClient(nil, hooks, nil)
-	client.RetryJitter = 0.2
-	client.jitterRand = func() float64 { return 0.0 }
-
-	var slept []time.Duration
-	client.Sleep = func(_ context.Context, d time.Duration) error {
-		slept = append(slept, d)
-		return nil
-	}
-
-	attempts := 0
-	_, err := client.isolatedRetry(context.Background(), Request{MaxRetries: 3}, func(_ context.Context) (Response, error) {
-		attempts++
-		switch attempts {
-		case 1, 2:
-			return Response{}, &HTTPError{StatusCode: 503, RetryAfter: 55 * time.Second}
-		default:
-			return Response{Message: Message{Role: "assistant", Content: "ok"}}, nil
-		}
-	})
-	if err != nil {
-		t.Fatalf("isolatedRetry Fehler: %v", err)
-	}
-	if len(slept) != 2 || slept[0] != 1*time.Second || slept[1] < 55*time.Second {
-		t.Fatalf("unerwartete Wartezeiten: %v (erwartet [1s, >=55s])", slept)
-	}
-}
-
-type fakeNetTimeoutErr struct{ msg string }
-
-func (e fakeNetTimeoutErr) Error() string   { return e.msg }
-func (e fakeNetTimeoutErr) Timeout() bool   { return true }
-func (e fakeNetTimeoutErr) Temporary() bool { return true }
-
-func TestDefaultsForReasoningAndRetryBudget(t *testing.T) {
-	if DefaultMaxRetryAttempts != 8 {
-		t.Fatalf("DefaultMaxRetryAttempts = %d, erwartet 8", DefaultMaxRetryAttempts)
-	}
-	if DefaultMaxRetryDuration != 15*time.Minute {
-		t.Fatalf("DefaultMaxRetryDuration = %s, erwartet 15m", DefaultMaxRetryDuration)
-	}
-	if DefaultResponseHeaderTimeout != 300*time.Second {
-		t.Fatalf("DefaultResponseHeaderTimeout = %s, erwartet 300s", DefaultResponseHeaderTimeout)
-	}
-	if DefaultSSEIdleTimeout != 300*time.Second {
-		t.Fatalf("DefaultSSEIdleTimeout = %s, erwartet 300s", DefaultSSEIdleTimeout)
-	}
-}
-
-func TestClientConfigOverridesTimeoutsAndRetryBudget(t *testing.T) {
-	cfg, err := core.NewConfig(t.TempDir(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cfg.Save(map[string]any{
-		"llm": map[string]any{
-			"response_header_timeout_seconds": 180,
-			"sse_idle_timeout_seconds":        240,
-			"max_retry_attempts":              5,
-			"max_retry_duration_seconds":      420,
-		},
-	}, false); err != nil {
-		t.Fatal(err)
-	}
-	client := NewClient(cfg, core.NewHookRegistry(), nil)
-
-	if got := client.responseHeaderTimeout(); got != 180*time.Second {
-		t.Fatalf("responseHeaderTimeout() = %s, erwartet 180s", got)
-	}
-	if got := client.sseIdleTimeout(); got != 240*time.Second {
-		t.Fatalf("sseIdleTimeout() = %s, erwartet 240s", got)
-	}
-	if got := client.maxRetryAttempts(); got != 5 {
-		t.Fatalf("maxRetryAttempts() = %d, erwartet 5", got)
-	}
-	if got := client.maxRetryDuration(); got != 420*time.Second {
-		t.Fatalf("maxRetryDuration() = %s, erwartet 420s", got)
-	}
-
-	hc := client.httpClient()
-	tr, ok := hc.Transport.(*http.Transport)
-	if !ok || tr == nil {
-		t.Fatalf("httpClient().Transport = %T, erwartet *http.Transport", hc.Transport)
-	}
-	if tr.ResponseHeaderTimeout != 180*time.Second {
-		t.Fatalf("Transport.ResponseHeaderTimeout = %s, erwartet 180s", tr.ResponseHeaderTimeout)
-	}
-	if hc2 := client.httpClient(); hc2 != hc {
-		t.Fatal("httpClient() hätte bei unverändertem Timeout den gecachten Client liefern müssen")
-	}
-
-	client.ResponseHeaderTimeout = 45 * time.Second
-	hc3 := client.httpClient()
-	if tr3 := hc3.Transport.(*http.Transport); tr3.ResponseHeaderTimeout != 45*time.Second {
-		t.Fatalf("Transport.ResponseHeaderTimeout nach Struct-Override = %s, erwartet 45s", tr3.ResponseHeaderTimeout)
-	}
-}
-
-func TestPatientFailsFastOnRetryAfterExceedingBudget(t *testing.T) {
-	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
-	client := NewClient(nil, core.NewHookRegistry(), nil)
-	client.RetryJitter = -1
-	client.Now = func() time.Time { return now }
-	client.Sleep = func(_ context.Context, d time.Duration) error {
-		t.Fatalf("darf bei Retry-After > Budget nicht schlafen (d=%s)", d)
-		return nil
-	}
-
-	// 1. Direkter HTTPError mit RawRetryAfter = 1h bei Default-Budget 15m
-	calls := 0
-	_, err := client.Patient(context.Background(), func(context.Context) (Response, error) {
-		calls++
-		return Response{}, &HTTPError{
-			StatusCode:    http.StatusTooManyRequests,
-			RetryAfter:    900 * time.Second,
-			RawRetryAfter: 3600 * time.Second,
-		}
-	})
-	if !errors.Is(err, ErrRetryBudgetExceeded) {
-		t.Fatalf("erwartet ErrRetryBudgetExceeded, bekam: %v", err)
-	}
-	if calls != 1 {
-		t.Fatalf("calls = %d, erwartet 1 (Fail-Fast)", calls)
-	}
-
-	// 2. HTTP-Header Retry-After: 3600 via readHTTPError
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Retry-After", "3600")
-		http.Error(w, "slow down", http.StatusTooManyRequests)
-	}))
-	defer srv.Close()
-
-	hc := NewClient(nil, core.NewHookRegistry(), srv.Client())
-	hc.Sleep = func(_ context.Context, d time.Duration) error {
-		t.Fatalf("darf bei HTTP Retry-After 3600s > 15m Budget nicht schlafen (d=%s)", d)
-		return nil
-	}
-	_, err = hc.Patient(context.Background(), func(ctx context.Context) (Response, error) {
-		return ChatAPI(ctx, hc, Request{
-			Provider: Provider{Name: "ra", URL: srv.URL, HasKey: true},
-			Model:    "m",
-			Messages: []Message{{Role: "user", Content: "hi"}},
-		})
-	})
-	if !errors.Is(err, ErrRetryBudgetExceeded) {
-		t.Fatalf("erwartet ErrRetryBudgetExceeded bei HTTP Retry-After 3600, bekam: %v", err)
-	}
-}
-
-func TestPatientFailsFastOnPermanentQuotaExhaustion(t *testing.T) {
-	client := NewClient(nil, core.NewHookRegistry(), nil)
-	client.RetryJitter = -1
-	client.Sleep = func(_ context.Context, d time.Duration) error {
-		return nil
-	}
-
-	for _, body := range []string{
-		`{"error":{"type":"insufficient_quota","message":"You exceeded your current quota"}}`,
-		`{"error":{"message":"Quota exceeded for daily quota limit"}}`,
-		`{"error":{"message":"Your credit balance is too low to access the API"}}`,
-	} {
-		calls := 0
-		_, err := client.Patient(context.Background(), func(context.Context) (Response, error) {
-			calls++
-			return Response{}, &HTTPError{StatusCode: http.StatusTooManyRequests, Body: body}
-		})
-		if err == nil || calls != 1 {
-			t.Fatalf("permanente Quota-Erschöpfung (%s) muss nach 1 Versuch abbrechen (calls=%d, err=%v)", body, calls, err)
-		}
-	}
-
-	// Transientes RPM-429 darf weiterhin wiederholt werden.
-	calls := 0
-	res, err := client.Patient(context.Background(), func(context.Context) (Response, error) {
-		calls++
-		if calls == 1 {
-			return Response{}, &HTTPError{
-				StatusCode: http.StatusTooManyRequests,
-				Body:       `{"error":{"message":"Quota exceeded for quota metric 'requests per minute'"}}`,
-			}
-		}
-		return Response{Message: Message{Role: "assistant", Content: "ok"}}, nil
-	})
-	if err != nil || calls != 2 || res.Message.Text() != "ok" {
-		t.Fatalf("transientes RPM-429 hätte wiederholt werden müssen: calls=%d, res=%+v, err=%v", calls, res, err)
-	}
-}
-
-func TestPatientLimitsLocalPreFirstTokenTimeouts(t *testing.T) {
-	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
-	client := NewClient(nil, core.NewHookRegistry(), nil)
-	client.RetryJitter = -1
-	client.Now = func() time.Time { return now }
-	var slept []time.Duration
-	client.Sleep = func(_ context.Context, d time.Duration) error {
-		slept = append(slept, d)
-		now = now.Add(d)
-		return nil
-	}
-
-	calls := 0
-	_, err := client.Patient(context.Background(), func(context.Context) (Response, error) {
-		calls++
-		return Response{}, fakeNetTimeoutErr{msg: "net/http: timeout awaiting response headers"}
-	})
-	if !errors.Is(err, ErrRetryBudgetExceeded) {
-		t.Fatalf("erwartet ErrRetryBudgetExceeded nach lokalen Timeouts, bekam: %v", err)
-	}
-	if calls != DefaultMaxLocalTimeoutRetries+1 {
-		t.Fatalf("calls = %d, erwartet %d", calls, DefaultMaxLocalTimeoutRetries+1)
-	}
-	wantSleeps := []time.Duration{DefaultLocalTimeoutRetryWait}
-	if !slices.Equal(slept, wantSleeps) {
-		t.Fatalf("Schlafzeiten bei lokalen Timeouts = %v, erwartet %v (kein 60s/300s/900s Backoff)", slept, wantSleeps)
-	}
-}
-
-func TestPatientFailsFastOnHTTPDateRetryAfter(t *testing.T) {
-	future := time.Now().UTC().Add(2 * time.Hour).Format(http.TimeFormat)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Retry-After", future)
-		http.Error(w, "slow down", http.StatusTooManyRequests)
-	}))
-	defer srv.Close()
-
-	hc := NewClient(nil, core.NewHookRegistry(), srv.Client())
-	hc.Sleep = func(_ context.Context, d time.Duration) error {
-		t.Fatalf("darf bei HTTP-Datum Retry-After > 15m Budget nicht schlafen (d=%s)", d)
-		return nil
-	}
-	_, err := hc.Patient(context.Background(), func(ctx context.Context) (Response, error) {
-		return ChatAPI(ctx, hc, Request{
-			Provider: Provider{Name: "ra-date", URL: srv.URL, HasKey: true},
-			Model:    "m",
-			Messages: []Message{{Role: "user", Content: "hi"}},
-		})
-	})
-	if !errors.Is(err, ErrRetryBudgetExceeded) {
-		t.Fatalf("erwartet ErrRetryBudgetExceeded bei HTTP-Datum Retry-After, bekam: %v", err)
-	}
-}
-
-func TestChatAPIMetadataOnlySSETimeoutStaysLocalTimeout(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, "data: {\"id\":\"1\",\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n")
-		if fl, ok := w.(http.Flusher); ok {
-			fl.Flush()
-		}
-		<-r.Context().Done()
-	}))
-	defer srv.Close()
-
-	client := NewClient(nil, core.NewHookRegistry(), srv.Client())
-	client.SSEIdleTimeout = 40 * time.Millisecond
-
-	_, err := ChatAPI(context.Background(), client, Request{
-		Provider: Provider{Name: "meta", URL: srv.URL, HasKey: true},
-		Model:    "m",
-		Messages: []Message{{Role: "user", Content: "hi"}},
-	})
-	if !errors.Is(err, ErrUnavailable) || !errors.Is(err, ErrLocalTimeout) {
-		t.Fatalf("erwartet ErrUnavailable+ErrLocalTimeout bei Timeout nach reinem Metadaten-Event, bekam: %v", err)
-	}
-	if errors.Is(err, ErrStreamLost) {
-		t.Fatalf("Timeout vor erstem Inhaltstoken darf kein ErrStreamLost sein: %v", err)
-	}
-}
-
-func TestPatientFailsFastOnHugeRetryAfterWithoutOverflow(t *testing.T) {
-	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
-	client := NewClient(nil, core.NewHookRegistry(), nil)
-	client.Now = func() time.Time { return now }
-	client.Sleep = func(_ context.Context, d time.Duration) error {
-		t.Fatalf("darf bei riesigem Retry-After nicht schlafen (d=%s)", d)
-		return nil
-	}
-
-	calls := 0
-	_, err := client.Patient(context.Background(), func(_ context.Context) (Response, error) {
-		calls++
-		// Simuliere > 1s Request-Laufzeit, sodass elapsed + 9223372036s überlaufen würde.
-		now = now.Add(2 * time.Second)
-		capped, raw := parseRetryAfterHeader("999999999999", now)
-		return Response{}, &HTTPError{
-			StatusCode:    http.StatusTooManyRequests,
-			Body:          "rate limit exceeded",
-			RetryAfter:    capped,
-			RawRetryAfter: raw,
-		}
-	})
-	if !errors.Is(err, ErrRetryBudgetExceeded) {
-		t.Fatalf("erwartet ErrRetryBudgetExceeded trotz riesigem Retry-After, bekam: %v", err)
-	}
-	if calls != 1 {
-		t.Fatalf("calls = %d, erwartet 1", calls)
-	}
-}
-
-func TestPatientRetriesDailyLimitWhenRetryAfterFitsBudget(t *testing.T) {
-	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
-	hooks := core.NewHookRegistry()
-	var waitingWaits []time.Duration
-	hooks.After("llm.waiting", 0, func(c *core.Call) error {
-		if len(c.Args) > 0 {
-			if d, ok := c.Args[0].(time.Duration); ok {
-				waitingWaits = append(waitingWaits, d)
-			}
-		}
-		return nil
-	})
-	client := NewClient(nil, hooks, nil)
-	client.MaxRetryAttempts = 2
-	client.Now = func() time.Time { return now }
-	client.RetryJitter = -1
-	var slept []time.Duration
-	client.Sleep = func(_ context.Context, d time.Duration) error {
-		slept = append(slept, d)
-		now = now.Add(d)
-		return nil
-	}
-
-	// Auch bei MaxRetryAttempts=2 und kombiniertem Text ("exceeded your current quota for the daily limit")
-	// wartet Patient bereits vor dem ersten Retry auf Retry-After, statt den letzten Versuch sofort zu verbrennen.
-	resetAt := now.Add(30 * time.Second)
-	calls := 0
-	resp, err := client.Patient(context.Background(), func(_ context.Context) (Response, error) {
-		calls++
-		if now.Before(resetAt) {
-			return Response{}, &HTTPError{
-				StatusCode:    http.StatusTooManyRequests,
-				Body:          "You exceeded your current quota for the daily limit; resets shortly",
-				RetryAfter:    30 * time.Second,
-				RawRetryAfter: 30 * time.Second,
-			}
-		}
-		return Response{Message: Message{Role: "assistant", Content: "ok"}}, nil
-	})
-	if err != nil || resp.Message.Content != "ok" {
-		t.Fatalf("erwartet Erfolg nach Retry-After trotz daily-limit-Text bei MaxRetryAttempts=2, bekam resp=%+v err=%v", resp, err)
-	}
-	if calls != 2 {
-		t.Fatalf("calls = %d, erwartet 2", calls)
-	}
-	if len(slept) != 1 || slept[0] != 30*time.Second {
-		t.Fatalf("slept = %v, erwartet [30s]", slept)
-	}
-	if len(waitingWaits) != 1 || waitingWaits[0] != 30*time.Second {
-		t.Fatalf("llm.waiting = %v, erwartet [30s]", waitingWaits)
-	}
-
-	// Gegentest: Tageslimit mit Retry-After > Budget bricht sofort ab.
-	client2 := NewClient(nil, core.NewHookRegistry(), nil)
-	client2.Now = func() time.Time { return now }
-	client2.Sleep = func(_ context.Context, d time.Duration) error {
-		t.Fatalf("darf bei daily limit mit Retry-After > Budget nicht schlafen (d=%s)", d)
-		return nil
-	}
-	_, err = client2.Patient(context.Background(), func(_ context.Context) (Response, error) {
-		return Response{}, &HTTPError{
-			StatusCode:    http.StatusTooManyRequests,
-			Body:          "daily limit reached",
-			RetryAfter:    maxWaitDuration(),
-			RawRetryAfter: 2 * time.Hour,
-		}
-	})
-	if !errors.Is(err, ErrRetryBudgetExceeded) {
-		t.Fatalf("erwartet ErrRetryBudgetExceeded bei daily limit + 2h Retry-After, bekam: %v", err)
-	}
-
-	// Auch bei MaxRetryDuration=30m, MaxRetryAttempts=2 und Retry-After=1200s (> 900s Cap)
-	// wartet Patient volle 1200s bis zum Reset, statt nach 900s den letzten Versuch zu verbrennen.
-	now3 := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
-	resetAt3 := now3.Add(1200 * time.Second)
-	client3 := NewClient(nil, core.NewHookRegistry(), nil)
-	client3.MaxRetryDuration = 30 * time.Minute
-	client3.MaxRetryAttempts = 2
-	client3.jitterRand = func() float64 { return 0.5 } // Standard-Jitter aktiv (Faktor 1.0)
-	client3.Now = func() time.Time { return now3 }
-	var slept3 []time.Duration
-	client3.Sleep = func(_ context.Context, d time.Duration) error {
-		slept3 = append(slept3, d)
-		now3 = now3.Add(d)
-		return nil
-	}
-	calls3 := 0
-	resp3, err := client3.Patient(context.Background(), func(_ context.Context) (Response, error) {
-		calls3++
-		if now3.Before(resetAt3) {
-			return Response{}, &HTTPError{
-				StatusCode:    http.StatusTooManyRequests,
-				Body:          "daily limit reached",
-				RetryAfter:    maxWaitDuration(),
-				RawRetryAfter: 1200 * time.Second,
-			}
-		}
-		return Response{Message: Message{Role: "assistant", Content: "after-reset"}}, nil
-	})
-	if err != nil || resp3.Message.Content != "after-reset" {
-		t.Fatalf("erwartet Erfolg nach 1200s Reset-Wartezeit, bekam resp=%+v err=%v", resp3, err)
-	}
-	if calls3 != 2 || len(slept3) != 1 || slept3[0] != 1200*time.Second {
-		t.Fatalf("calls=%d slept=%v, erwartet calls=2 slept=[20m0s]", calls3, slept3)
-	}
-
-	// Auch bei aktivem Standard-Jitter, unbegrenztem Zeitbudget (MaxRetryDuration=-1) und MaxRetryAttempts=2
-	// unterschreitet Patient bei Zeitfenster-Quota nicht die 1200s bis zum Reset (kein 900s-Cap durch Jitter).
-	now4 := time.Date(2026, 12, 24, 11, 0, 0, 0, time.UTC)
-	resetAt4 := now4.Add(1200 * time.Second)
-	client4 := NewClient(nil, core.NewHookRegistry(), nil)
-	client4.MaxRetryDuration = -1
-	client4.MaxRetryAttempts = 2
-	client4.jitterRand = func() float64 { return 0 } // minimaler Jitter-Faktor (0.8)
-	client4.Now = func() time.Time { return now4 }
-	var slept4 []time.Duration
-	client4.Sleep = func(_ context.Context, d time.Duration) error {
-		slept4 = append(slept4, d)
-		now4 = now4.Add(d)
-		return nil
-	}
-	calls4 := 0
-	resp4, err := client4.Patient(context.Background(), func(_ context.Context) (Response, error) {
-		calls4++
-		if now4.Before(resetAt4) {
-			return Response{}, &HTTPError{
-				StatusCode:    http.StatusTooManyRequests,
-				Body:          "weekly limit reached",
-				RetryAfter:    maxWaitDuration(),
-				RawRetryAfter: 1200 * time.Second,
-			}
-		}
-		return Response{Message: Message{Role: "assistant", Content: "after-unlimited-reset"}}, nil
-	})
-	if err != nil || resp4.Message.Content != "after-unlimited-reset" {
-		t.Fatalf("erwartet Erfolg nach 1200s Reset-Wartezeit bei MaxRetryDuration=-1, bekam resp=%+v err=%v", resp4, err)
-	}
-	if calls4 != 2 || len(slept4) != 1 || slept4[0] != 1200*time.Second {
-		t.Fatalf("calls=%d slept=%v, erwartet calls=2 slept=[20m0s]", calls4, slept4)
-	}
-}
-
-func TestPatientAbortsImmediatelyOnKimi5HourQuotaWithoutRetryAfter(t *testing.T) {
-	client := NewClient(nil, nil, nil)
-	client.MaxRetryAttempts = 3
-	sleeps := 0
-	client.Sleep = func(_ context.Context, _ time.Duration) error {
-		sleeps++
-		return nil
-	}
-	calls := 0
-	_, err := client.Patient(context.Background(), func(_ context.Context) (Response, error) {
-		calls++
-		return Response{}, &HTTPError{
-			StatusCode: http.StatusTooManyRequests,
-			Body:       `{"error":{"message":"You've reached your 5-hour usage limit. Your quota will reset when the current 5-hour window ends.","type":"exceeded_current_quota_error"}}`,
-		}
-	})
-	if err == nil {
-		t.Fatal("erwartete 429-Fehler bei Kimi-5h-Quota")
-	}
-	if calls != 1 || sleeps != 0 {
-		t.Fatalf("erwartete sofortigen Abbruch ohne Retry/Sleep, bekam calls=%d sleeps=%d err=%v", calls, sleeps, err)
-	}
-}
-
-func TestNormalizeModelIDAndPresetRegisterUnregister(t *testing.T) {
-	cases := map[string]string{
-		"anthropic/claude-sonnet-4-20250514": "claude-sonnet-4",
-		"openai/gpt-5-2026-01-15":            "gpt-5",
-		"gpt-5-99999999":                     "gpt-5-99999999",
-		"  ":                                 "",
-	}
-	for in, want := range cases {
-		if got := NormalizeModelID(in); got != want {
-			t.Fatalf("NormalizeModelID(%q) = %q, erwartet %q", in, got, want)
-		}
-	}
-
 }

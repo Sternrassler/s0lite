@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 
 	"github.com/Sternrassler/s0lite/internal/auth"
 	"github.com/Sternrassler/s0lite/internal/core"
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
-func (a *Adapter) startPKCELogin(cfg *core.Config) (*auth.PKCELoginSession, error) {
+func (a *anthropicAdapter) startPKCELogin(cfg *core.Config) (*auth.PKCELoginSession, error) {
 	clientID := a.clientID(cfg)
 	if clientID == "" {
 		return nil, fmt.Errorf("keine Anthropic-OAuth-Client-ID konfiguriert – bitte %s in .env oder der Umgebung setzen", EnvClientID)
@@ -27,15 +28,15 @@ func (a *Adapter) startPKCELogin(cfg *core.Config) (*auth.PKCELoginSession, erro
 	})
 }
 
-func (a *Adapter) wrapInputRun(call *core.Call, next func() error) error {
+func (a *anthropicAdapter) wrapInputRun(call *core.Call, next func() error) error {
 	return auth.WrapProviderInputRun(call, next, PresetName)
 }
 
-func (a *Adapter) wrapChooseProvider(call *core.Call, next func() error) error {
+func (a *anthropicAdapter) wrapChooseProvider(call *core.Call, next func() error) error {
 	return auth.WrapChooseProvider(call, next, PresetName, a.Config, &a.cfgCache, a.handleChooseProvider)
 }
 
-func (a *Adapter) handleChooseProvider(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
+func (a *anthropicAdapter) handleChooseProvider(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
 	prov, _ := llm.ProviderFromConfig(cfg, PresetName)
 	return auth.HandleChooseAuthMode(ctx, call, cfg, hooks, ui, auth.ChooseAuthModeSpec{
 		PresetName:    PresetName,
@@ -57,7 +58,7 @@ func (a *Adapter) handleChooseProvider(ctx context.Context, call *core.Call, cfg
 	})
 }
 
-func (a *Adapter) handleOAuthLogin(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
+func (a *anthropicAdapter) handleOAuthLogin(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
 	proceed, err := auth.PromptKeepOrNewOAuthLogin(ctx, call, cfg, hooks, ui, tokenSpec, PresetName, "Anthropic", "Claude Subscription OAuth Login", "Bestehender Claude-OAuth-Login gefunden", "Neuen Claude-OAuth-Login starten")
 	if err != nil || !proceed {
 		return err
@@ -65,11 +66,11 @@ func (a *Adapter) handleOAuthLogin(ctx context.Context, call *core.Call, cfg *co
 
 	sess, err := a.startPKCELogin(cfg)
 	if err != nil {
-		return fmt.Errorf("Claude-OAuth-Start fehlgeschlagen: %s", core.SanitizeTerminalText(err.Error()))
+		return fmt.Errorf("Claude-OAuth-Start fehlgeschlagen: %s", termtext.SanitizeTerminalText(err.Error()))
 	}
 	defer sess.Close()
 
-	safeURL := core.SanitizeTerminalText(sess.AuthURL)
+	safeURL := termtext.SanitizeTerminalText(sess.AuthURL)
 	if ui != nil {
 		ui.Write(fmt.Sprintf("Claude-OAuth-Anmeldung im Browser öffnen:\n%s\n", safeURL), core.WriteOptions{})
 	}
@@ -77,7 +78,7 @@ func (a *Adapter) handleOAuthLogin(ctx context.Context, call *core.Call, cfg *co
 	box := core.NewBox()
 	box.Label = "Claude Subscription OAuth Login"
 	box.KeysOnly = true
-	box.Note = core.SanitizeTerminalText("Browser-Login (Esc zum Abbrechen): " + safeURL)
+	box.Note = termtext.SanitizeTerminalText("Browser-Login (Esc zum Abbrechen): " + safeURL)
 
 	loginCtx, loginCancel := context.WithTimeout(ctx, a.effectiveLoginTimeout())
 	defer loginCancel()
@@ -129,7 +130,7 @@ func (a *Adapter) handleOAuthLogin(ctx context.Context, call *core.Call, cfg *co
 		if errors.Is(loginErr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return errors.New("Claude-OAuth-Login fehlgeschlagen: Zeitüberschreitung beim Warten auf die Browser-Anmeldung")
 		}
-		return fmt.Errorf("Claude-OAuth-Login fehlgeschlagen: %s", core.SanitizeTerminalText(loginErr.Error()))
+		return fmt.Errorf("Claude-OAuth-Login fehlgeschlagen: %s", termtext.SanitizeTerminalText(loginErr.Error()))
 	}
 	if errors.Is(dlgErr, context.DeadlineExceeded) {
 		return errors.New("Claude-OAuth-Login fehlgeschlagen: Zeitüberschreitung beim Warten auf die Browser-Anmeldung")

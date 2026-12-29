@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"os"
 	"os/signal"
@@ -179,7 +180,7 @@ type fallbackStreamBuffer struct {
 }
 
 func (f *fallbackStreamBuffer) append(chunk string) {
-	if cleaned := core.SanitizeTerminalText(chunk); cleaned != "" {
+	if cleaned := termtext.SanitizeTerminalText(chunk); cleaned != "" {
 		f.mu.Lock()
 		f.buf.WriteString(cleaned)
 		f.wasStreamed = true

@@ -3,7 +3,6 @@ package kimi
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -75,14 +74,14 @@ type deviceCodeGrant struct {
 	expiresIn  time.Duration
 }
 
-func (a *Adapter) config() *core.Config {
+func (a *kimiAdapter) config() *core.Config {
 	if a == nil {
 		return (*auth.ConfigCache)(nil).Resolve(nil)
 	}
 	return a.cfgCache.Resolve(a.Config)
 }
 
-func (a *Adapter) sleep(ctx context.Context, d time.Duration) error {
+func (a *kimiAdapter) sleep(ctx context.Context, d time.Duration) error {
 	var custom func(context.Context, time.Duration) error
 	if a != nil {
 		custom = a.Sleep
@@ -90,7 +89,7 @@ func (a *Adapter) sleep(ctx context.Context, d time.Duration) error {
 	return auth.SleepContext(ctx, d, custom)
 }
 
-func (a *Adapter) authBaseURL() string {
+func (a *kimiAdapter) authBaseURL() string {
 	if a != nil && strings.TrimSpace(a.AuthBaseURL) != "" {
 		return strings.TrimRight(strings.TrimSpace(a.AuthBaseURL), "/")
 	}
@@ -102,14 +101,14 @@ func (a *Adapter) authBaseURL() string {
 	return DefaultAuthBaseURL
 }
 
-func (a *Adapter) tokenURL() string {
+func (a *kimiAdapter) tokenURL() string {
 	if a != nil && strings.TrimSpace(a.TokenURL) != "" {
 		return strings.TrimSpace(a.TokenURL)
 	}
 	return a.authBaseURL() + DefaultTokenPath
 }
 
-func (a *Adapter) clientID(cfg *core.Config) string {
+func (a *kimiAdapter) clientID(cfg *core.Config) string {
 	var explicit string
 	if a != nil {
 		explicit = a.ClientID
@@ -117,7 +116,7 @@ func (a *Adapter) clientID(cfg *core.Config) string {
 	return auth.ResolveClientID(explicit, EnvClientID, DefaultClientID, cfg)
 }
 
-func (a *Adapter) scopes(cfg *core.Config) []string {
+func (a *kimiAdapter) scopes(cfg *core.Config) []string {
 	var override []string
 	if a != nil {
 		override = a.Scopes
@@ -133,24 +132,13 @@ func isKimiAPIURL(u *url.URL) bool {
 	return auth.IsHTTPSHost(u, "kimi.com", "moonshot.ai", "moonshot.cn")
 }
 
-func isSubscriptionAuthActive(prov llm.Provider, cfg *core.Config, req *http.Request, resolvedKey string, toks auth.EnvTokens) bool {
-	return auth.IsSubscriptionAuthActive(
-		auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg),
-		resolvedKey,
-		req,
-		toks,
-		isKimiAPIURL,
-		"Authorization",
-	)
-}
-
-func (a *Adapter) isOAuthMode(prov llm.Provider, cfg *core.Config, targetURL *url.URL, toks auth.EnvTokens) bool {
-	_, resolvedKey := llm.ResolveProviderKey(cfg, prov)
+func (a *kimiAdapter) isOAuthMode(prov llm.Provider, cfg *core.Config, targetURL *url.URL, toks auth.EnvTokens) bool {
+	_, resolvedKey := llm.ResolveProviderAPIKey(cfg, prov)
 	_, _, hasHdr := llm.ResolveProviderAuthHeader(cfg, prov.Headers, "authorization")
 	return auth.IsOAuthMode(auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg), resolvedKey != "", hasHdr, targetURL, toks, isKimiAPIURL)
 }
 
-func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthReadiness {
+func (a *kimiAdapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthReadiness {
 	prov.Normalize()
 	toks := auth.ReadEnvTokens(cfg, tokenSpec)
 	parsedURL, _ := url.Parse(strings.TrimSpace(prov.URL))

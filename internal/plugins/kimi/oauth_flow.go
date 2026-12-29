@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"net/http"
 	"net/url"
@@ -16,7 +17,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
-func (a *Adapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refreshToken string) (auth.TokenResponse, error) {
+func (a *kimiAdapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refreshToken string) (auth.TokenResponse, error) {
 	clientID := a.clientID(cfg)
 	if clientID == "" {
 		return auth.TokenResponse{}, fmt.Errorf("keine Kimi-OAuth-Client-ID konfiguriert – bitte %s in .env oder der Umgebung setzen", EnvClientID)
@@ -32,7 +33,7 @@ func (a *Adapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refr
 	)
 }
 
-func (a *Adapter) ensureFreshToken(ctx context.Context, cfg *core.Config) (string, error) {
+func (a *kimiAdapter) ensureFreshToken(ctx context.Context, cfg *core.Config) (string, error) {
 	return auth.EnsureFreshEnvToken(ctx, cfg, &a.authMu, auth.RefreshTokenSpec{
 		TokenSpec:      tokenSpec,
 		Now:            a.Now,
@@ -45,7 +46,7 @@ func (a *Adapter) ensureFreshToken(ctx context.Context, cfg *core.Config) (strin
 	})
 }
 
-func (a *Adapter) requestDeviceCodeWithBase(ctx context.Context, cfg *core.Config, httpClient *http.Client, baseURL string) (deviceCodeGrant, error) {
+func (a *kimiAdapter) requestDeviceCodeWithBase(ctx context.Context, cfg *core.Config, httpClient *http.Client, baseURL string) (deviceCodeGrant, error) {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if baseURL == "" {
 		baseURL = a.authBaseURL()
@@ -125,7 +126,7 @@ func (a *Adapter) requestDeviceCodeWithBase(ctx context.Context, cfg *core.Confi
 	}, nil
 }
 
-func (a *Adapter) pollDeviceTokenWithBase(ctx context.Context, cfg *core.Config, httpClient *http.Client, baseURL string, deviceCode string, interval time.Duration) (auth.TokenResponse, error) {
+func (a *kimiAdapter) pollDeviceTokenWithBase(ctx context.Context, cfg *core.Config, httpClient *http.Client, baseURL string, deviceCode string, interval time.Duration) (auth.TokenResponse, error) {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if baseURL == "" {
 		baseURL = a.authBaseURL()
@@ -212,15 +213,15 @@ func (a *Adapter) pollDeviceTokenWithBase(ctx context.Context, cfg *core.Config,
 	}
 }
 
-func (a *Adapter) wrapInputRun(call *core.Call, next func() error) error {
+func (a *kimiAdapter) wrapInputRun(call *core.Call, next func() error) error {
 	return auth.WrapProviderInputRun(call, next, PresetName)
 }
 
-func (a *Adapter) wrapChooseProvider(call *core.Call, next func() error) error {
+func (a *kimiAdapter) wrapChooseProvider(call *core.Call, next func() error) error {
 	return auth.WrapChooseProvider(call, next, PresetName, a.Config, &a.cfgCache, a.handleChooseProvider)
 }
 
-func (a *Adapter) handleChooseProvider(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
+func (a *kimiAdapter) handleChooseProvider(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
 	prov, _ := llm.ProviderFromConfig(cfg, PresetName)
 	return auth.HandleChooseAuthMode(ctx, call, cfg, hooks, ui, auth.ChooseAuthModeSpec{
 		PresetName:    PresetName,
@@ -266,7 +267,7 @@ func formatTTL(d time.Duration) string {
 	return d.Round(time.Second).String()
 }
 
-func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI, targetAuthBaseURL string) error {
+func (a *kimiAdapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI, targetAuthBaseURL string) error {
 	proceed, err := auth.PromptKeepOrNewOAuthLogin(ctx, call, cfg, hooks, ui, tokenSpec, PresetName, "Kimi", "Kimi Subscription OAuth Login", "Bestehender Kimi-OAuth-Login gefunden", "Mit neuem Device-Code anmelden")
 	if err != nil || !proceed {
 		return err
@@ -285,11 +286,11 @@ func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *c
 	}
 	grant, err := a.requestDeviceCodeWithBase(ctx, cfg, httpClient, baseURL)
 	if err != nil {
-		return fmt.Errorf("Kimi-Device-Code-Anfrage fehlgeschlagen: %s", core.SanitizeTerminalText(err.Error()))
+		return fmt.Errorf("Kimi-Device-Code-Anfrage fehlgeschlagen: %s", termtext.SanitizeTerminalText(err.Error()))
 	}
 
-	safeURL := core.SanitizeTerminalText(grant.verifyURL)
-	safeCode := core.SanitizeTerminalText(grant.userCode)
+	safeURL := termtext.SanitizeTerminalText(grant.verifyURL)
+	safeCode := termtext.SanitizeTerminalText(grant.userCode)
 	ttlLabel := formatTTL(grant.expiresIn)
 
 	if ui != nil {
@@ -299,7 +300,7 @@ func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *c
 	box := core.NewBox()
 	box.Label = "Kimi Device Login"
 	box.KeysOnly = true
-	box.Note = core.SanitizeTerminalText(fmt.Sprintf(
+	box.Note = termtext.SanitizeTerminalText(fmt.Sprintf(
 		"Öffne %s und gib Code %s ein (gültig %s). Warte auf Anmeldung (Esc zum Abbrechen)...",
 		safeURL, safeCode, ttlLabel,
 	))
@@ -358,7 +359,7 @@ func (a *Adapter) handleDeviceLogin(ctx context.Context, call *core.Call, cfg *c
 		if errors.Is(loginErr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return errors.New("Kimi-OAuth-Login fehlgeschlagen: Zeitüberschreitung beim Warten auf die Geräte-Anmeldung")
 		}
-		return fmt.Errorf("Kimi-OAuth-Login fehlgeschlagen: %s", core.SanitizeTerminalText(loginErr.Error()))
+		return fmt.Errorf("Kimi-OAuth-Login fehlgeschlagen: %s", termtext.SanitizeTerminalText(loginErr.Error()))
 	}
 	if errors.Is(dlgErr, context.DeadlineExceeded) {
 		return errors.New("Kimi-OAuth-Login fehlgeschlagen: Zeitüberschreitung beim Warten auf die Geräte-Anmeldung")

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
 	"github.com/Sternrassler/s0lite/internal/redact"
 	"slices"
 	"strings"
@@ -12,32 +13,32 @@ import (
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
-type ParsedReviewerOutput struct {
-	Verdict  string          `json:"verdict"`
-	Summary  string          `json:"summary,omitempty"`
-	Findings []ReviewFinding `json:"findings,omitempty"`
-	Gaps     []string        `json:"gaps,omitempty"`
-	Signals  *ReviewSignals  `json:"signals,omitempty"`
+type parsedReviewerOutput struct {
+	Verdict  string                 `json:"verdict"`
+	Summary  string                 `json:"summary,omitempty"`
+	Findings []ReviewFinding        `json:"findings,omitempty"`
+	Gaps     []string               `json:"gaps,omitempty"`
+	Signals  *cascade.ReviewSignals `json:"signals,omitempty"`
 }
 
-// ParseReviewerOutput parst das strukturierte JSON-Urteil einer Reviewer-Antwort strikt fail-closed.
+// parseReviewerOutput parst das strukturierte JSON-Urteil einer Reviewer-Antwort strikt fail-closed.
 // Fehlt das Urteil oder enthält einen unzulässigen Wert (erlaubt: erfuellt | offen | gestoppt),
 // wird ein Fehler zurückgegeben (niemals erfuellt).
-func ParseReviewerOutput(raw string) (ParsedReviewerOutput, error) {
+func parseReviewerOutput(raw string) (parsedReviewerOutput, error) {
 	san := redact.Scan(raw).Text
 	jsonBlob, ok := extractJSONObject(san)
 	if !ok {
-		return ParsedReviewerOutput{}, errors.New("kein strukturiertes JSON-Urteil in der Reviewer-Antwort gefunden")
+		return parsedReviewerOutput{}, errors.New("kein strukturiertes JSON-Urteil in der Reviewer-Antwort gefunden")
 	}
 
-	var parsed ParsedReviewerOutput
+	var parsed parsedReviewerOutput
 	if err := json.Unmarshal([]byte(jsonBlob), &parsed); err != nil {
-		return ParsedReviewerOutput{}, fmt.Errorf("JSON-Urteil ungültig: %w", err)
+		return parsedReviewerOutput{}, fmt.Errorf("JSON-Urteil ungültig: %w", err)
 	}
 
-	_, normVerdict, valid := verdictSeverityRank(parsed.Verdict)
+	_, normVerdict, valid := cascade.VerdictSeverityRank(parsed.Verdict)
 	if !valid {
-		return ParsedReviewerOutput{}, fmt.Errorf("ungültiges Urteil %q (erlaubt: erfuellt, offen, gestoppt)", parsed.Verdict)
+		return parsedReviewerOutput{}, fmt.Errorf("ungültiges Urteil %q (erlaubt: erfuellt, offen, gestoppt)", parsed.Verdict)
 	}
 	parsed.Verdict = normVerdict
 	parsed.Summary = redact.Scan(strings.TrimSpace(parsed.Summary)).Text
@@ -342,7 +343,7 @@ func renderSingleReviewerMarkdown(res *ReviewerResult) string {
 
 func effectiveReviewReasoning(req ReviewerRequest) string {
 	r := strings.TrimSpace(req.Candidate.Reasoning)
-	if req.Round >= 2 && req.Stage < Stage3 {
+	if req.Round >= 2 && req.Stage < cascade.Stage3 {
 		switch strings.ToLower(r) {
 		case "high", "xhigh":
 			return "medium"

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"os"
 	"path/filepath"
 	"slices"
@@ -941,7 +942,7 @@ func TestContextCommandBreakdownCacheReportAndLimitSaving(t *testing.T) {
 		t.Fatalf("Breakdown-Zeilenanzahl = %d, erwartet %d:\n%s", len(breakdownLines), len(breakdown), sections[0])
 	}
 	for i, it := range breakdown {
-		wantLine := fmt.Sprintf("  %3d%% ~%s  %s", calcContextPercent(it.Tokens, 200000), core.Number(it.Tokens), core.SanitizeTerminalText(it.Label))
+		wantLine := fmt.Sprintf("  %3d%% ~%s  %s", calcContextPercent(it.Tokens, 200000), core.Number(it.Tokens), termtext.SanitizeTerminalText(it.Label))
 		if breakdownLines[i] != wantLine {
 			t.Fatalf("Breakdown-Zeile %d = %q, erwartet %q", i, breakdownLines[i], wantLine)
 		}

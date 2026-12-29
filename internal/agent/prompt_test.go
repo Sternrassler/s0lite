@@ -82,8 +82,8 @@ func TestSectionsOrderingFormattingAndChecksums(t *testing.T) {
 		}
 	}
 	// Determinismus prüfen.
-	if checksums["cwd"] != SectionChecksum("Working directory: /tmp") {
-		t.Fatalf("Checksum nicht deterministisch: %q != %q", checksums["cwd"], SectionChecksum("Working directory: /tmp"))
+	if checksums["cwd"] != sectionChecksum("Working directory: /tmp") {
+		t.Fatalf("Checksum nicht deterministisch: %q != %q", checksums["cwd"], sectionChecksum("Working directory: /tmp"))
 	}
 }
 
@@ -156,10 +156,10 @@ func TestRenewDetectsChangedNewAndRemovedSectionsWithoutMutatingSystem(t *testin
 	if _, exists := updated["beta"]; exists {
 		t.Fatalf("Entfernte Section beta darf nicht mehr in meta.sections stehen: %#v", updated)
 	}
-	if updated["cwd"] != SectionChecksum("Working directory: /b") {
+	if updated["cwd"] != sectionChecksum("Working directory: /b") {
 		t.Fatalf("meta.sections[cwd] nicht aktualisiert: %#v", updated)
 	}
-	if updated["gamma"] != SectionChecksum("Gamma neu") {
+	if updated["gamma"] != sectionChecksum("Gamma neu") {
 		t.Fatalf("meta.sections[gamma] fehlt: %#v", updated)
 	}
 }

@@ -35,8 +35,8 @@ type Config struct {
 	ConsolidateReminderDays int           `json:"consolidate_reminder_days"`
 }
 
-// DefaultConfig liefert die sicheren Opt-in-Standardwerte.
-func DefaultConfig() Config {
+// defaultConfig liefert die sicheren Opt-in-Standardwerte.
+func defaultConfig() Config {
 	return Config{
 		Enabled:        false,
 		TimeoutSeconds: DefaultTimeoutSeconds,
@@ -53,11 +53,11 @@ func DefaultConfig() Config {
 	}
 }
 
-// ResolveWritePolicy wertet memory.write_policy vor dem Config-Merge aus:
+// resolveWritePolicy wertet memory.write_policy vor dem Config-Merge aus:
 // Nur ein explizites "auto" in der globalen Config aktiviert auto; eine
 // projektlokale Config darf niemals auf "auto" hochstufen, kann aber auf
 // "confirm" verschärfen.
-func ResolveWritePolicy(globalPolicy, repoPolicy string) string {
+func resolveWritePolicy(globalPolicy, repoPolicy string) string {
 	g := strings.ToLower(strings.TrimSpace(globalPolicy))
 	r := strings.ToLower(strings.TrimSpace(repoPolicy))
 	if g == WritePolicyAuto && r != WritePolicyConfirm {
@@ -66,8 +66,8 @@ func ResolveWritePolicy(globalPolicy, repoPolicy string) string {
 	return WritePolicyConfirm
 }
 
-// ExtractWritePolicyFromJSON liest memory.write_policy aus einem rohen config.json-Blob.
-func ExtractWritePolicyFromJSON(raw []byte) string {
+// extractWritePolicyFromJSON liest memory.write_policy aus einem rohen config.json-Blob.
+func extractWritePolicyFromJSON(raw []byte) string {
 	if len(raw) == 0 {
 		return ""
 	}

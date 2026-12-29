@@ -15,9 +15,9 @@ import (
 )
 
 func TestDeliveryGuardGitTransportProtocolsAndExecutorFallbacks(t *testing.T) {
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 	blockedCases := []struct {
@@ -167,9 +167,9 @@ func TestDeliveryGuardGitTransportProtocolsAndExecutorFallbacks(t *testing.T) {
 }
 
 func TestDeliveryGuardAbbreviatedGitFlagsAndAliasSubstitutionTOCTOU(t *testing.T) {
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 	runTestGit(t, h.repoDir, "config", "alias.co", "checkout")
@@ -381,9 +381,9 @@ func TestDeliveryGuardAbbreviatedGitFlagsAndAliasSubstitutionTOCTOU(t *testing.T
 func TestDeliveryGuardTerminalCwdFallbackAndGhReleaseTargetResolution(t *testing.T) {
 	// 1. AC2: Extension.TerminalCwdFunc direkt und Push nach Shell-Exit mit echtem terminal.Manager.
 	t.Run("TerminalCwdFunc and push after shell exit", func(t *testing.T) {
-		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+		h, _ := setupPassingCommitReview(t)
 		var termCalls atomic.Int32
-		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerMockTerminalTool(h.toolsReg, &termCalls)
 
 		// Ohne terminal.cwd-Hook liefert TerminalCwdFunc direkt das Repo-Verzeichnis.
 		h.reviewExt.TerminalCwdFunc = func(session int) (string, bool) {
@@ -426,9 +426,9 @@ func TestDeliveryGuardTerminalCwdFallbackAndGhReleaseTargetResolution(t *testing
 
 	// 2. AC8 & e575f5b341f4: gh release create/new ohne --target (lokaler Tag / HEAD) und Tag-vs-Target-Konflikt.
 	t.Run("gh release create local tag fallback and target conflict", func(t *testing.T) {
-		h, _, reviewedSHA := setupPassingCommitReview(t, ModeEnforce)
+		h, reviewedSHA := setupPassingCommitReview(t)
 		var termCalls atomic.Int32
-		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerMockTerminalTool(h.toolsReg, &termCalls)
 		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 		runTestGit(t, h.repoDir, "tag", "v1.0.0")
@@ -482,9 +482,9 @@ func TestDeliveryGuardTerminalCwdFallbackAndGhReleaseTargetResolution(t *testing
 
 	// 3. enable, hash -p, cd-Verkettung (nur &&) und Shell-Hintergrundjobs (&).
 	t.Run("enable hash-p cd-semicolon and background jobs", func(t *testing.T) {
-		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+		h, _ := setupPassingCommitReview(t)
 		var termCalls atomic.Int32
-		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerMockTerminalTool(h.toolsReg, &termCalls)
 		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 		runTestGit(t, h.repoDir, "config", "alias.st", "status")
@@ -566,9 +566,9 @@ func TestDeliveryGuardTerminalCwdFallbackAndGhReleaseTargetResolution(t *testing
 	// 4. 63a57496f5c7 / efde489a9af9 / 71a5f91adc7a: Repo-Config (push.recurseSubmodules, push.followTags,
 	//    core.sshCommand, core.hooksPath, remote.*.receivepack) und .git/hooks/pre-push zum Push-Zeitpunkt.
 	t.Run("push repo config and pre-push hook checks", func(t *testing.T) {
-		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+		h, _ := setupPassingCommitReview(t)
 		var termCalls atomic.Int32
-		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerMockTerminalTool(h.toolsReg, &termCalls)
 		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 		cfgPath := filepath.Join(h.repoDir, ".git", "config")
@@ -639,7 +639,7 @@ func TestDeliveryGuardTerminalCwdFallbackAndGhReleaseTargetResolution(t *testing
 		// Ausführbarer .git/hooks/pre-push-Hook blockiert ohne --no-verify und besteht mit --no-verify.
 		prePushPath := filepath.Join(h.repoDir, ".git", "hooks", "pre-push")
 		writeTestFile(t, prePushPath, []byte("#!/bin/sh\nexit 0\n"), 0o755)
-		defer os.Remove(prePushPath)
+		defer func() { _ = os.Remove(prePushPath) }()
 
 		before = termCalls.Load()
 		if res := invokeTerminalTool(t, h.toolsReg, map[string]any{"command": "git push origin HEAD"}); res.OK == nil || *res.OK || termCalls.Load() != before || !strings.Contains(res.Text, "pre-push") {
@@ -654,9 +654,9 @@ func TestDeliveryGuardTerminalCwdFallbackAndGhReleaseTargetResolution(t *testing
 func TestDeliveryGuardInlineGitAliasesAndWorktreeConfigIncludes(t *testing.T) {
 	// 1. 285a335cfd0a (AC6/AC7): git -c alias.* ergänzt Aliase und prüft sie rekursiv statt pauschaler Blockade.
 	t.Run("inline git -c alias expansion and enforcement", func(t *testing.T) {
-		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+		h, _ := setupPassingCommitReview(t)
 		var termCalls atomic.Int32
-		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerMockTerminalTool(h.toolsReg, &termCalls)
 		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 		runTestGit(t, h.repoDir, "config", "alias.st", "status")
@@ -732,9 +732,9 @@ func TestDeliveryGuardInlineGitAliasesAndWorktreeConfigIncludes(t *testing.T) {
 
 	// 2. 68176356d47d / eee35ab922fa: Worktree-Konfigurationsscope (config.worktree) und Includes prüfen.
 	t.Run("worktree config and included command-executing keys blocked on push", func(t *testing.T) {
-		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+		h, _ := setupPassingCommitReview(t)
 		var termCalls atomic.Int32
-		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerMockTerminalTool(h.toolsReg, &termCalls)
 		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 		// Globale Benutzerkonfiguration (z. B. core.editor) darf Push nicht fälschlich blockieren.
@@ -807,9 +807,9 @@ func TestDeliveryGuardInlineGitAliasesAndWorktreeConfigIncludes(t *testing.T) {
 
 	// 3. 7c14da486d04: submodule.recurse=true in Repo-/Worktree-Config, git config und git -c blockieren.
 	t.Run("submodule.recurse blocked in config worktree and inline -c", func(t *testing.T) {
-		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+		h, _ := setupPassingCommitReview(t)
 		var termCalls atomic.Int32
-		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerMockTerminalTool(h.toolsReg, &termCalls)
 		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 		blockedCmds := []struct {
@@ -889,9 +889,9 @@ func TestDeliveryGuardInlineGitAliasesAndWorktreeConfigIncludes(t *testing.T) {
 
 	// 4. ca686f9966c9: Asynchrone Shell-Coprozesse (coproc) als TOCTOU-Vektor fail-closed blockieren.
 	t.Run("coproc background jobs blocked", func(t *testing.T) {
-		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+		h, _ := setupPassingCommitReview(t)
 		var termCalls atomic.Int32
-		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerMockTerminalTool(h.toolsReg, &termCalls)
 		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 		runTestGit(t, h.repoDir, "config", "alias.st", "status")
@@ -935,9 +935,9 @@ func TestDeliveryGuardInlineGitAliasesAndWorktreeConfigIncludes(t *testing.T) {
 func TestDeliveryGuardExternalGitHelperPrecedenceAndAliasTokenization(t *testing.T) {
 	// 1. 87e4115f14b7: Externe git-<Subkommando>-Programme haben Vorrang vor Inline- und Config-Aliasen.
 	t.Run("external git helper precedes inline and config alias", func(t *testing.T) {
-		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+		h, _ := setupPassingCommitReview(t)
 		var termCalls atomic.Int32
-		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerMockTerminalTool(h.toolsReg, &termCalls)
 		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 		execPath := shellguard.QueryGitExecPath(context.Background(), h.repoDir)
@@ -1013,9 +1013,9 @@ func TestDeliveryGuardExternalGitHelperPrecedenceAndAliasTokenization(t *testing
 
 	// 2. dc301154aa83: Git-kompatible Alias-Tokenisierung statt Shell-Redirection/Kommentar-Verlust.
 	t.Run("git alias tokenization preserves redirection-like tokens and comments", func(t *testing.T) {
-		h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+		h, _ := setupPassingCommitReview(t)
 		var termCalls atomic.Int32
-		registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+		registerMockTerminalTool(h.toolsReg, &termCalls)
 		registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 		// Ungeprüften Branch ">unreviewed" anlegen, danach wieder auf den geprüften Branch wechseln.
@@ -1176,9 +1176,9 @@ func TestDeliveryGuardRelativePathLookupAgainstSessionAndTargetCwd(t *testing.T)
 		t.Fatalf("Symlink für git anlegen: %v", err)
 	}
 
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 
 	procCwd, err := os.Getwd()
 	if err != nil {

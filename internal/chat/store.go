@@ -102,8 +102,8 @@ func NewStore(cfg *core.Config, hooks *core.HookRegistry, cmds *core.CommandRegi
 	return s
 }
 
-// GenerateID erzeugt eine zufällige 10-stellige ID aus [a-z0-9] ohne Modulo-Verzerrung (Rejection-Sampling).
-func GenerateID() (string, error) {
+// generateID erzeugt eine zufällige 10-stellige ID aus [a-z0-9] ohne Modulo-Verzerrung (Rejection-Sampling).
+func generateID() (string, error) {
 	const limit = (256 / len(idAlphabet)) * len(idAlphabet)
 	out := make([]byte, IDLength)
 	buf := make([]byte, IDLength*2)
@@ -127,7 +127,7 @@ func GenerateID() (string, error) {
 }
 
 func mustGenerateID() string {
-	id, err := GenerateID()
+	id, err := generateID()
 	if err == nil {
 		return id
 	}
@@ -254,8 +254,8 @@ func (s *Store) resetLocked(id string, isolated bool) {
 	}
 }
 
-// ChatsDir liefert das Basisverzeichnis <HOME>/chats.
-func ChatsDir() string {
+// chatsDir liefert das Basisverzeichnis <HOME>/chats.
+func chatsDir() string {
 	return filepath.Join(core.Home(), "chats")
 }
 
@@ -263,7 +263,7 @@ func ChatsDir() string {
 func (s *Store) Dir() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return filepath.Join(ChatsDir(), s.id)
+	return filepath.Join(chatsDir(), s.id)
 }
 
 // ID liefert die aktuelle Chat-ID.
@@ -460,7 +460,7 @@ func (s *Store) Update(key string, val any) error {
 	}
 	id := s.id
 	persisted := s.persisted
-	dir := filepath.Join(ChatsDir(), id)
+	dir := filepath.Join(chatsDir(), id)
 	metaCopy, _ := cloneAny(s.meta).(map[string]any)
 	s.mu.Unlock()
 
@@ -520,7 +520,7 @@ func (s *Store) Persist() error {
 func (s *Store) persistLocked() error {
 	s.mu.RLock()
 	already := s.persisted
-	dir := filepath.Join(ChatsDir(), s.id)
+	dir := filepath.Join(chatsDir(), s.id)
 	metaCopy, _ := cloneAny(s.meta).(map[string]any)
 	msgs := llm.CloneMessages(s.messages)
 	sb := append([]ScrollbackEvent(nil), s.scrollback...)
@@ -590,7 +590,7 @@ func (s *Store) AppendMessage(msgs ...llm.Message) error {
 	s.mu.RLock()
 	id := s.id
 	persisted := s.persisted
-	dir := filepath.Join(ChatsDir(), id)
+	dir := filepath.Join(chatsDir(), id)
 	s.mu.RUnlock()
 	if persisted && !s.hasActiveLock() {
 		return fmt.Errorf("chat %q hat keine aktivsperre", id)
@@ -618,7 +618,7 @@ func (s *Store) Restart(msgs []llm.Message) error {
 	s.mu.RLock()
 	id := s.id
 	wasPersisted := s.persisted
-	dir := filepath.Join(ChatsDir(), id)
+	dir := filepath.Join(chatsDir(), id)
 	s.mu.RUnlock()
 
 	if !wasPersisted {

@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"os"
 	"path/filepath"
 	"slices"
@@ -44,47 +46,47 @@ type ArtifactDigest struct {
 // sodass UserApproval nachträglich an RunID + RecordSHA256 gebunden werden kann, ohne den Digest
 // zu brechen.
 type ReviewRecord struct {
-	SchemaVersion                 string             `json:"schemaVersion"`
-	RunID                         string             `json:"runId"`
-	RepoID                        string             `json:"repoId"`
-	TaskID                        string             `json:"taskId"`
-	Round                         int                `json:"round"`
-	RecordDir                     string             `json:"recordDir"`
-	CreatedAt                     time.Time          `json:"createdAt"`
-	SnapshotMode                  string             `json:"snapshotMode"`
-	BaseRef                       string             `json:"baseRef,omitempty"`
-	HeadRef                       string             `json:"headRef,omitempty"`
-	BaseSHA                       string             `json:"baseSha,omitempty"`
-	HeadSHA                       string             `json:"headSha,omitempty"`
-	ReviewedHead                  string             `json:"reviewedHead,omitempty"`
-	SnapshotSHA256                string             `json:"snapshotSha256,omitempty"`
-	Stage                         Stage              `json:"stage"`
-	Trigger                       string             `json:"trigger,omitempty"`
-	EffectiveTrigger              string             `json:"effectiveTrigger,omitempty"`
-	Files                         []string           `json:"files,omitempty"`
-	Manifest                      []ManifestEntry    `json:"manifest,omitempty"`
-	Bundles                       []Bundle           `json:"bundles,omitempty"`
-	Objective                     string             `json:"objective,omitempty"`
-	SuccessCriteria               []string           `json:"successCriteria,omitempty"`
-	PreviousRunID                 string             `json:"previousRunId,omitempty"`
-	WriterVendors                 []string           `json:"writerVendors,omitempty"`
-	WriterModels                  []string           `json:"writerModels,omitempty"`
-	SelfCheck                     *SelfCheck         `json:"selfCheck,omitempty"`
-	AllowSameVendorDifferentModel bool               `json:"allowSameVendorDifferentModel,omitempty"`
-	SecondReviewerVerified        bool               `json:"secondReviewerVerified,omitempty"`
-	Reviewers                     []ReviewerResult   `json:"reviewers,omitempty"`
-	CandidatesTried               []CandidateAttempt `json:"candidatesTried,omitempty"`
-	Verdict                       string             `json:"verdict"`
-	Signals                       *ReviewSignals     `json:"signals,omitempty"`
-	Gaps                          []string           `json:"gaps,omitempty"`
-	CoverageDeficit               bool               `json:"coverageDeficit"`
-	CoverageDeficitReasons        []string           `json:"coverageDeficitReasons,omitempty"`
-	DiffSHA256                    string             `json:"diffSha256"`
-	DiffPatchSHA256               string             `json:"diffPatchSha256"`
-	Artifacts                     []ArtifactDigest   `json:"artifacts,omitempty"`
-	BudgetUsage                   BudgetUsage        `json:"budgetUsage"`
-	RecordSHA256                  string             `json:"recordSha256"`
-	UserApproval                  *UserApproval      `json:"userApproval,omitempty"`
+	SchemaVersion                 string                     `json:"schemaVersion"`
+	RunID                         string                     `json:"runId"`
+	RepoID                        string                     `json:"repoId"`
+	TaskID                        string                     `json:"taskId"`
+	Round                         int                        `json:"round"`
+	RecordDir                     string                     `json:"recordDir"`
+	CreatedAt                     time.Time                  `json:"createdAt"`
+	SnapshotMode                  string                     `json:"snapshotMode"`
+	BaseRef                       string                     `json:"baseRef,omitempty"`
+	HeadRef                       string                     `json:"headRef,omitempty"`
+	BaseSHA                       string                     `json:"baseSha,omitempty"`
+	HeadSHA                       string                     `json:"headSha,omitempty"`
+	ReviewedHead                  string                     `json:"reviewedHead,omitempty"`
+	SnapshotSHA256                string                     `json:"snapshotSha256,omitempty"`
+	Stage                         cascade.Stage              `json:"stage"`
+	Trigger                       string                     `json:"trigger,omitempty"`
+	EffectiveTrigger              string                     `json:"effectiveTrigger,omitempty"`
+	Files                         []string                   `json:"files,omitempty"`
+	Manifest                      []gitscope.ManifestEntry   `json:"manifest,omitempty"`
+	Bundles                       []gitscope.Bundle          `json:"bundles,omitempty"`
+	Objective                     string                     `json:"objective,omitempty"`
+	SuccessCriteria               []string                   `json:"successCriteria,omitempty"`
+	PreviousRunID                 string                     `json:"previousRunId,omitempty"`
+	WriterVendors                 []string                   `json:"writerVendors,omitempty"`
+	WriterModels                  []string                   `json:"writerModels,omitempty"`
+	SelfCheck                     *cascade.SelfCheck         `json:"selfCheck,omitempty"`
+	AllowSameVendorDifferentModel bool                       `json:"allowSameVendorDifferentModel,omitempty"`
+	SecondReviewerVerified        bool                       `json:"secondReviewerVerified,omitempty"`
+	Reviewers                     []ReviewerResult           `json:"reviewers,omitempty"`
+	CandidatesTried               []cascade.CandidateAttempt `json:"candidatesTried,omitempty"`
+	Verdict                       string                     `json:"verdict"`
+	Signals                       *cascade.ReviewSignals     `json:"signals,omitempty"`
+	Gaps                          []string                   `json:"gaps,omitempty"`
+	CoverageDeficit               bool                       `json:"coverageDeficit"`
+	CoverageDeficitReasons        []string                   `json:"coverageDeficitReasons,omitempty"`
+	DiffSHA256                    string                     `json:"diffSha256"`
+	DiffPatchSHA256               string                     `json:"diffPatchSha256"`
+	Artifacts                     []ArtifactDigest           `json:"artifacts,omitempty"`
+	BudgetUsage                   BudgetUsage                `json:"budgetUsage"`
+	RecordSHA256                  string                     `json:"recordSha256"`
+	UserApproval                  *cascade.UserApproval      `json:"userApproval,omitempty"`
 }
 
 // EffectiveReviewedHead liefert die zu prüfende Commit-SHA des Reviews.
@@ -101,9 +103,9 @@ func (r ReviewRecord) Clone() ReviewRecord {
 	cp.Files = slices.Clone(r.Files)
 	cp.Manifest = slices.Clone(r.Manifest)
 	if len(r.Bundles) > 0 {
-		cp.Bundles = make([]Bundle, len(r.Bundles))
+		cp.Bundles = make([]gitscope.Bundle, len(r.Bundles))
 		for i, b := range r.Bundles {
-			cp.Bundles[i] = Bundle{
+			cp.Bundles[i] = gitscope.Bundle{
 				Name:  b.Name,
 				Files: slices.Clone(b.Files),
 			}
@@ -127,7 +129,7 @@ func (r ReviewRecord) Clone() ReviewRecord {
 		cp.Reviewers = nil
 	}
 	if len(r.CandidatesTried) > 0 {
-		cp.CandidatesTried = make([]CandidateAttempt, len(r.CandidatesTried))
+		cp.CandidatesTried = make([]cascade.CandidateAttempt, len(r.CandidatesTried))
 		for i, att := range r.CandidatesTried {
 			attCopy := att
 			if att.RateLimits != nil {
@@ -149,11 +151,11 @@ func (r ReviewRecord) Clone() ReviewRecord {
 	return cp
 }
 
-func cloneReviewSignals(s *ReviewSignals) *ReviewSignals {
+func cloneReviewSignals(s *cascade.ReviewSignals) *cascade.ReviewSignals {
 	if s == nil {
 		return nil
 	}
-	cp := &ReviewSignals{}
+	cp := &cascade.ReviewSignals{}
 	if s.ContradictionResolved != nil {
 		v := *s.ContradictionResolved
 		cp.ContradictionResolved = &v
@@ -169,16 +171,16 @@ func cloneReviewSignals(s *ReviewSignals) *ReviewSignals {
 	return cp
 }
 
-// ReviewReportFileName liefert den kanonischen Dateinamen review-r<N>.md für Runde round.
-func ReviewReportFileName(round int) string {
+// reviewReportFileName liefert den kanonischen Dateinamen review-r<N>.md für Runde round.
+func reviewReportFileName(round int) string {
 	if round < 1 {
 		round = 1
 	}
 	return fmt.Sprintf("review-r%d.md", round)
 }
 
-// IsAllowedReviewReportFileName prüft, ob name exakt dem Schema review-r<N>.md (N >= 1) entspricht.
-func IsAllowedReviewReportFileName(name string) bool {
+// isAllowedReviewReportFileName prüft, ob name exakt dem Schema review-r<N>.md (N >= 1) entspricht.
+func isAllowedReviewReportFileName(name string) bool {
 	if !strings.HasPrefix(name, "review-r") || !strings.HasSuffix(name, ".md") {
 		return false
 	}
@@ -193,16 +195,16 @@ func IsAllowedReviewReportFileName(name string) bool {
 	return err == nil && n >= 1
 }
 
-// IsAllowedArtifactFileName prüft, ob name eine zulässige Run-Artefaktdatei ist.
-func IsAllowedArtifactFileName(name string) bool {
+// isAllowedArtifactFileName prüft, ob name eine zulässige Run-Artefaktdatei ist.
+func isAllowedArtifactFileName(name string) bool {
 	if name == RecordFileName || name == DiffPatchFileName {
 		return true
 	}
-	return IsAllowedReviewReportFileName(name)
+	return isAllowedReviewReportFileName(name)
 }
 
-// IsValidSHA256Hex prüft, ob s ein 64-stelliger hexadezimaler SHA-256-Digest ist.
-func IsValidSHA256Hex(s string) bool {
+// isValidSHA256Hex prüft, ob s ein 64-stelliger hexadezimaler SHA-256-Digest ist.
+func isValidSHA256Hex(s string) bool {
 	if len(s) != 64 {
 		return false
 	}
@@ -215,9 +217,9 @@ func IsValidSHA256Hex(s string) bool {
 	return true
 }
 
-// GenerateRunID erzeugt eine unveränderliche, kollisionssichere runId im Format
+// generateRunID erzeugt eine unveränderliche, kollisionssichere runId im Format
 // <timestamp>-<rand> (UTC-Zeitstempel + 8 Bytes crypto/rand als Hex), gültig gemäß ValidatePathSegment.
-func GenerateRunID(now time.Time) (string, error) {
+func generateRunID(now time.Time) (string, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -226,7 +228,7 @@ func GenerateRunID(now time.Time) (string, error) {
 		return "", fmt.Errorf("Zufallsbytes für runId erzeugen: %w", err)
 	}
 	id := fmt.Sprintf("%s-%s", now.UTC().Format("20060102T150405Z"), hex.EncodeToString(rnd[:]))
-	if err := ValidatePathSegment("runId", id); err != nil {
+	if err := cascade.ValidatePathSegment("runId", id); err != nil {
 		return "", err
 	}
 	return id, nil
@@ -305,9 +307,9 @@ func canonicalizeRecordForDigest(rec ReviewRecord) ReviewRecord {
 	return cp
 }
 
-// ComputeRecordSHA256 berechnet den deterministischen SHA-256-Digest über den vollständigen
+// computeRecordSHA256 berechnet den deterministischen SHA-256-Digest über den vollständigen
 // kanonischen Entscheidungsrecord (ohne RecordSHA256 und UserApproval).
-func ComputeRecordSHA256(rec *ReviewRecord) (string, error) {
+func computeRecordSHA256(rec *ReviewRecord) (string, error) {
 	if rec == nil {
 		return "", errors.New("ReviewRecord darf nicht nil sein")
 	}
@@ -319,16 +321,16 @@ func ComputeRecordSHA256(rec *ReviewRecord) (string, error) {
 	return sha256HexBytes(raw), nil
 }
 
-// VerifyRecordDigest prüft fail-closed, ob rec.RecordSHA256 mit dem kanonischen Entscheidungs-Digest übereinstimmt.
-func VerifyRecordDigest(rec *ReviewRecord) error {
+// verifyRecordDigest prüft fail-closed, ob rec.RecordSHA256 mit dem kanonischen Entscheidungs-Digest übereinstimmt.
+func verifyRecordDigest(rec *ReviewRecord) error {
 	if rec == nil {
 		return errors.New("ReviewRecord darf nicht nil sein")
 	}
 	expected := strings.ToLower(strings.TrimSpace(rec.RecordSHA256))
-	if !IsValidSHA256Hex(expected) {
+	if !isValidSHA256Hex(expected) {
 		return fmt.Errorf("ungültiger recordSha256-Digest %q", rec.RecordSHA256)
 	}
-	actual, err := ComputeRecordSHA256(rec)
+	actual, err := computeRecordSHA256(rec)
 	if err != nil {
 		return err
 	}
@@ -338,8 +340,8 @@ func VerifyRecordDigest(rec *ReviewRecord) error {
 	return nil
 }
 
-// ValidateUserApprovalBinding prüft, ob approval strikt an runID und recordSHA256 gebunden ist.
-func ValidateUserApprovalBinding(approval *UserApproval, runID, recordSHA256 string) error {
+// validateUserApprovalBinding prüft, ob approval strikt an runID und recordSHA256 gebunden ist.
+func validateUserApprovalBinding(approval *cascade.UserApproval, runID, recordSHA256 string) error {
 	if approval == nil {
 		return errors.New("userApproval fehlt")
 	}
@@ -351,7 +353,7 @@ func ValidateUserApprovalBinding(approval *UserApproval, runID, recordSHA256 str
 	}
 	gotHash := strings.ToLower(strings.TrimSpace(approval.RecordSHA256))
 	wantHash := strings.ToLower(strings.TrimSpace(recordSHA256))
-	if !IsValidSHA256Hex(gotHash) || gotHash != wantHash {
+	if !isValidSHA256Hex(gotHash) || gotHash != wantHash {
 		return fmt.Errorf("userApproval.recordSha256 %q passt nicht zu recordSha256 %q", approval.RecordSHA256, recordSHA256)
 	}
 	return nil
@@ -359,7 +361,7 @@ func ValidateUserApprovalBinding(approval *UserApproval, runID, recordSHA256 str
 
 // PublishRunInput bündelt alle Eingaben für die atomare Ablage eines Review-Laufs.
 type PublishRunInput struct {
-	Config         Config
+	Config         cascade.Config
 	RepoRoot       string
 	Record         ReviewRecord
 	DiffPatch      string
@@ -376,8 +378,8 @@ type PublishRunResult struct {
 	Record        ReviewRecord
 }
 
-// RenderReviewMarkdown erzeugt einen kompakten, bereinigten Markdown-Bericht für review-r<N>.md.
-func RenderReviewMarkdown(rec *ReviewRecord) string {
+// renderReviewMarkdown erzeugt einen kompakten, bereinigten Markdown-Bericht für review-r<N>.md.
+func renderReviewMarkdown(rec *ReviewRecord) string {
 	if rec == nil {
 		return ""
 	}
@@ -448,20 +450,20 @@ func PublishRun(input PublishRunInput) (PublishRunResult, error) {
 	rec.RecordDir = input.Config.RecordDir
 
 	if strings.TrimSpace(rec.RunID) == "" {
-		genID, err := GenerateRunID(now)
+		genID, err := generateRunID(now)
 		if err != nil {
 			return PublishRunResult{}, err
 		}
 		rec.RunID = genID
-	} else if err := ValidatePathSegment("runId", rec.RunID); err != nil {
+	} else if err := cascade.ValidatePathSegment("runId", rec.RunID); err != nil {
 		return PublishRunResult{}, err
 	}
 
-	if err := ValidatePathSegment("task-id", rec.TaskID); err != nil {
+	if err := cascade.ValidatePathSegment("task-id", rec.TaskID); err != nil {
 		return PublishRunResult{}, err
 	}
-	if input.Config.RecordDir == RecordDirHome || rec.RepoID != "" {
-		if err := ValidatePathSegment("repo-id", rec.RepoID); err != nil {
+	if input.Config.RecordDir == cascade.RecordDirHome || rec.RepoID != "" {
+		if err := cascade.ValidatePathSegment("repo-id", rec.RepoID); err != nil {
 			return PublishRunResult{}, err
 		}
 	}
@@ -490,10 +492,10 @@ func PublishRun(input PublishRunInput) (PublishRunResult, error) {
 		rec.DiffSHA256 = diffPatchSHA
 	}
 
-	reportName := ReviewReportFileName(rec.Round)
+	reportName := reviewReportFileName(rec.Round)
 	rawReport := input.ReviewMarkdown
 	if strings.TrimSpace(rawReport) == "" {
-		rawReport = RenderReviewMarkdown(&rec)
+		rawReport = renderReviewMarkdown(&rec)
 	}
 	sanReport := redact.Scan(rawReport).Text
 	reportBytes := []byte(sanReport)
@@ -524,14 +526,14 @@ func PublishRun(input PublishRunInput) (PublishRunResult, error) {
 		return cmp.Compare(a.Name, b.Name)
 	})
 
-	digest, err := ComputeRecordSHA256(&rec)
+	digest, err := computeRecordSHA256(&rec)
 	if err != nil {
 		return PublishRunResult{}, err
 	}
 	rec.RecordSHA256 = digest
 
 	if rec.UserApproval != nil && rec.UserApproval.Approved {
-		if err := ValidateUserApprovalBinding(rec.UserApproval, rec.RunID, rec.RecordSHA256); err != nil {
+		if err := validateUserApprovalBinding(rec.UserApproval, rec.RunID, rec.RecordSHA256); err != nil {
 			return PublishRunResult{}, err
 		}
 	}
@@ -545,7 +547,7 @@ func PublishRun(input PublishRunInput) (PublishRunResult, error) {
 	runsDir := filepath.Dir(targetDir)
 	dirPerm := os.FileMode(0o755)
 	filePerm := os.FileMode(0o644)
-	if input.Config.RecordDir == RecordDirHome {
+	if input.Config.RecordDir == cascade.RecordDirHome {
 		dirPerm = 0o700
 		filePerm = 0o600
 	}
@@ -622,7 +624,7 @@ func PublishRun(input PublishRunInput) (PublishRunResult, error) {
 // AttachUserApproval bindet eine Benutzerfreigabe strikt an runId + recordSha256 eines bereits
 // veröffentlichten Runs und aktualisiert record.json atomar, ohne den kanonischen Entscheidungs-Digest
 // zu verändern.
-func AttachUserApproval(cfg Config, repoRoot, repoID, taskID, runID string, approval UserApproval) (*ReviewRecord, error) {
+func AttachUserApproval(cfg cascade.Config, repoRoot, repoID, taskID, runID string, approval cascade.UserApproval) (*ReviewRecord, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -662,7 +664,7 @@ func AttachUserApproval(cfg Config, repoRoot, repoID, taskID, runID string, appr
 		if rec.RunID != runID {
 			return fmt.Errorf("record.json runId %q passt nicht zu %q", rec.RunID, runID)
 		}
-		if err := VerifyRecordDigest(&rec); err != nil {
+		if err := verifyRecordDigest(&rec); err != nil {
 			return err
 		}
 
@@ -672,12 +674,12 @@ func AttachUserApproval(cfg Config, repoRoot, repoID, taskID, runID string, appr
 		if !ua.ApprovedAt.IsZero() {
 			ua.ApprovedAt = ua.ApprovedAt.UTC()
 		}
-		if err := ValidateUserApprovalBinding(&ua, rec.RunID, rec.RecordSHA256); err != nil {
+		if err := validateUserApprovalBinding(&ua, rec.RunID, rec.RecordSHA256); err != nil {
 			return err
 		}
 
 		rec.UserApproval = &ua
-		if err := VerifyRecordDigest(&rec); err != nil {
+		if err := verifyRecordDigest(&rec); err != nil {
 			return fmt.Errorf("interner Fehler: userApproval hat Entscheidungs-Digest verändert: %w", err)
 		}
 
@@ -688,7 +690,7 @@ func AttachUserApproval(cfg Config, repoRoot, repoID, taskID, runID string, appr
 		outBytes = append(outBytes, '\n')
 
 		filePerm := os.FileMode(0o644)
-		if cfg.RecordDir == RecordDirHome {
+		if cfg.RecordDir == cascade.RecordDirHome {
 			filePerm = 0o600
 		}
 		tmpFile, err := os.CreateTemp(runDir, ".tmp-record-*.json")

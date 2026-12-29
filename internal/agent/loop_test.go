@@ -415,8 +415,8 @@ func TestLoopAllHooksAndReadyIdleSerialization(t *testing.T) {
 	}()
 
 	select {
-	case <-readyDone:
-		t.Fatal("Ready() durfte vor Turn-Ende nicht zurückkehren")
+	case err := <-readyDone:
+		t.Fatalf("Ready() durfte vor Turn-Ende nicht zurückkehren: %v", err)
 	case <-time.After(30 * time.Millisecond):
 	}
 

@@ -63,24 +63,24 @@ var (
 	DefaultRetryJitter = 0.2
 )
 
-// WaitTier beschreibt eine Zeitstufe des gestuften Retry-Plans WAITS.
-type WaitTier struct {
+// waitTier beschreibt eine Zeitstufe des gestuften Retry-Plans WAITS.
+type waitTier struct {
 	Until time.Duration
 	Wait  time.Duration
 }
 
 // WAITS definiert die Retry-Wartezeiten bei Unavailable:
 // 1. Fehler 0s, danach 60s, ab 15m alle 300s, ab 2h alle 900s.
-var WAITS = []WaitTier{
+var WAITS = []waitTier{
 	{Until: 0, Wait: 0},
 	{Until: 15 * time.Minute, Wait: 60 * time.Second},
 	{Until: 2 * time.Hour, Wait: 300 * time.Second},
 	{Until: math.MaxInt64, Wait: 900 * time.Second},
 }
 
-// WaitForAttempt liefert die Wartezeit aus WAITS für den nullbasierten Fehlversuch attempt
+// waitForAttempt liefert die Wartezeit aus WAITS für den nullbasierten Fehlversuch attempt
 // und die bisher verstrichene Gesamtzeit elapsed.
-func WaitForAttempt(attempt int, elapsed time.Duration) time.Duration {
+func waitForAttempt(attempt int, elapsed time.Duration) time.Duration {
 	if attempt <= 0 {
 		return WAITS[0].Wait
 	}
@@ -452,7 +452,7 @@ func (c *Client) apiFunc(name string) (APIFunc, bool) {
 		}
 	}
 	if key == "chat" {
-		return ChatAPI, true
+		return chatAPI, true
 	}
 	return nil, false
 }
@@ -650,8 +650,8 @@ func ResolveProviderAuthHeader(cfg *core.Config, headers map[string]string, name
 	return "", "", false
 }
 
-// ResolveProviderKey ermittelt Key-Quelle und aufgelösten Wert aus prov.EffectiveKey().
-func ResolveProviderKey(cfg *core.Config, prov Provider) (keySource, resolvedKey string) {
+// ResolveProviderAPIKey ermittelt Key-Quelle und aufgelösten Wert aus prov.EffectiveKey().
+func ResolveProviderAPIKey(cfg *core.Config, prov Provider) (keySource, resolvedKey string) {
 	effectiveKey := strings.TrimSpace(prov.EffectiveKey())
 	if effectiveKey == "" {
 		if prov.HasKey && prov.Key == "" {
@@ -807,7 +807,7 @@ func EvaluateAPIKeyReadiness(cfg *core.Config, prov Provider, headerNames ...str
 			AuthContextHash: BuildAuthContextHash(prov.Name, prov.EffectiveAPI(), prov.URL, AuthModeAPIKey, "header:"+hdrName, hdrVal),
 		}
 	}
-	keySource, resolvedKey := ResolveProviderKey(cfg, prov)
+	keySource, resolvedKey := ResolveProviderAPIKey(cfg, prov)
 	if resolvedKey != "" {
 		return AuthReadiness{
 			Status:          AuthStatusAvailable,

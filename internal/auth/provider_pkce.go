@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"net"
 	"net/http"
@@ -15,12 +16,10 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/Sternrassler/s0lite/internal/core"
 )
 
-// GenerateRandomURLSafe erzeugt numBytes kryptografisch zufällige Bytes als URL-sicheren Base64-String.
-func GenerateRandomURLSafe(numBytes int) (string, error) {
+// generateRandomURLSafe erzeugt numBytes kryptografisch zufällige Bytes als URL-sicheren Base64-String.
+func generateRandomURLSafe(numBytes int) (string, error) {
 	buf := make([]byte, numBytes)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
@@ -28,15 +27,15 @@ func GenerateRandomURLSafe(numBytes int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
-// CodeChallengeS256 berechnet die PKCE-S256-Challenge zu verifier.
-func CodeChallengeS256(verifier string) string {
+// codeChallengeS256 berechnet die PKCE-S256-Challenge zu verifier.
+func codeChallengeS256(verifier string) string {
 	sum := sha256.Sum256([]byte(verifier))
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// BuildAuthURL baut eine OAuth-2.0-Authorization-URL mit PKCE-S256 und optionalen Zusatzparametern.
-func BuildAuthURL(baseAuthURL, clientID, redirectURI, state, challenge string, scopes []string, extraParams map[string]string) (string, error) {
-	cleanBase := core.SanitizeTerminalText(strings.TrimSpace(baseAuthURL))
+// buildAuthURL baut eine OAuth-2.0-Authorization-URL mit PKCE-S256 und optionalen Zusatzparametern.
+func buildAuthURL(baseAuthURL, clientID, redirectURI, state, challenge string, scopes []string, extraParams map[string]string) (string, error) {
+	cleanBase := termtext.SanitizeTerminalText(strings.TrimSpace(baseAuthURL))
 	u, err := url.Parse(cleanBase)
 	if err != nil {
 		return "", fmt.Errorf("ungültige Auth-URL: %w", err)
@@ -93,11 +92,11 @@ type PKCELoginSession struct {
 
 // StartPKCELogin startet einen ephemeren Loopback-Callback-Server (127.0.0.1:0) und erzeugt die Auth-URL.
 func StartPKCELogin(opts PKCELoginOptions) (*PKCELoginSession, error) {
-	verifier, err := GenerateRandomURLSafe(32)
+	verifier, err := generateRandomURLSafe(32)
 	if err != nil {
 		return nil, fmt.Errorf("PKCE-Verifier konnte nicht erzeugt werden: %w", err)
 	}
-	state, err := GenerateRandomURLSafe(24)
+	state, err := generateRandomURLSafe(24)
 	if err != nil {
 		return nil, fmt.Errorf("OAuth-State konnte nicht erzeugt werden: %w", err)
 	}
@@ -119,12 +118,12 @@ func StartPKCELogin(opts PKCELoginOptions) (*PKCELoginSession, error) {
 	expectedHost := fmt.Sprintf("%s:%d", host, tcpAddr.Port)
 	redirectURI := "http://" + expectedHost + "/callback"
 
-	authURL, err := BuildAuthURL(
+	authURL, err := buildAuthURL(
 		opts.BaseAuthURL,
 		opts.ClientID,
 		redirectURI,
 		state,
-		CodeChallengeS256(verifier),
+		codeChallengeS256(verifier),
 		opts.Scopes,
 		opts.ExtraAuthParams,
 	)
@@ -201,9 +200,9 @@ func (s *PKCELoginSession) HandleCallback(w http.ResponseWriter, r *http.Request
 
 	if oauthErr := strings.TrimSpace(q.Get("error")); oauthErr != "" {
 		desc := strings.TrimSpace(q.Get("error_description"))
-		msg := core.SanitizeTerminalText(oauthErr)
+		msg := termtext.SanitizeTerminalText(oauthErr)
 		if desc != "" {
-			msg = core.SanitizeTerminalText(oauthErr + ": " + desc)
+			msg = termtext.SanitizeTerminalText(oauthErr + ": " + desc)
 		}
 		http.Error(w, "OAuth-Fehler: "+msg, http.StatusBadRequest)
 		s.once.Do(func() {

@@ -52,9 +52,9 @@ func ruleConfigIndex(rule RuleSpec, fallback int) int {
 	return fallback
 }
 
-// ValidateRuleReachability prüft gültige Regeln (!rule.invalid) in Evaluationsreihenfolge
+// validateRuleReachability prüft gültige Regeln (!rule.invalid) in Evaluationsreihenfolge
 // deterministisch auf vollständige Beschattung durch frühere Regeln und liefert Warnungen zurück.
-func ValidateRuleReachability(rules []RuleSpec) []string {
+func validateRuleReachability(rules []RuleSpec) []string {
 	if len(rules) < 2 {
 		return nil
 	}

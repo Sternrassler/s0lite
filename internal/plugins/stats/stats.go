@@ -26,8 +26,8 @@ type Extension struct {
 	Store  *Store
 }
 
-// DefaultStorePath resolves <S0LITE_HOME>/stats/counters.json.
-func DefaultStorePath() string {
+// defaultStorePath resolves <S0LITE_HOME>/stats/counters.json.
+func defaultStorePath() string {
 	home := strings.TrimSpace(os.Getenv("S0LITE_HOME"))
 	if home == "" {
 		if uhome, err := os.UserHomeDir(); err == nil && uhome != "" {
@@ -46,7 +46,7 @@ func NewExtension(cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) *Exte
 		Config: cfg,
 		Hooks:  hooks,
 		UI:     ui,
-		Store:  NewStore(DefaultStorePath()),
+		Store:  NewStore(defaultStorePath()),
 	}
 }
 
@@ -69,17 +69,14 @@ func (e *Extension) config() *core.Config {
 	return e.Config
 }
 
+type statsSectionConfig struct {
+	Enabled bool `json:"enabled"`
+}
+
 func (e *Extension) enabled() bool {
-	cfg := e.config()
-	if cfg == nil {
-		return true
-	}
-	if raw, ok := cfg.Get("stats", "enabled"); ok {
-		if b, ok := raw.(bool); ok {
-			return b
-		}
-	}
-	return true
+	sec := statsSectionConfig{Enabled: true}
+	_, _ = core.DecodeSection(e.config(), &sec, "stats")
+	return sec.Enabled
 }
 
 // Record increments a counter when stats collection is enabled.

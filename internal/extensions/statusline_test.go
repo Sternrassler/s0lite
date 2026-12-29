@@ -158,11 +158,11 @@ func TestStatuslinePackNoBreakAndHighlightFirstChar(t *testing.T) {
 		t.Fatalf("Pack Zeilenanzahl = %d, erwartet 2: %#v", len(lines), lines)
 	}
 
-	wantFirst := "\x1b[" + core.Colors["highlight"] + "m~\x1b[0m/work  \x1b[" + core.Colors["highlight"] + "m✻\x1b[0m sonnet-4-5"
+	wantFirst := "\x1b[" + core.ColorSGR("highlight") + "m~\x1b[0m/work  \x1b[" + core.ColorSGR("highlight") + "m✻\x1b[0m sonnet-4-5"
 	if lines[0] != wantFirst {
 		t.Fatalf("Zeile 0 = %q, erwartet %q", lines[0], wantFirst)
 	}
-	wantSecond := "\x1b[" + core.Colors["highlight"] + "m⊞\x1b[0m 12k  \x1b[" + core.Colors["highlight"] + "mT\x1b[0m Demo"
+	wantSecond := "\x1b[" + core.ColorSGR("highlight") + "m⊞\x1b[0m 12k  \x1b[" + core.ColorSGR("highlight") + "mT\x1b[0m Demo"
 	if lines[1] != wantSecond {
 		t.Fatalf("Zeile 1 = %q, erwartet %q", lines[1], wantSecond)
 	}

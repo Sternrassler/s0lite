@@ -131,18 +131,25 @@ func (e *Extension) Search(ctx context.Context, query string, model string) (Res
 		m = DefaultModel
 	}
 
-	payload := map[string]any{
-		"contents": []map[string]any{
-			{
-				"role": "user",
-				"parts": []map[string]any{
-					{"text": q},
-				},
-			},
-		},
-		"tools": []map[string]any{
-			{"google_search": map[string]any{}},
-		},
+	type geminiPart struct {
+		Text string `json:"text"`
+	}
+	type geminiContent struct {
+		Role  string       `json:"role"`
+		Parts []geminiPart `json:"parts"`
+	}
+	type geminiTool struct {
+		GoogleSearch struct{} `json:"google_search"`
+	}
+	payload := struct {
+		Contents []geminiContent `json:"contents"`
+		Tools    []geminiTool    `json:"tools"`
+	}{
+		Contents: []geminiContent{{
+			Role:  "user",
+			Parts: []geminiPart{{Text: q}},
+		}},
+		Tools: []geminiTool{{}},
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -250,8 +257,8 @@ func parseGenerateContentResponse(data []byte) (Result, error) {
 	return Result{Answer: answer, Sources: sources}, nil
 }
 
-// FormatResult formatiert Antwort und Quellen kompakt im Code-Mode-Stil.
-func FormatResult(res Result) string {
+// formatResult formatiert Antwort und Quellen kompakt im Code-Mode-Stil.
+func formatResult(res Result) string {
 	var sb strings.Builder
 	if res.Answer != "" {
 		sb.WriteString(res.Answer)
@@ -283,7 +290,7 @@ func (e *Extension) webSearchTool() tools.Tool {
 			if err != nil {
 				return tools.Result{}, err
 			}
-			return tools.Result{Text: FormatResult(res)}, nil
+			return tools.Result{Text: formatResult(res)}, nil
 		},
 	}
 }
@@ -297,7 +304,7 @@ func (e *Extension) searchCommand() core.Command {
 			if err != nil {
 				return 1, err
 			}
-			core.ResolveUI(e.UI).Write(FormatResult(res)+"\n", core.WriteOptions{})
+			core.ResolveUI(e.UI).Write(formatResult(res)+"\n", core.WriteOptions{})
 			return 0, nil
 		},
 	}

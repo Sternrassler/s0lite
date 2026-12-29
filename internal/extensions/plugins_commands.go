@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,9 +21,9 @@ func (p *PluginsExtension) Report(nodes []ScanNode) string {
 	var lines []string
 	for _, n := range nodes {
 		indent := strings.Repeat("  ", n.Depth)
-		name := core.SanitizeTerminalText(n.Source.Name)
+		name := termtext.SanitizeTerminalText(n.Source.Name)
 		if n.Source.Ref != "" {
-			name += "@" + core.SanitizeTerminalText(n.Source.Ref)
+			name += "@" + termtext.SanitizeTerminalText(n.Source.Ref)
 		}
 
 		status := "new"
@@ -41,20 +42,20 @@ func (p *PluginsExtension) Report(nodes []ScanNode) string {
 
 		line := fmt.Sprintf("%s%s  %s", indent, name, status)
 		if n.Meta.Version != "" {
-			line += "  " + core.SanitizeTerminalText(n.Meta.Version)
+			line += "  " + termtext.SanitizeTerminalText(n.Meta.Version)
 		}
 		if n.Meta.Title != "" {
-			line += "  " + core.SanitizeTerminalText(n.Meta.Title)
+			line += "  " + termtext.SanitizeTerminalText(n.Meta.Title)
 		}
 		if len(n.Problems) > 0 {
 			safeProbs := make([]string, len(n.Problems))
 			for i, prob := range n.Problems {
-				safeProbs[i] = core.SanitizeTerminalText(prob)
+				safeProbs[i] = termtext.SanitizeTerminalText(prob)
 			}
 			line += " ! " + strings.Join(safeProbs, "; ")
 		}
 		if n.Meta.Description != "" {
-			line += " · " + core.SanitizeTerminalText(n.Meta.Description)
+			line += " · " + termtext.SanitizeTerminalText(n.Meta.Description)
 		}
 		lines = append(lines, line)
 	}
@@ -66,22 +67,22 @@ func (p *PluginsExtension) formatPluginListLine(pl core.Plugin, enabled bool, pr
 	if enabled {
 		status = "on"
 	}
-	line := fmt.Sprintf("%s  %s", core.SanitizeTerminalText(pl.Name), status)
+	line := fmt.Sprintf("%s  %s", termtext.SanitizeTerminalText(pl.Name), status)
 	if pl.Meta.Version != "" {
-		line += "  " + core.SanitizeTerminalText(pl.Meta.Version)
+		line += "  " + termtext.SanitizeTerminalText(pl.Meta.Version)
 	}
 	if pl.Meta.Title != "" {
-		line += "  " + core.SanitizeTerminalText(pl.Meta.Title)
+		line += "  " + termtext.SanitizeTerminalText(pl.Meta.Title)
 	}
 	if len(probs) > 0 {
 		safeProbs := make([]string, len(probs))
 		for i, prob := range probs {
-			safeProbs[i] = core.SanitizeTerminalText(prob)
+			safeProbs[i] = termtext.SanitizeTerminalText(prob)
 		}
 		line += " ! " + strings.Join(safeProbs, "; ")
 	}
 	if pl.Meta.Description != "" {
-		line += " · " + core.SanitizeTerminalText(pl.Meta.Description)
+		line += " · " + termtext.SanitizeTerminalText(pl.Meta.Description)
 	}
 	return line
 }
@@ -104,18 +105,18 @@ func (p *PluginsExtension) runList() (int, error) {
 	}
 
 	if len(missing) > 0 {
-		rawCfg, _ := cfg.Get("plugins")
-		cfgMap, _ := rawCfg.(map[string]any)
 		for _, name := range missing {
 			state := ""
-			if enabled, ok := configPluginEnabledValue(cfgMap[name]); ok {
-				if enabled {
-					state = "on  "
-				} else {
-					state = "off  "
+			if rawVal, ok := cfg.Get("plugins", name); ok {
+				if enabled, parsed := core.ParsePluginEnabledValue(rawVal); parsed {
+					if enabled {
+						state = "on  "
+					} else {
+						state = "off  "
+					}
 				}
 			}
-			line := fmt.Sprintf("%s  %snot installed", core.SanitizeTerminalText(name), state)
+			line := fmt.Sprintf("%s  %snot installed", termtext.SanitizeTerminalText(name), state)
 			ui.Write(ui.Cut(line, 0)+"\n", core.WriteOptions{})
 		}
 	}
@@ -133,20 +134,20 @@ func (p *PluginsExtension) buildToggleChoices(found []core.Plugin, cfg *core.Con
 		}
 		var descParts []string
 		if pl.Meta.Version != "" {
-			descParts = append(descParts, core.SanitizeTerminalText(pl.Meta.Version))
+			descParts = append(descParts, termtext.SanitizeTerminalText(pl.Meta.Version))
 		}
 		if pl.Meta.Title != "" {
-			descParts = append(descParts, core.SanitizeTerminalText(pl.Meta.Title))
+			descParts = append(descParts, termtext.SanitizeTerminalText(pl.Meta.Title))
 		}
 		for _, prob := range p.Problems(pl) {
-			descParts = append(descParts, "! "+core.SanitizeTerminalText(prob))
+			descParts = append(descParts, "! "+termtext.SanitizeTerminalText(prob))
 		}
 		if pl.Meta.Description != "" {
-			descParts = append(descParts, core.SanitizeTerminalText(pl.Meta.Description))
+			descParts = append(descParts, termtext.SanitizeTerminalText(pl.Meta.Description))
 		}
 		choices[i] = tui.Choice{
 			Value:       pl.Name,
-			Label:       fmt.Sprintf("[%s] %s", status, core.SanitizeTerminalText(pl.Name)),
+			Label:       fmt.Sprintf("[%s] %s", status, termtext.SanitizeTerminalText(pl.Name)),
 			Description: strings.Join(descParts, " · "),
 			Current:     enabled,
 		}
@@ -267,7 +268,7 @@ func (p *PluginsExtension) runToggleSubcommand(ctx context.Context, name string,
 	if wantEnabled {
 		state = "on"
 	}
-	p.ui().Write(fmt.Sprintf("%s: %s\n", core.SanitizeTerminalText(target.Name), state), core.WriteOptions{})
+	p.ui().Write(fmt.Sprintf("%s: %s\n", termtext.SanitizeTerminalText(target.Name), state), core.WriteOptions{})
 	if prevEnabled != wantEnabled {
 		if err := p.Changed(ctx, fmt.Sprintf("%s %s", target.Name, state)); err != nil {
 			return 1, err
@@ -304,7 +305,7 @@ func (p *PluginsExtension) downloadPlugin(ctx context.Context, src PluginSource,
 	return strings.TrimSpace(rev), nil
 }
 
-func writeInstallInfo(dir string, info InstallInfo) error {
+func writeInstallInfo(dir string, info installInfo) error {
 	encoded, err := json.MarshalIndent(info, "", "  ")
 	if err != nil {
 		return err
@@ -339,17 +340,17 @@ func writeInstallInfo(dir string, info InstallInfo) error {
 	return nil
 }
 
-func readInstallInfo(dir string) (InstallInfo, bool, error) {
+func readInstallInfo(dir string) (installInfo, bool, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, ".install.json"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return InstallInfo{}, false, nil
+			return installInfo{}, false, nil
 		}
-		return InstallInfo{}, false, err
+		return installInfo{}, false, err
 	}
-	var info InstallInfo
+	var info installInfo
 	if err := json.Unmarshal(raw, &info); err != nil {
-		return InstallInfo{}, false, err
+		return installInfo{}, false, err
 	}
 	return info, true, nil
 }
@@ -442,14 +443,14 @@ func (p *PluginsExtension) runInstallSubcommand(ctx context.Context, args []stri
 		if dlErr != nil {
 			return 1, dlErr
 		}
-		if err := writeInstallInfo(destDir, InstallInfo{
+		if err := writeInstallInfo(destDir, installInfo{
 			Source:   n.Source.Canonical(),
 			Revision: rev,
 		}); err != nil {
 			return 1, err
 		}
 		installedNames = append(installedNames, n.Source.Name)
-		ui.Write(fmt.Sprintf("Installed %s (%s)\n", core.SanitizeTerminalText(n.Source.Name), core.SanitizeTerminalText(rev)), core.WriteOptions{})
+		ui.Write(fmt.Sprintf("Installed %s (%s)\n", termtext.SanitizeTerminalText(n.Source.Name), termtext.SanitizeTerminalText(rev)), core.WriteOptions{})
 	}
 
 	if err := p.Changed(ctx, "installed "+strings.Join(installedNames, ", ")); err != nil {
@@ -483,7 +484,7 @@ func (p *PluginsExtension) runUpdateSubcommand(ctx context.Context, name string)
 
 	type candidate struct {
 		plugin core.Plugin
-		info   InstallInfo
+		info   installInfo
 	}
 	var targets []candidate
 
@@ -530,7 +531,7 @@ func (p *PluginsExtension) runUpdateSubcommand(ctx context.Context, name string)
 
 	var updatedNames []string
 	for _, cand := range targets {
-		src, err := ParsePluginSource(cand.info.Source)
+		src, err := parsePluginSource(cand.info.Source)
 		if err != nil {
 			return 1, fmt.Errorf("ungültige Quelle in .install.json für %s: %w", cand.plugin.Name, err)
 		}
@@ -547,10 +548,10 @@ func (p *PluginsExtension) runUpdateSubcommand(ctx context.Context, name string)
 		}
 		if newRev != "" && cand.info.Revision != "" && newRev == cand.info.Revision {
 			_ = os.RemoveAll(stageParent)
-			ui.Write(fmt.Sprintf("%s: aktuell (%s)\n", core.SanitizeTerminalText(cand.plugin.Name), core.SanitizeTerminalText(newRev)), core.WriteOptions{})
+			ui.Write(fmt.Sprintf("%s: aktuell (%s)\n", termtext.SanitizeTerminalText(cand.plugin.Name), termtext.SanitizeTerminalText(newRev)), core.WriteOptions{})
 			continue
 		}
-		if err := writeInstallInfo(stageTarget, InstallInfo{
+		if err := writeInstallInfo(stageTarget, installInfo{
 			Source:   src.Canonical(),
 			Revision: newRev,
 		}); err != nil {
@@ -564,9 +565,9 @@ func (p *PluginsExtension) runUpdateSubcommand(ctx context.Context, name string)
 		_ = os.RemoveAll(stageParent)
 		updatedNames = append(updatedNames, cand.plugin.Name)
 		ui.Write(fmt.Sprintf("%s: aktualisiert (%s -> %s)\n",
-			core.SanitizeTerminalText(cand.plugin.Name),
-			core.SanitizeTerminalText(cand.info.Revision),
-			core.SanitizeTerminalText(newRev),
+			termtext.SanitizeTerminalText(cand.plugin.Name),
+			termtext.SanitizeTerminalText(cand.info.Revision),
+			termtext.SanitizeTerminalText(newRev),
 		), core.WriteOptions{})
 	}
 
@@ -622,7 +623,7 @@ func (p *PluginsExtension) runRemoveSubcommand(ctx context.Context, name string)
 		}
 	}
 
-	p.ui().Write(fmt.Sprintf("Removed %s\n", core.SanitizeTerminalText(trimmed)), core.WriteOptions{})
+	p.ui().Write(fmt.Sprintf("Removed %s\n", termtext.SanitizeTerminalText(trimmed)), core.WriteOptions{})
 	if err := p.Changed(ctx, "removed "+trimmed); err != nil {
 		return 1, err
 	}

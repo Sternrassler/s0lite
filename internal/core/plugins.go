@@ -290,24 +290,55 @@ func (r *PluginRegistry) Found(cwd string) []Plugin {
 	return out
 }
 
-// Enabled prüft anhand von config.plugins.<name> bzw. !meta.Disabled, ob ein Plugin aktiv ist.
-func (r *PluginRegistry) Enabled(p Plugin, cfg *Config) bool {
+// ParsePluginEnabledValue wertet einen plugins.<name>-Eintrag (bool oder Objekt mit enabled/disabled) aus.
+func ParsePluginEnabledValue(val any) (enabled bool, ok bool) {
+	switch v := val.(type) {
+	case bool:
+		return v, true
+	case map[string]any:
+		if en, exists := v["enabled"].(bool); exists {
+			return en, true
+		}
+		if dis, exists := v["disabled"].(bool); exists {
+			return !dis, true
+		}
+	}
+	return false, false
+}
+
+// PluginEnabledInConfig liest plugins.<name> aus cfg und fällt sonst auf defaultEnabled zurück.
+func PluginEnabledInConfig(cfg *Config, name string, defaultEnabled bool) bool {
 	if cfg != nil {
-		if val, ok := cfg.Get("plugins", p.Name); ok {
-			switch v := val.(type) {
-			case bool:
-				return v
-			case map[string]any:
-				if enabled, ok := v["enabled"].(bool); ok {
-					return enabled
-				}
-				if disabled, ok := v["disabled"].(bool); ok {
-					return !disabled
-				}
+		if val, ok := cfg.Get("plugins", name); ok {
+			if en, parsed := ParsePluginEnabledValue(val); parsed {
+				return en
 			}
 		}
 	}
-	return !p.Meta.Disabled
+	return defaultEnabled
+}
+
+// ConfiguredPluginNames liefert die sortierten Schlüsselnamen aus dem Abschnitt "plugins".
+func ConfiguredPluginNames(cfg *Config) []string {
+	if cfg == nil {
+		return nil
+	}
+	var entries map[string]any
+	ok, err := DecodeSection(cfg, &entries, "plugins")
+	if err != nil || !ok || len(entries) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(entries))
+	for name := range entries {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// Enabled prüft anhand von config.plugins.<name> bzw. !meta.Disabled, ob ein Plugin aktiv ist.
+func (r *PluginRegistry) Enabled(p Plugin, cfg *Config) bool {
+	return PluginEnabledInConfig(cfg, p.Name, !p.Meta.Disabled)
 }
 
 func (r *PluginRegistry) updateDisabledState(found []Plugin, enabledSet map[string]bool) {

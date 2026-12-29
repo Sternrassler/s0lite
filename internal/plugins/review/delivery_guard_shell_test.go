@@ -7,9 +7,9 @@ import (
 )
 
 func TestDeliveryGuardShellBuiltinsAndLoopVarProtection(t *testing.T) {
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 	evilDir := t.TempDir()
@@ -115,9 +115,9 @@ func TestDeliveryGuardShellBuiltinsAndLoopVarProtection(t *testing.T) {
 }
 
 func TestDeliveryGuardTimeLoopsArithWaitAndCoproc(t *testing.T) {
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 	evilDir := t.TempDir()
@@ -235,9 +235,9 @@ func TestDeliveryGuardTimeLoopsArithWaitAndCoproc(t *testing.T) {
 }
 
 func TestDeliveryGuardExtendedArithSubscriptsAndDeclareInt(t *testing.T) {
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 	blockedCases := []struct {
@@ -379,9 +379,9 @@ func TestDeliveryGuardExtendedArithSubscriptsAndDeclareInt(t *testing.T) {
 }
 
 func TestDeliveryGuardRecursiveArithAndIndirectBypassProtection(t *testing.T) {
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 	blockedCases := []struct {
@@ -482,9 +482,9 @@ func TestDeliveryGuardRecursiveArithAndIndirectBypassProtection(t *testing.T) {
 }
 
 func TestDeliveryGuardPromptExpansionBuiltinIntAndReadFileProtection(t *testing.T) {
-	h, _, _ := setupPassingCommitReview(t, ModeEnforce)
+	h, _ := setupPassingCommitReview(t)
 	var termCalls atomic.Int32
-	registerMockTerminalTool(h.toolsReg, &termCalls, nil)
+	registerMockTerminalTool(h.toolsReg, &termCalls)
 	registerStaticTerminalCwdHook(h.hooks, map[int]string{0: h.repoDir})
 
 	blockedCases := []struct {

@@ -24,7 +24,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/testutil"
 )
 
-func setupDialogTestEnv(t *testing.T) (*core.Config, *core.HookRegistry, *core.CommandRegistry, *chat.Store, *core.UI, *bytes.Buffer, *bytes.Buffer) {
+func setupDialogTestEnv(t *testing.T) (*core.Config, *core.HookRegistry, *core.CommandRegistry, *chat.Store, *core.UI, *bytes.Buffer) {
 	t.Helper()
 	base := t.TempDir()
 	t.Setenv("HOME", filepath.Join(base, "user"))
@@ -42,11 +42,11 @@ func setupDialogTestEnv(t *testing.T) (*core.Config, *core.HookRegistry, *core.C
 	var stdout, stderr bytes.Buffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
 	store := chat.NewStore(cfg, hooks, cmds, ui)
-	return cfg, hooks, cmds, store, ui, &stdout, &stderr
+	return cfg, hooks, cmds, store, ui, &stdout
 }
 
 func TestDialogsProviderAskSecretUseChangeAndNonTTY(t *testing.T) {
-	cfg, hooks, cmds, _, ui, stdout, _ := setupDialogTestEnv(t)
+	cfg, hooks, cmds, _, ui, stdout := setupDialogTestEnv(t)
 	t.Setenv("OPENAI_API_KEY", "")
 	t.Cleanup(func() {
 		_ = os.Unsetenv("OPENAI_API_KEY")
@@ -192,7 +192,7 @@ func TestDialogsModelAsyncLoadingFreeIDAndNonTTY(t *testing.T) {
 		srv.Close()
 	}()
 
-	cfg, hooks, cmds, _, ui, stdout, _ := setupDialogTestEnv(t)
+	cfg, hooks, cmds, _, ui, stdout := setupDialogTestEnv(t)
 	if err := cfg.Save(map[string]any{
 		"provider": "mock",
 		"providers": map[string]any{
@@ -261,7 +261,7 @@ func TestDialogsModelAsyncLoadingFreeIDAndNonTTY(t *testing.T) {
 }
 
 func TestDialogsReasoningTitleCleanupResumeAndTrust(t *testing.T) {
-	cfg, hooks, cmds, store, ui, stdout, _ := setupDialogTestEnv(t)
+	cfg, hooks, cmds, store, ui, stdout := setupDialogTestEnv(t)
 	if err := cfg.Save(map[string]any{
 		"provider": "openai",
 		"model":    "o3-mini",
@@ -380,8 +380,8 @@ func TestDialogsReasoningTitleCleanupResumeAndTrust(t *testing.T) {
 	hooks.Clear("input.run")
 
 	pr, pw := io.Pipe()
-	defer pr.Close()
-	defer pw.Close()
+	defer func() { _ = pr.Close() }()
+	defer func() { _ = pw.Close() }()
 	var ttyOut, ttyErr bytes.Buffer
 	ttyUI := core.NewUI(pr, &ttyOut, &ttyErr, func() bool { return true })
 	ttyUI.IsStdinTTY = func() bool { return true }
@@ -466,7 +466,7 @@ func TestDialogsReasoningTitleCleanupResumeAndTrust(t *testing.T) {
 
 func TestDialogsProviderSecretMaskingAndSelectionUX(t *testing.T) {
 	// 1. /provider maskiert literale API-Keys in Labels und tui.Choice-Descriptions (ID 094710df50f3)
-	cfg, hooks, cmds, _, ui, _, _ := setupDialogTestEnv(t)
+	cfg, hooks, cmds, _, ui, _ := setupDialogTestEnv(t)
 	const literalSecret = "sk-super-secret-literal-999"
 	if err := cfg.Save(map[string]any{
 		"providers": map[string]any{
@@ -564,7 +564,7 @@ func TestDialogsProviderSecretMaskingAndSelectionUX(t *testing.T) {
 	}
 
 	// 3. Trust-Dialoge wählen sicher 'skip' vor (ID a9af705e93a2)
-	cfgT, hooksT, cmdsT, storeT, uiT, _, _ := setupDialogTestEnv(t)
+	cfgT, hooksT, cmdsT, storeT, uiT, _ := setupDialogTestEnv(t)
 	projDir := filepath.Join(t.TempDir(), "untrusted-proj")
 	if err := os.MkdirAll(filepath.Join(projDir, ".s0lite"), 0o755); err != nil {
 		t.Fatal(err)
@@ -572,8 +572,8 @@ func TestDialogsProviderSecretMaskingAndSelectionUX(t *testing.T) {
 	cfgT.Cwd = projDir
 
 	prT, pwT := io.Pipe()
-	defer prT.Close()
-	defer pwT.Close()
+	defer func() { _ = prT.Close() }()
+	defer func() { _ = pwT.Close() }()
 	var ttyOutT bytes.Buffer
 	ttyUIT := core.NewUI(prT, &ttyOutT, io.Discard, func() bool { return true })
 	ttyUIT.IsStdinTTY = func() bool { return true }

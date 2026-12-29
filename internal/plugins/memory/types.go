@@ -31,21 +31,21 @@ var validAdapterErrorCodes = map[string]bool{
 	ErrConflict:         true,
 }
 
-// Error ist der maschinenlesbare Fehlervertrag des Memory-Plugins.
-type Error struct {
+// memoryError ist der maschinenlesbare Fehlervertrag des Memory-Plugins.
+type memoryError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 }
 
-func (e *Error) Error() string {
+func (e *memoryError) Error() string {
 	if e == nil {
 		return ""
 	}
 	return fmt.Sprintf("memory %s: %s", e.Code, e.Message)
 }
 
-// MemoryItem entspricht dem gemeinsamen Wire-Format aus docs/memory-spec-v1.md §3.2.
-type MemoryItem struct {
+// memoryItem entspricht dem gemeinsamen Wire-Format aus docs/memory-spec-v1.md §3.2.
+type memoryItem struct {
 	ID        string   `json:"id"`
 	Content   string   `json:"content"`
 	Scope     string   `json:"scope"`
@@ -57,22 +57,22 @@ type MemoryItem struct {
 	Source    string   `json:"source,omitempty"`
 }
 
-type RecallItem struct {
-	MemoryItem
+type recallItem struct {
+	memoryItem
 	Score float64 `json:"score"`
 }
 
-type RecallResult struct {
-	Items []RecallItem `json:"items"`
+type recallResult struct {
+	Items []recallItem `json:"items"`
 }
 
-type ForgetResult struct {
+type forgetResult struct {
 	Deleted         bool   `json:"deleted"`
 	ID              string `json:"id"`
 	HistoryRetained bool   `json:"history_retained"`
 }
 
-type ListItem struct {
+type listItem struct {
 	ID        string   `json:"id"`
 	Summary   string   `json:"summary"`
 	Scope     string   `json:"scope"`
@@ -82,21 +82,21 @@ type ListItem struct {
 	CreatedAt string   `json:"created_at"`
 }
 
-type ListResult struct {
-	Items      []ListItem `json:"items"`
+type listResult struct {
+	Items      []listItem `json:"items"`
 	Total      int        `json:"total"`
 	NextOffset *int       `json:"next_offset"`
 }
 
-type GetResult struct {
-	Item MemoryItem `json:"item"`
+type getResult struct {
+	Item memoryItem `json:"item"`
 }
 
-type UpdateResult struct {
-	Item MemoryItem `json:"item"`
+type updateResult struct {
+	Item memoryItem `json:"item"`
 }
 
-type HealthResult struct {
+type healthResult struct {
 	OK                 bool   `json:"ok"`
 	Version            string `json:"version"`
 	HistoryRetained    bool   `json:"history_retained"`
@@ -104,31 +104,31 @@ type HealthResult struct {
 	LastConsolidatedAt string `json:"last_consolidated_at,omitempty"`
 }
 
-// MCPContentBlock bildet das minimale MCP-Tool-Ergebnis-Element ab.
-type MCPContentBlock struct {
+// mcpContentBlock bildet das minimale MCP-Tool-Ergebnis-Element ab.
+type mcpContentBlock struct {
 	Type string `json:"type"`
 	Text string `json:"text"`
 }
 
-// MCPToolResult bildet die MCP-Hülle ab.
-type MCPToolResult struct {
+// mcpToolResult bildet die MCP-Hülle ab.
+type mcpToolResult struct {
 	IsError bool              `json:"isError"`
-	Content []MCPContentBlock `json:"content"`
+	Content []mcpContentBlock `json:"content"`
 }
 
-// DecodeMCPTextPayload validiert die verbindliche content[0]-Text-Hülle.
-func DecodeMCPTextPayload(res MCPToolResult) ([]byte, error) {
+// decodeMCPTextPayload validiert die verbindliche content[0]-Text-Hülle.
+func decodeMCPTextPayload(res mcpToolResult) ([]byte, error) {
 	if len(res.Content) == 0 || res.Content[0].Type != "text" || strings.TrimSpace(res.Content[0].Text) == "" {
-		return nil, &Error{Code: ErrInvalidResponse, Message: "missing text content block"}
+		return nil, &memoryError{Code: ErrInvalidResponse, Message: "missing text content block"}
 	}
 	raw := []byte(res.Content[0].Text)
 	if !json.Valid(raw) {
-		return nil, &Error{Code: ErrInvalidResponse, Message: "content[0].text is not valid JSON"}
+		return nil, &memoryError{Code: ErrInvalidResponse, Message: "content[0].text is not valid JSON"}
 	}
 	if res.IsError {
-		var merr Error
+		var merr memoryError
 		if err := json.Unmarshal(raw, &merr); err != nil || !validAdapterErrorCodes[merr.Code] {
-			return nil, &Error{Code: ErrInvalidResponse, Message: "invalid or unknown adapter error code"}
+			return nil, &memoryError{Code: ErrInvalidResponse, Message: "invalid or unknown adapter error code"}
 		}
 		return nil, &merr
 	}

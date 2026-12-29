@@ -36,12 +36,9 @@ type ReasoningExtension struct {
 
 // NewReasoningExtension erzeugt eine konfigurierte ReasoningExtension.
 func NewReasoningExtension(cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) *ReasoningExtension {
-	if hooks == nil {
-		hooks = core.NewHookRegistry()
-	}
 	return &ReasoningExtension{
 		Config: cfg,
-		Hooks:  hooks,
+		Hooks:  core.EnsureHooks(hooks),
 		UI:     core.ResolveUI(ui),
 	}
 }
@@ -210,13 +207,5 @@ func (r *ReasoningExtension) reasoningCommand() core.Command {
 
 // Plugin liefert das gebündelte reasoning-Plugin für die PluginRegistry.
 func (r *ReasoningExtension) Plugin() core.Plugin {
-	return core.Plugin{
-		Name: "reasoning",
-		Meta: core.PluginMeta{
-			Description: "Reasoning-Steuerung (/reasoning, /thinking, /effort)",
-		},
-		InitWith: func(reg *core.PluginRegistrar) {
-			reg.RegisterCommand(r.reasoningCommand())
-		},
-	}
+	return newCommandPlugin("reasoning", "Reasoning-Steuerung (/reasoning, /thinking, /effort)", r.reasoningCommand())
 }

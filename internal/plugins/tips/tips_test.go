@@ -3,6 +3,7 @@ package tips
 import (
 	"bytes"
 	"context"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"os"
 	"path/filepath"
 	"strings"
@@ -169,7 +170,7 @@ func TestTipsRotationMaxTwoLinesAndMutedPaint(t *testing.T) {
 		if !strings.HasPrefix(r, "\x1b[2m") || !strings.HasSuffix(r, "\x1b[0m") {
 			t.Fatalf("Zeile %d ist nicht in muted gefärbt: %q", i, r)
 		}
-		if w := core.Cells(r); w > 30 {
+		if w := termtext.Cells(r); w > 30 {
 			t.Fatalf("Zeile %d überschreitet Breite 30 (%d): %q", i, w, r)
 		}
 		if strings.Contains(r, "\x1b[31m") {

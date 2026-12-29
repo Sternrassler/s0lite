@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"strings"
 	"sync"
 	"unicode"
@@ -658,37 +659,37 @@ func (b *Box) displayText() string {
 	return b.Text
 }
 
-func (b *Box) visualCursor(width int) (row, col int, spans []wrappedSpan) {
+func (b *Box) visualCursor(width int) (row, col int, spans []termtext.Span) {
 	disp := b.displayText()
-	spans = wrapWithSpans(disp, width)
+	spans = termtext.WrapSpans(disp, width)
 	rs := []rune(disp)
 	row = len(spans) - 1
 	for idx, sp := range spans {
-		if b.Pos >= sp.runeStart && b.Pos <= sp.runeEnd {
+		if b.Pos >= sp.RuneStart && b.Pos <= sp.RuneEnd {
 			row = idx
-			col = core.Cells(string(rs[sp.runeStart:b.Pos]))
+			col = termtext.Cells(string(rs[sp.RuneStart:b.Pos]))
 			return row, col, spans
 		}
-		if idx+1 < len(spans) && b.Pos > sp.runeEnd && b.Pos < spans[idx+1].runeStart {
+		if idx+1 < len(spans) && b.Pos > sp.RuneEnd && b.Pos < spans[idx+1].RuneStart {
 			row = idx
-			col = core.Cells(string(rs[sp.runeStart:sp.runeEnd]))
+			col = termtext.Cells(string(rs[sp.RuneStart:sp.RuneEnd]))
 			return row, col, spans
 		}
 	}
 	last := spans[row]
-	end := max(min(b.Pos, last.runeEnd), last.runeStart)
-	col = core.Cells(string(rs[last.runeStart:end]))
+	end := max(min(b.Pos, last.RuneEnd), last.RuneStart)
+	col = termtext.Cells(string(rs[last.RuneStart:end]))
 	return row, col, spans
 }
 
-func runeIndexAtCol(rs []rune, sp wrappedSpan, targetCol int) int {
+func runeIndexAtCol(rs []rune, sp termtext.Span, targetCol int) int {
 	if targetCol <= 0 {
-		return sp.runeStart
+		return sp.RuneStart
 	}
 	col := 0
-	bestIdx := sp.runeStart
-	for idx := sp.runeStart; idx < sp.runeEnd && idx < len(rs); idx++ {
-		rw := max(core.RuneDisplayWidth(rs[idx]), 0)
+	bestIdx := sp.RuneStart
+	for idx := sp.RuneStart; idx < sp.RuneEnd && idx < len(rs); idx++ {
+		rw := max(termtext.RuneDisplayWidth(rs[idx]), 0)
 		if col+rw > targetCol {
 			break
 		}
@@ -703,7 +704,7 @@ func (b *Box) MoveHome(width int, sel bool) {
 	b.ensureInit()
 	b.GoalCol = -1
 	row, _, spans := b.visualCursor(width)
-	b.applyMove(spans[row].runeStart, sel)
+	b.applyMove(spans[row].RuneStart, sel)
 }
 
 // MoveEnd springt ans Ende der aktuellen visuellen Zeile.
@@ -711,7 +712,7 @@ func (b *Box) MoveEnd(width int, sel bool) {
 	b.ensureInit()
 	b.GoalCol = -1
 	row, _, spans := b.visualCursor(width)
-	b.applyMove(spans[row].runeEnd, sel)
+	b.applyMove(spans[row].RuneEnd, sel)
 }
 
 // MoveUp bewegt den Cursor eine visuelle Zeile nach oben unter Erhalt der Zielspalte.
@@ -748,8 +749,8 @@ func (b *Box) MoveDown(width int, sel bool) bool {
 	return true
 }
 
-// FilterChoices filtert choices anhand aller Wörter aus query (Groß-/Kleinschreibung ignoriert).
-func FilterChoices(choices []Choice, query string) []Choice {
+// filterChoices filtert choices anhand aller Wörter aus query (Groß-/Kleinschreibung ignoriert).
+func filterChoices(choices []Choice, query string) []Choice {
 	words := strings.Fields(strings.ToLower(query))
 	if len(words) == 0 {
 		cp := make([]Choice, len(choices))
@@ -953,7 +954,7 @@ func (b *Box) SelectedChoice() (Choice, bool) {
 		return Choice{}, false
 	}
 	choices, _ := b.Snapshot()
-	filtered := FilterChoices(choices, b.Text)
+	filtered := filterChoices(choices, b.Text)
 	if len(filtered) == 0 {
 		return Choice{}, false
 	}

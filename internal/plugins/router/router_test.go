@@ -5,7 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -173,45 +174,8 @@ func newRouterTestHarness(t *testing.T, initialCfg map[string]any) *routerTestHa
 	}
 }
 
-func writeMockSSE(w http.ResponseWriter, content string) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	chunk, _ := json.Marshal(map[string]any{
-		"choices": []map[string]any{
-			{"delta": map[string]any{"role": "assistant", "content": content}, "finish_reason": "stop"},
-		},
-		"usage": map[string]any{
-			"prompt_tokens":     20,
-			"completion_tokens": 5,
-			"total_tokens":      25,
-		},
-	})
-	_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
-}
-
 func writeMockSSEToolCall(w http.ResponseWriter, id, name, argsJSON string) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	chunk, _ := json.Marshal(map[string]any{
-		"choices": []map[string]any{
-			{
-				"delta": map[string]any{
-					"role": "assistant",
-					"tool_calls": []map[string]any{
-						{
-							"index": 0,
-							"id":    id,
-							"type":  "function",
-							"function": map[string]any{
-								"name":      name,
-								"arguments": argsJSON,
-							},
-						},
-					},
-				},
-				"finish_reason": "tool_calls",
-			},
-		},
-	})
-	_, _ = fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", chunk)
+	testutil.WriteSSEToolCalls(w, testutil.SSEToolCall{ID: id, Name: name, Arguments: argsJSON})
 }
 
 func TestRouterTwoPhaseLLMCurrentAndConfigImmutability(t *testing.T) {
@@ -550,11 +514,11 @@ func TestRouterMultiStepTurnSwitchModelTierAndAgentSections(t *testing.T) {
 		case 1:
 			writeMockSSEToolCall(w, "call_1", "switch_model_tier", `{"tier":"frontier","reason":"tiefe Analyse nötig"}`)
 		case 2:
-			writeMockSSE(w, "erledigt-auto")
+			testutil.WriteSSEText(w, "erledigt-auto")
 		case 3:
 			writeMockSSEToolCall(w, "call_2", "switch_model_tier", `{"tier":"frontier","reason":"nur hinweis"}`)
 		default:
-			writeMockSSE(w, "erledigt-hint")
+			testutil.WriteSSEText(w, "erledigt-hint")
 		}
 	}))
 	defer srv.Close()
@@ -854,8 +818,8 @@ func TestRouterStatuslineInputAboveAndSlashCommands(t *testing.T) {
 			t.Fatalf("erwartete Router-Item auch bei Breite 40, bekam %#v", narrow)
 		}
 		for _, l := range narrow {
-			if core.Cells(l) > 40 {
-				t.Fatalf("Statusline-Zeile überschreitet Terminalbreite 40: cells=%d line=%q", core.Cells(l), l)
+			if termtext.Cells(l) > 40 {
+				t.Fatalf("Statusline-Zeile überschreitet Terminalbreite 40: cells=%d line=%q", termtext.Cells(l), l)
 			}
 		}
 		return nil, nil
@@ -1139,7 +1103,7 @@ func TestRouterHintPersistenceContinueModeSwitchingSanitizationAndNoDoubleRegist
 			requestedModels = append(requestedModels, m)
 		}
 		mu.Unlock()
-		writeMockSSE(w, "ok")
+		testutil.WriteSSEText(w, "ok")
 	}))
 	defer srv.Close()
 

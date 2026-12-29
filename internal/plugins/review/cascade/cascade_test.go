@@ -1,4 +1,4 @@
-package review
+package cascade
 
 import (
 	"context"
@@ -46,30 +46,12 @@ func newCascadeTestSelector(t *testing.T, cfg Config, now time.Time) (*CascadeSe
 }
 
 func registerStaticAuthReady(hooks *core.HookRegistry, statuses map[string]llm.AuthReadiness) {
-	hooks.Before("llm.auth_ready", 0, func(call *core.Call) error {
-		if call == nil || len(call.Args) == 0 {
-			return nil
-		}
-		prov, ok := call.Args[0].(llm.Provider)
-		if !ok {
-			return nil
-		}
-		ar, exists := statuses[prov.Name]
-		if !exists {
-			return nil
-		}
-		if len(call.Args) > 1 {
-			if handled, ok := call.Args[1].(*bool); ok && handled != nil {
-				*handled = true
-			}
-		}
-		if len(call.Args) > 2 {
-			if out, ok := call.Args[2].(*llm.AuthReadiness); ok && out != nil {
-				*out = ar
-			}
-		}
-		call.SetResult(ar)
-		return nil
+	hooks.Before(core.HookLLMAuthReady, 0, func(call *core.Call) error {
+		return llm.HandleAuthReadyHook(
+			call,
+			func(p llm.Provider) bool { _, ok := statuses[p.Name]; return ok },
+			func(p llm.Provider, _ *llm.Client) llm.AuthReadiness { return statuses[p.Name] },
+		)
 	})
 }
 

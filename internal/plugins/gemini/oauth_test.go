@@ -34,7 +34,7 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
 
-func setupGeminiOAuthTestPlugin(t *testing.T, adapter *Adapter) (*core.Config, *core.HookRegistry, *core.CommandRegistry, *core.PluginRegistry) {
+func setupGeminiOAuthTestPlugin(t *testing.T, adapter *geminiAdapter) (*core.Config, *core.HookRegistry, *core.CommandRegistry) {
 	t.Helper()
 	home := filepath.Join(t.TempDir(), "s0home")
 	t.Setenv("HOME", filepath.Join(t.TempDir(), "user"))
@@ -64,7 +64,7 @@ func setupGeminiOAuthTestPlugin(t *testing.T, adapter *Adapter) (*core.Config, *
 		t.Fatal(err)
 	}
 	if adapter == nil {
-		adapter = NewAdapter()
+		adapter = newAdapter()
 	}
 	if adapter.Config == nil {
 		adapter.Config = cfg
@@ -77,11 +77,11 @@ func setupGeminiOAuthTestPlugin(t *testing.T, adapter *Adapter) (*core.Config, *
 	if err := cfg.Reload(); err != nil {
 		t.Fatal(err)
 	}
-	return cfg, hooks, cmds, plugins
+	return cfg, hooks, cmds
 }
 
 func TestGeminiOAuthPresetAndBackwardCompat(t *testing.T) {
-	cfg, _, _, _ := setupGeminiOAuthTestPlugin(t, nil)
+	cfg, _, _ := setupGeminiOAuthTestPlugin(t, nil)
 
 	apiProv, ok := llm.ProviderFromConfig(cfg, PresetName)
 	if !ok {
@@ -151,7 +151,7 @@ func TestGeminiOAuthPKCELoopbackStateAndEnvPersistence(t *testing.T) {
 	}))
 	defer tokenSrv.Close()
 
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	adapter.AuthURL = "https://accounts.example/o/oauth2/v2/auth"
 	adapter.TokenURL = tokenSrv.URL + "/token"
 	adapter.ClientID = "test-client-id"
@@ -159,7 +159,7 @@ func TestGeminiOAuthPKCELoopbackStateAndEnvPersistence(t *testing.T) {
 	adapter.HTTPClient = tokenSrv.Client()
 	adapter.Now = func() time.Time { return fakeNow }
 
-	cfg, _, _, _ := setupGeminiOAuthTestPlugin(t, adapter)
+	cfg, _, _ := setupGeminiOAuthTestPlugin(t, adapter)
 
 	sess, err := adapter.startPKCELogin(cfg)
 	if err != nil {
@@ -301,13 +301,13 @@ func TestGeminiOAuthAutoRefreshSkipMissingAndConcurrency(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	adapter.TokenURL = srv.URL + "/token"
 	adapter.ClientID = "cid"
 	adapter.HTTPClient = srv.Client()
 	adapter.Now = func() time.Time { return fakeNow }
 
-	cfg, hooks, _, _ := setupGeminiOAuthTestPlugin(t, adapter)
+	cfg, hooks, _ := setupGeminiOAuthTestPlugin(t, adapter)
 	prov, ok := llm.ProviderFromConfig(cfg, OAuthPresetName)
 	if !ok {
 		t.Fatal("gemini-oauth Preset fehlt")
@@ -420,10 +420,10 @@ func TestGeminiOAuthBearerVsAPIKeyHeaders(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	adapter.Now = func() time.Time { return fakeNow }
 
-	cfg, hooks, _, _ := setupGeminiOAuthTestPlugin(t, adapter)
+	cfg, hooks, _ := setupGeminiOAuthTestPlugin(t, adapter)
 	if err := cfg.SetEnv(EnvAccessToken, "ya29.sub-token"); err != nil {
 		t.Fatal(err)
 	}
@@ -560,15 +560,15 @@ func TestGeminiOAuthChooseProviderDialogKeepNewEscCLINoLoginAndSanitize(t *testi
 	}))
 	defer tokenSrv.Close()
 
-	adapter := NewAdapter()
-	// Enthält gezielt Steuersequenzen zur Prüfung von core.SanitizeTerminalText.
+	adapter := newAdapter()
+	// Enthält gezielt Steuersequenzen zur Prüfung von termtext.SanitizeTerminalText.
 	adapter.AuthURL = "https://auth.example/o/oauth2/v2/auth\x1b]0;evil\x07\x1b[31m"
 	adapter.TokenURL = tokenSrv.URL + "/token"
 	adapter.ClientID = "dialog-client"
 	adapter.HTTPClient = tokenSrv.Client()
 	adapter.Now = func() time.Time { return fakeNow }
 
-	cfg, hooks, cmds, _ := setupGeminiOAuthTestPlugin(t, adapter)
+	cfg, hooks, cmds := setupGeminiOAuthTestPlugin(t, adapter)
 	var stdout, stderr bytes.Buffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
 	modelExt := extensions.NewModelExtension(cfg, hooks, llm.NewClient(cfg, hooks, tokenSrv.Client()), ui)
@@ -771,8 +771,8 @@ func TestGeminiOAuthErrorPathsExpiryClientIDSuppressionAndCallback(t *testing.T)
 	}
 
 	// 2. Fehlende Client-ID bricht vor Listener-Start klar mit Hinweis auf GOOGLE_OAUTH_CLIENT_ID ab.
-	noClientAdapter := NewAdapter()
-	noClientCfg, _, _, _ := setupGeminiOAuthTestPlugin(t, noClientAdapter)
+	noClientAdapter := newAdapter()
+	noClientCfg, _, _ := setupGeminiOAuthTestPlugin(t, noClientAdapter)
 	if _, err := noClientAdapter.startPKCELogin(noClientCfg); err == nil ||
 		!strings.Contains(err.Error(), EnvClientID) ||
 		!strings.Contains(err.Error(), EnvClientSecret) {
@@ -813,14 +813,14 @@ func TestGeminiOAuthErrorPathsExpiryClientIDSuppressionAndCallback(t *testing.T)
 	}))
 	defer srv.Close()
 
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	adapter.AuthURL = "https://auth.example/o/oauth2/v2/auth"
 	adapter.TokenURL = srv.URL + "/token"
 	adapter.ClientID = "test-cid"
 	adapter.HTTPClient = srv.Client()
 	adapter.Now = func() time.Time { return fakeNow }
 
-	cfg, hooks, _, _ := setupGeminiOAuthTestPlugin(t, adapter)
+	cfg, hooks, _ := setupGeminiOAuthTestPlugin(t, adapter)
 	client := llm.NewClient(cfg, hooks, srv.Client())
 	oauthProv, _ := llm.ProviderFromConfig(cfg, OAuthPresetName)
 	oauthProv.URL = srv.URL
@@ -1001,7 +1001,7 @@ func TestGeminiOAuthConfigConsistencyWithoutInjectedConfig(t *testing.T) {
 
 	// Adapter.Config bleibt bewusst nil (Produktionsmodus): onConfigLoad/onChooseProvider und onLLMAuth
 	// müssen dieselbe *core.Config (mit localDir/.env) verwenden.
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	adapter.TokenURL = srv.URL + "/token"
 	adapter.ClientID = "prod-client"
 	adapter.HTTPClient = srv.Client()
@@ -1045,9 +1045,9 @@ func TestGeminiOAuthConfigConsistencyWithoutInjectedConfig(t *testing.T) {
 
 func TestGeminiCheckAuthReadyOAuthAndPrecedenceScenarios(t *testing.T) {
 	fakeNow := time.Unix(1_750_000_000, 0)
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	adapter.Now = func() time.Time { return fakeNow }
-	cfg, hooks, _, _ := setupGeminiOAuthTestPlugin(t, adapter)
+	cfg, hooks, _ := setupGeminiOAuthTestPlugin(t, adapter)
 
 	failHTTP := &http.Client{
 		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {

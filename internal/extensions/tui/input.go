@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"os"
 	"os/signal"
@@ -25,7 +26,7 @@ type InputExtension struct {
 
 	// Live enthält veränderliche Zeilen über der Box. SGR- und Cut-Sequenzen bleiben
 	// beim Rendern erhalten; Aufrufer müssen nicht vertrauenswürdigen Text vorab
-	// (z. B. via core.SanitizeTerminalText) bereinigen.
+	// (z. B. via termtext.SanitizeTerminalText) bereinigen.
 	Live       []string
 	Keys       map[string]KeyHandler
 	AskingFunc func() bool
@@ -196,7 +197,7 @@ func (i *InputExtension) Asking() bool {
 // Screen gibt den aktiven Screen-Wrapper zurück (oder legt ihn bei Bedarf an).
 func (i *InputExtension) Screen() *Screen {
 	if i == nil {
-		return NewScreen(io.Discard)
+		return newScreen(io.Discard)
 	}
 	i.mu.Lock()
 	if i.screen != nil {
@@ -216,7 +217,7 @@ func (i *InputExtension) Screen() *Screen {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if i.screen == nil {
-		s := NewScreen(out)
+		s := newScreen(out)
 		s.onRedraw = i.Refresh
 		s.onLayout = i.layoutForScreen
 		i.screen = s
@@ -249,7 +250,7 @@ func (i *InputExtension) LayoutMarked(text, mark string, width int) string {
 		}
 		trailingNL := strings.HasSuffix(t, "\n")
 		trimmed := strings.TrimSuffix(t, "\n")
-		wrapped := core.WrapText(trimmed, w)
+		wrapped := termtext.WrapText(trimmed, w)
 		out := strings.Join(wrapped, "\n")
 		if trailingNL {
 			out += "\n"
@@ -288,14 +289,14 @@ func (i *InputExtension) ClearLive() {
 
 // Above sammelt optionale Zeilen über der Box über den Hook core.HookInputAbove.
 // SGR- und Cut-Sequenzen bleiben beim Rendern erhalten; Hook-Geber sind dafür
-// verantwortlich, nicht vertrauenswürdigen Text vorab zu bereinigen (z. B. via core.SanitizeTerminalText).
+// verantwortlich, nicht vertrauenswürdigen Text vorab zu bereinigen (z. B. via termtext.SanitizeTerminalText).
 func (i *InputExtension) Above(box *Box) []string {
 	return i.collectHookLines(core.HookInputAbove, box)
 }
 
 // Notes sammelt optionale Notiz-Zeilen über der Box über den Hook core.HookInputNotes.
 // SGR- und Cut-Sequenzen bleiben beim Rendern erhalten; Hook-Geber sind dafür
-// verantwortlich, nicht vertrauenswürdigen Text vorab zu bereinigen (z. B. via core.SanitizeTerminalText).
+// verantwortlich, nicht vertrauenswürdigen Text vorab zu bereinigen (z. B. via termtext.SanitizeTerminalText).
 func (i *InputExtension) Notes() []string {
 	return i.collectHookLines(core.HookInputNotes, nil)
 }

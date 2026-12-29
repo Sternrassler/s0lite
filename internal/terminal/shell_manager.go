@@ -29,7 +29,7 @@ type Manager struct {
 	spillWriteFn   func(string, []byte, os.FileMode) error
 
 	mu     sync.Mutex
-	shells map[int]*Shell
+	shells map[int]*shell
 	ended  []BackgroundCompletion
 }
 
@@ -47,7 +47,7 @@ func NewManager(hooks *core.HookRegistry, ui *core.UI) *Manager {
 		times:          DefaultTimes(),
 		maxOutput:      MaxOutputChars,
 		spillThreshold: DefaultSpillThresholdChars,
-		shells:         make(map[int]*Shell),
+		shells:         make(map[int]*shell),
 	}
 }
 
@@ -143,7 +143,7 @@ func (m *Manager) MaxOutput() int {
 	return m.maxOutput
 }
 
-func (m *Manager) getOrCreateShell(session int) *Shell {
+func (m *Manager) getOrCreateShell(session int) *shell {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if sh, ok := m.shells[session]; ok {
@@ -218,7 +218,7 @@ func (m *Manager) executeRaw(ctx context.Context, req Request) Result {
 	}
 
 	times := m.Times()
-	var sh *Shell
+	var sh *shell
 	for {
 		cand := m.getOrCreateShell(req.Session)
 		select {
@@ -373,7 +373,7 @@ func (m *Manager) executeRaw(ctx context.Context, req Request) Result {
 // RunningSessions liefert alle aktuell laufenden Sessions aufsteigend nach Session-ID sortiert.
 func (m *Manager) RunningSessions() []SessionInfo {
 	m.mu.Lock()
-	shells := make([]*Shell, 0, len(m.shells))
+	shells := make([]*shell, 0, len(m.shells))
 	for _, sh := range m.shells {
 		shells = append(shells, sh)
 	}
@@ -412,7 +412,7 @@ func (m *Manager) RunningCount() int {
 // HasBackgroundSessions meldet, ob mindestens eine Session aktuell im Hintergrund läuft.
 func (m *Manager) HasBackgroundSessions() bool {
 	m.mu.Lock()
-	shells := make([]*Shell, 0, len(m.shells))
+	shells := make([]*shell, 0, len(m.shells))
 	for _, sh := range m.shells {
 		shells = append(shells, sh)
 	}
@@ -465,7 +465,7 @@ func (m *Manager) closeShells(permanent bool) {
 	}
 	oldSpillDir, retiredBucket, spillWait := m.detachSpillDirLocked()
 	m.spillSeq = 0
-	shells := make([]*Shell, 0, len(m.shells))
+	shells := make([]*shell, 0, len(m.shells))
 	for id, sh := range m.shells {
 		shells = append(shells, sh)
 		delete(m.shells, id)
@@ -478,7 +478,7 @@ func (m *Manager) closeShells(permanent bool) {
 	drainAndRemoveSpillDir(oldSpillDir, retiredBucket, spillWait)
 }
 
-func (sh *Shell) drainNotifyLocked() {
+func (sh *shell) drainNotifyLocked() {
 	if sh.notifyCh == nil {
 		return
 	}
@@ -488,7 +488,7 @@ func (sh *Shell) drainNotifyLocked() {
 	}
 }
 
-func (sh *Shell) handleRunningRequestLocked(ctx context.Context, req Request, times TimesConfig) Result {
+func (sh *shell) handleRunningRequestLocked(ctx context.Context, req Request, times TimesConfig) Result {
 	if req.Input != "" {
 		pty := sh.pty
 		if pty == nil || pty.Master == nil {

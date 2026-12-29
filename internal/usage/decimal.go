@@ -18,13 +18,13 @@ type Decimal struct {
 	exp   int
 }
 
-// NewDecimal liefert coeff * 10^exp.
-func NewDecimal(coeff int64, exp int) Decimal {
+// newDecimal liefert coeff * 10^exp.
+func newDecimal(coeff int64, exp int) Decimal {
 	return Decimal{coeff: big.NewInt(coeff), exp: exp}
 }
 
-// DecimalFromInt liefert Decimal(n) mit Exponent 0.
-func DecimalFromInt(n *big.Int) Decimal {
+// decimalFromInt liefert Decimal(n) mit Exponent 0.
+func decimalFromInt(n *big.Int) Decimal {
 	if n == nil {
 		return Decimal{}
 	}
@@ -207,8 +207,8 @@ func (d Decimal) String() string {
 	return sign + intPart + fracPart + expPart
 }
 
-// DecimalFromRat wandelt einen Bruch in ein Decimal ohne nachgestellte Nullen um.
-func DecimalFromRat(value *big.Rat) Decimal {
+// decimalFromRat wandelt einen Bruch in ein Decimal ohne nachgestellte Nullen um.
+func decimalFromRat(value *big.Rat) Decimal {
 	if value == nil || value.Sign() == 0 {
 		return Decimal{}
 	}
@@ -241,8 +241,8 @@ func pyStrip(s string) string {
 	return strings.TrimFunc(s, pyIsSpace)
 }
 
-// ParseDecimalText parst endliche Dezimalliterale exakt als *big.Rat.
-func ParseDecimalText(s string) *big.Rat {
+// usageParseDecimalText parst endliche Dezimalliterale exakt als *big.Rat.
+func usageParseDecimalText(s string) *big.Rat {
 	return parseDecimalText(pyStrip(s))
 }
 

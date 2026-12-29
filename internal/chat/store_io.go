@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"os"
 	"path/filepath"
@@ -30,10 +31,10 @@ func (s *Store) Cleanup(days int) (int, error) {
 	defer s.opMu.Unlock()
 
 	var errs []error
-	if entries, readErr := os.ReadDir(ChatsDir()); readErr == nil {
+	if entries, readErr := os.ReadDir(chatsDir()); readErr == nil {
 		for _, entry := range entries {
 			if entry.IsDir() && strings.HasPrefix(entry.Name(), ".deleting-") {
-				if err := os.RemoveAll(filepath.Join(ChatsDir(), entry.Name())); err != nil {
+				if err := os.RemoveAll(filepath.Join(chatsDir(), entry.Name())); err != nil {
 					errs = append(errs, err)
 				}
 			}
@@ -46,7 +47,7 @@ func (s *Store) Cleanup(days int) (int, error) {
 		return 0, errors.Join(errs...)
 	}
 
-	base := ChatsDir()
+	base := chatsDir()
 	activeID := s.ID()
 	deleted := 0
 
@@ -438,11 +439,11 @@ func readInputsFile(path string) ([]string, error) {
 }
 
 func sanitizeDisplayText(s string) string {
-	return core.SanitizeTerminalText(s)
+	return termtext.SanitizeTerminalText(s)
 }
 
 func sanitizeSingleLine(s string) string {
-	return core.SanitizeSingleLineTrimmed(s)
+	return termtext.SanitizeSingleLineTrimmed(s)
 }
 
 func quoteCommandPath(path string) string {

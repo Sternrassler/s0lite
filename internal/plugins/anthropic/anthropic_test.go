@@ -19,7 +19,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/llm"
 )
 
-func setupAnthropicTestPlugin(t *testing.T) (*core.Config, *core.HookRegistry, *core.PluginRegistry) {
+func setupAnthropicTestPlugin(t *testing.T) (*core.Config, *core.HookRegistry) {
 	t.Helper()
 	home := filepath.Join(t.TempDir(), "s0home")
 	t.Setenv("HOME", filepath.Join(t.TempDir(), "user"))
@@ -40,11 +40,11 @@ func setupAnthropicTestPlugin(t *testing.T) (*core.Config, *core.HookRegistry, *
 	if err := cfg.Reload(); err != nil {
 		t.Fatal(err)
 	}
-	return cfg, hooks, plugins
+	return cfg, hooks
 }
 
 func TestAnthropicPresetAuthModelsAndMaxTokensCaching(t *testing.T) {
-	cfg, hooks, _ := setupAnthropicTestPlugin(t)
+	cfg, hooks := setupAnthropicTestPlugin(t)
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test-key")
 
 	prov, ok := llm.ProviderFromConfig(cfg, "anthropic")
@@ -134,7 +134,7 @@ func TestAnthropicPresetAuthModelsAndMaxTokensCaching(t *testing.T) {
 }
 
 func TestAnthropicMessagesTurnMergingToolsImagesCacheCallingAndThinkingRoundtrip(t *testing.T) {
-	cfg, hooks, _ := setupAnthropicTestPlugin(t)
+	cfg, hooks := setupAnthropicTestPlugin(t)
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
 
 	var capturedPayloads []map[string]any
@@ -209,7 +209,7 @@ func TestAnthropicMessagesTurnMergingToolsImagesCacheCallingAndThinkingRoundtrip
 	})
 
 	client := llm.NewClient(cfg, hooks, srv.Client())
-	prov := Preset()
+	prov := preset()
 	prov.URL = srv.URL
 
 	var streamedText, streamedThink strings.Builder
@@ -322,7 +322,7 @@ func TestAnthropicMessagesTurnMergingToolsImagesCacheCallingAndThinkingRoundtrip
 }
 
 func TestAnthropicThinking400RecoveryRefusalAndStreamErrors(t *testing.T) {
-	cfg, hooks, _ := setupAnthropicTestPlugin(t)
+	cfg, hooks := setupAnthropicTestPlugin(t)
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
 
 	// 1. HTTP 400 wegen ungültigem thinking-Block -> einmalige Wiederholung ohne gespeicherte Blöcke
@@ -353,7 +353,7 @@ func TestAnthropicThinking400RecoveryRefusalAndStreamErrors(t *testing.T) {
 	defer recoverySrv.Close()
 
 	client := llm.NewClient(cfg, hooks, recoverySrv.Client())
-	prov := Preset()
+	prov := preset()
 	prov.URL = recoverySrv.URL
 
 	resp, err := client.Complete(context.Background(), llm.Request{
@@ -448,7 +448,7 @@ func TestAnthropicThinking400RecoveryRefusalAndStreamErrors(t *testing.T) {
 }
 
 func TestAnthropicCacheCreationSplitAndRateLimitHeaders(t *testing.T) {
-	cfg, hooks, _ := setupAnthropicTestPlugin(t)
+	cfg, hooks := setupAnthropicTestPlugin(t)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
@@ -516,7 +516,7 @@ func TestAnthropicCacheCreationSplitAndRateLimitHeaders(t *testing.T) {
 
 func TestAnthropicRateLimitEvidenceAndAPIKeyReadiness(t *testing.T) {
 	fixedNow := time.Date(2026, 12, 17, 14, 0, 0, 0, time.UTC)
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	adapter.Now = func() time.Time { return fixedNow }
 
 	home := filepath.Join(t.TempDir(), "s0home")
@@ -618,7 +618,7 @@ func TestAnthropicMessageStartOnlySSETimeoutStaysLocalTimeout(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	client := llm.NewClient(nil, core.NewHookRegistry(), srv.Client())
 	client.SSEIdleTimeout = 40 * time.Millisecond
 
@@ -651,7 +651,7 @@ func TestAnthropicCachesRateLimitsOn429AndServesHook(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	adapter.Now = func() time.Time { return now }
 	hooks := core.NewHookRegistry()
 	plugins := core.NewPluginRegistry()

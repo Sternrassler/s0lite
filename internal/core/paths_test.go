@@ -277,7 +277,7 @@ func TestTrustUsesFlockOnTrustJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("trust.json öffnen fehlgeschlagen: %v", err)
 	}
-	defer trustFile.Close()
+	defer func() { _ = trustFile.Close() }()
 
 	if err := syscall.Flock(int(trustFile.Fd()), syscall.LOCK_EX); err != nil {
 		t.Fatalf("Flock auf trust.json fehlgeschlagen: %v", err)
@@ -711,7 +711,7 @@ func TestLockedSerializesGoroutinesAndHoldsFlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer probe.Close()
+	defer func() { _ = probe.Close() }()
 	if err := syscall.Flock(int(probe.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		t.Fatalf("flock nach Locked nicht freigegeben: %v", err)
 	}

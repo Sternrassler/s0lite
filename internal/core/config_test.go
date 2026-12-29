@@ -198,7 +198,7 @@ func TestClosestSaveAndForget(t *testing.T) {
 }
 
 func TestEnvParseBootstrapStartedEnvSetEnvAndResolve(t *testing.T) {
-	parsed := ParseEnv(`
+	parsed := parseEnv(`
 # Kommentar
 SIMPLE=wert
 export EXPORTED = "hallo welt # kein kommentar"
@@ -570,7 +570,7 @@ func TestStartedEnvPreservedAcrossMultipleConfigs(t *testing.T) {
 	if _, leaked := cfg2.StartedEnv["S0LITE_MULTI_ENV_VAR"]; leaked {
 		t.Fatal("cfg2.StartedEnv darf keine zuvor per .env geladene Variable enthalten")
 	}
-	if _, leaked := StartedEnv["S0LITE_MULTI_ENV_VAR"]; leaked {
+	if _, leaked := StartedEnvSnapshot()["S0LITE_MULTI_ENV_VAR"]; leaked {
 		t.Fatal("globales StartedEnv darf keine zuvor per .env geladene Variable enthalten")
 	}
 	if err := cfg2.ApplyEnv(); err != nil {
@@ -598,8 +598,8 @@ func TestStartedEnvPreservesOriginalValueAcrossSetEnv(t *testing.T) {
 	if cfg1.StartedEnv["S0LITE_ORIG_KEY"] != "original" {
 		t.Fatalf("cfg1.StartedEnv[S0LITE_ORIG_KEY] = %q, erwartet \"original\"", cfg1.StartedEnv["S0LITE_ORIG_KEY"])
 	}
-	if StartedEnv["S0LITE_ORIG_KEY"] != "original" {
-		t.Fatalf("StartedEnv[S0LITE_ORIG_KEY] = %q, erwartet \"original\"", StartedEnv["S0LITE_ORIG_KEY"])
+	if StartedEnvSnapshot()["S0LITE_ORIG_KEY"] != "original" {
+		t.Fatalf("StartedEnvSnapshot()[S0LITE_ORIG_KEY] = %q, erwartet \"original\"", StartedEnvSnapshot()["S0LITE_ORIG_KEY"])
 	}
 
 	if err := cfg1.SetEnv("S0LITE_ORIG_KEY", "neu"); err != nil {
@@ -619,13 +619,13 @@ func TestStartedEnvPreservesOriginalValueAcrossSetEnv(t *testing.T) {
 	if cfg2.StartedEnv["S0LITE_ORIG_KEY"] != "original" {
 		t.Fatalf("cfg2.StartedEnv[S0LITE_ORIG_KEY] = %q, erwartet \"original\"", cfg2.StartedEnv["S0LITE_ORIG_KEY"])
 	}
-	if StartedEnv["S0LITE_ORIG_KEY"] != "original" {
-		t.Fatalf("globales StartedEnv[S0LITE_ORIG_KEY] = %q, erwartet \"original\"", StartedEnv["S0LITE_ORIG_KEY"])
+	if StartedEnvSnapshot()["S0LITE_ORIG_KEY"] != "original" {
+		t.Fatalf("globales StartedEnvSnapshot()[S0LITE_ORIG_KEY] = %q, erwartet \"original\"", StartedEnvSnapshot()["S0LITE_ORIG_KEY"])
 	}
 	if _, leaked := cfg2.StartedEnv["S0LITE_MISSING_SETENV"]; leaked {
 		t.Fatal("cfg2.StartedEnv darf keine ursprünglich fehlende SetEnv-Variable enthalten")
 	}
-	if _, leaked := StartedEnv["S0LITE_MISSING_SETENV"]; leaked {
+	if _, leaked := StartedEnvSnapshot()["S0LITE_MISSING_SETENV"]; leaked {
 		t.Fatal("globales StartedEnv darf keine ursprünglich fehlende SetEnv-Variable enthalten")
 	}
 
@@ -640,8 +640,8 @@ func TestStartedEnvPreservesOriginalValueAcrossSetEnv(t *testing.T) {
 	if cfg3.StartedEnv["S0LITE_ORIG_KEY"] != "original" {
 		t.Fatalf("cfg3.StartedEnv[S0LITE_ORIG_KEY] = %q, erwartet \"original\"", cfg3.StartedEnv["S0LITE_ORIG_KEY"])
 	}
-	if StartedEnv["S0LITE_ORIG_KEY"] != "original" {
-		t.Fatalf("globales StartedEnv[S0LITE_ORIG_KEY] nach zweitem SetEnv = %q, erwartet \"original\"", StartedEnv["S0LITE_ORIG_KEY"])
+	if StartedEnvSnapshot()["S0LITE_ORIG_KEY"] != "original" {
+		t.Fatalf("globales StartedEnvSnapshot()[S0LITE_ORIG_KEY] nach zweitem SetEnv = %q, erwartet \"original\"", StartedEnvSnapshot()["S0LITE_ORIG_KEY"])
 	}
 }
 

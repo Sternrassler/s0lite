@@ -17,9 +17,9 @@ import (
 )
 
 func errResult(err error) tools.Result {
-	var merr *Error
+	var merr *memoryError
 	if !errors.As(err, &merr) {
-		merr = &Error{Code: ErrUnavailable, Message: err.Error()}
+		merr = &memoryError{Code: ErrUnavailable, Message: err.Error()}
 	}
 	b, _ := json.Marshal(merr)
 	return tools.Result{Text: string(b), OK: new(false)}
@@ -45,12 +45,12 @@ func (e *Extension) resolveScope(toolName string, args map[string]any) (string, 
 	var projectID string
 	if reqScope == "" || reqScope == ScopeProject || reqScope == ScopeAll {
 		var err error
-		projectID, err = ResolveProjectID(e.cwd())
+		projectID, err = resolveProjectID(e.cwd())
 		if err != nil {
 			return "", "", err
 		}
 	}
-	return ValidateAndBindScope(toolName, reqScope, e.Isolate, projectID)
+	return validateAndBindScope(toolName, reqScope, e.Isolate, projectID)
 }
 
 func (e *Extension) cwd() string {
@@ -100,7 +100,7 @@ func (e *Extension) recallTool() tools.Tool {
 		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
 			query := tools.StringArg(args, "query")
 			if query == "" {
-				return errResult(&Error{Code: ErrInvalidArgument, Message: "query is required"}), nil
+				return errResult(&memoryError{Code: ErrInvalidArgument, Message: "query is required"}), nil
 			}
 			scope, pid, err := e.resolveScope("recall", args)
 			if err != nil {
@@ -124,11 +124,11 @@ func (e *Extension) recallTool() tools.Tool {
 			if err != nil {
 				return errResult(err), nil
 			}
-			res, err := UnmarshalResult[RecallResult](raw)
+			res, err := unmarshalResult[recallResult](raw)
 			if err != nil {
 				return errResult(err), nil
 			}
-			if err := ValidateRecallResult(scope, pid, res); err != nil {
+			if err := validateRecallResult(scope, pid, res); err != nil {
 				return errResult(err), nil
 			}
 			return okResult(raw), nil
@@ -150,14 +150,14 @@ func (e *Extension) rememberTool() tools.Tool {
 		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
 			content := tools.StringArg(args, "content")
 			if content == "" {
-				return errResult(&Error{Code: ErrInvalidArgument, Message: "content is required"}), nil
+				return errResult(&memoryError{Code: ErrInvalidArgument, Message: "content is required"}), nil
 			}
 			scope, pid, err := e.resolveScope("remember", args)
 			if err != nil {
 				return errResult(err), nil
 			}
 			kind := tools.StringArg(args, "kind")
-			if err := CheckWriteGate(e.Config.WritePolicy, e.Interactive, e.Confirm, WriteRequest{
+			if err := checkWriteGate(e.Config.WritePolicy, e.Interactive, e.Confirm, WriteRequest{
 				Operation: "remember",
 				Scope:     scope,
 				Kind:      kind,
@@ -201,13 +201,13 @@ func (e *Extension) forgetTool() tools.Tool {
 		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
 			id := tools.StringArg(args, "id")
 			if id == "" {
-				return errResult(&Error{Code: ErrInvalidArgument, Message: "id is required"}), nil
+				return errResult(&memoryError{Code: ErrInvalidArgument, Message: "id is required"}), nil
 			}
 			scope, pid, err := e.resolveScope("forget", args)
 			if err != nil {
 				return errResult(err), nil
 			}
-			if err := CheckWriteGate(e.Config.WritePolicy, e.Interactive, e.Confirm, WriteRequest{
+			if err := checkWriteGate(e.Config.WritePolicy, e.Interactive, e.Confirm, WriteRequest{
 				Operation: "forget",
 				Scope:     scope,
 				TargetID:  id,
@@ -222,11 +222,11 @@ func (e *Extension) forgetTool() tools.Tool {
 			if err != nil {
 				return errResult(err), nil
 			}
-			res, err := UnmarshalResult[ForgetResult](raw)
+			res, err := unmarshalResult[forgetResult](raw)
 			if err != nil {
 				return errResult(err), nil
 			}
-			if err := ValidateForgetResult(id, res); err != nil {
+			if err := validateForgetResult(id, res); err != nil {
 				return errResult(err), nil
 			}
 			return okResult(raw), nil
@@ -269,11 +269,11 @@ func (e *Extension) listTool() tools.Tool {
 			if err != nil {
 				return errResult(err), nil
 			}
-			res, err := UnmarshalResult[ListResult](raw)
+			res, err := unmarshalResult[listResult](raw)
 			if err != nil {
 				return errResult(err), nil
 			}
-			if err := ValidateListResult(scope, pid, offset, res); err != nil {
+			if err := validateListResult(scope, pid, offset, res); err != nil {
 				return errResult(err), nil
 			}
 			return okResult(raw), nil
@@ -292,7 +292,7 @@ func (e *Extension) getTool() tools.Tool {
 		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
 			id := tools.StringArg(args, "id")
 			if id == "" {
-				return errResult(&Error{Code: ErrInvalidArgument, Message: "id is required"}), nil
+				return errResult(&memoryError{Code: ErrInvalidArgument, Message: "id is required"}), nil
 			}
 			scope, pid, err := e.resolveScope("get", args)
 			if err != nil {
@@ -306,11 +306,11 @@ func (e *Extension) getTool() tools.Tool {
 			if err != nil {
 				return errResult(err), nil
 			}
-			res, err := UnmarshalResult[GetResult](raw)
+			res, err := unmarshalResult[getResult](raw)
 			if err != nil {
 				return errResult(err), nil
 			}
-			if err := ValidateIDItem(id, scope, pid, res.Item); err != nil {
+			if err := validateIDItem(id, scope, pid, res.Item); err != nil {
 				return errResult(err), nil
 			}
 			return okResult(raw), nil
@@ -332,19 +332,19 @@ func (e *Extension) updateTool() tools.Tool {
 		Run: func(ctx context.Context, args map[string]any) (tools.Result, error) {
 			id := tools.StringArg(args, "id")
 			if id == "" {
-				return errResult(&Error{Code: ErrInvalidArgument, Message: "id is required"}), nil
+				return errResult(&memoryError{Code: ErrInvalidArgument, Message: "id is required"}), nil
 			}
 			content := tools.StringArg(args, "content")
 			kind := tools.StringArg(args, "kind")
 			tags, hasTags := args["tags"]
 			if content == "" && kind == "" && !hasTags {
-				return errResult(&Error{Code: ErrInvalidArgument, Message: "at least one field (content, kind, tags) is required"}), nil
+				return errResult(&memoryError{Code: ErrInvalidArgument, Message: "at least one field (content, kind, tags) is required"}), nil
 			}
 			scope, pid, err := e.resolveScope("update", args)
 			if err != nil {
 				return errResult(err), nil
 			}
-			if err := CheckWriteGate(e.Config.WritePolicy, e.Interactive, e.Confirm, WriteRequest{
+			if err := checkWriteGate(e.Config.WritePolicy, e.Interactive, e.Confirm, WriteRequest{
 				Operation: "update",
 				Scope:     scope,
 				Kind:      kind,
@@ -370,11 +370,11 @@ func (e *Extension) updateTool() tools.Tool {
 			if err != nil {
 				return errResult(err), nil
 			}
-			res, err := UnmarshalResult[UpdateResult](raw)
+			res, err := unmarshalResult[updateResult](raw)
 			if err != nil {
 				return errResult(err), nil
 			}
-			if err := ValidateIDItem(id, scope, pid, res.Item); err != nil {
+			if err := validateIDItem(id, scope, pid, res.Item); err != nil {
 				return errResult(err), nil
 			}
 			return okResult(raw), nil
@@ -417,7 +417,7 @@ func (e *Extension) healthTool() tools.Tool {
 			if err != nil {
 				return errResult(err), nil
 			}
-			if _, err := UnmarshalResult[HealthResult](raw); err != nil {
+			if _, err := unmarshalResult[healthResult](raw); err != nil {
 				return errResult(err), nil
 			}
 			return okResult(raw), nil
@@ -436,7 +436,7 @@ func (e *Extension) ShouldShowDreamReminder(ctx context.Context, nowFunc func() 
 	if err != nil {
 		return "", false
 	}
-	h, err := UnmarshalResult[HealthResult](raw)
+	h, err := unmarshalResult[healthResult](raw)
 	if err != nil || !h.OK || strings.TrimSpace(h.LastConsolidatedAt) == "" {
 		return "", false
 	}
@@ -501,7 +501,7 @@ func (e *Extension) preloadStartupBlock(ctx context.Context) string {
 	}
 
 	q := strings.TrimSpace(e.Config.Preload.Query)
-	var items []RecallItem
+	var items []recallItem
 	if q == "" {
 		items = e.recallPreloadItems(ctx, scope, pid, "", "procedural", lim)
 	}
@@ -511,10 +511,10 @@ func (e *Extension) preloadStartupBlock(ctx context.Context) string {
 		}
 		items = e.recallPreloadItems(ctx, scope, pid, q, "", lim)
 	}
-	return FormatPreload(items, budget*4)
+	return formatPreload(items, budget*4)
 }
 
-func (e *Extension) recallPreloadItems(ctx context.Context, scope, pid, query, kind string, limit int) []RecallItem {
+func (e *Extension) recallPreloadItems(ctx context.Context, scope, pid, query, kind string, limit int) []recallItem {
 	args := map[string]any{
 		"query": query,
 		"scope": scope,
@@ -530,8 +530,8 @@ func (e *Extension) recallPreloadItems(ctx context.Context, scope, pid, query, k
 	if err != nil {
 		return nil
 	}
-	res, err := UnmarshalResult[RecallResult](raw)
-	if err != nil || ValidateRecallResult(scope, pid, res) != nil {
+	res, err := unmarshalResult[recallResult](raw)
+	if err != nil || validateRecallResult(scope, pid, res) != nil {
 		return nil
 	}
 	return res.Items

@@ -18,7 +18,7 @@ import (
 	"github.com/Sternrassler/s0lite/internal/core"
 )
 
-func writeJSONLineResponse(conn net.Conn, resp SessionResponse) {
+func writeJSONLineResponse(conn net.Conn, resp sessionResponse) {
 	data, err := json.Marshal(resp)
 	if err != nil {
 		data = []byte(`{"ok":false,"error":"Antwort konnte nicht serialisiert werden","code":1}`)
@@ -36,7 +36,7 @@ func (s *SessionExtension) handleConn(conn net.Conn) {
 		if errors.Is(err, io.EOF) {
 			return
 		}
-		writeJSONLineResponse(conn, SessionResponse{
+		writeJSONLineResponse(conn, sessionResponse{
 			OK:    false,
 			Error: err.Error(),
 			Code:  1,
@@ -52,7 +52,7 @@ func (s *SessionExtension) handleConn(conn net.Conn) {
 
 	var raw map[string]any
 	if err := json.Unmarshal(trimmed, &raw); err != nil || raw == nil {
-		writeJSONLineResponse(conn, SessionResponse{
+		writeJSONLineResponse(conn, sessionResponse{
 			OK:    false,
 			Error: "ungültige JSON-Line-Nachricht",
 			Code:  1,
@@ -65,19 +65,19 @@ func (s *SessionExtension) handleConn(conn net.Conn) {
 		return s.handleReceiveDefault(callCtx, raw), nil
 	}, raw, conn)
 
-	var resp SessionResponse
+	var resp sessionResponse
 	if hookErr != nil {
-		resp = SessionResponse{
+		resp = sessionResponse{
 			OK:    false,
 			Error: hookErr.Error(),
 			Code:  1,
 		}
-	} else if r, ok := res.(SessionResponse); ok {
+	} else if r, ok := res.(sessionResponse); ok {
 		resp = r
-	} else if rp, ok := res.(*SessionResponse); ok && rp != nil {
+	} else if rp, ok := res.(*sessionResponse); ok && rp != nil {
 		resp = *rp
 	} else {
-		resp = SessionResponse{
+		resp = sessionResponse{
 			OK:   true,
 			Code: 0,
 		}
@@ -115,10 +115,10 @@ func extractArgvFromMap(raw map[string]any) ([]string, string) {
 	return nil, ""
 }
 
-func (s *SessionExtension) handleReceiveDefault(ctx context.Context, raw map[string]any) SessionResponse {
+func (s *SessionExtension) handleReceiveDefault(ctx context.Context, raw map[string]any) sessionResponse {
 	msgType, _ := raw["type"].(string)
 	if msgType != "command" {
-		return SessionResponse{
+		return sessionResponse{
 			OK:    false,
 			Error: fmt.Sprintf("unbekannter Nachrichtentyp %q", msgType),
 			Code:  1,
@@ -127,7 +127,7 @@ func (s *SessionExtension) handleReceiveDefault(ctx context.Context, raw map[str
 
 	argv, text := extractArgvFromMap(raw)
 	if len(argv) == 0 && strings.TrimSpace(text) == "" {
-		return SessionResponse{
+		return sessionResponse{
 			OK:    false,
 			Error: "kein Befehl angegeben",
 			Code:  1,
@@ -174,7 +174,7 @@ func (s *SessionExtension) handleReceiveDefault(ctx context.Context, raw map[str
 			errStr = runErr.Error()
 		}
 	}
-	return SessionResponse{
+	return sessionResponse{
 		OK:     runErr == nil && code == 0,
 		Output: outStr,
 		Error:  errStr,
@@ -228,7 +228,7 @@ func ForwardSessionCommand(ctx context.Context, sessionID string, argv []string,
 		}
 	}()
 
-	reqBytes, err := json.Marshal(SessionMessage{
+	reqBytes, err := json.Marshal(sessionMessage{
 		Type: "command",
 		Argv: argv,
 	})
@@ -248,7 +248,7 @@ func ForwardSessionCommand(ctx context.Context, sessionID string, argv []string,
 		return 1, fmt.Errorf("Antwort von Session %q lesen fehlgeschlagen: %w", trimmed, err)
 	}
 
-	var resp SessionResponse
+	var resp sessionResponse
 	if err := json.Unmarshal(bytes.TrimSpace(respLine), &resp); err != nil {
 		return 1, fmt.Errorf("ungültige Antwort von Session %q: %w", trimmed, err)
 	}

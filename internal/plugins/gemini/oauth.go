@@ -55,28 +55,28 @@ var tokenSpec = auth.EnvTokenSpec{
 	ExpiresAtKey:  EnvExpiresAt,
 }
 
-func (a *Adapter) config() *core.Config {
+func (a *geminiAdapter) config() *core.Config {
 	if a == nil {
 		return (*auth.ConfigCache)(nil).Resolve(nil)
 	}
 	return a.cfgCache.Resolve(a.Config)
 }
 
-func (a *Adapter) authURL() string {
+func (a *geminiAdapter) authURL() string {
 	if a != nil && strings.TrimSpace(a.AuthURL) != "" {
 		return strings.TrimSpace(a.AuthURL)
 	}
 	return DefaultAuthURL
 }
 
-func (a *Adapter) tokenURL() string {
+func (a *geminiAdapter) tokenURL() string {
 	if a != nil && strings.TrimSpace(a.TokenURL) != "" {
 		return strings.TrimSpace(a.TokenURL)
 	}
 	return DefaultTokenURL
 }
 
-func (a *Adapter) clientID(cfg *core.Config) string {
+func (a *geminiAdapter) clientID(cfg *core.Config) string {
 	var explicit string
 	if a != nil {
 		explicit = a.ClientID
@@ -84,14 +84,14 @@ func (a *Adapter) clientID(cfg *core.Config) string {
 	return auth.ResolveClientID(explicit, EnvClientID, DefaultClientID, cfg)
 }
 
-func (a *Adapter) clientSecret(cfg *core.Config) string {
+func (a *geminiAdapter) clientSecret(cfg *core.Config) string {
 	if a != nil && strings.TrimSpace(a.ClientSecret) != "" {
 		return strings.TrimSpace(a.ClientSecret)
 	}
 	return auth.ReadEnvKey(cfg, EnvClientSecret)
 }
 
-func (a *Adapter) scopes(cfg *core.Config) []string {
+func (a *geminiAdapter) scopes(cfg *core.Config) []string {
 	var override []string
 	if a != nil {
 		override = a.Scopes
@@ -127,13 +127,13 @@ func isOAuthActive(prov llm.Provider, cfg *core.Config, req *http.Request, resol
 	)
 }
 
-func (a *Adapter) isOAuthMode(prov llm.Provider, cfg *core.Config, targetURL *url.URL, toks auth.EnvTokens) bool {
-	_, resolvedKey := llm.ResolveProviderKey(cfg, prov)
+func (a *geminiAdapter) isOAuthMode(prov llm.Provider, cfg *core.Config, targetURL *url.URL, toks auth.EnvTokens) bool {
+	_, resolvedKey := llm.ResolveProviderAPIKey(cfg, prov)
 	_, _, hasHdr := llm.ResolveProviderAuthHeader(cfg, prov.Headers, "x-goog-api-key", "authorization")
 	return auth.IsOAuthMode(explicitGeminiAuthMode(prov, cfg), resolvedKey != "", hasHdr, targetURL, toks, isGoogleAPIURL)
 }
 
-func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthReadiness {
+func (a *geminiAdapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthReadiness {
 	prov.Normalize()
 	toks := auth.ReadEnvTokens(cfg, tokenSpec)
 	parsedURL, _ := url.Parse(strings.TrimSpace(prov.URL))
@@ -144,7 +144,7 @@ func (a *Adapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthRe
 	return llm.EvaluateAPIKeyReadiness(cfg, prov, "x-goog-api-key", "authorization")
 }
 
-func (a *Adapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refreshToken string) (auth.TokenResponse, error) {
+func (a *geminiAdapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refreshToken string) (auth.TokenResponse, error) {
 	clientID := a.clientID(cfg)
 	if clientID == "" {
 		return auth.TokenResponse{}, fmt.Errorf(
@@ -163,7 +163,7 @@ func (a *Adapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refr
 	)
 }
 
-func (a *Adapter) exchangeAuthCode(ctx context.Context, cfg *core.Config, code, redirectURI, codeVerifier string) (auth.TokenResponse, error) {
+func (a *geminiAdapter) exchangeAuthCode(ctx context.Context, cfg *core.Config, code, redirectURI, codeVerifier string) (auth.TokenResponse, error) {
 	clientID := a.clientID(cfg)
 	if clientID == "" {
 		return auth.TokenResponse{}, fmt.Errorf(
@@ -183,7 +183,7 @@ func (a *Adapter) exchangeAuthCode(ctx context.Context, cfg *core.Config, code, 
 	return auth.ExchangeFormToken(ctx, auth.DefaultHTTPClient(30*time.Second, a.HTTPClient), a.tokenURL(), form, "Google-OAuth")
 }
 
-func (a *Adapter) ensureFreshToken(ctx context.Context, cfg *core.Config) (string, error) {
+func (a *geminiAdapter) ensureFreshToken(ctx context.Context, cfg *core.Config) (string, error) {
 	return auth.EnsureFreshEnvToken(ctx, cfg, &a.authMu, auth.RefreshTokenSpec{
 		TokenSpec:     tokenSpec,
 		Now:           a.Now,

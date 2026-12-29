@@ -81,8 +81,8 @@ func NewPasteExtension(cfg *core.Config, hooks *core.HookRegistry, store *chat.S
 	}
 }
 
-// IsLargePaste meldet, ob text die Langtext-Schwellenwerte (> 1000 Zeichen oder > 10 Zeilenumbrüche) überschreitet.
-func IsLargePaste(text string) bool {
+// isLargePaste meldet, ob text die Langtext-Schwellenwerte (> 1000 Zeichen oder > 10 Zeilenumbrüche) überschreitet.
+func isLargePaste(text string) bool {
 	return utf8.RuneCountInString(text) > PasteCharThreshold || strings.Count(text, "\n") > PasteLineThreshold
 }
 
@@ -310,7 +310,7 @@ func (p *PasteExtension) HandlePaste(ctx context.Context, text string) (string, 
 		marker, _, err := p.SaveClipboardImage(ctx)
 		return marker, err
 	}
-	if IsLargePaste(text) {
+	if isLargePaste(text) {
 		return p.RegisterTextPaste(text), nil
 	}
 	return text, nil

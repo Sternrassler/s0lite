@@ -245,7 +245,7 @@ func (e *Extension) Latest(ctx context.Context) (Release, error) {
 	}
 
 	version := stripVersionPrefix(cmp.Or(strings.TrimSpace(raw.Version), strings.TrimSpace(raw.TagName)))
-	if _, err := ParseSemVer(version); err != nil {
+	if _, err := parseSemVer(version); err != nil {
 		return Release{}, fmt.Errorf("ungültige Release-Version: %w", err)
 	}
 

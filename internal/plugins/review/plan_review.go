@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"net/http"
 	"os"
@@ -33,17 +35,17 @@ const (
 	maxTotalPlanReviewBytes = 512 << 10 // 512 KiB über Plan + alle Kontextdateien
 )
 
-// PlanLens definiert eine einzelne, isoliert ausführbare Prüflinse für Pläne.
+// planLens definiert eine einzelne, isoliert ausführbare Prüflinse für Pläne.
 // Weitere Linsen können jederzeit ergänzt oder per PlanReviewRequest.Lenses übergeben werden.
-type PlanLens struct {
+type planLens struct {
 	ID           string `json:"id"`
 	Title        string `json:"title"`
 	Instructions string `json:"instructions"`
 }
 
-// DefaultPlanLenses liefert die drei Standard-Goldfish-Linsen.
-func DefaultPlanLenses() []PlanLens {
-	return []PlanLens{
+// defaultPlanLenses liefert die drei Standard-Goldfish-Linsen.
+func defaultPlanLenses() []planLens {
+	return []planLens{
 		{
 			ID:    "comprehension",
 			Title: "Comprehension Check",
@@ -65,7 +67,7 @@ func DefaultPlanLenses() []PlanLens {
 	}
 }
 
-// PlanReviewRequest beschreibt einen parallelen Plan-Review-Lauf.
+// planReviewRequest beschreibt einen parallelen Plan-Review-Lauf.
 type planReviewSnapshot struct {
 	cleanPlanPath  string
 	cleanCtxPaths  []string
@@ -75,7 +77,7 @@ type planReviewSnapshot struct {
 	redactedInputs bool
 }
 
-type PlanReviewRequest struct {
+type planReviewRequest struct {
 	RepoRoot     string
 	PlanPath     string
 	ContextPaths []string
@@ -84,7 +86,7 @@ type PlanReviewRequest struct {
 	Model        string
 	Reasoning    string
 	Body         map[string]any
-	Lenses       []PlanLens // leer -> DefaultPlanLenses()
+	Lenses       []planLens // leer -> DefaultPlanLenses()
 	Hooks        *core.HookRegistry
 	snapshot     *planReviewSnapshot
 }
@@ -115,8 +117,8 @@ func cloneLLMUsage(u llm.Usage) llm.Usage {
 	return cp
 }
 
-// PlanLensResult enthält das Ergebnis einer einzelnen Linse.
-type PlanLensResult struct {
+// planLensResult enthält das Ergebnis einer einzelnen Linse.
+type planLensResult struct {
 	ID      string `json:"id"`
 	Title   string `json:"title"`
 	Verdict string `json:"verdict"` // pass | blocker | open
@@ -125,8 +127,8 @@ type PlanLensResult struct {
 	callErr error
 }
 
-// PlanReviewReport fasst alle Linsen-Ergebnisse zusammen.
-type PlanReviewReport struct {
+// planReviewReport fasst alle Linsen-Ergebnisse zusammen.
+type planReviewReport struct {
 	PlanPath           string           `json:"planPath"`
 	ContextPaths       []string         `json:"contextPaths,omitempty"`
 	Reviewer           string           `json:"reviewer,omitempty"`
@@ -134,7 +136,7 @@ type PlanReviewReport struct {
 	Model              string           `json:"model,omitempty"`
 	SameVendorFallback bool             `json:"sameVendorFallback,omitempty"`
 	Verdict            string           `json:"verdict"` // pass | blocker | open
-	Results            []PlanLensResult `json:"results"`
+	Results            []planLensResult `json:"results"`
 	RedactedInputs     bool             `json:"redactedInputs,omitempty"`
 	HasErrors          bool             `json:"hasErrors,omitempty"`
 }
@@ -210,20 +212,20 @@ func preparePlanReviewSnapshot(repoRoot, planPath string, contextPaths []string,
 	}, nil
 }
 
-// RunPlanReview führt alle konfigurierten Linsen parallel und kontextlos via CompleteIsolated aus.
-func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewRequest) (PlanReviewReport, error) {
+// runPlanReview führt alle konfigurierten Linsen parallel und kontextlos via CompleteIsolated aus.
+func runPlanReview(ctx context.Context, client *llm.Client, req planReviewRequest) (planReviewReport, error) {
 	if client == nil {
-		return PlanReviewReport{}, errors.New("review_plan: llm.Client fehlt")
+		return planReviewReport{}, errors.New("review_plan: llm.Client fehlt")
 	}
 	if strings.TrimSpace(req.Provider.Name) == "" || strings.TrimSpace(req.Model) == "" {
-		return PlanReviewReport{}, errors.New("review_plan: Provider und Modell müssen gesetzt sein")
+		return planReviewReport{}, errors.New("review_plan: Provider und Modell müssen gesetzt sein")
 	}
 	snap := req.snapshot
 	if snap == nil {
 		var snapErr error
 		snap, snapErr = preparePlanReviewSnapshot(req.RepoRoot, req.PlanPath, req.ContextPaths, req.Objective)
 		if snapErr != nil {
-			return PlanReviewReport{}, snapErr
+			return planReviewReport{}, snapErr
 		}
 	}
 	cleanPlanPath := snap.cleanPlanPath
@@ -235,7 +237,7 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 
 	lenses := deduplicatePlanLenses(req.Lenses)
 	if len(lenses) == 0 {
-		lenses = DefaultPlanLenses()
+		lenses = defaultPlanLenses()
 	}
 
 	hooks := req.Hooks
@@ -243,14 +245,14 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 		hooks = client.Hooks
 	}
 
-	results := make([]PlanLensResult, len(lenses))
+	results := make([]planLensResult, len(lenses))
 	usages := make([]planLensUsageRecord, len(lenses))
 	var wg sync.WaitGroup
 	for i, lens := range lenses {
 		wg.Add(1)
-		go func(idx int, l PlanLens) {
+		go func(idx int, l planLens) {
 			defer wg.Done()
-			res := PlanLensResult{ID: l.ID, Title: l.Title, Verdict: PlanVerdictOpen}
+			res := planLensResult{ID: l.ID, Title: l.Title, Verdict: PlanVerdictOpen}
 			userPrompt := buildPlanLensUserPrompt(cleanPlanPath, numberedPlan, contextBlocks, sanObjective, l)
 			msgs := []llm.Message{
 				{
@@ -343,7 +345,7 @@ func RunPlanReview(ctx context.Context, client *llm.Client, req PlanReviewReques
 		verdict = PlanVerdictOpen
 	}
 
-	return PlanReviewReport{
+	return planReviewReport{
 		PlanPath:       cleanPlanPath,
 		ContextPaths:   cleanCtxPaths,
 		Provider:       req.Provider.Name,
@@ -400,12 +402,12 @@ func parsePlanLensVerdict(output string) string {
 	}
 }
 
-func deduplicatePlanLenses(lenses []PlanLens) []PlanLens {
+func deduplicatePlanLenses(lenses []planLens) []planLens {
 	if len(lenses) == 0 {
 		return nil
 	}
 	seen := make(map[string]struct{}, len(lenses))
-	out := make([]PlanLens, 0, len(lenses))
+	out := make([]planLens, 0, len(lenses))
 	for _, l := range lenses {
 		key := strings.ToLower(strings.TrimSpace(l.ID))
 		if key == "" {
@@ -420,7 +422,7 @@ func deduplicatePlanLenses(lenses []PlanLens) []PlanLens {
 	return out
 }
 
-func buildPlanLensUserPrompt(planPath, planText string, contextBlocks []string, objective string, lens PlanLens) string {
+func buildPlanLensUserPrompt(planPath, planText string, contextBlocks []string, objective string, lens planLens) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "## Linse: %s (%s)\n%s\n\n", lens.Title, lens.ID, lens.Instructions)
 	if strings.TrimSpace(objective) != "" {
@@ -493,17 +495,17 @@ func readRepoScopedFile(repoRoot, relPath string, maxBytes int64) (string, strin
 	return string(data), filepath.ToSlash(cleaned), nil
 }
 
-func filterPlanLenses(ids []string) ([]PlanLens, error) {
-	defaults := DefaultPlanLenses()
+func filterPlanLenses(ids []string) ([]planLens, error) {
+	defaults := defaultPlanLenses()
 	if len(ids) == 0 {
 		return defaults, nil
 	}
-	byID := make(map[string]PlanLens, len(defaults))
+	byID := make(map[string]planLens, len(defaults))
 	for _, l := range defaults {
 		byID[strings.ToLower(l.ID)] = l
 	}
 	seen := make(map[string]struct{}, len(ids))
-	var out []PlanLens
+	var out []planLens
 	for _, raw := range ids {
 		key := strings.ToLower(strings.TrimSpace(raw))
 		if key == "" {
@@ -571,7 +573,7 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 	}
 	candidates := e.resolveCandidatesWithFallback(rc, coreCfg, "stage2")
 
-	sel := &CascadeSelector{
+	sel := &cascade.CascadeSelector{
 		Config:     rc,
 		CoreConfig: coreCfg,
 		Client:     e.client(),
@@ -579,24 +581,24 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 		Now:        e.now,
 	}
 	var (
-		bestPartial       *PlanReviewReport
+		bestPartial       *planReviewReport
 		bestPartialErrors int
 	)
-	cascadeRes, selErr := sel.SelectAndRun(ctx, CascadeRequest{
-		Stage:                         Stage2,
+	cascadeRes, selErr := sel.SelectAndRun(ctx, cascade.CascadeRequest{
+		Stage:                         cascade.Stage2,
 		Trigger:                       "stage2",
 		WriterVendors:                 writerSnap.WriterVendors,
 		WriterModels:                  writerSnap.WriterModels,
 		AllowSameVendorDifferentModel: allowSameVendor,
 		Candidates:                    candidates,
-		Invoke: func(candCtx context.Context, cand CascadeCandidate) (CascadeInvokeResult, error) {
+		Invoke: func(candCtx context.Context, cand cascade.CascadeCandidate) (cascade.CascadeInvokeResult, error) {
 			if until, ok := e.checkRateLimitCooldown(cand.Name, e.now()); ok {
-				return CascadeInvokeResult{}, &llm.HTTPError{
+				return cascade.CascadeInvokeResult{}, &llm.HTTPError{
 					StatusCode: http.StatusTooManyRequests,
 					Body:       "lokaler Rate-Limit-Cooldown bis " + until.UTC().Format(time.RFC3339),
 				}
 			}
-			rep, runErr := RunPlanReview(candCtx, e.client(), PlanReviewRequest{
+			rep, runErr := runPlanReview(candCtx, e.client(), planReviewRequest{
 				RepoRoot:     repoRoot,
 				PlanPath:     planPath,
 				ContextPaths: ctxPaths,
@@ -611,28 +613,28 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 			})
 			if runErr != nil {
 				e.recordRateLimitCooldown(cand.Name, runErr, e.now())
-				return CascadeInvokeResult{}, runErr
+				return cascade.CascadeInvokeResult{}, runErr
 			}
 			if rlErr := firstRateLimitLensError(rep.Results); rlErr != nil {
 				e.recordRateLimitCooldown(cand.Name, rlErr, e.now())
 			}
 			if allErr := firstAllFailedLensError(rep.Results); allErr != nil {
 				e.recordRateLimitCooldown(cand.Name, allErr, e.now())
-				return CascadeInvokeResult{}, allErr
+				return cascade.CascadeInvokeResult{}, allErr
 			}
 			rep.Reviewer = cand.Name
 			if failoverErr := firstPartialFailoverLensError(rep.Results); failoverErr != nil {
 				errCount := countLensErrors(rep.Results)
 				if bestPartial == nil || errCount < bestPartialErrors {
 					cp := rep
-					ind := CheckVendorIndependence(writerSnap.WriterVendors, ResolveVendor(rc, cand.Provider.Name, cand.Model).Vendor)
+					ind := cascade.CheckVendorIndependence(writerSnap.WriterVendors, cascade.ResolveVendor(rc, cand.Provider.Name, cand.Model).Vendor)
 					cp.SameVendorFallback = !ind.Independent && !ind.Open
 					bestPartial = &cp
 					bestPartialErrors = errCount
 				}
-				return CascadeInvokeResult{}, failoverErr
+				return cascade.CascadeInvokeResult{}, failoverErr
 			}
-			return CascadeInvokeResult{
+			return cascade.CascadeInvokeResult{
 				Verdict: rep.Verdict,
 				Payload: rep,
 			}, nil
@@ -641,7 +643,7 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 	if selErr != nil {
 		return failToolResult(selErr), nil
 	}
-	var rep PlanReviewReport
+	var rep planReviewReport
 	if cascadeRes.Selected == nil || cascadeRes.Response == nil {
 		if bestPartial != nil {
 			rep = *bestPartial
@@ -650,11 +652,11 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 			for _, att := range cascadeRes.CandidatesTried {
 				reasons = append(reasons, fmt.Sprintf("%s=%s(%s)", att.Candidate, att.Outcome, att.Reason))
 			}
-			return failToolResult(fmt.Errorf("review_plan: kein unabhängiger Reviewer erfolgreich: %s", core.SanitizeTerminalText(redact.Scan(strings.Join(reasons, "; ")).Text))), nil
+			return failToolResult(fmt.Errorf("review_plan: kein unabhängiger Reviewer erfolgreich: %s", termtext.SanitizeTerminalText(redact.Scan(strings.Join(reasons, "; ")).Text))), nil
 		}
 	} else {
 		var ok bool
-		rep, ok = cascadeRes.Response.Payload.(PlanReviewReport)
+		rep, ok = cascadeRes.Response.Payload.(planReviewReport)
 		if !ok {
 			return failToolResult(errors.New("review_plan: unerwarteter CascadeInvokeResult-Payload-Typ")), nil
 		}
@@ -672,7 +674,7 @@ func (e *Extension) runReviewPlanTool(ctx context.Context, args map[string]any) 
 	}, nil
 }
 
-func firstRateLimitLensError(results []PlanLensResult) error {
+func firstRateLimitLensError(results []planLensResult) error {
 	for _, r := range results {
 		if r.callErr == nil {
 			continue
@@ -685,7 +687,7 @@ func firstRateLimitLensError(results []PlanLensResult) error {
 	return nil
 }
 
-func firstAllFailedLensError(results []PlanLensResult) error {
+func firstAllFailedLensError(results []planLensResult) error {
 	if len(results) == 0 {
 		return nil
 	}
@@ -708,7 +710,7 @@ func firstAllFailedLensError(results []PlanLensResult) error {
 	return firstErr
 }
 
-func firstPartialFailoverLensError(results []PlanLensResult) error {
+func firstPartialFailoverLensError(results []planLensResult) error {
 	if rlErr := firstRateLimitLensError(results); rlErr != nil {
 		return rlErr
 	}
@@ -723,7 +725,7 @@ func firstPartialFailoverLensError(results []PlanLensResult) error {
 	return nil
 }
 
-func countLensErrors(results []PlanLensResult) int {
+func countLensErrors(results []planLensResult) int {
 	n := 0
 	for _, r := range results {
 		if r.Error != "" {

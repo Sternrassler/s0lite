@@ -358,7 +358,7 @@ func (st *codexSSEState) flushPendingCalls() {
 }
 
 // Complete führt eine Anfrage gegen die OpenAI Codex Responses API (POST /responses, SSE) aus.
-func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Request) (llm.Response, error) {
+func (a *codexAdapter) Complete(ctx context.Context, client *llm.Client, req llm.Request) (llm.Response, error) {
 	if client == nil {
 		client = llm.DefaultClient
 	}
@@ -442,7 +442,7 @@ func (a *Adapter) Complete(ctx context.Context, client *llm.Client, req llm.Requ
 	}, nil
 }
 
-func (a *Adapter) populateAndCacheRateLimits(rateLimits *llm.RateLimits, evidenceSource string, req llm.Request, resp *http.Response, client *llm.Client, model string) {
+func (a *codexAdapter) populateAndCacheRateLimits(rateLimits *llm.RateLimits, evidenceSource string, req llm.Request, resp *http.Response, client *llm.Client, model string) {
 	if a == nil || rateLimits == nil {
 		return
 	}

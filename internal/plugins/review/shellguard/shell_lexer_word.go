@@ -28,21 +28,28 @@ func (p *shellWordParser) abortAssignName() {
 	}
 }
 
+func (p *shellWordParser) activeStageBuf() *strings.Builder {
+	switch p.assignStage {
+	case 1:
+		return &p.subBuf
+	case 3:
+		return &p.rhsBuf
+	default:
+		return nil
+	}
+}
+
 func (p *shellWordParser) writeByte(b byte) {
 	p.val.WriteByte(b)
-	if p.assignStage == 1 {
-		p.subBuf.WriteByte(b)
-	} else if p.assignStage == 3 {
-		p.rhsBuf.WriteByte(b)
+	if sb := p.activeStageBuf(); sb != nil {
+		sb.WriteByte(b)
 	}
 }
 
 func (p *shellWordParser) writeString(s string) {
 	p.val.WriteString(s)
-	if p.assignStage == 1 {
-		p.subBuf.WriteString(s)
-	} else if p.assignStage == 3 {
-		p.rhsBuf.WriteString(s)
+	if sb := p.activeStageBuf(); sb != nil {
+		sb.WriteString(s)
 	}
 }
 

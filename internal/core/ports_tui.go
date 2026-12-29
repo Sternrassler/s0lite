@@ -113,10 +113,10 @@ func CommandFieldArgs(ctx context.Context, args string) []string {
 	if raw, ok := CommandArgsFromContext(ctx); ok {
 		return raw
 	}
-	return SplitCommandTokens(args)
+	return splitCommandTokens(args)
 }
 
-func SplitCommandTokens(input string) []string {
+func splitCommandTokens(input string) []string {
 	var tokens []string
 	var cur strings.Builder
 	var quote rune
@@ -188,9 +188,7 @@ func StartedEnvSlice(cfg *Config) []string {
 	if cfg != nil && len(cfg.StartedEnv) > 0 {
 		envMap = cfg.StartedEnv
 	} else {
-		startedEnvMu.Lock()
-		envMap = cloneStringMap(StartedEnv)
-		startedEnvMu.Unlock()
+		envMap = StartedEnvSnapshot()
 	}
 	return envMapToSlice(envMap)
 }

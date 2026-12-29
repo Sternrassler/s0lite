@@ -44,7 +44,7 @@ func makeTestJWT(t *testing.T, expUnix int64, accountID string) string {
 	return base64.RawURLEncoding.EncodeToString(hdr) + "." + base64.RawURLEncoding.EncodeToString(payload) + ".sig"
 }
 
-func setupCodexTestPlugin(t *testing.T, adapter *Adapter) (*core.Config, *core.HookRegistry, *core.CommandRegistry, *core.PluginRegistry) {
+func setupCodexTestPlugin(t *testing.T, adapter *codexAdapter) (*core.Config, *core.HookRegistry, *core.CommandRegistry) {
 	t.Helper()
 	home := filepath.Join(t.TempDir(), "s0home")
 	t.Setenv("HOME", filepath.Join(t.TempDir(), "user"))
@@ -65,7 +65,7 @@ func setupCodexTestPlugin(t *testing.T, adapter *Adapter) (*core.Config, *core.H
 	}
 	k := core.NewKernel(cfg, hooks, cmds, plugins, nil)
 	if adapter == nil {
-		adapter = NewAdapter()
+		adapter = newAdapter()
 	}
 	plugins.RegisterBundled(adapter.Plugin())
 	if err := k.Configure(nil); err != nil {
@@ -74,7 +74,7 @@ func setupCodexTestPlugin(t *testing.T, adapter *Adapter) (*core.Config, *core.H
 	if err := cfg.Reload(); err != nil {
 		t.Fatal(err)
 	}
-	return cfg, hooks, cmds, plugins
+	return cfg, hooks, cmds
 }
 
 func TestCodexPresetModelsAndFetchTokenRefreshHeaders(t *testing.T) {
@@ -111,12 +111,12 @@ func TestCodexPresetModelsAndFetchTokenRefreshHeaders(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	adapter.AuthBaseURL = srv.URL
 	adapter.HTTPClient = srv.Client()
 	adapter.Now = func() time.Time { return fakeNow }
 
-	cfg, hooks, _, _ := setupCodexTestPlugin(t, adapter)
+	cfg, hooks, _ := setupCodexTestPlugin(t, adapter)
 
 	prov, ok := llm.ProviderFromConfig(cfg, "codex")
 	if !ok {
@@ -237,9 +237,9 @@ func TestCodexResponsesPayloadStreamingReasoningRoundtripAndCodexOnly(t *testing
 	}))
 	defer srv.Close()
 
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	adapter.Now = func() time.Time { return fakeNow }
-	cfg, hooks, _, _ := setupCodexTestPlugin(t, adapter)
+	cfg, hooks, _ := setupCodexTestPlugin(t, adapter)
 	if err := cfg.SetEnv(EnvAccessToken, validJWT); err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestCodexResponsesPayloadStreamingReasoningRoundtripAndCodexOnly(t *testing
 	})
 
 	client := llm.NewClient(cfg, hooks, srv.Client())
-	prov := Preset()
+	prov := preset()
 	prov.URL = srv.URL
 
 	var streamedText, streamedThink strings.Builder
@@ -460,7 +460,7 @@ func TestCodexDeviceLoginDialogKeepEscAndCLINoLogin(t *testing.T) {
 	}))
 	defer authSrv.Close()
 
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	adapter.AuthBaseURL = authSrv.URL
 	adapter.HTTPClient = authSrv.Client()
 	adapter.Now = func() time.Time { return fakeNow }
@@ -473,7 +473,7 @@ func TestCodexDeviceLoginDialogKeepEscAndCLINoLogin(t *testing.T) {
 		}
 	}
 
-	cfg, hooks, cmds, _ := setupCodexTestPlugin(t, adapter)
+	cfg, hooks, cmds := setupCodexTestPlugin(t, adapter)
 	var stdout, stderr bytes.Buffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
 	modelExt := extensions.NewModelExtension(cfg, hooks, llm.NewClient(cfg, hooks, authSrv.Client()), ui)
@@ -638,8 +638,8 @@ func TestCodexDeviceLoginDialogKeepEscAndCLINoLogin(t *testing.T) {
 }
 
 func TestCodexRateLimitHeadersAndEventFallback(t *testing.T) {
-	adapter := NewAdapter()
-	cfg, hooks, _, _ := setupCodexTestPlugin(t, adapter)
+	adapter := newAdapter()
+	cfg, hooks, _ := setupCodexTestPlugin(t, adapter)
 	expFuture := time.Now().Add(time.Hour).Unix()
 	t.Setenv(EnvAccessToken, makeTestJWT(t, expFuture, "acct-rl"))
 	t.Setenv(EnvRefreshToken, "rt-rl")
@@ -774,9 +774,9 @@ func (f codexTestRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, erro
 
 func TestCodexRateLimitEvidenceHeaderAndEvent(t *testing.T) {
 	fixedNow := time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC)
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	adapter.Now = func() time.Time { return fixedNow }
-	cfg, hooks, _, _ := setupCodexTestPlugin(t, adapter)
+	cfg, hooks, _ := setupCodexTestPlugin(t, adapter)
 
 	validJWT := makeTestJWT(t, fixedNow.Add(1*time.Hour).Unix(), "acct-ev-1")
 	t.Setenv(EnvAccessToken, validJWT)
@@ -851,9 +851,9 @@ func TestCodexRateLimitEvidenceHeaderAndEvent(t *testing.T) {
 
 func TestCodexCheckAuthReadyScenarios(t *testing.T) {
 	fakeNow := time.Unix(1_750_000_000, 0)
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	adapter.Now = func() time.Time { return fakeNow }
-	cfg, hooks, _, _ := setupCodexTestPlugin(t, adapter)
+	cfg, hooks, _ := setupCodexTestPlugin(t, adapter)
 
 	failHTTP := &http.Client{
 		Transport: codexTestRoundTripFunc(func(_ *http.Request) (*http.Response, error) {
@@ -989,7 +989,7 @@ func TestCodexCachesRateLimitsOn429AndServesHook(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	adapter.Now = func() time.Time { return now }
 	hooks := core.NewHookRegistry()
 	plugins := core.NewPluginRegistry()

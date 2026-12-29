@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"os"
 	"os/exec"
@@ -497,7 +498,7 @@ func warnRejectedRootOnce(root, reason string) {
 	w := rootWarningWriter
 	warnedRejectedRootsMu.Unlock()
 	if w != nil {
-		_, _ = fmt.Fprintf(w, "Warnung: projektlokaler Root %q wurde ignoriert (%s)\n", sanitizeTerminalText(cleanRoot), sanitizeTerminalText(reason))
+		_, _ = fmt.Fprintf(w, "Warnung: projektlokaler Root %q wurde ignoriert (%s)\n", termtext.SanitizeTerminalText(cleanRoot), termtext.SanitizeTerminalText(reason))
 	}
 }
 

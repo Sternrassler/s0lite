@@ -57,7 +57,7 @@ func newAnthropicTestClient(t *testing.T, cfg *core.Config, hooks *core.HookRegi
 	return llm.NewClient(cfg, hooks, httpClient)
 }
 
-func setupAnthropicOAuthTestPlugin(t *testing.T, adapter *Adapter) (*core.Config, *core.HookRegistry, *core.CommandRegistry, *core.PluginRegistry) {
+func setupAnthropicOAuthTestPlugin(t *testing.T, adapter *anthropicAdapter) (*core.Config, *core.HookRegistry, *core.CommandRegistry) {
 	t.Helper()
 	home := filepath.Join(t.TempDir(), "s0home")
 	t.Setenv("HOME", filepath.Join(t.TempDir(), "user"))
@@ -85,7 +85,7 @@ func setupAnthropicOAuthTestPlugin(t *testing.T, adapter *Adapter) (*core.Config
 		t.Fatal(err)
 	}
 	if adapter == nil {
-		adapter = NewAdapter()
+		adapter = newAdapter()
 	}
 	if adapter.Config == nil {
 		adapter.Config = cfg
@@ -98,11 +98,11 @@ func setupAnthropicOAuthTestPlugin(t *testing.T, adapter *Adapter) (*core.Config
 	if err := cfg.Reload(); err != nil {
 		t.Fatal(err)
 	}
-	return cfg, hooks, cmds, plugins
+	return cfg, hooks, cmds
 }
 
 func TestAnthropicOAuthPresetBackwardCompatibility(t *testing.T) {
-	cfg, _, _, _ := setupAnthropicOAuthTestPlugin(t, nil)
+	cfg, _, _ := setupAnthropicOAuthTestPlugin(t, nil)
 
 	prov, ok := llm.ProviderFromConfig(cfg, PresetName)
 	if !ok {
@@ -144,14 +144,14 @@ func TestAnthropicOAuthPKCELoopbackStateAndEnvPersistence(t *testing.T) {
 	}))
 	defer tokenSrv.Close()
 
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	adapter.AuthURL = "https://claude.example/oauth/authorize"
 	adapter.TokenURL = tokenSrv.URL + "/v1/oauth/token"
 	adapter.ClientID = "test-anthropic-client-id"
 	adapter.HTTPClient = tokenSrv.Client()
 	adapter.Now = func() time.Time { return fakeNow }
 
-	cfg, _, _, _ := setupAnthropicOAuthTestPlugin(t, adapter)
+	cfg, _, _ := setupAnthropicOAuthTestPlugin(t, adapter)
 
 	sess, err := adapter.startPKCELogin(cfg)
 	if err != nil {
@@ -352,13 +352,13 @@ func TestAnthropicOAuthAutoRefreshSkipMissingAndConcurrency(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	adapter.TokenURL = srv.URL + "/v1/oauth/token"
 	adapter.ClientID = "cid"
 	adapter.HTTPClient = srv.Client()
 	adapter.Now = func() time.Time { return fakeNow }
 
-	cfg, hooks, _, _ := setupAnthropicOAuthTestPlugin(t, adapter)
+	cfg, hooks, _ := setupAnthropicOAuthTestPlugin(t, adapter)
 	if err := auth.SaveProviderAuthMode(cfg, PresetName, authModeOAuth, "Anthropic"); err != nil {
 		t.Fatal(err)
 	}
@@ -480,10 +480,10 @@ func TestAnthropicOAuthBearerVsAPIKeyHeaders(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	adapter.Now = func() time.Time { return fakeNow }
 
-	cfg, hooks, _, _ := setupAnthropicOAuthTestPlugin(t, adapter)
+	cfg, hooks, _ := setupAnthropicOAuthTestPlugin(t, adapter)
 	if err := cfg.SetEnv(EnvAccessToken, "sk-ant-oat01-sub-token"); err != nil {
 		t.Fatal(err)
 	}
@@ -636,15 +636,15 @@ func TestAnthropicChooseProviderDialogAPIKeyOAuthKeepNewEscCLINoLoginAndSanitize
 	}))
 	defer tokenSrv.Close()
 
-	adapter := NewAdapter()
-	// Enthält gezielt Steuersequenzen zur Prüfung von core.SanitizeTerminalText.
+	adapter := newAdapter()
+	// Enthält gezielt Steuersequenzen zur Prüfung von termtext.SanitizeTerminalText.
 	adapter.AuthURL = "https://claude.example/oauth/authorize\x1b]0;evil\x07\x1b[31m"
 	adapter.TokenURL = tokenSrv.URL + "/v1/oauth/token"
 	adapter.ClientID = "dialog-client"
 	adapter.HTTPClient = tokenSrv.Client()
 	adapter.Now = func() time.Time { return fakeNow }
 
-	cfg, hooks, cmds, _ := setupAnthropicOAuthTestPlugin(t, adapter)
+	cfg, hooks, cmds := setupAnthropicOAuthTestPlugin(t, adapter)
 	var stdout, stderr bytes.Buffer
 	ui := core.NewUI(strings.NewReader(""), &stdout, &stderr, func() bool { return false })
 	modelExt := extensions.NewModelExtension(cfg, hooks, llm.NewClient(cfg, hooks, tokenSrv.Client()), ui)
@@ -1053,14 +1053,14 @@ func TestAnthropicOAuthErrorPathsSuppressionAndConfigConsistency(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	adapter.AuthURL = "https://claude.example/oauth/authorize"
 	adapter.TokenURL = srv.URL + "/v1/oauth/token"
 	adapter.ClientID = "test-cid"
 	adapter.HTTPClient = srv.Client()
 	adapter.Now = func() time.Time { return fakeNow }
 
-	cfg, hooks, _, _ := setupAnthropicOAuthTestPlugin(t, adapter)
+	cfg, hooks, _ := setupAnthropicOAuthTestPlugin(t, adapter)
 	if err := auth.SaveProviderAuthMode(cfg, PresetName, authModeOAuth, "Anthropic"); err != nil {
 		t.Fatal(err)
 	}
@@ -1293,7 +1293,7 @@ func TestAnthropicOAuthConfigConsistencyWithoutInjectedConfig(t *testing.T) {
 
 	// Adapter.Config bleibt bewusst nil (Produktionsmodus): onConfigLoad und onLLMAuth
 	// müssen dieselbe *core.Config (mit localDir/.env) verwenden.
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	adapter.TokenURL = srv.URL + "/v1/oauth/token"
 	adapter.ClientID = "prod-client"
 	adapter.HTTPClient = srv.Client()
@@ -1339,9 +1339,9 @@ func TestAnthropicOAuthConfigConsistencyWithoutInjectedConfig(t *testing.T) {
 
 func TestAnthropicCheckAuthReadyScenarios(t *testing.T) {
 	fakeNow := time.Unix(1_750_000_000, 0)
-	adapter := NewAdapter()
+	adapter := newAdapter()
 	adapter.Now = func() time.Time { return fakeNow }
-	cfg, hooks, _, _ := setupAnthropicOAuthTestPlugin(t, adapter)
+	cfg, hooks, _ := setupAnthropicOAuthTestPlugin(t, adapter)
 
 	failHTTP := &http.Client{
 		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {

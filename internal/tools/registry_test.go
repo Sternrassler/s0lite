@@ -15,7 +15,7 @@ import (
 
 func TestShortenUTF8SafeAndPreservesHeadAndTail(t *testing.T) {
 	short := "kurzer Text"
-	if got := Shorten(short, 20000); got != short {
+	if got := shorten(short); got != short {
 		t.Fatalf("Shorten(kurz) = %q, erwartet %q", got, short)
 	}
 
@@ -24,7 +24,7 @@ func TestShortenUTF8SafeAndPreservesHeadAndTail(t *testing.T) {
 	suffix := strings.Repeat("🚀", 10005)
 	longText := prefix + suffix
 
-	got := Shorten(longText, MaxOutputChars)
+	got := shorten(longText)
 	if !utf8.ValidString(got) {
 		t.Fatal("Shorten lieferte ungültiges UTF-8")
 	}

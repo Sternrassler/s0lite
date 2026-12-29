@@ -26,6 +26,10 @@ type sessionExtensionDeps struct {
 	Store    *chat.Store
 	Agent    *agent.Agent
 	UI       *core.UI
+
+	ExecFunc       func(argv0 string, argv []string, envv []string) error
+	ExecutableFunc func() (string, error)
+	IsTurnActive   func() bool
 }
 
 func newSessionExtensionDeps(
@@ -57,13 +61,30 @@ func (d *sessionExtensionDeps) hooks() *core.HookRegistry {
 }
 
 func (d *sessionExtensionDeps) commands() *core.CommandRegistry {
-	if d != nil && d.Commands != nil {
-		return d.Commands
+	if d == nil {
+		return nil
 	}
-	if d != nil && d.Kernel != nil && d.Kernel.Commands != nil {
-		return d.Kernel.Commands
+	return core.ResolveCommands(d.Commands, d.Kernel)
+}
+
+func newAfterHookPlugin(name, desc, hook string, fn core.AfterFunc) core.Plugin {
+	return core.Plugin{
+		Name: name,
+		Meta: core.PluginMeta{Description: desc},
+		InitWith: func(reg *core.PluginRegistrar) {
+			reg.After(hook, 0, fn)
+		},
 	}
-	return nil
+}
+
+func newCommandPlugin(name, desc string, cmd core.Command) core.Plugin {
+	return core.Plugin{
+		Name: name,
+		Meta: core.PluginMeta{Description: desc},
+		InitWith: func(reg *core.PluginRegistrar) {
+			reg.RegisterCommand(cmd)
+		},
+	}
 }
 
 func (d *sessionExtensionDeps) ui() *core.UI {
@@ -82,12 +103,8 @@ func (d *sessionExtensionDeps) config() *core.Config {
 
 type CommandsExtension struct {
 	sessionExtensionDeps
-	Header *HeaderExtension
-
-	ExecFunc       func(argv0 string, argv []string, envv []string) error
-	ExecutableFunc func() (string, error)
-	IsTurnActive   func() bool
-	ExitFunc       func()
+	Header   *HeaderExtension
+	ExitFunc func()
 }
 
 // NewCommandsExtension erzeugt eine konfigurierte CommandsExtension.
@@ -328,54 +345,45 @@ func (c *CommandsExtension) runCleanupCommand(ctx context.Context, args string) 
 	return 0, nil
 }
 
-func (c *CommandsExtension) turnActive() bool {
-	if c.IsTurnActive != nil {
-		return c.IsTurnActive()
+func (d *sessionExtensionDeps) turnActive() bool {
+	if d != nil && d.IsTurnActive != nil {
+		return d.IsTurnActive()
 	}
-	if c.Agent != nil {
-		return !c.Agent.Idle()
+	if d != nil && d.Agent != nil {
+		return !d.Agent.Idle()
 	}
 	return false
 }
 
-// ReloadProcess startet das aktuelle Binary neu und setzt bei aktiver Sitzung den Chat fort.
-func ReloadProcess(
-	ctx context.Context,
-	cfg *core.Config,
-	hooks *core.HookRegistry,
-	store *chat.Store,
-	ag *agent.Agent,
-	executableFunc func() (string, error),
-	execFunc func(argv0 string, argv []string, envv []string) error,
-	turnActive bool,
-) error {
+func (d *sessionExtensionDeps) reloadProcess(ctx context.Context, execFunc func(argv0 string, argv []string, envv []string) error) (int, error) {
 	var session core.ReloadSession
 	hasMessages := false
-	if store != nil {
-		session = store
-		hasMessages = len(store.Messages()) > 0
+	if d.Store != nil {
+		session = d.Store
+		hasMessages = len(d.Store.Messages()) > 0
 	}
 	var notes core.NoteWriter
-	if ag != nil {
-		notes = ag
+	if d.Agent != nil {
+		notes = d.Agent
 	}
-	return core.ReloadProcess(ctx, cfg, hooks, session, hasMessages, notes, executableFunc, execFunc, turnActive)
-}
-
-func (c *CommandsExtension) runReloadCommand(ctx context.Context, _ string) (int, error) {
-	if err := ReloadProcess(
+	if err := core.ReloadProcess(
 		ctx,
-		c.config(),
-		c.hooks(),
-		c.Store,
-		c.Agent,
-		c.ExecutableFunc,
-		c.ExecFunc,
-		c.turnActive(),
+		d.config(),
+		d.hooks(),
+		session,
+		hasMessages,
+		notes,
+		d.ExecutableFunc,
+		execFunc,
+		d.turnActive(),
 	); err != nil {
 		return 1, err
 	}
 	return 0, nil
+}
+
+func (c *CommandsExtension) runReloadCommand(ctx context.Context, _ string) (int, error) {
+	return c.reloadProcess(ctx, c.ExecFunc)
 }
 
 func (c *CommandsExtension) runExitCommand(ctx context.Context, _ string) (int, error) {

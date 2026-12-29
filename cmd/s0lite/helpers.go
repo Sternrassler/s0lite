@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"os"
 	"strconv"
 	"strings"
@@ -163,7 +164,7 @@ func resetStreamedOnRetry(ui *core.UI, partial string, wasStreamed, endedNL bool
 	if ui == nil || !wasStreamed {
 		return
 	}
-	cleaned := core.SanitizeTerminalText(partial)
+	cleaned := termtext.SanitizeTerminalText(partial)
 	if cleaned == "" {
 		return
 	}

@@ -29,8 +29,8 @@ type Client struct {
 	closed bool
 }
 
-// NewClient erzeugt einen neuen Memory-Client mit begrenztem Timeout.
-func NewClient(timeout time.Duration) *Client {
+// newClient erzeugt einen neuen Memory-Client mit begrenztem Timeout.
+func newClient(timeout time.Duration) *Client {
 	if timeout <= 0 {
 		timeout = DefaultTimeoutSeconds * time.Second
 	}
@@ -45,7 +45,7 @@ func NewClient(timeout time.Duration) *Client {
 // die 5 Pflicht-Tools. Bei jedem Fehler wird der übergebene Client geschlossen.
 func (c *Client) Connect(parent context.Context, cli *mcpclient.Client) error {
 	if c == nil || cli == nil {
-		return &Error{Code: ErrUnavailable, Message: "memory client or mcp client is nil"}
+		return &memoryError{Code: ErrUnavailable, Message: "memory client or mcp client is nil"}
 	}
 	if parent == nil {
 		parent = context.Background()
@@ -57,9 +57,9 @@ func (c *Client) Connect(parent context.Context, cli *mcpclient.Client) error {
 	if err != nil {
 		_ = cli.Close()
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return &Error{Code: ErrTimeout, Message: "tools/list timed out"}
+			return &memoryError{Code: ErrTimeout, Message: "tools/list timed out"}
 		}
-		return &Error{Code: ErrUnavailable, Message: fmt.Sprintf("tools/list failed: %v", err)}
+		return &memoryError{Code: ErrUnavailable, Message: fmt.Sprintf("tools/list failed: %v", err)}
 	}
 
 	seen := make(map[string]bool, len(tools))
@@ -69,7 +69,7 @@ func (c *Client) Connect(parent context.Context, cli *mcpclient.Client) error {
 	for _, req := range requiredTools {
 		if !seen[req] {
 			_ = cli.Close()
-			return &Error{Code: ErrUnavailable, Message: fmt.Sprintf("missing required memory tool %q", req)}
+			return &memoryError{Code: ErrUnavailable, Message: fmt.Sprintf("missing required memory tool %q", req)}
 		}
 	}
 
@@ -99,7 +99,7 @@ func (c *Client) CallTool(parent context.Context, name string, args map[string]a
 	closed := c.closed
 	c.mu.Unlock()
 	if closed || cli == nil {
-		return nil, &Error{Code: ErrUnavailable, Message: "memory adapter not connected"}
+		return nil, &memoryError{Code: ErrUnavailable, Message: "memory adapter not connected"}
 	}
 	if parent == nil {
 		parent = context.Background()
@@ -110,22 +110,22 @@ func (c *Client) CallTool(parent context.Context, name string, args map[string]a
 	res, err := cli.CallTool(ctx, name, args)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, &Error{Code: ErrTimeout, Message: fmt.Sprintf("memory tool %q timed out", name)}
+			return nil, &memoryError{Code: ErrTimeout, Message: fmt.Sprintf("memory tool %q timed out", name)}
 		}
-		return nil, &Error{Code: ErrUnavailable, Message: fmt.Sprintf("memory tool %q failed: %v", name, err)}
+		return nil, &memoryError{Code: ErrUnavailable, Message: fmt.Sprintf("memory tool %q failed: %v", name, err)}
 	}
 
-	wire := MCPToolResult{
+	wire := mcpToolResult{
 		IsError: res.IsError,
-		Content: make([]MCPContentBlock, 0, len(res.Content)),
+		Content: make([]mcpContentBlock, 0, len(res.Content)),
 	}
 	for _, b := range res.Content {
-		wire.Content = append(wire.Content, MCPContentBlock{
+		wire.Content = append(wire.Content, mcpContentBlock{
 			Type: b.Type,
 			Text: b.Text,
 		})
 	}
-	return DecodeMCPTextPayload(wire)
+	return decodeMCPTextPayload(wire)
 }
 
 // Close beendet den gebundenen Adapter-Client deterministisch.
@@ -159,15 +159,15 @@ func (c *Client) Close() error {
 	case err := <-done:
 		return err
 	case <-time.After(grace):
-		return &Error{Code: ErrTimeout, Message: "memory adapter close exceeded grace period"}
+		return &memoryError{Code: ErrTimeout, Message: "memory adapter close exceeded grace period"}
 	}
 }
 
-// UnmarshalResult ist ein kleiner Helper für strikte JSON-Dekodierung.
-func UnmarshalResult[T any](raw []byte) (T, error) {
+// unmarshalResult ist ein kleiner Helper für strikte JSON-Dekodierung.
+func unmarshalResult[T any](raw []byte) (T, error) {
 	var out T
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return out, &Error{Code: ErrInvalidResponse, Message: fmt.Sprintf("decode payload: %v", err)}
+		return out, &memoryError{Code: ErrInvalidResponse, Message: fmt.Sprintf("decode payload: %v", err)}
 	}
 	return out, nil
 }

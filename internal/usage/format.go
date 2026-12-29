@@ -40,11 +40,11 @@ func groupThousands(digits string) string {
 	return b.String()
 }
 
-// FormatUSD zeigt einen USD-Betrag mit deutschem Komma; gerundet wird erst hier
+// formatUSD zeigt einen USD-Betrag mit deutschem Komma; gerundet wird erst hier
 // (ROUND_HALF_UP auf Cent). nil (unbekannt) und 0 bleiben unterscheidbar:
 // "unbekannt" gegenüber "0,00 $". Ab 0,01 $ mit zwei Nachkommastellen
 // ("3,17 $"), darunter "< 0,01 $".
-func FormatUSD(value *big.Rat) string {
+func formatUSD(value *big.Rat) string {
 	if value == nil {
 		return CostUnknownLabel
 	}
@@ -74,11 +74,11 @@ func FormatCostTotal(total *big.Rat, uncostedCalls int) string {
 		return CostUnknownLabel
 	}
 	if uncostedCalls > 0 {
-		shown := FormatUSD(total)
+		shown := formatUSD(total)
 		if total.Sign() > 0 && total.Cmp(cent) < 0 {
 			shown = zeroUSD
 		}
 		return "≥ " + shown
 	}
-	return FormatUSD(total)
+	return formatUSD(total)
 }

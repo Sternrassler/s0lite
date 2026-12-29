@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
 	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"os"
 	"path/filepath"
@@ -16,7 +17,7 @@ const maxVerifyArtifactBytes = 32 * 1024 * 1024
 
 // VerifyRequest bündelt alle Eingaben für die fail-closed Abschlussprüfung im Verify-Gate.
 type VerifyRequest struct {
-	Config   Config
+	Config   cascade.Config
 	RepoRoot string
 	RepoID   string
 	TaskID   string
@@ -26,13 +27,13 @@ type VerifyRequest struct {
 
 // VerifyResult dokumentiert das Ergebnis des Verify-Gates inklusive aller festgestellten Verstöße.
 type VerifyResult struct {
-	Passed           bool          `json:"passed"`
-	Record           *ReviewRecord `json:"record,omitempty"`
-	StageDecision    StageDecision `json:"stageDecision"`
-	RunDir           string        `json:"runDir,omitempty"`
-	CurrentHeadSHA   string        `json:"currentHeadSha,omitempty"`
-	ArtifactFollowUp bool          `json:"artifactFollowUp,omitempty"`
-	Violations       []string      `json:"violations,omitempty"`
+	Passed           bool                  `json:"passed"`
+	Record           *ReviewRecord         `json:"record,omitempty"`
+	StageDecision    cascade.StageDecision `json:"stageDecision"`
+	RunDir           string                `json:"runDir,omitempty"`
+	CurrentHeadSHA   string                `json:"currentHeadSha,omitempty"`
+	ArtifactFollowUp bool                  `json:"artifactFollowUp,omitempty"`
+	Violations       []string              `json:"violations,omitempty"`
 }
 
 // Verify prüft einen veröffentlichten Review-Run strikt fail-closed auf:
@@ -61,8 +62,8 @@ func Verify(ctx context.Context, req VerifyRequest) (VerifyResult, error) {
 	verifyReviewerReports(&rec, verifiedArtifactSHAs, &res.Violations)
 
 	// Finales Verify erfordert Commit-Modus (working-tree wird strikt abgelehnt).
-	if rec.SnapshotMode != SnapshotModeCommit {
-		res.Violations = append(res.Violations, fmt.Sprintf("finales Verify erfordert snapshotMode=%q (bekam %q)", SnapshotModeCommit, rec.SnapshotMode))
+	if rec.SnapshotMode != gitscope.SnapshotModeCommit {
+		res.Violations = append(res.Violations, fmt.Sprintf("finales Verify erfordert snapshotMode=%q (bekam %q)", gitscope.SnapshotModeCommit, rec.SnapshotMode))
 	}
 
 	verifyVerdictAndCoverage(&rec, &res.Violations)
@@ -82,14 +83,14 @@ func loadVerifiedRunRecord(req VerifyRequest, res *VerifyResult) (string, string
 	if err := req.Config.Validate(); err != nil {
 		return "", "", ReviewRecord{}, "", err
 	}
-	if err := ValidatePathSegment("task-id", req.TaskID); err != nil {
+	if err := cascade.ValidatePathSegment("task-id", req.TaskID); err != nil {
 		return "", "", ReviewRecord{}, "", err
 	}
-	if err := ValidatePathSegment("runId", req.RunID); err != nil {
+	if err := cascade.ValidatePathSegment("runId", req.RunID); err != nil {
 		return "", "", ReviewRecord{}, "", err
 	}
-	if req.Config.RecordDir == RecordDirHome || req.RepoID != "" {
-		if err := ValidatePathSegment("repo-id", req.RepoID); err != nil {
+	if req.Config.RecordDir == cascade.RecordDirHome || req.RepoID != "" {
+		if err := cascade.ValidatePathSegment("repo-id", req.RepoID); err != nil {
 			return "", "", ReviewRecord{}, "", err
 		}
 	}
@@ -164,7 +165,7 @@ func verifyRecordIdentity(req VerifyRequest, rec *ReviewRecord, violations *[]st
 	if rec.Round < 1 {
 		*violations = append(*violations, fmt.Sprintf("record.round %d muss >= 1 sein", rec.Round))
 	}
-	if err := VerifyRecordDigest(rec); err != nil {
+	if err := verifyRecordDigest(rec); err != nil {
 		*violations = append(*violations, err.Error())
 	}
 }
@@ -176,7 +177,7 @@ func verifyRecordArtifacts(baseDir, runDir string, rec *ReviewRecord, recordDisk
 	seenArtifacts := make(map[string]struct{}, len(rec.Artifacts))
 	hasDiffPatch := false
 	hasRoundReport := false
-	expectedReportName := ReviewReportFileName(rec.Round)
+	expectedReportName := reviewReportFileName(rec.Round)
 
 	for _, art := range rec.Artifacts {
 		actualSHA, ok := verifySingleArtifact(baseDir, runDir, art, seenArtifacts, violations)
@@ -206,7 +207,7 @@ func verifyRecordArtifacts(baseDir, runDir string, rec *ReviewRecord, recordDisk
 }
 
 func verifySingleArtifact(baseDir, runDir string, art ArtifactDigest, seen map[string]struct{}, violations *[]string) (string, bool) {
-	if art.Name == RecordFileName || !IsAllowedArtifactFileName(art.Name) {
+	if art.Name == RecordFileName || !isAllowedArtifactFileName(art.Name) {
 		*violations = append(*violations, fmt.Sprintf("unzulässiger Artefaktname %q in record.artifacts", art.Name))
 		return "", false
 	}
@@ -216,7 +217,7 @@ func verifySingleArtifact(baseDir, runDir string, art ArtifactDigest, seen map[s
 	}
 	seen[art.Name] = struct{}{}
 
-	if !IsValidSHA256Hex(art.SHA256) {
+	if !isValidSHA256Hex(art.SHA256) {
 		*violations = append(*violations, fmt.Sprintf("ungültiger SHA-256-Digest für Artefakt %q", art.Name))
 		return "", false
 	}
@@ -247,7 +248,7 @@ func verifyReviewerReports(rec *ReviewRecord, verifiedArtifactSHAs map[string]st
 		if rev.ReportFile == "" && rev.ReportSHA256 == "" {
 			continue
 		}
-		if !IsAllowedReviewReportFileName(rev.ReportFile) {
+		if !isAllowedReviewReportFileName(rev.ReportFile) {
 			*violations = append(*violations, fmt.Sprintf("unzulässiger Report-Dateiname %q bei Reviewer %q", rev.ReportFile, rev.ReviewerID))
 			continue
 		}
@@ -271,14 +272,14 @@ func verifyVerdictAndCoverage(rec *ReviewRecord, violations *[]string) {
 		}
 	}
 	if hasCoverageDeficit {
-		if strings.EqualFold(strings.TrimSpace(rec.Verdict), VerdictErfuellt) {
+		if strings.EqualFold(strings.TrimSpace(rec.Verdict), cascade.VerdictErfuellt) {
 			*violations = append(*violations, "coverageDeficit: true verbietet Urteil erfuellt")
 		} else {
 			*violations = append(*violations, "coverageDeficit: true blockiert Freigabe im Verify-Gate")
 		}
 	}
 
-	recRank, normRecVerdict, recVerdictValid := verdictSeverityRank(rec.Verdict)
+	recRank, normRecVerdict, recVerdictValid := cascade.VerdictSeverityRank(rec.Verdict)
 	if !recVerdictValid {
 		*violations = append(*violations, fmt.Sprintf("ungültiges Gesamturteil %q in record.json", rec.Verdict))
 	}
@@ -287,11 +288,11 @@ func verifyVerdictAndCoverage(rec *ReviewRecord, violations *[]string) {
 		for i, rev := range rec.Reviewers {
 			verdicts[i] = rev.Verdict
 		}
-		aggVerdict, aggErr := AggregateVerdicts(verdicts...)
+		aggVerdict, aggErr := cascade.AggregateVerdicts(verdicts...)
 		if aggErr != nil {
 			*violations = append(*violations, fmt.Sprintf("Urteilsaggregation fehlgeschlagen: %v", aggErr))
 		} else if recVerdictValid {
-			aggRank, _, _ := verdictSeverityRank(aggVerdict)
+			aggRank, _, _ := cascade.VerdictSeverityRank(aggVerdict)
 			if recRank < aggRank {
 				*violations = append(*violations, fmt.Sprintf("inkonsistentes Gesamturteil %q ist milder als aggregiertes Reviewer-Urteil %q", normRecVerdict, aggVerdict))
 			} else if !hasCoverageDeficit && normRecVerdict != aggVerdict {
@@ -299,15 +300,15 @@ func verifyVerdictAndCoverage(rec *ReviewRecord, violations *[]string) {
 			}
 		}
 	}
-	if recVerdictValid && normRecVerdict != VerdictErfuellt {
-		*violations = append(*violations, fmt.Sprintf("Gesamturteil ist %q (Verify-Gate erfordert %q)", normRecVerdict, VerdictErfuellt))
+	if recVerdictValid && normRecVerdict != cascade.VerdictErfuellt {
+		*violations = append(*violations, fmt.Sprintf("Gesamturteil ist %q (Verify-Gate erfordert %q)", normRecVerdict, cascade.VerdictErfuellt))
 	}
 }
 
 func verifyStageRequirements(req VerifyRequest, rec *ReviewRecord, res *VerifyResult) {
-	var effectiveApproval *UserApproval
+	var effectiveApproval *cascade.UserApproval
 	if rec.UserApproval != nil && rec.UserApproval.Approved {
-		if err := ValidateUserApprovalBinding(rec.UserApproval, rec.RunID, rec.RecordSHA256); err != nil {
+		if err := validateUserApprovalBinding(rec.UserApproval, rec.RunID, rec.RecordSHA256); err != nil {
 			res.Violations = append(res.Violations, err.Error())
 		} else {
 			uaCopy := *rec.UserApproval
@@ -315,7 +316,7 @@ func verifyStageRequirements(req VerifyRequest, rec *ReviewRecord, res *VerifyRe
 		}
 	}
 
-	stageInput := StageInput{
+	stageInput := cascade.StageInput{
 		Files:                         rec.Files,
 		Manifest:                      rec.Manifest,
 		Bundles:                       rec.Bundles,
@@ -326,7 +327,7 @@ func verifyStageRequirements(req VerifyRequest, rec *ReviewRecord, res *VerifyRe
 		AllowSameVendorDifferentModel: rec.AllowSameVendorDifferentModel,
 		SecondReviewerVerified:        rec.SecondReviewerVerified,
 	}
-	stageDec, stageErr := EvaluateStage(req.Config, stageInput)
+	stageDec, stageErr := cascade.EvaluateStage(req.Config, stageInput)
 	if stageErr != nil {
 		res.Violations = append(res.Violations, fmt.Sprintf("Stufenbewertung fehlgeschlagen: %v", stageErr))
 		return
@@ -349,7 +350,7 @@ func verifyStageRequirements(req VerifyRequest, rec *ReviewRecord, res *VerifyRe
 }
 
 func verifyCommitHeadBinding(ctx context.Context, req VerifyRequest, rec *ReviewRecord, verifiedArtifactSHAs map[string]string, res *VerifyResult) {
-	if rec.SnapshotMode != SnapshotModeCommit {
+	if rec.SnapshotMode != gitscope.SnapshotModeCommit {
 		return
 	}
 	headRef := strings.TrimSpace(req.HeadRef)
@@ -404,7 +405,7 @@ func failVerify(res VerifyResult, msg string) (VerifyResult, error) {
 func distinctReviewerCount(reviewers []ReviewerResult) int {
 	seen := make(map[string]struct{}, len(reviewers))
 	for _, rev := range reviewers {
-		key := NormalizeVendor(rev.Vendor)
+		key := cascade.NormalizeVendor(rev.Vendor)
 		if key == "" || key == "unknown" {
 			continue
 		}
@@ -463,7 +464,7 @@ func parseGitDiffRawZ(raw []byte) ([]rawGitDiffEntry, error) {
 //     (SHA-256) mit den verifizierten Artefakten überein.
 func verifyArtifactFollowUpCommit(
 	ctx context.Context,
-	cfg Config,
+	cfg cascade.Config,
 	repoRoot string,
 	taskID string,
 	runID string,
@@ -471,7 +472,7 @@ func verifyArtifactFollowUpCommit(
 	currentHead string,
 	verifiedArtifactSHAs map[string]string,
 ) error {
-	if cfg.RecordDir != RecordDirRepo {
+	if cfg.RecordDir != cascade.RecordDirRepo {
 		return fmt.Errorf("reviewedHead (%s) weicht von HEAD (%s) ab; Folgecommit-Ausnahme gilt nur bei recordDir=repo", reviewedHead, currentHead)
 	}
 	if err := gitscope.EnsureAncestor(ctx, repoRoot, reviewedHead, currentHead); err != nil {
@@ -510,7 +511,7 @@ func verifyArtifactFollowUpCommit(
 	allowedPrefix := fmt.Sprintf("docs/reviews/%s/runs/%s/", taskID, runID)
 	allowedPaths := make(map[string]string, len(verifiedArtifactSHAs))
 	for name, digest := range verifiedArtifactSHAs {
-		if !IsAllowedArtifactFileName(name) {
+		if !isAllowedArtifactFileName(name) {
 			continue
 		}
 		allowedPaths[allowedPrefix+name] = digest
@@ -529,7 +530,7 @@ func verifyArtifactFollowUpCommit(
 		if entry.newMode != "100644" && entry.newMode != "100755" {
 			return fmt.Errorf("unzulässiger Dateimodus %q im Folgecommit bei %q blockiert", entry.newMode, entry.path)
 		}
-		normPath, pathErr := ValidateSafeRepoPath(entry.path)
+		normPath, pathErr := validateSafeRepoPath(entry.path)
 		if pathErr != nil || normPath != entry.path {
 			return fmt.Errorf("unzulässiger Pfad %q im Folgecommit blockiert", entry.path)
 		}

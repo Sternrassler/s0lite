@@ -3,6 +3,7 @@ package extensions
 import (
 	"cmp"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"os"
 	"path"
 	"path/filepath"
@@ -127,7 +128,7 @@ func isYAMLBlockIndicator(s string) bool {
 }
 
 func sanitizeSkillField(s string) string {
-	cleaned := core.SanitizeTerminalText(s)
+	cleaned := termtext.SanitizeTerminalText(s)
 	cleaned = strings.Map(func(r rune) rune {
 		if r == '\t' || r == '\n' || r == '\r' {
 			return ' '
@@ -405,50 +406,40 @@ const (
 
 // ListingConfig liest skills.mode, skills.max_description_chars, skills.include und skills.exclude
 // gemäß Defaulting-Vertrag (fehlende Schlüssel -> Default; explizites 0 bleibt erhalten).
-func (s *SkillsExtension) ListingConfig() (mode string, maxDesc int, include []string, exclude []string) {
-	mode = DefaultSkillsMode
-	maxDesc = DefaultSkillsMaxDescChars
-	cfg := s.config()
-	if cfg == nil {
-		return mode, maxDesc, nil, nil
-	}
-	if raw, ok := cfg.Get("skills", "mode"); ok {
-		if str, ok := raw.(string); ok {
-			switch strings.ToLower(strings.TrimSpace(str)) {
-			case "full", "compact", "names":
-				mode = strings.ToLower(strings.TrimSpace(str))
-			}
-		}
-	}
-	if raw, ok := cfg.Get("skills", "max_description_chars"); ok {
-		if n, ok := core.ParseIntValue(raw); ok {
-			maxDesc = max(n, 0)
-		}
-	}
-	if raw, ok := cfg.Get("skills", "include"); ok {
-		include = toStringSlice(raw)
-	}
-	if raw, ok := cfg.Get("skills", "exclude"); ok {
-		exclude = toStringSlice(raw)
-	}
-	return mode, maxDesc, include, exclude
+type skillsSectionConfig struct {
+	Mode                string   `json:"mode"`
+	MaxDescriptionChars int      `json:"max_description_chars"`
+	Include             []string `json:"include"`
+	Exclude             []string `json:"exclude"`
 }
 
-func toStringSlice(raw any) []string {
-	switch v := raw.(type) {
-	case []string:
-		return append([]string(nil), v...)
-	case []any:
-		out := make([]string, 0, len(v))
-		for _, item := range v {
-			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
-				out = append(out, strings.TrimSpace(s))
-			}
-		}
-		return out
-	default:
+func trimNonEmptyStrings(items []string) []string {
+	if len(items) == 0 {
 		return nil
 	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if trimmed := strings.TrimSpace(item); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func (s *SkillsExtension) ListingConfig() (mode string, maxDesc int, include []string, exclude []string) {
+	sec := skillsSectionConfig{
+		Mode:                DefaultSkillsMode,
+		MaxDescriptionChars: DefaultSkillsMaxDescChars,
+	}
+	_, _ = core.DecodeSection(s.config(), &sec, "skills")
+	normMode := strings.ToLower(strings.TrimSpace(sec.Mode))
+	switch normMode {
+	case "full", "compact", "names":
+		mode = normMode
+	default:
+		mode = DefaultSkillsMode
+	}
+	return mode, max(sec.MaxDescriptionChars, 0), trimNonEmptyStrings(sec.Include), trimNonEmptyStrings(sec.Exclude)
 }
 
 func matchSkillPatterns(name string, patterns []string) bool {

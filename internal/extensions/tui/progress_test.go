@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"io"
 	"path/filepath"
 	"strconv"
@@ -108,7 +109,7 @@ func TestProgressStreaming100msFlushLiveHoldRetryAndSay(t *testing.T) {
 
 	// Screen + Layout verdrahten ohne stdin-Pipe-Leser
 	ui.WrapWriters(func(out, err io.Writer) (io.Writer, io.Writer) {
-		scr := NewScreen(out)
+		scr := newScreen(out)
 		scr.onLayout = func(text, mark string) string {
 			return inp.LayoutMarked(text, mark, 80)
 		}
@@ -171,7 +172,7 @@ func TestProgressStreaming100msFlushLiveHoldRetryAndSay(t *testing.T) {
 		stdout.Reset()
 		_, _ = hooks.Invoke("agent.stream", nil, "# Kopf\n| K | V |\n| - | - |\n| a | b |")
 		prog.FlushStream()
-		if !strings.Contains(stdout.String(), "\x1b[1;"+core.Colors["highlight"]+"mKopf\x1b[0m") {
+		if !strings.Contains(stdout.String(), "\x1b[1;"+core.ColorSGR("highlight")+"mKopf\x1b[0m") {
 			t.Fatalf("Abgeschlossene Markdown-Überschrift wurde nicht mit Mark 'md' geflusht: %q", stdout.String())
 		}
 		if strings.Contains(stdout.String(), "| a | b |") {
@@ -232,7 +233,7 @@ func TestProgressTurnLineShineAndFinishOutcomes(t *testing.T) {
 		_, _ = hooks.Invoke("llm.calling", nil, llm.Request{Model: "anthropic/claude-3.5-sonnet"})
 		curNow = curNow.Add(5 * time.Second)
 		thinkLine := prog.Line(curNow)
-		if !strings.Contains(thinkLine, core.Colors["highlight"]) || !strings.Contains(thinkLine, "claude-3.5-sonnet") || !strings.Contains(thinkLine, "5s") || !strings.Contains(thinkLine, "↻ 1") {
+		if !strings.Contains(thinkLine, core.ColorSGR("highlight")) || !strings.Contains(thinkLine, "claude-3.5-sonnet") || !strings.Contains(thinkLine, "5s") || !strings.Contains(thinkLine, "↻ 1") {
 			t.Fatalf("Thinking-Statuszeile unerwartet: %q", thinkLine)
 		}
 		for _, ch := range "Thinking..." {
@@ -265,7 +266,7 @@ func TestProgressTurnLineShineAndFinishOutcomes(t *testing.T) {
 
 	// Done-Ausgang einmalig mit HH:MM im Scrollback
 	doneOut := stdout.String()
-	if strings.Count(doneOut, "✔ Done") != 1 || !strings.Contains(doneOut, "14:30") || !strings.Contains(doneOut, "↓1.5K ↑42") || !strings.Contains(doneOut, "\x1b["+core.Colors["primary"]+"m✔ Done\x1b[0m") {
+	if strings.Count(doneOut, "✔ Done") != 1 || !strings.Contains(doneOut, "14:30") || !strings.Contains(doneOut, "↓1.5K ↑42") || !strings.Contains(doneOut, "\x1b["+core.ColorSGR("primary")+"m✔ Done\x1b[0m") {
 		t.Fatalf("Done-Scrollback unerwartet: %q", doneOut)
 	}
 
@@ -274,7 +275,7 @@ func TestProgressTurnLineShineAndFinishOutcomes(t *testing.T) {
 	_, _ = hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
 		return nil, context.Canceled
 	}, "turn")
-	if !strings.Contains(stdout.String(), "\x1b["+core.Colors["primary"]+"m■ Interrupted\x1b[0m") {
+	if !strings.Contains(stdout.String(), "\x1b["+core.ColorSGR("primary")+"m■ Interrupted\x1b[0m") {
 		t.Fatalf("Interrupted-Ausgang fehlt: %q", stdout.String())
 	}
 
@@ -282,7 +283,7 @@ func TestProgressTurnLineShineAndFinishOutcomes(t *testing.T) {
 	_, _ = hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
 		return nil, errors.New("boom")
 	}, "turn")
-	if !strings.Contains(stdout.String(), "\x1b["+core.Colors["error"]+"m▲ Failed\x1b[0m") {
+	if !strings.Contains(stdout.String(), "\x1b["+core.ColorSGR("error")+"m▲ Failed\x1b[0m") {
 		t.Fatalf("Failed-Ausgang (error) fehlt: %q", stdout.String())
 	}
 
@@ -290,7 +291,7 @@ func TestProgressTurnLineShineAndFinishOutcomes(t *testing.T) {
 	_, _ = hooks.Invoke("agent.work", func(_ *core.Call) (any, error) {
 		return nil, core.ErrPaused
 	}, "turn")
-	if !strings.Contains(stdout.String(), "\x1b["+core.Colors["primary"]+"m‖ Paused\x1b[0m") {
+	if !strings.Contains(stdout.String(), "\x1b["+core.ColorSGR("primary")+"m‖ Paused\x1b[0m") {
 		t.Fatalf("Paused-Ausgang fehlt: %q", stdout.String())
 	}
 }
@@ -309,39 +310,39 @@ func TestProgressStepRowGlowTintSlowGroupsAndCancelCleanup(t *testing.T) {
 	g0 := prog.GlowHex(0)
 	gPeak := prog.GlowHex(800 * time.Millisecond)
 	gCycle := prog.GlowHex(1600 * time.Millisecond)
-	if !strings.Contains(g0, core.Colors["blue"]) || g0 == gPeak || g0 != gCycle {
+	if !strings.Contains(g0, core.ColorSGR("blue")) || g0 == gPeak || g0 != gCycle {
 		t.Fatalf("GlowHex 1.6s-Zyklus unerwartet: t0=%q peak=%q cycle=%q", g0, gPeak, gCycle)
 	}
 
 	stepTerm := &tools.Step{Tool: "terminal", Title: "git status --short --branch --verbose --extra-long-argument"}
 	rowRun := prog.Row(stepTerm, true, 2*time.Second, "", 36)
-	if !strings.Contains(rowRun, core.Colors["blue"]) || !strings.Contains(rowRun, "…") || core.Cells(rowRun) > 36 {
-		t.Fatalf("Laufende Step-Row unerwartet (Cells=%d): %q", core.Cells(rowRun), rowRun)
+	if !strings.Contains(rowRun, core.ColorSGR("blue")) || !strings.Contains(rowRun, "…") || termtext.Cells(rowRun) > 36 {
+		t.Fatalf("Laufende Step-Row unerwartet (Cells=%d): %q", termtext.Cells(rowRun), rowRun)
 	}
 	// progress.tint nutzt terminal.Highlight (blue für Kommando, purple für Option)
-	if !strings.Contains(rowRun, core.Colors["purple"]) {
+	if !strings.Contains(rowRun, core.ColorSGR("purple")) {
 		t.Fatalf("progress.tint hat terminal.Highlight (purple für Option) nicht angewendet: %q", rowRun)
 	}
 
 	// Abgeschlossener Step: success / error / highlight (OK==nil), Dauer ab SLOW=10s
 	stepSlow := &tools.Step{Tool: "terminal", Title: "sleep 12", OK: new(true)}
 	rowSlow := prog.Row(stepSlow, false, 12*time.Second, "", 40)
-	if !strings.Contains(rowSlow, "\x1b["+core.Colors["success"]+"m⬢\x1b[0m") || !strings.Contains(rowSlow, "12s") {
+	if !strings.Contains(rowSlow, "\x1b["+core.ColorSGR("success")+"m⬢\x1b[0m") || !strings.Contains(rowSlow, "12s") {
 		t.Fatalf("Langsamer Erfolgs-Step unerwartet: %q", rowSlow)
 	}
 
 	stepNil := &tools.Step{Tool: "terminal", Title: "bg task", OK: nil}
 	rowNil := prog.Row(stepNil, false, 3*time.Second, "", 40)
-	if !strings.Contains(rowNil, "\x1b["+core.Colors["highlight"]+"m⬢\x1b[0m") || strings.Contains(rowNil, "3s") {
+	if !strings.Contains(rowNil, "\x1b["+core.ColorSGR("highlight")+"m⬢\x1b[0m") || strings.Contains(rowNil, "3s") {
 		t.Fatalf("OK==nil Step unter SLOW=10s unerwartet: %q", rowNil)
 	}
 
 	// 2. GroupBracket(index, count): muted Klammern mit führendem Backspace
 	brackets := []string{prog.GroupBracket(0, 3), prog.GroupBracket(1, 3), prog.GroupBracket(2, 3)}
 	if len(brackets) != 3 ||
-		!strings.HasPrefix(brackets[0], "\b\x1b["+core.Colors["muted"]+"m┌") ||
-		!strings.HasPrefix(brackets[1], "\b\x1b["+core.Colors["muted"]+"m│") ||
-		!strings.HasPrefix(brackets[2], "\b\x1b["+core.Colors["muted"]+"m└") {
+		!strings.HasPrefix(brackets[0], "\b\x1b["+core.ColorSGR("muted")+"m┌") ||
+		!strings.HasPrefix(brackets[1], "\b\x1b["+core.ColorSGR("muted")+"m│") ||
+		!strings.HasPrefix(brackets[2], "\b\x1b["+core.ColorSGR("muted")+"m└") {
 		t.Fatalf("Group(3) Klammern unerwartet: %#v", brackets)
 	}
 
@@ -425,7 +426,7 @@ func TestProgressVerbosityModesDialogAndImmediateEffect(t *testing.T) {
 		return nil, nil
 	}, "turn")
 
-	compactOut := core.SanitizeTerminalText(stdout.String())
+	compactOut := termtext.SanitizeTerminalText(stdout.String())
 	if !strings.Contains(compactOut, "⬢ ⬢13s ⬢─⬢15s─⬢") {
 		t.Fatalf("compact-Ausgabe = %q, erwartet %q", compactOut, "⬢ ⬢13s ⬢─⬢15s─⬢")
 	}
@@ -476,7 +477,7 @@ func TestProgressVerbosityModesDialogAndImmediateEffect(t *testing.T) {
 		return nil, nil
 	}, "turn")
 
-	prevOut := core.SanitizeTerminalText(stdout.String())
+	prevOut := termtext.SanitizeTerminalText(stdout.String())
 	if strings.Contains(prevOut, "soll-nicht-erscheinen") {
 		t.Fatalf("default-Step durfte Output nicht vorschauen:\n%s", prevOut)
 	}
@@ -638,7 +639,7 @@ func TestProgressRetryClearsLiveBoxBeforeEraseLinesAndPreservesCursorPosition(t 
 	spy := &progressRetryOrderSpy{dst: stdout, inp: inp}
 	var scr *Screen
 	ui.WrapWriters(func(_, err io.Writer) (io.Writer, io.Writer) {
-		scr = NewScreen(spy)
+		scr = newScreen(spy)
 		scr.onLayout = func(text, mark string) string {
 			return inp.LayoutMarked(text, mark, 80)
 		}
@@ -698,7 +699,7 @@ func TestProgressRetryClearsLiveBoxBeforeEraseLinesAndPreservesCursorPosition(t 
 		}
 
 		liveAfterRetry := inp.LiveLines()
-		if len(liveAfterRetry) != 1 || !strings.Contains(core.SanitizeTerminalText(liveAfterRetry[0]), "Thinking...") {
+		if len(liveAfterRetry) != 1 || !strings.Contains(termtext.SanitizeTerminalText(liveAfterRetry[0]), "Thinking...") {
 			t.Fatalf("Live-Statuszeile nach Retry unerwartet: %#v", liveAfterRetry)
 		}
 
@@ -930,7 +931,7 @@ func stripTestANSI(s string) string {
 	b.Grow(len(s))
 	for i := 0; i < len(s); {
 		if s[i] == 0x1b {
-			i = scanEscape(s, i)
+			i, _, _ = termtext.SkipEscapeSequence(s, i)
 			continue
 		}
 		b.WriteByte(s[i])

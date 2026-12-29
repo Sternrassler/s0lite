@@ -210,26 +210,30 @@ func (s *SteerExtension) PauseRequested() bool {
 	return s.pauseRequested
 }
 
-// EnqueueWaiting fügt eine Nachricht zur Steering-Queue hinzu.
-func (s *SteerExtension) EnqueueWaiting(text string) {
+func (s *SteerExtension) enqueueInto(dst *[]string, text string) {
 	if s == nil || strings.TrimSpace(text) == "" {
 		return
 	}
 	s.mu.Lock()
-	s.waiting = append(s.waiting, text)
+	*dst = append(*dst, text)
 	s.mu.Unlock()
 	s.refresh()
 }
 
-// EnqueueQueued fügt eine Nachricht zur Follow-up-Queue hinzu.
-func (s *SteerExtension) EnqueueQueued(text string) {
-	if s == nil || strings.TrimSpace(text) == "" {
+// EnqueueWaiting fügt eine Nachricht zur Steering-Queue hinzu.
+func (s *SteerExtension) EnqueueWaiting(text string) {
+	if s == nil {
 		return
 	}
-	s.mu.Lock()
-	s.queued = append(s.queued, text)
-	s.mu.Unlock()
-	s.refresh()
+	s.enqueueInto(&s.waiting, text)
+}
+
+// EnqueueQueued fügt eine Nachricht zur Follow-up-Queue hinzu.
+func (s *SteerExtension) EnqueueQueued(text string) {
+	if s == nil {
+		return
+	}
+	s.enqueueInto(&s.queued, text)
 }
 
 // RequestPause fordert eine Pause nach Abschluss laufender Tools an.

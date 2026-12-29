@@ -1,6 +1,6 @@
 # ADR-0005: Domänen-Modularisierung für `s0lite/review` (`gitscope`, `shellguard`) und `internal/extensions`
 
-- **Status:** Angenommen
+- **Status:** Angenommen (aktualisiert 2026-12-29: Revisit-Trigger 1 durch `cascade`-Abspaltung & Paketgrößen-Fitness-Function eingelöst)
 - **Datum:** 2026-12-28
 
 ## Kontext & Treiber
@@ -14,7 +14,7 @@ Priorisierte Treiber: niedrige kognitive Last, eindeutige Sicherheitsgrenzen (fa
 ## Betrachtete Optionen
 
 1. **Azyklische interne Subpakete entlang Domänengrenzen (gewählt):**
-   - Unter `internal/plugins/review/`: `gitscope` (Blattpaket für Git-Diff/Snapshots/Globs) und `shellguard` (Shell-Lexer & Delivery-Intent-Auflösung, importiert nur `gitscope`); `review.Extension` komponiert `deliveryGuardState`, `pluginLifecycleState` und `reviewSessionState` (`extension_state.go`).
+   - Unter `internal/plugins/review/`: `gitscope` (Blattpaket für Git-Diff/Snapshots/Globs), `cascade` (`Extension`-freie Kaskaden-, Stage-, Vendor-, Tracker- und Config-Domäne; importiert innerhalb `review/...` nur `gitscope`) und `shellguard` (Shell-Lexer & fail-closed Delivery-Intent-Auflösung mit eigenen Unit- und Fuzz-Tests `FuzzAnalyzeTerminalCommand`; importiert innerhalb `review/...` nur `gitscope`). `review.Extension` komponiert `deliveryGuardState`, `pluginLifecycleState` und `reviewSessionState` (`extension_state.go`) ohne Type-/Const-Alias-Reexports (`git_aliases.go` entfernt).
    - Unter `internal/extensions/`: `tui` (Blattpaket: `input*`, `markdown*`, `progress*`), `session` (`session*`, `steer*`, `background`, `branch`, `title`, `wait` -> importiert nur `tui`), `extensions` (Workspace/Konfiguration/Chrome -> importiert nur `tui`), `compact` (`compact*`, `cache`, `usage` -> importiert nur `extensions` + `tui`).
 2. **Alles flach belassen** und nur Dateigrößen unter 1000 LOC begrenzen.
 3. **Jede einzelne Extension als eigenes Top-Level-Paket** (`internal/ext_*`, 27 Einzelpakete).
@@ -30,5 +30,5 @@ Wir setzen **Option 1** um und sichern die gerichtete Schichtung dauerhaft über
 
 ## Revisit-Trigger (Wann wird neu entschieden?)
 
-1. **Paketgröße & Dateien pro Subpaket:** Wenn ein einzelnes Subpaket unter `internal/extensions/...` oder `internal/plugins/review/...` **20 Produktionsdateien** oder **10.000 Produktions-LOC** überschreitet (monatliche Prüfung bzw. im PR-Review), ist eine weitere Domänen-Abspaltung vorzunehmen.
+1. **Paketgröße & Dateien pro Subpaket (automatisiert durchgesetzt):** Nachdem `internal/plugins/review` auf 25 Produktionsdateien / 12.079 LOC angewachsen war, wurde `internal/plugins/review/cascade` (7 Produktionsdateien / ~3.320 LOC) abgespalten (`internal/plugins/review`: 17 Produktionsdateien / ~8.730 LOC). Die Obergrenzen von **`<= 20` Produktionsdateien** und **`<= 10.000` Produktions-LOC** werden seitdem repo-weit durch `TestArchitecturePackageSizeBudgets` in `internal/integration/architecture_test.go` fail-closed erzwungen.
 2. **Sicherheitskritische Änderungen am Delivery-Guard:** Wenn neue Shell-Dialekte oder Non-Git-Delivery-Kanäle hinzukommen und die Fehlerquote in `shellguard`-Tests/Fuzz-Cases steigt, ist `shellguard` als eigenständiges Top-Level-Verifikationspaket mit eigenem Fuzz-Target in der CI auszukoppeln.

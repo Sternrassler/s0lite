@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/plugins/review/cascade"
 	"github.com/Sternrassler/s0lite/internal/plugins/review/gitscope"
 	"github.com/Sternrassler/s0lite/internal/redact"
 	"slices"
@@ -40,30 +41,30 @@ type BudgetUsage struct {
 
 // ReviewerResult enthält das ausgewertete, sanitisierte Ergebnis eines einzelnen Reviewer-Laufs.
 type ReviewerResult struct {
-	ReviewerID             string          `json:"reviewerId"`
-	Transport              string          `json:"transport"`
-	Provider               string          `json:"provider"`
-	Model                  string          `json:"model"`
-	Vendor                 string          `json:"vendor,omitempty"`
-	Verdict                string          `json:"verdict"`
-	Summary                string          `json:"summary,omitempty"`
-	Findings               []ReviewFinding `json:"findings,omitempty"`
-	Gaps                   []string        `json:"gaps,omitempty"`
-	Signals                *ReviewSignals  `json:"signals,omitempty"`
-	RawResponse            string          `json:"-"`
-	ReportMarkdown         string          `json:"-"`
-	PreparedPatch          string          `json:"-"`
-	DiffSHA256             string          `json:"diffSha256,omitempty"`
-	ReportFile             string          `json:"reportFile,omitempty"`
-	ReportSHA256           string          `json:"reportSha256,omitempty"`
-	CoverageDeficit        bool            `json:"coverageDeficit"`
-	CoverageDeficitReasons []string        `json:"coverageDeficitReasons,omitempty"`
-	BudgetUsage            BudgetUsage     `json:"budgetUsage"`
-	ErrorCode              string          `json:"errorCode,omitempty"`
-	Usage                  llm.Usage       `json:"usage"`
-	RateLimits             *llm.RateLimits `json:"rateLimits,omitempty"`
-	RedactedInputs         bool            `json:"redactedInputs,omitempty"`
-	RedactedOutput         bool            `json:"redactedOutput,omitempty"`
+	ReviewerID             string                 `json:"reviewerId"`
+	Transport              string                 `json:"transport"`
+	Provider               string                 `json:"provider"`
+	Model                  string                 `json:"model"`
+	Vendor                 string                 `json:"vendor,omitempty"`
+	Verdict                string                 `json:"verdict"`
+	Summary                string                 `json:"summary,omitempty"`
+	Findings               []ReviewFinding        `json:"findings,omitempty"`
+	Gaps                   []string               `json:"gaps,omitempty"`
+	Signals                *cascade.ReviewSignals `json:"signals,omitempty"`
+	RawResponse            string                 `json:"-"`
+	ReportMarkdown         string                 `json:"-"`
+	PreparedPatch          string                 `json:"-"`
+	DiffSHA256             string                 `json:"diffSha256,omitempty"`
+	ReportFile             string                 `json:"reportFile,omitempty"`
+	ReportSHA256           string                 `json:"reportSha256,omitempty"`
+	CoverageDeficit        bool                   `json:"coverageDeficit"`
+	CoverageDeficitReasons []string               `json:"coverageDeficitReasons,omitempty"`
+	BudgetUsage            BudgetUsage            `json:"budgetUsage"`
+	ErrorCode              string                 `json:"errorCode,omitempty"`
+	Usage                  llm.Usage              `json:"usage"`
+	RateLimits             *llm.RateLimits        `json:"rateLimits,omitempty"`
+	RedactedInputs         bool                   `json:"redactedInputs,omitempty"`
+	RedactedOutput         bool                   `json:"redactedOutput,omitempty"`
 }
 
 // Clone erstellt eine tiefe Kopie von ReviewerResult.
@@ -85,12 +86,12 @@ func (r ReviewerResult) Clone() ReviewerResult {
 
 // ReviewerRequest bündelt alle Eingaben für einen einzelnen NativeTransport-Aufruf.
 type ReviewerRequest struct {
-	Config               Config
+	Config               cascade.Config
 	ReviewerID           string
-	Candidate            CascadeCandidate
+	Candidate            cascade.CascadeCandidate
 	Headers              map[string]string
 	MaxRetries           int
-	Stage                Stage
+	Stage                cascade.Stage
 	Trigger              string
 	Round                int
 	TaskID               string
@@ -100,10 +101,10 @@ type ReviewerRequest struct {
 	SuccessCriteria      []string
 	PreviousRunID        string
 	PreviousRecord       *ReviewRecord
-	SelfCheck            *SelfCheck
+	SelfCheck            *cascade.SelfCheck
 	SnapshotMode         string
-	CommitCoverage       *CommitCoverage
-	WorkingTreeSnapshot  *WorkingTreeSnapshot
+	CommitCoverage       *gitscope.CommitCoverage
+	WorkingTreeSnapshot  *gitscope.WorkingTreeSnapshot
 	WorkingTreePatch     string
 	AllowedReads         []string
 	FailOnDisallowedDiff bool
@@ -152,7 +153,7 @@ func (t *NativeTransport) RunReview(ctx context.Context, req ReviewerRequest) (R
 	if err != nil {
 		return result, err
 	}
-	budget := NewBudgetTracker(reviewBudgetConfigForRound(req.Config, req.Round))
+	budget := newBudgetTracker(reviewBudgetConfigForRound(req.Config, req.Round))
 
 	preparedDiff, err := PrepareDiffForReview(ctx, DiffPrepareInput{
 		Config:           req.Config,
@@ -216,7 +217,7 @@ type reviewSnapshotInput struct {
 	repoDir  string
 	baseSHA  string
 	headSHA  string
-	manifest []ManifestEntry
+	manifest []gitscope.ManifestEntry
 	rawPatch string
 }
 
@@ -228,14 +229,14 @@ func initReviewerResult(req ReviewerRequest) ReviewerResult {
 	if reviewerID == "" {
 		reviewerID = strings.TrimSpace(req.Candidate.Provider.Name) + "/" + strings.TrimSpace(req.Candidate.Model)
 	}
-	vr := ResolveVendor(req.Config, req.Candidate.Provider.Name, req.Candidate.Model)
+	vr := cascade.ResolveVendor(req.Config, req.Candidate.Provider.Name, req.Candidate.Model)
 	return ReviewerResult{
 		ReviewerID: reviewerID,
 		Transport:  TransportNative,
 		Provider:   vr.Provider,
 		Model:      strings.TrimSpace(req.Candidate.Model),
 		Vendor:     vr.Vendor,
-		Verdict:    VerdictGestoppt,
+		Verdict:    cascade.VerdictGestoppt,
 	}
 }
 
@@ -243,13 +244,13 @@ func resolveReviewSnapshotInput(req ReviewerRequest) (reviewSnapshotInput, error
 	mode := strings.TrimSpace(req.SnapshotMode)
 	if mode == "" {
 		if req.CommitCoverage != nil {
-			mode = SnapshotModeCommit
+			mode = gitscope.SnapshotModeCommit
 		} else if req.WorkingTreeSnapshot != nil {
-			mode = SnapshotModeWorkingTree
+			mode = gitscope.SnapshotModeWorkingTree
 		}
 	}
 	switch mode {
-	case SnapshotModeCommit:
+	case gitscope.SnapshotModeCommit:
 		if req.CommitCoverage == nil {
 			return reviewSnapshotInput{}, errors.New("Commit-Modus erfordert CommitCoverage")
 		}
@@ -265,7 +266,7 @@ func resolveReviewSnapshotInput(req ReviewerRequest) (reviewSnapshotInput, error
 			manifest: req.CommitCoverage.Manifest,
 			rawPatch: req.CommitCoverage.Patch,
 		}, nil
-	case SnapshotModeWorkingTree:
+	case gitscope.SnapshotModeWorkingTree:
 		if req.WorkingTreeSnapshot == nil {
 			return reviewSnapshotInput{}, errors.New("Arbeitsbaum-Modus erfordert WorkingTreeSnapshot")
 		}
@@ -302,7 +303,7 @@ func loadPreviousRecordForReview(req ReviewerRequest) (*ReviewRecord, string, bo
 		if req.TaskID != "" && req.PreviousRecord.TaskID != req.TaskID {
 			return nil, "", false, fmt.Errorf("previousRecord.taskId %q passt nicht zu taskId %q", req.PreviousRecord.TaskID, req.TaskID)
 		}
-		if err := VerifyRecordDigest(req.PreviousRecord); err != nil {
+		if err := verifyRecordDigest(req.PreviousRecord); err != nil {
 			return nil, "", false, fmt.Errorf("previousRecord Integritätsprüfung fehlgeschlagen: %w", err)
 		}
 		prevRec = req.PreviousRecord
@@ -313,14 +314,14 @@ func loadPreviousRecordForReview(req ReviewerRequest) (*ReviewRecord, string, bo
 		}
 		prevRec = loaded
 	}
-	formatted, sanPrev, err := FormatPreviousRecordForPrompt(prevRec)
+	formatted, sanPrev, err := formatPreviousRecordForPrompt(prevRec)
 	if err != nil {
 		return nil, "", false, err
 	}
 	return prevRec, formatted, sanPrev.Redacted, nil
 }
 
-func reviewBudgetConfigForRound(cfg Config, round int) Config {
+func reviewBudgetConfigForRound(cfg cascade.Config, round int) cascade.Config {
 	if round < 2 {
 		return cfg
 	}
@@ -343,8 +344,8 @@ func computeReviewDeltaDiff(
 	snap reviewSnapshotInput,
 	prevRec *ReviewRecord,
 ) (string, *PreparedDiff, bool) {
-	if req.Round < 2 || snap.mode != SnapshotModeCommit || prevRec == nil ||
-		prevRec.Verdict == VerdictGestoppt || prevRec.CoverageDeficit ||
+	if req.Round < 2 || snap.mode != gitscope.SnapshotModeCommit || prevRec == nil ||
+		prevRec.Verdict == cascade.VerdictGestoppt || prevRec.CoverageDeficit ||
 		prevRec.BaseSHA != snap.baseSHA || prevRec.HeadSHA == "" || prevRec.HeadSHA == snap.headSHA {
 		return "", nil, false
 	}
@@ -358,7 +359,7 @@ func computeReviewDeltaDiff(
 	dp, dpErr := PrepareDiffForReview(ctx, DiffPrepareInput{
 		Config:           req.Config,
 		Policy:           policy,
-		SnapshotMode:     SnapshotModeCommit,
+		SnapshotMode:     gitscope.SnapshotModeCommit,
 		RepoDir:          snap.repoDir,
 		BaseSHA:          prevRec.HeadSHA,
 		HeadSHA:          snap.headSHA,
@@ -416,7 +417,7 @@ func (l *nativeReviewLoop) run(ctx context.Context) (ReviewerResult, error) {
 			return l.failTransport(err)
 		}
 		if err := l.budget.ConsumeStep(); err != nil {
-			l.result.Verdict = VerdictOffen
+			l.result.Verdict = cascade.VerdictOffen
 			l.result.Gaps = appendUniqueString(l.result.Gaps, err.Error())
 			return l.finishReport(nil)
 		}
@@ -488,7 +489,7 @@ func (l *nativeReviewLoop) buildStepRequest() (llm.Request, error) {
 			}
 		}
 	} else {
-		builtReq.Tools = ReviewToolDefs()
+		builtReq.Tools = reviewToolDefs()
 	}
 	return builtReq, nil
 }
@@ -511,7 +512,7 @@ func (l *nativeReviewLoop) handleToolCalls(ctx context.Context, msg llm.Message)
 
 	for _, tc := range msg.ToolCalls {
 		toolName := strings.TrimSpace(tc.Function.Name)
-		if !IsAllowedReviewTool(toolName) {
+		if !isAllowedReviewTool(toolName) {
 			disallowedErr := fmt.Errorf("%w: %q", ErrDisallowedTool, toolName)
 			_, err := l.failDisallowedTool(fmt.Sprintf("unbekanntes oder unerlaubtes Tool %q fail-closed abgelehnt", toolName), disallowedErr)
 			return true, err
@@ -524,7 +525,7 @@ func (l *nativeReviewLoop) handleToolCalls(ctx context.Context, msg llm.Message)
 				return true, err
 			}
 			if errors.Is(toolErr, ErrBudgetExceeded) {
-				l.result.Verdict = VerdictOffen
+				l.result.Verdict = cascade.VerdictOffen
 				l.result.Gaps = appendUniqueString(l.result.Gaps, toolErr.Error())
 				_, _ = l.finishReport(nil)
 				return true, nil
@@ -551,7 +552,7 @@ func (l *nativeReviewLoop) finalizeResponse(rawText string) bool {
 	}
 	l.result.RawResponse = sanResp.Text
 
-	parsed, parseErr := ParseReviewerOutput(sanResp.Text)
+	parsed, parseErr := parseReviewerOutput(sanResp.Text)
 	if parseErr != nil {
 		if !l.formatRetried && l.budget.RemainingSteps() > 0 {
 			l.formatRetried = true
@@ -565,7 +566,7 @@ func (l *nativeReviewLoop) finalizeResponse(rawText string) bool {
 			)
 			return true
 		}
-		l.result.Verdict = VerdictGestoppt
+		l.result.Verdict = cascade.VerdictGestoppt
 		l.result.Summary = sanResp.Text
 		l.result.Gaps = appendUniqueString(l.result.Gaps, "fehlendes oder ungültiges Review-Urteil: "+parseErr.Error())
 		return false
@@ -580,14 +581,14 @@ func (l *nativeReviewLoop) finalizeResponse(rawText string) bool {
 }
 
 func (l *nativeReviewLoop) failTransport(err error) (ReviewerResult, error) {
-	l.result.Verdict = VerdictGestoppt
-	l.result.ErrorCode = SanitizeHTTPError(err)
+	l.result.Verdict = cascade.VerdictGestoppt
+	l.result.ErrorCode = sanitizeHTTPError(err)
 	applyBudgetToResult(&l.result, l.budget)
 	return l.result, err
 }
 
 func (l *nativeReviewLoop) failDisallowedTool(gap string, err error) (ReviewerResult, error) {
-	l.result.Verdict = VerdictGestoppt
+	l.result.Verdict = cascade.VerdictGestoppt
 	l.result.ErrorCode = "disallowed_tool"
 	l.result.Gaps = appendUniqueString(l.result.Gaps, gap)
 	return l.finishReport(err)
@@ -595,12 +596,12 @@ func (l *nativeReviewLoop) failDisallowedTool(gap string, err error) (ReviewerRe
 
 func (l *nativeReviewLoop) finishReport(err error) (ReviewerResult, error) {
 	applyBudgetToResult(&l.result, l.budget)
-	if err == nil && l.result.CoverageDeficit && l.result.Verdict == VerdictErfuellt {
-		l.result.Verdict = VerdictOffen
+	if err == nil && l.result.CoverageDeficit && l.result.Verdict == cascade.VerdictErfuellt {
+		l.result.Verdict = cascade.VerdictOffen
 		l.result.Gaps = appendUniqueString(l.result.Gaps, "coverageDeficit: true verbietet Urteil erfuellt")
 	}
 	l.result.ReportMarkdown = renderSingleReviewerMarkdown(&l.result)
 	return l.result, err
 }
 
-// ParsedReviewerOutput kapselt das strukturierte Urteil einer Reviewer-Antwort.
+// parsedReviewerOutput kapselt das strukturierte Urteil einer Reviewer-Antwort.

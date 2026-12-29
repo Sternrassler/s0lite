@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"slices"
 	"strings"
 	"time"
@@ -110,7 +111,7 @@ func (p *ProgressExtension) onAgentStream(call *core.Call) error {
 		p.mu.Unlock()
 		return nil
 	}
-	if cleaned := core.SanitizeTerminalText(chunk); cleaned != "" {
+	if cleaned := termtext.SanitizeTerminalText(chunk); cleaned != "" {
 		p.streamedInRound = true
 		p.streamEndedNL = strings.HasSuffix(cleaned, "\n")
 	}

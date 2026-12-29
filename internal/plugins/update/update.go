@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -49,36 +50,36 @@ type Release struct {
 	SHA256    string
 }
 
-// SemVer repräsentiert eine geparste SemVer-Version.
-type SemVer struct {
+// semVer repräsentiert eine geparste SemVer-Version.
+type semVer struct {
 	Core       []int
 	PreRelease []string
 }
 
-// ParseSemVer parst eine Versionszeichenkette (optional mit führendem "v", Pre-Release und Build-Metadaten).
+// parseSemVer parst eine Versionszeichenkette (optional mit führendem "v", Pre-Release und Build-Metadaten).
 // Pre-Release- und Build-Identifier werden streng nach SemVer 2.0.0 auf [0-9A-Za-z-] geprüft.
-func ParseSemVer(raw string) (SemVer, error) {
+func parseSemVer(raw string) (semVer, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return SemVer{}, errors.New("Versionsangabe darf nicht leer sein")
+		return semVer{}, errors.New("Versionsangabe darf nicht leer sein")
 	}
 	if strings.ContainsAny(s, "\r\n\t") {
-		return SemVer{}, fmt.Errorf("ungültige Version %q", raw)
+		return semVer{}, fmt.Errorf("ungültige Version %q", raw)
 	}
 	if s[0] == 'v' || s[0] == 'V' {
 		s = strings.TrimSpace(s[1:])
 	}
 	if s == "" {
-		return SemVer{}, fmt.Errorf("ungültige Version %q", raw)
+		return semVer{}, fmt.Errorf("ungültige Version %q", raw)
 	}
 	if plus := strings.IndexByte(s, '+'); plus >= 0 {
 		buildRaw := s[plus+1:]
 		if buildRaw == "" {
-			return SemVer{}, fmt.Errorf("ungültige Build-Metadaten in %q", raw)
+			return semVer{}, fmt.Errorf("ungültige Build-Metadaten in %q", raw)
 		}
 		for id := range strings.SplitSeq(buildRaw, ".") {
 			if !isSemVerIdent(id) {
-				return SemVer{}, fmt.Errorf("ungültige Build-Metadaten in %q", raw)
+				return semVer{}, fmt.Errorf("ungültige Build-Metadaten in %q", raw)
 			}
 		}
 		s = s[:plus]
@@ -87,23 +88,23 @@ func ParseSemVer(raw string) (SemVer, error) {
 	if dash := strings.IndexByte(s, '-'); dash >= 0 {
 		preRaw = s[dash+1:]
 		if preRaw == "" {
-			return SemVer{}, fmt.Errorf("ungültige Pre-Release-Angabe in %q", raw)
+			return semVer{}, fmt.Errorf("ungültige Pre-Release-Angabe in %q", raw)
 		}
 		s = s[:dash]
 	}
 	if s == "" {
-		return SemVer{}, fmt.Errorf("ungültige Version %q", raw)
+		return semVer{}, fmt.Errorf("ungültige Version %q", raw)
 	}
 
 	parts := strings.Split(s, ".")
 	coreNums := make([]int, len(parts))
 	for i, part := range parts {
 		if part == "" || !core.IsASCIIDigits(part) {
-			return SemVer{}, fmt.Errorf("ungültige Version %q", raw)
+			return semVer{}, fmt.Errorf("ungültige Version %q", raw)
 		}
 		n, err := strconv.Atoi(part)
 		if err != nil || n < 0 {
-			return SemVer{}, fmt.Errorf("ungültige Version %q", raw)
+			return semVer{}, fmt.Errorf("ungültige Version %q", raw)
 		}
 		coreNums[i] = n
 	}
@@ -113,12 +114,12 @@ func ParseSemVer(raw string) (SemVer, error) {
 		pre = strings.Split(preRaw, ".")
 		for _, id := range pre {
 			if !isSemVerIdent(id) {
-				return SemVer{}, fmt.Errorf("ungültige Pre-Release-Angabe in %q", raw)
+				return semVer{}, fmt.Errorf("ungültige Pre-Release-Angabe in %q", raw)
 			}
 		}
 	}
 
-	return SemVer{
+	return semVer{
 		Core:       coreNums,
 		PreRelease: pre,
 	}, nil
@@ -139,7 +140,7 @@ func isSemVerIdent(s string) bool {
 	return true
 }
 
-func compareSemVerStruct(a, b SemVer) int {
+func compareSemVerStruct(a, b semVer) int {
 	n := max(len(a.Core), len(b.Core))
 	for i := range n {
 		var va, vb int
@@ -196,22 +197,22 @@ func compareSemVerStruct(a, b SemVer) int {
 	return cmp.Compare(len(a.PreRelease), len(b.PreRelease))
 }
 
-// CompareSemVer vergleicht zwei SemVer-Versionen (-1, 0, +1).
-func CompareSemVer(a, b string) (int, error) {
-	va, err := ParseSemVer(a)
+// compareSemVer vergleicht zwei SemVer-Versionen (-1, 0, +1).
+func compareSemVer(a, b string) (int, error) {
+	va, err := parseSemVer(a)
 	if err != nil {
 		return 0, err
 	}
-	vb, err := ParseSemVer(b)
+	vb, err := parseSemVer(b)
 	if err != nil {
 		return 0, err
 	}
 	return compareSemVerStruct(va, vb), nil
 }
 
-// IsNewerVersion meldet deterministisch, ob latest neuer als current ist.
-func IsNewerVersion(current, latest string) bool {
-	c, err := CompareSemVer(current, latest)
+// isNewerVersion meldet deterministisch, ob latest neuer als current ist.
+func isNewerVersion(current, latest string) bool {
+	c, err := compareSemVer(current, latest)
 	if err != nil {
 		return false
 	}
@@ -232,13 +233,13 @@ const (
 )
 
 func sanitizeSingleLineVersion(v string) string {
-	cleaned := core.SanitizeTerminalText(stripVersionPrefix(v))
+	cleaned := termtext.SanitizeTerminalText(stripVersionPrefix(v))
 	cleaned = strings.NewReplacer("\n", "", "\t", "").Replace(cleaned)
 	return strings.TrimSpace(cleaned)
 }
 
 func sanitizeSingleLineText(s string, maxRunes int) string {
-	cleaned := strings.Join(strings.Fields(core.SanitizeSingleLine(s)), " ")
+	cleaned := strings.Join(strings.Fields(termtext.SanitizeSingleLine(s)), " ")
 	if maxRunes > 0 {
 		return core.TruncateRunes(cleaned, maxRunes)
 	}
@@ -568,5 +569,5 @@ func (e *Extension) Mode() string {
 
 // IsNewer prüft deterministisch per SemVer, ob latestVersion neuer als core.Version ist.
 func (e *Extension) IsNewer(latestVersion string) bool {
-	return IsNewerVersion(e.currentVersion(), latestVersion)
+	return isNewerVersion(e.currentVersion(), latestVersion)
 }

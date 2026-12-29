@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 	"errors"
+	"github.com/Sternrassler/s0lite/internal/termtext"
 	"strings"
 	"time"
 
@@ -52,7 +53,7 @@ func (e *Extension) runLivePollLoop(
 			return
 		}
 
-		clean := core.SanitizeSingleLineTrimmed(rawText)
+		clean := termtext.SanitizeSingleLineTrimmed(rawText)
 		if clean == "" || clean == lastText {
 			continue
 		}
@@ -200,7 +201,7 @@ func (e *Extension) runFinalization(
 		return
 	}
 
-	clean := core.SanitizeSingleLineTrimmed(rawText)
+	clean := termtext.SanitizeSingleLineTrimmed(rawText)
 	if clean == "" {
 		e.failSession(sid, box, draft, "Keine Sprache erkannt – bitte deutlicher sprechen oder Mikrofon prüfen")
 		return
