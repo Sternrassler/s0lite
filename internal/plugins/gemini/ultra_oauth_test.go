@@ -120,7 +120,7 @@ func TestUltraPresetScopesAndClientResolution(t *testing.T) {
 		}
 	}
 	ultraProv, _ := llm.ProviderFromConfig(cfg, UltraPresetName)
-	if ultraProv.URL != DefaultURL || !ultraProv.HasKey || ultraProv.Key != "" || ultraProv.EffectiveAPI() != "gemini" {
+	if ultraProv.URL != DefaultURL || !ultraProv.HasKey || ultraProv.Key != "" || ultraProv.EffectiveAPI() != InteractionsAPI {
 		t.Fatalf("google-ai-ultra Preset unerwartet: %#v", ultraProv)
 	}
 	if ultraProv.Extras["auth"] != "oauth" || ultraProv.Extras["dpop"] != true {
