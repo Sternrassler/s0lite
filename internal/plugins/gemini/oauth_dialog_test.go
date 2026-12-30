@@ -619,7 +619,7 @@ func TestGeminiChooseProviderDialogEscRacesAndTimeout(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := saveGeminiProviderMode(cfg, PresetName, PresetName, authModeAPIKey, false); err != nil {
+	if err := saveGeminiProviderMode(cfg, PresetName, authModeAPIKey, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := cfg.Save(map[string]any{"provider": "openai"}, true); err != nil {

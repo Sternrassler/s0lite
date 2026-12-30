@@ -132,7 +132,7 @@ func (a *geminiAdapter) hasExistingLogin(ctx context.Context, cfg *core.Config, 
 	return toks.AccessToken != "" || toks.RefreshToken != ""
 }
 
-func saveGeminiProviderMode(cfg *core.Config, presetName, api, authMode string, dpop bool) error {
+func saveGeminiProviderMode(cfg *core.Config, api, authMode string, dpop bool) error {
 	if cfg == nil {
 		cfg = core.ResolveConfig(nil, nil)
 		if cfg == nil {
@@ -141,7 +141,7 @@ func saveGeminiProviderMode(cfg *core.Config, presetName, api, authMode string, 
 	}
 	return cfg.Save(map[string]any{
 		"providers": map[string]any{
-			presetName: map[string]any{
+			PresetName: map[string]any{
 				"api": api,
 				"extras": map[string]any{
 					"auth": authMode,
@@ -150,6 +150,12 @@ func saveGeminiProviderMode(cfg *core.Config, presetName, api, authMode string, 
 			},
 		},
 	}, true)
+}
+
+func (a *geminiAdapter) chooseOAuthFlowHandler(isUltra bool) func(context.Context, *core.Call, *core.Config, *core.HookRegistry, *core.UI) error {
+	return func(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
+		return a.runGeminiOAuthFlow(ctx, call, cfg, hooks, ui, isUltra, true)
+	}
 }
 
 func (a *geminiAdapter) wrapInputRun(call *core.Call, next func() error) error {
@@ -178,9 +184,7 @@ func (a *geminiAdapter) handleChooseProvider(ctx context.Context, call *core.Cal
 				Current: func(curMode string) bool {
 					return curMode == authModeOAuth && !ultraActive
 				},
-				OnSelect: func(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
-					return a.runGeminiOAuthFlow(ctx, call, cfg, hooks, ui, false, true)
-				},
+				OnSelect: a.chooseOAuthFlowHandler(false),
 			},
 			{
 				Value:       authModeUltra,
@@ -190,9 +194,7 @@ func (a *geminiAdapter) handleChooseProvider(ctx context.Context, call *core.Cal
 				Current: func(curMode string) bool {
 					return curMode == authModeOAuth && ultraActive
 				},
-				OnSelect: func(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
-					return a.runGeminiOAuthFlow(ctx, call, cfg, hooks, ui, true, true)
-				},
+				OnSelect: a.chooseOAuthFlowHandler(true),
 			},
 		},
 		DefaultKeyEnv:    "GEMINI_API_KEY",
@@ -206,7 +208,7 @@ func (a *geminiAdapter) handleChooseProvider(ctx context.Context, call *core.Cal
 		return nil
 	}
 	if auth.EffectiveAuthMode(PresetName, nil, cfg) == authModeAPIKey {
-		return saveGeminiProviderMode(cfg, PresetName, PresetName, authModeAPIKey, false)
+		return saveGeminiProviderMode(cfg, PresetName, authModeAPIKey, false)
 	}
 	return nil
 }
@@ -405,7 +407,7 @@ func (a *geminiAdapter) runGeminiOAuthFlow(
 	}
 	if !proceed {
 		if saveProviderMode {
-			return saveGeminiProviderMode(cfg, PresetName, targetAPI, authModeOAuth, isUltra)
+			return saveGeminiProviderMode(cfg, targetAPI, authModeOAuth, isUltra)
 		}
 		return nil
 	}
@@ -442,7 +444,7 @@ func (a *geminiAdapter) runGeminiOAuthFlow(
 	}
 
 	if saveProviderMode {
-		return saveGeminiProviderMode(cfg, PresetName, targetAPI, authModeOAuth, isUltra)
+		return saveGeminiProviderMode(cfg, targetAPI, authModeOAuth, isUltra)
 	}
 	return nil
 }
