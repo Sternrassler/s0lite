@@ -147,7 +147,7 @@ func TestUltraPresetScopesAndClientResolution(t *testing.T) {
 	}
 
 	// Auth-URL enthält peruserquota-Scope, PKCE S256, state, nonce, access_type=offline, prompt=consent.
-	sess, err := adapter.startUltraPKCELogin(cfg)
+	sess, _, err := adapter.startUltraPKCELoginSession(cfg, true)
 	if err != nil {
 		t.Fatalf("startUltraPKCELogin: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestUltraPresetScopesAndClientResolution(t *testing.T) {
 	// Fehlende Client-ID bricht vor Listener-Start ab.
 	t.Setenv(EnvUltraClientID, "")
 	t.Setenv(EnvClientID, "")
-	if _, err := adapter.startUltraPKCELogin(cfg); err == nil || !strings.Contains(err.Error(), EnvUltraClientID) {
+	if _, _, err := adapter.startUltraPKCELoginSession(cfg, true); err == nil || !strings.Contains(err.Error(), EnvUltraClientID) {
 		t.Fatalf("Fehlende Client-ID hätte Fehler mit %s liefern müssen, bekam: %v", EnvUltraClientID, err)
 	}
 }
@@ -208,7 +208,7 @@ func TestUltraExchangeDPoPIDTokenAndPersistenceIsolation(t *testing.T) {
 		badAdapter.ClientID = "ultra-client-1"
 		badAdapter.HTTPClient = badSrv.Client()
 		badAdapter.Now = func() time.Time { return fakeNow }
-		sess, sessErr := badAdapter.startUltraPKCELogin(errCfg)
+		sess, _, sessErr := badAdapter.startUltraPKCELoginSession(errCfg, true)
 		if sessErr != nil {
 			badSrv.Close()
 			t.Fatalf("startUltraPKCELogin (%s): %v", tc.name, sessErr)

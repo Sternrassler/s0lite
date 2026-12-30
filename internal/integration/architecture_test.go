@@ -59,7 +59,6 @@ var (
 	frozenOversizedProductionFuncs = map[string]struct{}{
 		"internal/auth/oauth.go:(*Manager).StartLoopbackLogin":                      {},
 		"internal/plugins/codex/auth.go:(*codexAdapter).onChooseProvider":           {},
-		"internal/plugins/gemini/oauth_flow.go:(*geminiAdapter).onChooseProvider":   {},
 		"internal/plugins/review/cascade/cascade_select.go:EvaluateLimitSelfReview": {},
 		"internal/plugins/review/plan_review.go:(*Extension).runReviewPlanTool":     {},
 		"internal/plugins/review/plan_review.go:runPlanReview":                      {},

@@ -154,7 +154,7 @@ func TestGeminiOAuthPKCELoopbackStateAndEnvPersistence(t *testing.T) {
 
 	cfg, _, _ := setupGeminiOAuthTestPlugin(t, adapter)
 
-	sess, err := adapter.startPKCELogin(cfg)
+	sess, err := adapter.startPKCELoginSession(cfg, true)
 	if err != nil {
 		t.Fatalf("startPKCELogin Fehler: %v", err)
 	}
@@ -751,7 +751,7 @@ func TestGeminiOAuthErrorPathsExpiryClientIDSuppressionAndCallback(t *testing.T)
 	// 2. Fehlende Client-ID bricht vor Listener-Start klar mit Hinweis auf GOOGLE_OAUTH_CLIENT_ID ab.
 	noClientAdapter := newAdapter()
 	noClientCfg, _, _ := setupGeminiOAuthTestPlugin(t, noClientAdapter)
-	if _, err := noClientAdapter.startPKCELogin(noClientCfg); err == nil ||
+	if _, err := noClientAdapter.startPKCELoginSession(noClientCfg, true); err == nil ||
 		!strings.Contains(err.Error(), EnvClientID) ||
 		!strings.Contains(err.Error(), EnvClientSecret) {
 		t.Fatalf("Fehlende Client-ID hätte klaren Fehler mit %s/%s liefern müssen, bekam: %v", EnvClientID, EnvClientSecret, err)
@@ -876,7 +876,7 @@ func TestGeminiOAuthErrorPathsExpiryClientIDSuppressionAndCallback(t *testing.T)
 	}
 
 	// 9. Callback mit gültigem State aber fehlendem code beendet waitAndExchange sofort statt zu hängen.
-	sess, err := adapter.startPKCELogin(cfg)
+	sess, err := adapter.startPKCELoginSession(cfg, true)
 	if err != nil {
 		t.Fatalf("startPKCELogin Fehler: %v", err)
 	}
