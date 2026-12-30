@@ -27,6 +27,8 @@ const (
 	OAuthPresetName = "gemini-oauth"
 	// UltraPresetName ist der Provider-Preset-Schlüssel für Google-AI-Ultra-OAuth (PKCE + DPoP).
 	UltraPresetName = "google-ai-ultra"
+	// InteractionsAPI ist der Provider-API-Modus für die Google Interactions API.
+	InteractionsAPI = "google-interactions"
 	// DefaultURL ist die Standard-Basis-URL der Google Gemini v1beta API.
 	DefaultURL = "https://generativelanguage.googleapis.com/v1beta"
 )
@@ -74,7 +76,7 @@ func ultraPreset() llm.Provider {
 		URL:    DefaultURL,
 		Key:    "",
 		HasKey: true,
-		API:    "gemini",
+		API:    InteractionsAPI,
 		Extras: map[string]any{
 			"auth": "oauth",
 			"dpop": true,
@@ -131,25 +133,46 @@ func (a *geminiAdapter) Plugin() core.Plugin {
 	}
 }
 
-func hasCustomProviderKey(data map[string]any, name string) bool {
-	providers, ok := data["providers"].(map[string]any)
-	if !ok || providers == nil {
+func nestedStringMap(root any, keys ...string) map[string]any {
+	cur, _ := root.(map[string]any)
+	for _, k := range keys {
+		if cur == nil {
+			return nil
+		}
+		cur, _ = cur[k].(map[string]any)
+	}
+	return cur
+}
+
+func hasCustomAPIKeyConfig(data any, name string) bool {
+	existing := nestedStringMap(data, "providers", name)
+	if existing == nil {
 		return false
 	}
-	existing, ok := providers[name].(map[string]any)
-	if !ok || existing == nil {
-		return false
+	if key, _ := existing["key"].(string); strings.TrimSpace(key) != "" {
+		return true
 	}
-	key, _ := existing["key"].(string)
-	return strings.TrimSpace(key) != ""
+	if extras := nestedStringMap(existing, "extras"); extras != nil {
+		if authMode, _ := extras["auth"].(string); authMode != "" {
+			switch strings.ToLower(strings.TrimSpace(authMode)) {
+			case "api-key", "apikey", "api_key":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isGeminiAPI(prov llm.Provider) bool {
+	api := prov.EffectiveAPI()
+	return api == PresetName || api == InteractionsAPI
 }
 
 func (a *geminiAdapter) onConfigLoad(call *core.Call) error {
 	ultra := ultraPreset()
-	if call != nil {
-		if m, ok := call.Result.(map[string]any); ok && hasCustomProviderKey(m, UltraPresetName) {
-			ultra.Extras = nil
-		}
+	if call != nil && hasCustomAPIKeyConfig(call.Result, UltraPresetName) {
+		ultra.Extras = nil
+		ultra.API = PresetName
 	}
 	return llm.MergePresetOnConfigLoad(call, a.cfgCache.Remember, preset(), oAuthPreset(), ultra)
 }
@@ -157,7 +180,7 @@ func (a *geminiAdapter) onConfigLoad(call *core.Call) error {
 func (a *geminiAdapter) onLLMAuth(call *core.Call) error {
 	return llm.HandleAuthHook(
 		call,
-		func(prov llm.Provider, _ *http.Request) bool { return prov.EffectiveAPI() == "gemini" },
+		func(prov llm.Provider, _ *http.Request) bool { return isGeminiAPI(prov) },
 		func(ctx context.Context, req *http.Request, prov llm.Provider, resolvedKey string) error {
 			cfg := a.config()
 			if isUltraOAuthActive(prov, cfg, req, resolvedKey) {
@@ -172,6 +195,7 @@ func (a *geminiAdapter) onLLMAuth(call *core.Call) error {
 					return errors.New("nicht bei Google AI Ultra angemeldet (keine Google-AI-Ultra-Tokens gefunden) – wähle google-ai-ultra im interaktiven /provider-Dialog zur Anmeldung")
 				}
 				req.Header.Del("x-goog-api-key")
+				req.Header.Del("DPoP")
 				req.Header.Set("Authorization", "Bearer "+accessToken)
 				return nil
 			}
@@ -199,7 +223,7 @@ func (a *geminiAdapter) onLLMAuth(call *core.Call) error {
 func (a *geminiAdapter) onLLMAuthReady(call *core.Call) error {
 	return llm.HandleAuthReadyHook(
 		call,
-		func(prov llm.Provider) bool { return prov.EffectiveAPI() == "gemini" },
+		isGeminiAPI,
 		func(prov llm.Provider, client *llm.Client) llm.AuthReadiness {
 			return a.checkAuthReady(prov, a.cfgCache.ResolveWithFallback(a.Config, client.EffectiveConfig()))
 		},
@@ -209,13 +233,19 @@ func (a *geminiAdapter) onLLMAuthReady(call *core.Call) error {
 func (a *geminiAdapter) onLLMModels(call *core.Call) error {
 	return llm.HandleModelsHook(
 		call,
-		func(prov llm.Provider) bool { return prov.EffectiveAPI() == "gemini" },
+		isGeminiAPI,
 		a.Models,
 	)
 }
 
 func (a *geminiAdapter) onLLMAPI(call *core.Call) error {
-	return llm.HandleAPIHook(call, "gemini", a.Complete)
+	if err := llm.HandleAPIHook(call, PresetName, a.Complete); err != nil {
+		return err
+	}
+	if call != nil && call.Result != nil {
+		return nil
+	}
+	return llm.HandleAPIHook(call, InteractionsAPI, a.CompleteInteractions)
 }
 
 // Models ruft GET /models?pageSize=1000 ab, filtert auf generateContent und entfernt das Präfix "models/".

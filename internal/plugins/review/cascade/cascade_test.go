@@ -999,3 +999,51 @@ func ClassifyCandidateError(err error, candCtx, totalCtx context.Context) (Candi
 	}
 	return classifyCandidateFailure(err, candErr, totalErr)
 }
+
+func TestEffectiveCandidateEndpoint(t *testing.T) {
+	base := "https://generativelanguage.googleapis.com/v1beta"
+	cases := []struct {
+		name  string
+		prov  llm.Provider
+		model string
+		want  string
+	}{
+		{
+			name:  "anthropic",
+			prov:  llm.Provider{URL: "https://api.anthropic.com/v1", API: "anthropic"},
+			model: "claude-opus-4",
+			want:  "https://api.anthropic.com/v1/messages",
+		},
+		{
+			name:  "responses",
+			prov:  llm.Provider{URL: "https://api.openai.com/v1", API: "responses"},
+			model: "gpt-5.4",
+			want:  "https://api.openai.com/v1/responses",
+		},
+		{
+			name:  "gemini",
+			prov:  llm.Provider{URL: base, API: "gemini"},
+			model: "models/gemini-2.5-pro",
+			want:  base + "/models/gemini-2.5-pro:streamGenerateContent?alt=sse",
+		},
+		{
+			name:  "google-interactions",
+			prov:  llm.Provider{URL: base, API: "google-interactions"},
+			model: "gemini-2.5-pro",
+			want:  base + "/interactions:createPerUserQuota",
+		},
+		{
+			name:  "default-chat-completions",
+			prov:  llm.Provider{URL: "https://api.openai.com/v1", API: "chat"},
+			model: "gpt-5.4",
+			want:  "https://api.openai.com/v1/chat/completions",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := EffectiveCandidateEndpoint(tc.prov, tc.model); got != tc.want {
+				t.Fatalf("EffectiveCandidateEndpoint(%q, %q) = %q, erwartet %q", tc.prov.EffectiveAPI(), tc.model, got, tc.want)
+			}
+		})
+	}
+}
