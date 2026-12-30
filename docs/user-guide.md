@@ -53,7 +53,8 @@ Single commands also work non-interactively, e.g., `s0lite info`, `s0lite update
 `s0lite` supports multiple providers side by side (`anthropic`, `codex`, `gemini`, `kimi`, and OpenAI-compatible endpoints):
 
 - **API keys:** Set via environment variables or `.env` in `~/.s0lite/config/.s0lite/.env`.
-- **OAuth / Device-Code:** Interactive login flows are available for `codex` (OpenAI Codex subscription) and `kimi` (Kimi subscription) via `/provider` or on first use.
+- **OAuth / Device-Code:** Interactive login flows are available via `/provider` (or on first use for `codex`) for `anthropic` (Claude Pro/Max subscription), `codex` (OpenAI Codex subscription), `gemini` (`API-Key`, `Standard-Google-OAuth` PKCE stored in `.env`, and `Google AI Ultra Subscription` PKCE + DPoP + ID-Token stored in `<S0LITE_HOME>/auth/google-ai-ultra.json` using the Google Interactions API; direct presets `gemini-oauth` and `google-ai-ultra` are also available), and `kimi` (Kimi subscription).
+- **Google OAuth / Google AI Ultra Client Configuration:** Google PKCE flows (`gemini` OAuth / Ultra, `gemini-oauth`, `google-ai-ultra`) require `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` in `.env` or the environment. Optionally, Google AI Ultra can override these via `GOOGLE_AI_ULTRA_CLIENT_ID` and `GOOGLE_AI_ULTRA_CLIENT_SECRET`.
 - **Switching at runtime:**
   - `/provider [<name>]` — show or switch provider
   - `/model [<id>]` — show or switch model

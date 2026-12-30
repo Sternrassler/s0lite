@@ -13,6 +13,10 @@ import (
 )
 
 func (a *geminiAdapter) startPKCELogin(cfg *core.Config) (*auth.PKCELoginSession, error) {
+	return a.startPKCELoginSession(cfg, true)
+}
+
+func (a *geminiAdapter) startPKCELoginSession(cfg *core.Config, persist bool) (*auth.PKCELoginSession, error) {
 	clientID := a.clientID(cfg)
 	if clientID == "" {
 		return nil, fmt.Errorf(
@@ -35,8 +39,10 @@ func (a *geminiAdapter) startPKCELogin(cfg *core.Config) (*auth.PKCELoginSession
 			if err != nil {
 				return auth.TokenResponse{}, err
 			}
-			if err := auth.SaveEnvTokens(cfg, tokenSpec, tok.AccessToken, tok.RefreshToken, auth.ComputeExpiresAt(core.Now(a.Now), tok.ExpiresIn)); err != nil {
-				return auth.TokenResponse{}, err
+			if persist {
+				if err := auth.SaveEnvTokens(cfg, tokenSpec, tok.AccessToken, tok.RefreshToken, auth.ComputeExpiresAt(core.Now(a.Now), tok.ExpiresIn)); err != nil {
+					return auth.TokenResponse{}, err
+				}
 			}
 			return tok, nil
 		},
@@ -44,27 +50,33 @@ func (a *geminiAdapter) startPKCELogin(cfg *core.Config) (*auth.PKCELoginSession
 }
 
 func (a *geminiAdapter) startUltraPKCELogin(cfg *core.Config) (*auth.PKCELoginSession, error) {
+	sess, _, err := a.startUltraPKCELoginSession(cfg, true)
+	return sess, err
+}
+
+func (a *geminiAdapter) startUltraPKCELoginSession(cfg *core.Config, persist bool) (*auth.PKCELoginSession, *auth.TokenSet, error) {
 	clientID := a.ultraClientID(cfg)
 	if clientID == "" {
-		return nil, fmt.Errorf(
+		return nil, nil, fmt.Errorf(
 			"keine Google-AI-Ultra-OAuth-Client-ID konfiguriert – bitte %s oder %s (und für Desktop-Clients ggf. %s/%s) in .env oder der Umgebung setzen",
 			EnvUltraClientID, EnvClientID, EnvUltraClientSecret, EnvClientSecret,
 		)
 	}
 	oidcNonce, err := auth.GenerateOIDCNonce()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	dpopKey, err := auth.GenerateDPoPKey()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	dpopKeySerialized, err := auth.MarshalDPoPKey(dpopKey)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	scopes := a.ultraScopes(cfg)
-	return auth.StartPKCELogin(auth.PKCELoginOptions{
+	captured := &auth.TokenSet{}
+	sess, err := auth.StartPKCELogin(auth.PKCELoginOptions{
 		BaseAuthURL: a.authURL(),
 		ClientID:    clientID,
 		Scopes:      scopes,
@@ -93,15 +105,22 @@ func (a *geminiAdapter) startUltraPKCELogin(cfg *core.Config) (*auth.PKCELoginSe
 				DPoPKey:      dpopKeySerialized,
 				DPoPNonce:    strings.TrimSpace(res.Nonce),
 			}
-			a.authMu.Lock()
-			saveErr := a.ultraStore(cfg).Save(ctx, UltraPresetName, tokenSet)
-			a.authMu.Unlock()
-			if saveErr != nil {
-				return auth.TokenResponse{}, saveErr
+			*captured = tokenSet
+			if persist {
+				a.authMu.Lock()
+				saveErr := a.ultraStore(cfg).Save(ctx, UltraPresetName, tokenSet)
+				a.authMu.Unlock()
+				if saveErr != nil {
+					return auth.TokenResponse{}, saveErr
+				}
 			}
 			return res.Token, nil
 		},
 	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return sess, captured, nil
 }
 
 func (a *geminiAdapter) hasExistingLogin(ctx context.Context, cfg *core.Config, isUltra bool) bool {
@@ -111,6 +130,85 @@ func (a *geminiAdapter) hasExistingLogin(ctx context.Context, cfg *core.Config, 
 	}
 	toks := auth.ReadEnvTokens(cfg, tokenSpec)
 	return toks.AccessToken != "" || toks.RefreshToken != ""
+}
+
+func saveGeminiProviderMode(cfg *core.Config, presetName, api, authMode string, dpop bool) error {
+	if cfg == nil {
+		cfg = core.ResolveConfig(nil, nil)
+		if cfg == nil {
+			return errors.New("keine Konfiguration zum Speichern des Gemini-Auth-Modus verfügbar")
+		}
+	}
+	return cfg.Save(map[string]any{
+		"providers": map[string]any{
+			presetName: map[string]any{
+				"api": api,
+				"extras": map[string]any{
+					"auth": authMode,
+					"dpop": dpop,
+				},
+			},
+		},
+	}, true)
+}
+
+func (a *geminiAdapter) wrapInputRun(call *core.Call, next func() error) error {
+	return auth.WrapProviderInputRun(call, next, PresetName)
+}
+
+func (a *geminiAdapter) wrapChooseProvider(call *core.Call, next func() error) error {
+	return auth.WrapChooseProvider(call, next, PresetName, a.Config, &a.cfgCache, a.handleChooseProvider)
+}
+
+func (a *geminiAdapter) handleChooseProvider(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
+	prov, _ := llm.ProviderFromConfig(cfg, PresetName)
+	ultraActive := isUltraMode(prov)
+	if err := auth.HandleChooseAuthMode(ctx, call, cfg, hooks, ui, auth.ChooseAuthModeSpec{
+		PresetName:    PresetName,
+		ProviderLabel: "Gemini",
+		DialogLabel:   "Gemini Auth",
+		DialogNote:    "Authentifizierungsmethode für Google Gemini wählen",
+		APIKeyDesc:    "Gemini API-Key ($GEMINI_API_KEY)",
+		OAuthChoices: []auth.OAuthModeChoice{
+			{
+				Value:       authModeOAuth,
+				Label:       "Standard-Google-OAuth",
+				Description: "Google Gemini OAuth (OAuth 2.0 PKCE, Speicherung in .env)",
+				Aliases:     []string{"standard-google-oauth", "google-oauth", "gemini-oauth"},
+				Current: func(curMode string) bool {
+					return curMode == authModeOAuth && !ultraActive
+				},
+				OnSelect: func(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
+					return a.runGeminiOAuthFlow(ctx, call, cfg, hooks, ui, false, true)
+				},
+			},
+			{
+				Value:       authModeUltra,
+				Label:       "Google AI Ultra Subscription",
+				Description: "Google AI Ultra Subscription (PKCE + DPoP + ID-Token, Speicherung in google-ai-ultra.json)",
+				Aliases:     []string{"google-ai-ultra", "ai-ultra", "ultra", "google-ai-ultra-subscription"},
+				Current: func(curMode string) bool {
+					return curMode == authModeOAuth && ultraActive
+				},
+				OnSelect: func(ctx context.Context, call *core.Call, cfg *core.Config, hooks *core.HookRegistry, ui *core.UI) error {
+					return a.runGeminiOAuthFlow(ctx, call, cfg, hooks, ui, true, true)
+				},
+			},
+		},
+		DefaultKeyEnv:    "GEMINI_API_KEY",
+		TokenSpec:        tokenSpec,
+		CurrentMode:      auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg),
+		EffectiveKeyExpr: prov.EffectiveKey(),
+	}); err != nil {
+		return err
+	}
+	if chosen, _ := call.Result.(string); !strings.EqualFold(strings.TrimSpace(chosen), PresetName) {
+		return nil
+	}
+	if auth.EffectiveAuthMode(PresetName, nil, cfg) == authModeAPIKey {
+		return saveGeminiProviderMode(cfg, PresetName, PresetName, authModeAPIKey, false)
+	}
+	return nil
 }
 
 func (a *geminiAdapter) onChooseProvider(call *core.Call) error {
@@ -167,51 +265,52 @@ func (a *geminiAdapter) onChooseProvider(call *core.Call) error {
 		}
 	}
 
-	dialogLabel := "Google Gemini OAuth Login"
-	existingNote := "Bestehender Google-OAuth-Login gefunden"
-	newDesc := "Neuen Google-OAuth-Login starten"
-	errPrefix := "Google-OAuth"
-	if isUltra {
-		dialogLabel = "Google AI Ultra OAuth Login"
-		existingNote = "Bestehender Google-AI-Ultra-Login gefunden"
-		newDesc = "Neuen Google-AI-Ultra-OAuth-Login starten"
-		errPrefix = "Google-AI-Ultra-OAuth"
-	}
+	return a.runGeminiOAuthFlow(ctx, call, cfg, hooks, ui, isUltra, false)
+}
 
-	if a.hasExistingLogin(ctx, cfg, isUltra) {
-		choiceBox := core.NewBox()
-		choiceBox.Label = dialogLabel
-		choiceBox.Note = termtext.SanitizeTerminalText(existingNote)
-		choiceBox.Choices = []core.Choice{
-			{Value: "keep", Label: "keep", Description: "Bestehenden Login beibehalten", Current: true},
-			{Value: "new", Label: "new", Description: newDesc},
-		}
-		act, cancelled, dlgErr := core.RunDialog(ctx, hooks, ui, choiceBox)
-		if dlgErr != nil {
-			return dlgErr
-		}
-		if cancelled {
-			call.SetResult("")
-			return nil
-		}
-		switch strings.ToLower(strings.TrimSpace(act)) {
-		case "", "keep", "use":
-			return nil
-		}
+func (a *geminiAdapter) promptKeepOrNewLogin(
+	ctx context.Context,
+	call *core.Call,
+	cfg *core.Config,
+	hooks *core.HookRegistry,
+	ui *core.UI,
+	isUltra bool,
+	dialogLabel, existingNote, newDesc string,
+) (proceed bool, cancelled bool, err error) {
+	if !a.hasExistingLogin(ctx, cfg, isUltra) {
+		return true, false, nil
 	}
+	choiceBox := core.NewBox()
+	choiceBox.Label = dialogLabel
+	choiceBox.Note = termtext.SanitizeTerminalText(existingNote)
+	choiceBox.Choices = []core.Choice{
+		{Value: "keep", Label: "keep", Description: "Bestehenden Login beibehalten", Current: true},
+		{Value: "new", Label: "new", Description: newDesc},
+	}
+	act, dlgCancelled, dlgErr := core.RunDialog(ctx, hooks, ui, choiceBox)
+	if dlgErr != nil {
+		return false, false, dlgErr
+	}
+	if dlgCancelled {
+		call.SetResult("")
+		return false, true, nil
+	}
+	switch strings.ToLower(strings.TrimSpace(act)) {
+	case "", "keep", "use":
+		return false, false, nil
+	default:
+		return true, false, nil
+	}
+}
 
-	var (
-		sess *auth.PKCELoginSession
-		err  error
-	)
-	if isUltra {
-		sess, err = a.startUltraPKCELogin(cfg)
-	} else {
-		sess, err = a.startPKCELogin(cfg)
-	}
-	if err != nil {
-		return fmt.Errorf("%s-Start fehlgeschlagen: %s", errPrefix, termtext.SanitizeTerminalText(err.Error()))
-	}
+func (a *geminiAdapter) runPKCELoginDialog(
+	ctx context.Context,
+	call *core.Call,
+	hooks *core.HookRegistry,
+	ui *core.UI,
+	sess *auth.PKCELoginSession,
+	dialogLabel, errPrefix string,
+) (auth.TokenResponse, bool, error) {
 	defer sess.Close()
 
 	safeURL := termtext.SanitizeTerminalText(sess.AuthURL)
@@ -224,23 +323,26 @@ func (a *geminiAdapter) onChooseProvider(call *core.Call) error {
 	box.KeysOnly = true
 	box.Note = termtext.SanitizeTerminalText("Browser-Login (Esc zum Abbrechen): " + safeURL)
 
-	loginCtx, loginCancel := context.WithTimeout(ctx, LoginTimeout)
+	loginCtx, loginCancel := context.WithTimeout(ctx, a.effectiveLoginTimeout())
 	defer loginCancel()
 	dialogCtx, dialogCancel := context.WithCancel(ctx)
 	defer dialogCancel()
 
 	loginDone := make(chan struct{})
 	var (
+		loginTok auth.TokenResponse
 		loginOK  bool
 		loginErr error
 	)
 	go func() {
 		defer close(loginDone)
-		if _, err := sess.WaitAndExchange(loginCtx); err != nil {
+		tok, err := sess.WaitAndExchange(loginCtx)
+		if err != nil {
 			loginErr = err
 			dialogCancel()
 			return
 		}
+		loginTok = tok
 		loginOK = true
 		dialogCancel()
 	}()
@@ -252,26 +354,95 @@ func (a *geminiAdapter) onChooseProvider(call *core.Call) error {
 
 	if cancelled {
 		call.SetResult("")
-		return nil
+		return auth.TokenResponse{}, false, nil
 	}
 	if loginOK {
-		return nil
+		return loginTok, true, nil
 	}
 	if dlgErr != nil && !errors.Is(dlgErr, context.Canceled) && !errors.Is(dlgErr, context.DeadlineExceeded) {
-		return dlgErr
+		return auth.TokenResponse{}, false, dlgErr
 	}
 	if loginErr != nil {
 		if errors.Is(loginErr, context.Canceled) && ctx.Err() == nil {
 			call.SetResult("")
-			return nil
+			return auth.TokenResponse{}, false, nil
 		}
 		if errors.Is(loginErr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return fmt.Errorf("%s-Login fehlgeschlagen: Zeitüberschreitung beim Warten auf die Browser-Anmeldung", errPrefix)
+			return auth.TokenResponse{}, false, fmt.Errorf("%s-Login fehlgeschlagen: Zeitüberschreitung beim Warten auf die Browser-Anmeldung", errPrefix)
 		}
-		return fmt.Errorf("%s-Login fehlgeschlagen: %s", errPrefix, termtext.SanitizeTerminalText(loginErr.Error()))
+		return auth.TokenResponse{}, false, fmt.Errorf("%s-Login fehlgeschlagen: %s", errPrefix, termtext.SanitizeTerminalText(loginErr.Error()))
 	}
 	if errors.Is(dlgErr, context.DeadlineExceeded) {
-		return fmt.Errorf("%s-Login fehlgeschlagen: Zeitüberschreitung beim Warten auf die Browser-Anmeldung", errPrefix)
+		return auth.TokenResponse{}, false, fmt.Errorf("%s-Login fehlgeschlagen: Zeitüberschreitung beim Warten auf die Browser-Anmeldung", errPrefix)
+	}
+	return auth.TokenResponse{}, false, nil
+}
+
+func (a *geminiAdapter) runGeminiOAuthFlow(
+	ctx context.Context,
+	call *core.Call,
+	cfg *core.Config,
+	hooks *core.HookRegistry,
+	ui *core.UI,
+	isUltra, saveProviderMode bool,
+) error {
+	dialogLabel := "Google Gemini OAuth Login"
+	existingNote := "Bestehender Google-OAuth-Login gefunden"
+	newDesc := "Neuen Google-OAuth-Login starten"
+	errPrefix := "Google-OAuth"
+	targetAPI := PresetName
+	if isUltra {
+		dialogLabel = "Google AI Ultra OAuth Login"
+		existingNote = "Bestehender Google-AI-Ultra-Login gefunden"
+		newDesc = "Neuen Google-AI-Ultra-OAuth-Login starten"
+		errPrefix = "Google-AI-Ultra-OAuth"
+		targetAPI = InteractionsAPI
+	}
+
+	proceed, cancelled, err := a.promptKeepOrNewLogin(ctx, call, cfg, hooks, ui, isUltra, dialogLabel, existingNote, newDesc)
+	if err != nil || cancelled {
+		return err
+	}
+	if !proceed {
+		if saveProviderMode {
+			return saveGeminiProviderMode(cfg, PresetName, targetAPI, authModeOAuth, isUltra)
+		}
+		return nil
+	}
+
+	var (
+		sess        *auth.PKCELoginSession
+		ultraTokPtr *auth.TokenSet
+	)
+	if isUltra {
+		sess, ultraTokPtr, err = a.startUltraPKCELoginSession(cfg, false)
+	} else {
+		sess, err = a.startPKCELoginSession(cfg, false)
+	}
+	if err != nil {
+		return fmt.Errorf("%s-Start fehlgeschlagen: %s", errPrefix, termtext.SanitizeTerminalText(err.Error()))
+	}
+
+	loginTok, ok, err := a.runPKCELoginDialog(ctx, call, hooks, ui, sess, dialogLabel, errPrefix)
+	if err != nil || !ok {
+		return err
+	}
+
+	if isUltra {
+		a.authMu.Lock()
+		saveErr := a.ultraStore(cfg).Save(ctx, UltraPresetName, *ultraTokPtr)
+		a.authMu.Unlock()
+		if saveErr != nil {
+			return saveErr
+		}
+	} else {
+		if err := auth.SaveEnvTokens(cfg, tokenSpec, loginTok.AccessToken, loginTok.RefreshToken, auth.ComputeExpiresAt(core.Now(a.Now), loginTok.ExpiresIn)); err != nil {
+			return err
+		}
+	}
+
+	if saveProviderMode {
+		return saveGeminiProviderMode(cfg, PresetName, targetAPI, authModeOAuth, isUltra)
 	}
 	return nil
 }

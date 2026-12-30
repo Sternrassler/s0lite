@@ -100,8 +100,9 @@ type geminiAdapter struct {
 	Config       *core.Config
 	UltraStore   auth.TokenStore
 
-	authMu   sync.Mutex
-	cfgCache auth.ConfigCache
+	authMu       sync.Mutex
+	cfgCache     auth.ConfigCache
+	loginTimeout time.Duration
 }
 
 // newAdapter erzeugt einen neuen Gemini-Provider-Adapter.
@@ -129,6 +130,8 @@ func (a *geminiAdapter) Plugin() core.Plugin {
 			reg.Before(core.HookLLMModels, 0, a.onLLMModels)
 			reg.Before(core.HookLLMAPI, 0, a.onLLMAPI)
 			reg.After(core.HookModelChooseProvider, 0, a.onChooseProvider)
+			reg.Wrap(core.HookModelChooseProvider, 0, a.wrapChooseProvider)
+			reg.Wrap(core.HookInputRun, -100, a.wrapInputRun)
 		},
 	}
 }

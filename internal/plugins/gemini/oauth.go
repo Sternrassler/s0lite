@@ -47,6 +47,10 @@ const (
 	RefreshSkew = 60 * time.Second
 	// LoginTimeout ist die maximale Wartezeit für einen interaktiven OAuth-Loopback-Login.
 	LoginTimeout = 10 * time.Minute
+
+	authModeAPIKey = "api-key"
+	authModeOAuth  = "oauth"
+	authModeUltra  = "oauth-ultra"
 )
 
 // DefaultScopes sind die Standard-OAuth-Scopes für die Google Gemini API.
@@ -77,6 +81,13 @@ func (a *geminiAdapter) config() *core.Config {
 		return (*auth.ConfigCache)(nil).Resolve(nil)
 	}
 	return a.cfgCache.Resolve(a.Config)
+}
+
+func (a *geminiAdapter) effectiveLoginTimeout() time.Duration {
+	if a != nil && a.loginTimeout > 0 {
+		return a.loginTimeout
+	}
+	return LoginTimeout
 }
 
 func (a *geminiAdapter) authURL() string {
