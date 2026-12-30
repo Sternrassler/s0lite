@@ -12,10 +12,6 @@ import (
 	"github.com/Sternrassler/s0lite/internal/termtext"
 )
 
-func (a *geminiAdapter) startPKCELogin(cfg *core.Config) (*auth.PKCELoginSession, error) {
-	return a.startPKCELoginSession(cfg, true)
-}
-
 func (a *geminiAdapter) startPKCELoginSession(cfg *core.Config, persist bool) (*auth.PKCELoginSession, error) {
 	clientID := a.clientID(cfg)
 	if clientID == "" {
@@ -47,11 +43,6 @@ func (a *geminiAdapter) startPKCELoginSession(cfg *core.Config, persist bool) (*
 			return tok, nil
 		},
 	})
-}
-
-func (a *geminiAdapter) startUltraPKCELogin(cfg *core.Config) (*auth.PKCELoginSession, error) {
-	sess, _, err := a.startUltraPKCELoginSession(cfg, true)
-	return sess, err
 }
 
 func (a *geminiAdapter) startUltraPKCELoginSession(cfg *core.Config, persist bool) (*auth.PKCELoginSession, *auth.TokenSet, error) {
