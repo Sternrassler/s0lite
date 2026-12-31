@@ -39,7 +39,20 @@ func setupUltraTestPlugin(t *testing.T, adapter *geminiAdapter) (*core.Config, *
 		_ = os.Unsetenv(EnvUltraClientSecret)
 		_ = os.Unsetenv(EnvUltraScopes)
 	})
-	return setupGeminiOAuthTestPlugin(t, adapter)
+	home := t.TempDir()
+	t.Setenv("S0LITE_HOME", home)
+	hooks := core.NewHookRegistry()
+	cmds := core.NewCommandRegistry()
+	if adapter == nil {
+		adapter = newAdapter()
+	}
+	adapter.BrowserOpener = func(string) error { return nil }
+	testutil.InitPlugin(adapter.Plugin(), hooks, cmds)
+	cfg, err := core.NewConfigWithHooks(home, "", hooks)
+	if err != nil {
+		t.Fatalf("NewConfigWithHooks: %v", err)
+	}
+	return cfg, hooks, cmds
 }
 
 func makeUltraIDToken(t *testing.T, claims map[string]any) string {
@@ -114,7 +127,7 @@ func TestUltraPresetScopesAndClientResolution(t *testing.T) {
 	cfg, _, _ := setupUltraTestPlugin(t, adapter)
 
 	// Alle drei Presets abwärtskompatibel registriert.
-	for _, name := range []string{PresetName, OAuthPresetName, UltraPresetName} {
+	for _, name := range []string{PresetName, UltraPresetName} {
 		if _, ok := llm.ProviderFromConfig(cfg, name); !ok {
 			t.Fatalf("Preset %q fehlt nach core.config.load", name)
 		}
@@ -751,7 +764,7 @@ func TestUltraIsolatedLocalDirFallbackAndSourceWriteback(t *testing.T) {
 	if ready.Status != llm.AuthStatusUnknown || ready.Mode != llm.AuthModeOAuth {
 		t.Fatalf("Isolierter Chat mit globalem Ultra-Login erwartet Unknown (Refresh möglich), bekam: %+v", ready)
 	}
-	if !adapter.hasExistingLogin(context.Background(), cfg, true) {
+	if !adapter.hasExistingLogin(context.Background(), cfg) {
 		t.Fatal("hasExistingLogin muss globalen Ultra-Login im isolierten Chat erkennen")
 	}
 
@@ -851,39 +864,6 @@ func TestUltraConfigLoadCustomAPIKeyBackwardCompat(t *testing.T) {
 	}
 	if gotAPIKey.Load() != "AIza-legacy-ultra-key" || gotAuth.Load() != "" {
 		t.Fatalf("Header unerwartet: x-goog-api-key=%v Authorization=%v", gotAPIKey.Load(), gotAuth.Load())
-	}
-
-	// 2. Echte config.json mit $GEMINI_API_KEY + extras.auth="oauth" (ohne dpop) nutzt weiterhin gemini-oauth.
-	if err := cfg.SetEnv(EnvAccessToken, "ya29.legacy-oauth-via-cfg"); err != nil {
-		t.Fatal(err)
-	}
-	if err := cfg.SetEnv(EnvExpiresAt, "1750003600"); err != nil {
-		t.Fatal(err)
-	}
-	if err := cfg.Save(map[string]any{
-		"providers": map[string]any{
-			UltraPresetName: map[string]any{
-				"api":    "gemini",
-				"key":    "$GEMINI_API_KEY",
-				"url":    srv.URL,
-				"extras": map[string]any{"auth": "oauth"},
-			},
-		},
-	}, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := cfg.Reload(); err != nil {
-		t.Fatal(err)
-	}
-	provOAuth, _ := llm.ProviderFromConfig(cfg, UltraPresetName)
-	if isUltraMode(provOAuth) {
-		t.Fatalf("Manueller google-ai-ultra mit extras.auth=oauth ohne dpop darf nicht im Ultra-DPoP-Modus landen: %#v", provOAuth)
-	}
-	if _, err := client.Models(context.Background(), provOAuth); err != nil {
-		t.Fatalf("Models für legacy extras.auth=oauth fehlgeschlagen: %v", err)
-	}
-	if gotAuth.Load() != "Bearer ya29.legacy-oauth-via-cfg" {
-		t.Fatalf("Legacy OAuth Bearer unerwartet: %v", gotAuth.Load())
 	}
 }
 
