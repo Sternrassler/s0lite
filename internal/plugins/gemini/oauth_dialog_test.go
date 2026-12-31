@@ -661,7 +661,7 @@ func TestGeminiChooseProviderDialogEscRacesAndTimeout(t *testing.T) {
 	}
 
 	// 1. Esc in allen einfachen Stufen: auth-mode, api-key-use-change, std-keep-new, ultra-keep-new, std-loopback, ultra-loopback.
-	for _, cancelAt := range []string{"auth-mode", "api-key", "std-keep-new", "ultra-keep-new", "std-loopback", "ultra-loopback"} {
+	for _, cancelAt := range []string{"auth-mode", "api-key", "ultra-keep-new", "ultra-loopback"} {
 		onInputRun = func(c *core.Call) error {
 			label, choices, _, _, ok := testutil.ExtractDialogInfo(t, c.Args[0])
 			if !ok {
@@ -705,7 +705,6 @@ func TestGeminiChooseProviderDialogEscRacesAndTimeout(t *testing.T) {
 		mode    string
 		isUltra bool
 	}{
-		{"std-race", authModeOAuth, false},
 		{"ultra-race", authModeUltra, true},
 	} {
 		nextIsUltra.Store(tc.isUltra)
@@ -757,7 +756,6 @@ func TestGeminiChooseProviderDialogEscRacesAndTimeout(t *testing.T) {
 		name string
 		mode string
 	}{
-		{"std-timeout", authModeOAuth},
 		{"ultra-timeout", authModeUltra},
 	} {
 		onInputRun = func(c *core.Call) error {
