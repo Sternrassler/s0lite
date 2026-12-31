@@ -764,7 +764,7 @@ func TestUltraIsolatedLocalDirFallbackAndSourceWriteback(t *testing.T) {
 	if ready.Status != llm.AuthStatusUnknown || ready.Mode != llm.AuthModeOAuth {
 		t.Fatalf("Isolierter Chat mit globalem Ultra-Login erwartet Unknown (Refresh möglich), bekam: %+v", ready)
 	}
-	if !adapter.hasExistingLogin(context.Background(), cfg) {
+	if !adapter.hasExistingLogin(context.Background(), cfg, true) {
 		t.Fatal("hasExistingLogin muss globalen Ultra-Login im isolierten Chat erkennen")
 	}
 
