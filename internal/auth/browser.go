@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-// OpenBrowser öffnet eine HTTP/HTTPS-URL im Standardbrowser des Systems.
-func OpenBrowser(targetURL string) error {
+// openBrowser öffnet eine HTTP/HTTPS-URL im Standardbrowser des Systems.
+func openBrowser(targetURL string) error {
 	u, err := url.Parse(strings.TrimSpace(targetURL))
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
 		return errors.New("auth: ungültige Browser-URL")

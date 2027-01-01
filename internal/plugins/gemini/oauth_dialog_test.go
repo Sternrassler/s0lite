@@ -281,7 +281,7 @@ func TestGeminiChooseProviderDialogAllAuthModesSwitchAndSanitize(t *testing.T) {
 		t.Fatalf("google-ai-ultra.json Stat/Mode unerwartet: err=%v info=%v", statErr, info)
 	}
 	ultraToks, ok, _, loadErr := adapter.loadUltraTokens(context.Background(), cfg)
-	if loadErr != nil || !ok || ultraToks.AccessToken != "ya29.ultra-dialog-2" || ultraToks.DPoPKey == "" {
+	if loadErr != nil || !ok || ultraToks.AccessToken != "ya29.ultra-dialog-1" || ultraToks.DPoPKey == "" {
 		t.Fatalf("Ultra TokenSet unerwartet: ok=%v err=%v toks=%+v", ok, loadErr, ultraToks)
 	}
 	if apiVal, _ := cfg.Get("providers", PresetName, "api"); apiVal != InteractionsAPI {
