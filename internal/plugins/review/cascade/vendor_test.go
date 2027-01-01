@@ -146,7 +146,7 @@ func TestResolveVendorStage4And5ProviderDefaultsAndUnknown(t *testing.T) {
 		{"openai", VendorOpenAI},
 		{"azure", VendorOpenAI},
 		{"gemini", VendorGoogle},
-		{"gemini-oauth", VendorGoogle},
+		{"google-ai-ultra", VendorGoogle},
 		{"anthropic", VendorAnthropic},
 		{"kimi", VendorMoonshot},
 		{"moonshot", VendorMoonshot},

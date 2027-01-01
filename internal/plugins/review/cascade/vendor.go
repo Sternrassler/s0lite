@@ -105,7 +105,7 @@ func builtinVendorForProvider(provider string) (string, bool) {
 	switch NormalizeProviderName(provider) {
 	case "codex", "openai", "azure":
 		return VendorOpenAI, true
-	case "gemini", "gemini-oauth":
+	case "gemini", "google-ai-ultra":
 		return VendorGoogle, true
 	case "anthropic":
 		return VendorAnthropic, true

@@ -9,7 +9,6 @@ import (
 	"crypto/subtle"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -215,10 +214,10 @@ func normalizeDPoPHTU(rawURL string) (string, error) {
 	return clean.String(), nil
 }
 
-// DPoPJTIForCode berechnet ein deterministisches jti als SHA-256-Hex-Digest des Authorization-Codes.
+// DPoPJTIForCode berechnet ein deterministisches jti als Base64URL-kodierten SHA-256-Digest des Authorization-Codes.
 func DPoPJTIForCode(code string) string {
 	sum := sha256.Sum256([]byte(code))
-	return hex.EncodeToString(sum[:])
+	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
 // createDPoPProof erzeugt einen ES256-signierten dpop+jwt-Proof gemäß RFC 9449.

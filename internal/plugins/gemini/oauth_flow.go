@@ -12,39 +12,6 @@ import (
 	"github.com/Sternrassler/s0lite/internal/termtext"
 )
 
-func (a *geminiAdapter) startPKCELoginSession(cfg *core.Config, persist bool) (*auth.PKCELoginSession, error) {
-	clientID := a.clientID(cfg)
-	if clientID == "" {
-		return nil, fmt.Errorf(
-			"keine Google-OAuth-Client-ID konfiguriert – bitte %s (und für Desktop-Clients ggf. %s) in .env oder der Umgebung setzen",
-			EnvClientID, EnvClientSecret,
-		)
-	}
-	return auth.StartPKCELogin(auth.PKCELoginOptions{
-		BaseAuthURL: a.authURL(),
-		ClientID:    clientID,
-		Scopes:      a.scopes(cfg),
-		ExtraAuthParams: map[string]string{
-			"access_type": "offline",
-			"prompt":      "consent",
-		},
-		RedirectHost:       "127.0.0.1",
-		ValidateHostHeader: true,
-		Exchange: func(ctx context.Context, code, _ string, redirectURI, verifier string) (auth.TokenResponse, error) {
-			tok, err := a.exchangeAuthCode(ctx, cfg, code, redirectURI, verifier)
-			if err != nil {
-				return auth.TokenResponse{}, err
-			}
-			if persist {
-				if err := auth.SaveEnvTokens(cfg, tokenSpec, tok.AccessToken, tok.RefreshToken, auth.ComputeExpiresAt(core.Now(a.Now), tok.ExpiresIn)); err != nil {
-					return auth.TokenResponse{}, err
-				}
-			}
-			return tok, nil
-		},
-	})
-}
-
 func (a *geminiAdapter) startUltraPKCELoginSession(cfg *core.Config, persist bool) (*auth.PKCELoginSession, *auth.TokenSet, error) {
 	clientID := a.ultraClientID(cfg)
 	if clientID == "" {
@@ -119,8 +86,7 @@ func (a *geminiAdapter) hasExistingLogin(ctx context.Context, cfg *core.Config, 
 		toks, ok, _, err := a.loadUltraTokens(ctx, cfg)
 		return err == nil && ok && (strings.TrimSpace(toks.AccessToken) != "" || strings.TrimSpace(toks.RefreshToken) != "")
 	}
-	toks := auth.ReadEnvTokens(cfg, tokenSpec)
-	return toks.AccessToken != "" || toks.RefreshToken != ""
+	return false
 }
 
 func saveGeminiProviderMode(cfg *core.Config, api, authMode string, dpop bool) error {
@@ -189,7 +155,6 @@ func (a *geminiAdapter) handleChooseProvider(ctx context.Context, call *core.Cal
 			},
 		},
 		DefaultKeyEnv:    "GEMINI_API_KEY",
-		TokenSpec:        tokenSpec,
 		CurrentMode:      auth.EffectiveAuthMode(prov.Name, prov.Extras, cfg),
 		EffectiveKeyExpr: prov.EffectiveKey(),
 	}); err != nil {
@@ -213,7 +178,7 @@ func (a *geminiAdapter) onChooseProvider(call *core.Call) error {
 		chosen = ""
 	}
 	isUltra := chosen == UltraPresetName
-	if chosen != OAuthPresetName && !isUltra {
+	if !isUltra {
 		return nil
 	}
 
@@ -403,20 +368,15 @@ func (a *geminiAdapter) runGeminiOAuthFlow(
 		return nil
 	}
 
-	var (
-		sess        *auth.PKCELoginSession
-		ultraTokPtr *auth.TokenSet
-	)
-	if isUltra {
-		sess, ultraTokPtr, err = a.startUltraPKCELoginSession(cfg, false)
-	} else {
-		sess, err = a.startPKCELoginSession(cfg, false)
+	if !isUltra {
+		return nil
 	}
+	sess, ultraTokPtr, err := a.startUltraPKCELoginSession(cfg, false)
 	if err != nil {
 		return fmt.Errorf("%s-Start fehlgeschlagen: %s", errPrefix, termtext.SanitizeTerminalText(err.Error()))
 	}
 
-	loginTok, ok, err := a.runPKCELoginDialog(ctx, call, hooks, ui, sess, dialogLabel, errPrefix)
+	_, ok, err := a.runPKCELoginDialog(ctx, call, hooks, ui, sess, dialogLabel, errPrefix)
 	if err != nil || !ok {
 		return err
 	}
@@ -427,10 +387,6 @@ func (a *geminiAdapter) runGeminiOAuthFlow(
 		a.authMu.Unlock()
 		if saveErr != nil {
 			return saveErr
-		}
-	} else {
-		if err := auth.SaveEnvTokens(cfg, tokenSpec, loginTok.AccessToken, loginTok.RefreshToken, auth.ComputeExpiresAt(core.Now(a.Now), loginTok.ExpiresIn)); err != nil {
-			return err
 		}
 	}
 

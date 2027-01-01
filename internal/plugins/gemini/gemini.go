@@ -23,8 +23,6 @@ const (
 	PluginName = "s0lite/gemini"
 	// PresetName ist der Provider-Preset-Schlüssel in der Konfiguration.
 	PresetName = "gemini"
-	// OAuthPresetName ist der Provider-Preset-Schlüssel für Google-OAuth-/Subscription-Auth.
-	OAuthPresetName = "gemini-oauth"
 	// UltraPresetName ist der Provider-Preset-Schlüssel für Google-AI-Ultra-OAuth (PKCE + DPoP).
 	UltraPresetName = "google-ai-ultra"
 	// InteractionsAPI ist der Provider-API-Modus für die Google Interactions API.
@@ -42,25 +40,6 @@ func preset() llm.Provider {
 		Key:    "$GEMINI_API_KEY",
 		HasKey: true,
 		API:    "gemini",
-		Reasoning: llm.ReasoningConfig{
-			Field:  "generationConfig/thinkingConfig/thinkingLevel",
-			Levels: []string{"minimal", "low", "medium", "high"},
-		},
-	}
-}
-
-// oAuthPreset liefert das vorkonfigurierte Google-Gemini-OAuth-Provider-Preset.
-func oAuthPreset() llm.Provider {
-	return llm.Provider{
-		Name:   OAuthPresetName,
-		Title:  "Google Gemini (OAuth)",
-		URL:    DefaultURL,
-		Key:    "",
-		HasKey: true,
-		API:    "gemini",
-		Extras: map[string]any{
-			"auth": "oauth",
-		},
 		Reasoning: llm.ReasoningConfig{
 			Field:  "generationConfig/thinkingConfig/thinkingLevel",
 			Levels: []string{"minimal", "low", "medium", "high"},
@@ -90,15 +69,16 @@ func ultraPreset() llm.Provider {
 
 // geminiAdapter implementiert die Google Gemini API sowie Preset-, OAuth-, Auth- und Models-Hooks.
 type geminiAdapter struct {
-	AuthURL      string
-	TokenURL     string
-	ClientID     string
-	ClientSecret string
-	Scopes       []string
-	HTTPClient   *http.Client
-	Now          func() time.Time
-	Config       *core.Config
-	UltraStore   auth.TokenStore
+	AuthURL       string
+	TokenURL      string
+	ClientID      string
+	ClientSecret  string
+	Scopes        []string
+	BrowserOpener func(string) error
+	HTTPClient    *http.Client
+	Now           func() time.Time
+	Config        *core.Config
+	UltraStore    auth.TokenStore
 
 	authMu       sync.Mutex
 	cfgCache     auth.ConfigCache
@@ -177,7 +157,7 @@ func (a *geminiAdapter) onConfigLoad(call *core.Call) error {
 		ultra.Extras = nil
 		ultra.API = PresetName
 	}
-	return llm.MergePresetOnConfigLoad(call, a.cfgCache.Remember, preset(), oAuthPreset(), ultra)
+	return llm.MergePresetOnConfigLoad(call, a.cfgCache.Remember, preset(), ultra)
 }
 
 func (a *geminiAdapter) onLLMAuth(call *core.Call) error {
@@ -199,19 +179,6 @@ func (a *geminiAdapter) onLLMAuth(call *core.Call) error {
 				}
 				req.Header.Del("x-goog-api-key")
 				req.Header.Del("DPoP")
-				req.Header.Set("Authorization", "Bearer "+accessToken)
-				return nil
-			}
-			toks := auth.ReadEnvTokens(cfg, tokenSpec)
-			if isOAuthActive(prov, cfg, req, resolvedKey, toks) {
-				accessToken, err := a.ensureFreshToken(ctx, cfg)
-				if err != nil {
-					return err
-				}
-				if accessToken == "" {
-					return errors.New("nicht bei Google angemeldet (keine Google-OAuth-Tokens gefunden) – wähle gemini-oauth im interaktiven /provider-Dialog zur Anmeldung")
-				}
-				req.Header.Del("x-goog-api-key")
 				req.Header.Set("Authorization", "Bearer "+accessToken)
 				return nil
 			}
@@ -262,6 +229,15 @@ func (a *geminiAdapter) Models(ctx context.Context, client *llm.Client, provider
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.StatusCode == http.StatusForbidden && isUltraOAuthActive(provider, a.config(), nil, "") {
+		return []string{
+			"gemini-3.5-flash-lite",
+			"gemini-4-carbon",
+			"gemini-4-hydrogen",
+			"gemini-4-neon",
+			"gemini-helium",
+		}, nil
+	}
 	if resp.StatusCode >= 400 {
 		return nil, llm.ReadHTTPError(resp)
 	}

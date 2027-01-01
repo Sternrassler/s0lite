@@ -69,13 +69,6 @@ var DefaultUltraScopes = []string{
 	"https://www.googleapis.com/auth/generative-language.peruserquota",
 }
 
-var tokenSpec = auth.EnvTokenSpec{
-	ProviderLabel: "Google-OAuth",
-	AccessKey:     EnvAccessToken,
-	RefreshKey:    EnvRefreshToken,
-	ExpiresAtKey:  EnvExpiresAt,
-}
-
 func (a *geminiAdapter) config() *core.Config {
 	if a == nil {
 		return (*auth.ConfigCache)(nil).Resolve(nil)
@@ -102,29 +95,6 @@ func (a *geminiAdapter) tokenURL() string {
 		return strings.TrimSpace(a.TokenURL)
 	}
 	return DefaultTokenURL
-}
-
-func (a *geminiAdapter) clientID(cfg *core.Config) string {
-	var explicit string
-	if a != nil {
-		explicit = a.ClientID
-	}
-	return auth.ResolveClientID(explicit, EnvClientID, DefaultClientID, cfg)
-}
-
-func (a *geminiAdapter) clientSecret(cfg *core.Config) string {
-	if a != nil && strings.TrimSpace(a.ClientSecret) != "" {
-		return strings.TrimSpace(a.ClientSecret)
-	}
-	return auth.ReadEnvKey(cfg, EnvClientSecret)
-}
-
-func (a *geminiAdapter) scopes(cfg *core.Config) []string {
-	var override []string
-	if a != nil {
-		override = a.Scopes
-	}
-	return auth.ParseScopes(override, cfg, EnvScopes, DefaultScopes)
 }
 
 func (a *geminiAdapter) ultraClientID(cfg *core.Config) string {
@@ -201,7 +171,7 @@ func explicitGeminiAuthMode(prov llm.Provider, cfg *core.Config) string {
 	case "api-key", "apikey", "api_key":
 		return "api-key"
 	}
-	if strings.EqualFold(strings.TrimSpace(prov.Name), OAuthPresetName) {
+	if strings.EqualFold(strings.TrimSpace(prov.Name), UltraPresetName) {
 		return "oauth"
 	}
 	return ""
@@ -244,33 +214,10 @@ func isGoogleAPIURL(u *url.URL) bool {
 	return auth.IsHTTPSHost(u, "googleapis.com")
 }
 
-func isOAuthActive(prov llm.Provider, cfg *core.Config, req *http.Request, resolvedKey string, toks auth.EnvTokens) bool {
-	return auth.IsSubscriptionAuthActive(
-		explicitGeminiAuthMode(prov, cfg),
-		resolvedKey,
-		req,
-		toks,
-		isGoogleAPIURL,
-		"x-goog-api-key", "Authorization",
-	)
-}
-
-func (a *geminiAdapter) isOAuthMode(prov llm.Provider, cfg *core.Config, targetURL *url.URL, toks auth.EnvTokens) bool {
-	_, resolvedKey := llm.ResolveProviderAPIKey(cfg, prov)
-	_, _, hasHdr := llm.ResolveProviderAuthHeader(cfg, prov.Headers, "x-goog-api-key", "authorization")
-	return auth.IsOAuthMode(explicitGeminiAuthMode(prov, cfg), resolvedKey != "", hasHdr, targetURL, toks, isGoogleAPIURL)
-}
-
 func (a *geminiAdapter) checkAuthReady(prov llm.Provider, cfg *core.Config) llm.AuthReadiness {
 	prov.Normalize()
 	if isUltraMode(prov) && explicitGeminiAuthMode(prov, cfg) != "api-key" {
 		return a.checkUltraAuthReady(prov, cfg)
-	}
-	toks := auth.ReadEnvTokens(cfg, tokenSpec)
-	parsedURL, _ := url.Parse(strings.TrimSpace(prov.URL))
-	if a.isOAuthMode(prov, cfg, parsedURL, toks) {
-		expTime, hasExp := auth.ResolveTokenExpiry(toks, false)
-		return llm.EvaluateProviderEnvOAuthReadiness(prov, toks.AccessToken, toks.RefreshToken, expTime, hasExp, core.Now(a.Now), RefreshSkew, auth.ValidateOAuthProviderURL(prov.URL, "Gemini"))
 	}
 	return llm.EvaluateAPIKeyReadiness(cfg, prov, "x-goog-api-key", "authorization")
 }
@@ -325,57 +272,6 @@ func (a *geminiAdapter) checkUltraAuthReady(prov llm.Provider, cfg *core.Config)
 		URLValid:     urlErr == nil,
 		URLReason:    urlReason,
 	}, hash)
-}
-
-func (a *geminiAdapter) refreshAccessToken(ctx context.Context, cfg *core.Config, refreshToken string) (auth.TokenResponse, error) {
-	clientID := a.clientID(cfg)
-	if clientID == "" {
-		return auth.TokenResponse{}, fmt.Errorf(
-			"keine Google-OAuth-Client-ID konfiguriert – bitte %s (und für Desktop-Clients ggf. %s) in .env oder der Umgebung setzen",
-			EnvClientID, EnvClientSecret,
-		)
-	}
-	return auth.ExchangeRefreshTokenForm(
-		ctx,
-		auth.DefaultHTTPClient(30*time.Second, a.HTTPClient),
-		a.tokenURL(),
-		clientID,
-		a.clientSecret(cfg),
-		refreshToken,
-		"Google-OAuth",
-	)
-}
-
-func (a *geminiAdapter) exchangeAuthCode(ctx context.Context, cfg *core.Config, code, redirectURI, codeVerifier string) (auth.TokenResponse, error) {
-	clientID := a.clientID(cfg)
-	if clientID == "" {
-		return auth.TokenResponse{}, fmt.Errorf(
-			"keine Google-OAuth-Client-ID konfiguriert – bitte %s (und für Desktop-Clients ggf. %s) in .env oder der Umgebung setzen",
-			EnvClientID, EnvClientSecret,
-		)
-	}
-	form := url.Values{}
-	form.Set("grant_type", "authorization_code")
-	form.Set("code", code)
-	form.Set("redirect_uri", redirectURI)
-	form.Set("client_id", clientID)
-	form.Set("code_verifier", codeVerifier)
-	if secret := a.clientSecret(cfg); secret != "" {
-		form.Set("client_secret", secret)
-	}
-	return auth.ExchangeFormToken(ctx, auth.DefaultHTTPClient(30*time.Second, a.HTTPClient), a.tokenURL(), form, "Google-OAuth")
-}
-
-func (a *geminiAdapter) ensureFreshToken(ctx context.Context, cfg *core.Config) (string, error) {
-	return auth.EnsureFreshEnvToken(ctx, cfg, &a.authMu, auth.RefreshTokenSpec{
-		TokenSpec:     tokenSpec,
-		Now:           a.Now,
-		RefreshSkew:   RefreshSkew,
-		MissingMsg:    "nicht bei Google angemeldet (keine Google-OAuth-Tokens gefunden) – wähle gemini-oauth im interaktiven /provider-Dialog zur Anmeldung",
-		ExpiredMsg:    "Google-OAuth-Access-Token ist abgelaufen und es ist kein Refresh-Token vorhanden – bitte über den interaktiven /provider-Dialog (gemini-oauth) erneut anmelden",
-		RefreshErrFmt: "Google-OAuth-Token-Erneuerung fehlgeschlagen (%w) – bitte über den interaktiven /provider-Dialog (gemini-oauth) erneut anmelden",
-		Refresh:       a.refreshAccessToken,
-	})
 }
 
 func (a *geminiAdapter) refreshUltraAccessToken(

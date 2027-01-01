@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -232,111 +231,8 @@ func TestGeminiChooseProviderDialogAllAuthModesSwitchAndSanitize(t *testing.T) {
 		t.Fatalf("Aktualisierter GEMINI_API_KEY unerwartet: %q", cfg.Env()["GEMINI_API_KEY"])
 	}
 
-	// 6. Standard-Google-OAuth -> PKCE-Dialog + SanitizeTerminalText + .env (0600) + api="gemini" + extras.dpop=false.
-	nextIsUltra.Store(false)
-	dialogLabels = nil
-	var noteMu sync.Mutex
-	var seenNote string
-	var cbErr atomic.Value
-	onInputRun = func(c *core.Call) error {
-		label, _, note, _, ok := testutil.ExtractDialogInfo(t, c.Args[0])
-		if !ok {
-			return core.ErrDialogCancelled
-		}
-		dialogLabels = append(dialogLabels, label)
-		switch label {
-		case "Provider":
-			c.SetResult(PresetName)
-			return nil
-		case "Gemini Auth":
-			c.SetResult(authModeOAuth)
-			return nil
-		case "Google Gemini OAuth Login":
-			noteMu.Lock()
-			seenNote = note
-			noteMu.Unlock()
-			if authURLStr := extractAuthURLFromNote(note); authURLStr != "" {
-				go triggerLoopbackCallback(authURLStr, "std-auth-code", &cbErr)
-			}
-			<-c.Context.Done()
-			return c.Context.Err()
-		default:
-			return core.ErrDialogCancelled
-		}
-	}
-	stdCtx, stdCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer stdCancel()
-	if code, err := cmds.Run(stdCtx, "/provider"); err != nil || code != 0 {
-		t.Fatalf("Interaktives /provider gemini -> Standard-Google-OAuth Fehler (%d, %v)", code, err)
-	}
-	if v := cbErr.Load(); v != nil {
-		t.Fatalf("Standard-OAuth Callback Fehler: %v", v)
-	}
-	if !slices.Equal(dialogLabels, []string{"Provider", "Gemini Auth", "Google Gemini OAuth Login"}) {
-		t.Fatalf("Dialog-Reihenfolge bei Standard-OAuth unerwartet (kein API-Key-Prompt erwartet): %v", dialogLabels)
-	}
-	noteMu.Lock()
-	capturedNote := seenNote
-	noteMu.Unlock()
-	if !strings.Contains(capturedNote, "https://accounts.example/o/oauth2/v2/auth") ||
-		strings.Contains(capturedNote, "\x1b") || strings.Contains(capturedNote, "\x07") {
-		t.Fatalf("Dialog-Note SanitizeTerminalText fehlgeschlagen: %q", capturedNote)
-	}
-	if !strings.Contains(stdout.String(), "https://accounts.example/o/oauth2/v2/auth") ||
-		strings.Contains(stdout.String(), "\x1b") || strings.Contains(stdout.String(), "\x07") {
-		t.Fatalf("UI-Ausgabe SanitizeTerminalText fehlgeschlagen: %q", stdout.String())
-	}
-	envMap := cfg.Env()
-	if envMap[EnvAccessToken] != "ya29.std-dialog-1" || envMap[EnvRefreshToken] != "1//std-dialog-rt-1" || envMap[EnvExpiresAt] == "" {
-		t.Fatalf("Standard-OAuth Tokens unerwartet: %#v", envMap)
-	}
-	if info, statErr := os.Stat(envPath); statErr != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf(".env Dateirechte nach OAuth unerwartet: err=%v info=%v", statErr, info)
-	}
-	if apiVal, _ := cfg.Get("providers", PresetName, "api"); apiVal != PresetName {
-		t.Fatalf("providers.gemini.api = %v, erwartet %q", apiVal, PresetName)
-	}
-	if authVal, _ := cfg.Get("providers", PresetName, "extras", "auth"); authVal != authModeOAuth {
-		t.Fatalf("providers.gemini.extras.auth = %v, erwartet %q", authVal, authModeOAuth)
-	}
-	if dpopVal, _ := cfg.Get("providers", PresetName, "extras", "dpop"); dpopVal != false {
-		t.Fatalf("providers.gemini.extras.dpop = %v, erwartet false", dpopVal)
-	}
-
-	// 7. Standard-OAuth keep behält Tokens ohne neuen Exchange bei.
-	hitsBeforeStdKeep := tokenHits.Load()
-	var sawStdKeep atomic.Bool
-	onInputRun = func(c *core.Call) error {
-		label, choices, _, _, ok := testutil.ExtractDialogInfo(t, c.Args[0])
-		if !ok {
-			return core.ErrDialogCancelled
-		}
-		if label == "Provider" {
-			c.SetResult(PresetName)
-			return nil
-		}
-		if label == "Gemini Auth" {
-			if !choices[1].Current {
-				t.Errorf("Standard-Google-OAuth muss als Current markiert sein: %#v", choices)
-			}
-			c.SetResult(authModeOAuth)
-			return nil
-		}
-		if len(choices) == 2 && choices[0].Value == "keep" && choices[1].Value == "new" {
-			sawStdKeep.Store(true)
-			c.SetResult("keep")
-			return nil
-		}
-		return core.ErrDialogCancelled
-	}
-	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
-		t.Fatalf("/provider gemini Standard-OAuth keep Fehler (%d, %v)", code, err)
-	}
-	if !sawStdKeep.Load() || tokenHits.Load() != hitsBeforeStdKeep {
-		t.Fatalf("Standard-OAuth keep hätte Tokens ohne Exchange beibehalten müssen: saw=%v hits=%d->%d", sawStdKeep.Load(), hitsBeforeStdKeep, tokenHits.Load())
-	}
-
 	// 8. Google AI Ultra Subscription -> PKCE + DPoP + ID-Token -> ultraStore (0600) + api="google-interactions" + extras.auth="oauth" + extras.dpop=true.
+	var cbErr atomic.Value
 	nextIsUltra.Store(true)
 	dialogLabels = nil
 	cbErr = atomic.Value{}
@@ -385,7 +281,7 @@ func TestGeminiChooseProviderDialogAllAuthModesSwitchAndSanitize(t *testing.T) {
 		t.Fatalf("google-ai-ultra.json Stat/Mode unerwartet: err=%v info=%v", statErr, info)
 	}
 	ultraToks, ok, _, loadErr := adapter.loadUltraTokens(context.Background(), cfg)
-	if loadErr != nil || !ok || ultraToks.AccessToken != "ya29.ultra-dialog-2" || ultraToks.DPoPKey == "" {
+	if loadErr != nil || !ok || ultraToks.AccessToken != "ya29.ultra-dialog-1" || ultraToks.DPoPKey == "" {
 		t.Fatalf("Ultra TokenSet unerwartet: ok=%v err=%v toks=%+v", ok, loadErr, ultraToks)
 	}
 	if apiVal, _ := cfg.Get("providers", PresetName, "api"); apiVal != InteractionsAPI {
@@ -440,39 +336,6 @@ func TestGeminiChooseProviderDialogAllAuthModesSwitchAndSanitize(t *testing.T) {
 	}
 	if !sawUltraKeep.Load() || tokenHits.Load() != hitsBeforeUltraKeep {
 		t.Fatalf("Ultra keep hätte Tokens ohne Exchange beibehalten müssen: saw=%v hits=%d->%d", sawUltraKeep.Load(), hitsBeforeUltraKeep, tokenHits.Load())
-	}
-
-	// 10. Rückwechsel von Ultra auf Standard-OAuth (via keep) setzt api="gemini" und extras.dpop=false.
-	onInputRun = func(c *core.Call) error {
-		label, choices, _, _, ok := testutil.ExtractDialogInfo(t, c.Args[0])
-		if !ok {
-			return core.ErrDialogCancelled
-		}
-		if label == "Provider" {
-			c.SetResult(PresetName)
-			return nil
-		}
-		if label == "Gemini Auth" {
-			c.SetResult(authModeOAuth)
-			return nil
-		}
-		if len(choices) == 2 && choices[0].Value == "keep" {
-			c.SetResult("keep")
-			return nil
-		}
-		return core.ErrDialogCancelled
-	}
-	if code, err := cmds.Run(context.Background(), "/provider"); err != nil || code != 0 {
-		t.Fatalf("Rückwechsel Ultra -> Standard-OAuth Fehler (%d, %v)", code, err)
-	}
-	if apiVal, _ := cfg.Get("providers", PresetName, "api"); apiVal != PresetName {
-		t.Fatalf("Nach Rückwechsel auf Standard-OAuth api = %v, erwartet %q", apiVal, PresetName)
-	}
-	if dpopVal, _ := cfg.Get("providers", PresetName, "extras", "dpop"); dpopVal != false {
-		t.Fatalf("Nach Rückwechsel auf Standard-OAuth dpop = %v, erwartet false", dpopVal)
-	}
-	if authVal, _ := cfg.Get("providers", PresetName, "extras", "auth"); authVal != authModeOAuth {
-		t.Fatalf("Nach Rückwechsel auf Standard-OAuth auth = %v, erwartet %q", authVal, authModeOAuth)
 	}
 
 	// 11. Wechsel wieder auf Ultra (keep) und anschließend Rückwechsel auf API-Key (use) setzt api="gemini", extras.auth="api-key", extras.dpop=false.
@@ -661,7 +524,7 @@ func TestGeminiChooseProviderDialogEscRacesAndTimeout(t *testing.T) {
 	}
 
 	// 1. Esc in allen einfachen Stufen: auth-mode, api-key-use-change, std-keep-new, ultra-keep-new, std-loopback, ultra-loopback.
-	for _, cancelAt := range []string{"auth-mode", "api-key", "std-keep-new", "ultra-keep-new", "std-loopback", "ultra-loopback"} {
+	for _, cancelAt := range []string{"auth-mode", "api-key", "ultra-keep-new", "ultra-loopback"} {
 		onInputRun = func(c *core.Call) error {
 			label, choices, _, _, ok := testutil.ExtractDialogInfo(t, c.Args[0])
 			if !ok {
@@ -705,7 +568,6 @@ func TestGeminiChooseProviderDialogEscRacesAndTimeout(t *testing.T) {
 		mode    string
 		isUltra bool
 	}{
-		{"std-race", authModeOAuth, false},
 		{"ultra-race", authModeUltra, true},
 	} {
 		nextIsUltra.Store(tc.isUltra)
@@ -757,7 +619,6 @@ func TestGeminiChooseProviderDialogEscRacesAndTimeout(t *testing.T) {
 		name string
 		mode string
 	}{
-		{"std-timeout", authModeOAuth},
 		{"ultra-timeout", authModeUltra},
 	} {
 		onInputRun = func(c *core.Call) error {
