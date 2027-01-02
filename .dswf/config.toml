@@ -14,8 +14,8 @@ reviewer_pool = ["codex", "kimi", "claude"]
 reviewer_order = ["codex", "kimi", "claude"]
 
 [tiers.antigravity]
-fast = { model = "gemini-4-hydrogen-medium", effort = "medium" }
-worker = { model = "gemini-4-hydrogen-high", effort = "high" }
+fast = { model = "gemini-helium-medium", effort = "medium" }
+worker = { model = "gemini-helium-high", effort = "high" }
 frontier = { model = "gemini-4-neon-high", effort = "high" }
 
 [tiers.claude]
@@ -29,7 +29,7 @@ worker = { model = "gpt-6-sol", effort = "high" }
 frontier = { model = "gpt-6-astra", effort = "high" }
 
 [tiers.kimi]
-fast = { model = "kimi-code/kimi-for-coding-highspeed", effort = "medium" }
+fast = { model = "kimi-code/kimi-for-coding", effort = "medium" }
 worker = { model = "kimi-code/kimi-for-coding", effort = "high" }
 frontier = { model = "kimi-code/k3.1-pro", effort = "high" }
 
@@ -120,3 +120,6 @@ native_tools_retry_on_denied = true
 tool_dirs = ["~/.local/go/bin", "~/go/bin"]
 ro_paths = ["~/.local/go", "~/go/pkg/mod"]
 cache_env = ["GOCACHE"]
+
+[determinism]
+validate_spec_paths = true
